@@ -125,7 +125,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           # The legacy "tools" package is no longer published. Gradle resolves
           # the build-tools and platform versions it needs from the repository.
