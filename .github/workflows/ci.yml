@@ -31,7 +31,7 @@ jobs:
         id: core-eval
         run: pnpm eval:core
         continue-on-error: true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ always() && steps.core-eval.outcome != 'skipped' && steps.core-eval.outcome != '' }}
         with:
           name: teyrin-core-eval-baseline-${{ github.sha }}
@@ -41,7 +41,7 @@ jobs:
       - name: Run desktop Playwright UI tests
         id: desktop-ui
         run: pnpm --filter @teyrin/desktop test:ui
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ failure() && steps.desktop-ui.outcome == 'failure' }}
         with:
           name: playwright-test-results-win32-${{ github.sha }}
@@ -71,7 +71,7 @@ jobs:
         id: core-eval
         run: corepack pnpm eval:core
         continue-on-error: true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ always() && steps.core-eval.outcome != 'skipped' && steps.core-eval.outcome != '' }}
         with:
           name: teyrin-core-eval-baseline-macos-${{ github.sha }}
@@ -82,7 +82,7 @@ jobs:
       - name: Run desktop Playwright UI tests
         id: desktop-ui
         run: pnpm --filter @teyrin/desktop test:ui
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ failure() && steps.desktop-ui.outcome == 'failure' }}
         with:
           name: playwright-test-results-macos-${{ github.sha }}
