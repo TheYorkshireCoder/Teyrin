@@ -1,0 +1,134 @@
+package com.teyrin.companion.ui
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import com.teyrin.companion.data.CitationDto
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MarkdownParserTest {
+
+    @Test
+    fun `parses headings, paragraphs, lists, quotes, dividers, tables, and fenced code blocks`() {
+        val md = """
+            # Daily Summary
+
+            Here is **important** news.
+
+            - First item
+            - Second item
+
+            ---
+
+            | Event | Time |
+            | --- | --- |
+            | Market | 10:00 |
+
+            > Note from Teyrin
+
+            ```kotlin
+            fun greet() = "hi"
+            ```
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(7, blocks.size)
+        assertTrue(blocks[0] is MarkdownBlock.Heading)
+        assertEquals("Daily Summary", (blocks[0] as MarkdownBlock.Heading).text)
+        assertTrue(blocks[1] is MarkdownBlock.Paragraph)
+        assertTrue(blocks[2] is MarkdownBlock.BulletList)
+        assertEquals(listOf("First item", "Second item"), (blocks[2] as MarkdownBlock.BulletList).items)
+        assertTrue(blocks[3] is MarkdownBlock.Divider)
+        val table = blocks[4] as MarkdownBlock.Table
+        assertEquals(listOf("Event", "Time"), table.headers)
+        assertEquals(listOf(listOf("Market", "10:00")), table.rows)
+        assertTrue(blocks[5] is MarkdownBlock.Quote)
+        val code = blocks[6] as MarkdownBlock.CodeBlock
+        assertEquals("kotlin", code.language)
+        assertEquals("""fun greet() = "hi"""", code.code)
+    }
+
+    @Test
+    fun `resolves inline citation tags into clean numbered links without leaking raw ids`() {
+        val citations = listOf(
+            CitationDto(
+                id = "web_abc123",
+                title = "London Christmas Market",
+                locator = "https://example.com/market",
+            ),
+        )
+        val raw = "Market runs Saturday[[cite:web_abc123]] and Sunday[[cite:web_unknown99]]."
+        val annotated = buildInlineAnnotatedString(
+            text = raw,
+            citations = citations,
+            primaryColor = Color.Blue,
+            codeBg = Color.LightGray,
+            citeBg = Color.Cyan,
+        )
+        val rendered = annotated.text
+        assertFalse(rendered.contains("[[cite:"))
+        assertFalse(rendered.contains("web_abc123"))
+        assertTrue(rendered.contains("[1]"))
+        assertTrue(rendered.contains("[source]"))
+        assertEquals(listOf("https://example.com/market"), linksIn(annotated))
+    }
+
+    private fun linksIn(text: AnnotatedString): List<String> =
+        text.getLinkAnnotations(0, text.length).map { (it.item as LinkAnnotation.Url).url }
+
+    private fun inline(text: String): AnnotatedString = buildInlineAnnotatedString(
+        text = text,
+        citations = emptyList(),
+        primaryColor = Color.Blue,
+        codeBg = Color.LightGray,
+        citeBg = Color.Cyan,
+    )
+
+    /** These once looped forever and froze the app, including on a lone # part-way through a stream. */
+    @Test(timeout = 5_000)
+    fun `hash lines that are not simple headings always finish parsing`() {
+        for (line in listOf("#", "##", "#tag", "#### Small", "###### Smallest", "####### Seven", "# ", "#!shebang")) {
+            assertTrue(line, parseMarkdownBlocks("Intro\n\n$line\ntext").isNotEmpty())
+            parseMarkdownBlocks(line)
+        }
+        val small = parseMarkdownBlocks("#### Small").single() as MarkdownBlock.Heading
+        assertEquals("Small", small.text)
+        assertEquals(4, small.level)
+    }
+
+    @Test(timeout = 20_000)
+    fun `every prefix of a streamed reply parses`() {
+        val reply = "## Plan\n\n1. One\n   - a\n\n2. Two **bold `x`**\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n" +
+            "> quote\n\n```kt\n# not a heading\n```\n#### End [link](https://a.example) ~~old~~ [[cite:x]]"
+        for (end in 0..reply.length) {
+            val part = reply.substring(0, end)
+            parseMarkdownBlocks(part)
+            inline(part)
+        }
+    }
+
+    @Test
+    fun `numbered lists keep their numbers across blank lines and nesting`() {
+        val list = parseMarkdownBlocks("1. One\n   - detail\n\n2. Two\n\n3. Three").single() as MarkdownBlock.BulletList
+        assertEquals(listOf("One", "detail", "Two", "Three"), list.items)
+        assertEquals(listOf(0, 1, 0, 0), list.entries.map { it.depth })
+        assertEquals(listOf("1.", "2.", "3."), list.entries.filter { it.depth == 0 }.map { it.marker })
+    }
+
+    @Test
+    fun `inline styles nest and plain asterisks stay as written`() {
+        assertEquals("Run build now", inline("Run **`build`** now").text)
+        assertEquals("2 * 3 * 4", inline("2 * 3 * 4").text)
+    }
+
+    @Test
+    fun `only web links are tappable`() {
+        assertEquals(listOf("https://example.com"), linksIn(inline("[site](https://example.com)")))
+        for (target in listOf("javascript:alert(1)", "file:///etc/passwd", "intent://x", "teyrin-pair://x")) {
+            assertTrue(target, linksIn(inline("[site]($target)")).isEmpty())
+        }
+    }
+}

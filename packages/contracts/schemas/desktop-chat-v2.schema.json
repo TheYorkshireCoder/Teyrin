@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/desktop-chat/2026-08-12",
+  "title": "DesktopChatRequestV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contractVersion", "conversationId", "modelRoute", "prompt"],
+  "properties": {
+    "contractVersion": { "const": "2026-08-12" },
+    "conversationId": { "type": "string", "minLength": 1 },
+    "modelRoute": { "type": "string", "minLength": 1 },
+    "prompt": { "type": "string", "minLength": 1, "maxLength": 32000 }
+  }
+}

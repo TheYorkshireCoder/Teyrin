@@ -1,0 +1,127 @@
+# Changelog
+
+All notable changes are recorded here using the Keep a Changelog structure.
+
+## 0.10.1 (24 December 2026)
+
+### Added
+
+- Stripe billing groundwork for optional Plus, Pro and Extra AI Credit plans
+  (still switched off in normal builds until commercial supplier sign-off and
+  live payment activation are complete).
+- Honest model availability checks and free-model overflow isolation so future
+  free starter usage never crowds out paying subscribers.
+
+### Changed
+
+- Refreshed built-in model catalogues across Alibaba, MiniMax, NVIDIA, Gemini
+  CLI and Codex CLI, and updated Auto Balanced routing defaults.
+- Updated Artificial Analysis v5.1 benchmark scores for reviewed models.
+- Privacy settings check: Settings → About no longer contacts the billing
+  service unless you subscribe, opt into free models, or choose to view plans.
+
+### Fixed
+
+- Linux: Teyrin's window, and the window for adding a key, now appear on desktops
+  that use Wayland, such as Ubuntu's.
+- Android Companion 1.5.1: the notice that the phone is connected now shows as soon
+  as you allow notifications, instead of being lost during pairing. Demo mode uses
+  plainer sample chats.
+
+## 0.10.0 (24 December 2026)
+
+### Added
+
+- Connect a phone from anywhere without setting up a tunnel: Settings, Phone. What
+  passes is encrypted between your phone and your computer.
+- iPhones can pair as well as Android phones.
+
+- Linux packages (`.deb` and `.rpm`, x64 and ARM64). The coding sandbox, Claude
+  Code, Codex or Gemini CLI as the coding engine, control of other applications
+  and on-device speech recognition are not on Linux yet.
+- Groundwork for paid plans, switched off in normal builds.
+- The Mac disk image is signed and notarised as well as the app inside it, and
+  the app includes the Electron and Chromium licence notices.
+
+### Changed
+
+- Android Companion 1.3.0: redesigned screens, one simple message box, and a
+  live line showing what Teyrin is doing.
+- "Update ready" appears in the sidebar when a released copy has a newer version.
+- Settings offers Sign in and Get it buttons for subscriptions.
+- The Projects list shows only projects that stand on their own. Open one to see
+  the projects inside it. The phone app (1.4.1) does the same.
+- A project can be moved inside another one, or back out.
+- File reads now return up to 2,000 lines by default (within the existing 96 KB
+  size limit), avoiding extra round trips on medium-to-long files.
+- A scanned PDF no longer reads as blank on a Mac whose accurate text recogniser
+  is not ready. Teyrin uses the fast one instead.
+- Trimmed unused third-party example and minified browser bundles from the
+  desktop package to restore packaging headroom.
+
+### Security
+
+- New encrypted key files can be read only by the owner's account and are written
+  in one step, so a crash can't leave a broken key.
+- The Chrome extension bridge now tracks each tab's originating site and blocks
+  remote websites from redirecting or loading subframes into local loopback
+  addresses.
+- The hard approval safety floor now covers destructive terminal deletion
+  commands even when approvals are bypassed or a folder is always allowed.
+- That check now reads commands as a shell does, so deletions inside loops, nested
+  shells, `find -exec` and PowerShell are caught, and searching for "rm" is not.
+
+### Fixed
+
+- Settings → Connections lists each connection's real tools, so "Always ask" shows
+  and changes the permission actually in force.
+- The button for removing a folder or file from a project no longer hides until
+  you point at it. A folder that no longer exists says "Not found".
+- The same folder can no longer be added twice through a shortcut.
+- The sidebar unfolds the parent of the project you are in, and keeps that
+  parent's own chats under a line that says whose they are.
+- A project or folder that will not open now says so on every page.
+- With no AI connected, Teyrin says so and offers to connect one. It used to say
+  the message looked private.
+- Skipping setup no longer blocks an AI you sign in to later.
+- A first message that fails before it starts can be sent again.
+- Android: some headings in replies could freeze the app.
+- Android: messages written while Teyrin is working are queued, not refused.
+
+## 0.9.0 (24 December 2026)
+
+### Added
+
+- Built-in browser pane, control of your own Chrome through an extension, and
+  background computer control on the Mac.
+- Live plan, activity line and test progress while a task runs.
+- Model picker showing speed, cost and where each model runs.
+- Signed update channel for released Mac copies, local crash records, and a
+  version number in Settings → About.
+
+### Changed
+
+- Chats are named after what makes them different.
+- Activity and Projects are simpler; buttons and dropdowns look the same
+  everywhere.
+
+### Security
+
+- Purchases, payments and data deletion always ask, even with approvals bypassed.
+- A phone can no longer switch approvals off without confirmation on the Mac.
+
+## Before 0.9.0
+
+### Added
+
+- Epic 1 monorepo, desktop shell, control-plane health service, quality gates,
+  and Windows package workflow.
+- Epics 2-7 founder workspace shell, provider fabric, append-only task runtime,
+  authenticated host bridge, offline WSL2 sandbox, and scope-first sources.
+- Epic 8 canonical scoped memory, append-only history, confirmation/poisoning
+  policy, temporal retrieval, provider-neutral context packages, and memory UI.
+- Epic 9 delegated Microsoft read path with desktop PKCE, encrypted credential
+  custody, scoped Outlook/OneDrive evidence, and separately consented explicit
+  SharePoint site-to-drive selection.
+- Epic 9 live-acceptance gate ledger and deterministic, secret-screened evidence
+  manifest finalization with installer re-verification.

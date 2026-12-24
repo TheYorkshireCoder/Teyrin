@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/task-event-append-result/2026-08-12",
+  "title": "TaskEventAppendResultV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["appended", "event", "idempotency"],
+  "properties": {
+    "appended": { "type": "boolean" },
+    "event": { "$ref": "https://teyrin.local/contracts/task-event/2026-08-12" },
+    "idempotency": { "enum": ["created", "replayed"] }
+  }
+}

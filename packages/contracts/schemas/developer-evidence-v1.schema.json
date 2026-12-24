@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/developer-evidence/2026-08-14.1",
+  "title": "EvidenceEnvelopeV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "classification",
+    "connectionId",
+    "contractVersion",
+    "createdAt",
+    "freshness",
+    "hash",
+    "id",
+    "kind",
+    "locator",
+    "mimeType",
+    "payloadRef",
+    "permissionSnapshot",
+    "provider",
+    "redactions",
+    "resourceGrantId",
+    "scope",
+    "sizeBytes",
+    "sourceTrust",
+    "truncation"
+  ],
+  "properties": {
+    "classification": {
+      "enum": ["public", "internal", "confidential", "restricted"]
+    },
+    "connectionId": { "$ref": "#/$defs/identifier" },
+    "contractVersion": { "const": "2026-08-14.1" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "freshness": { "$ref": "#/$defs/freshness" },
+    "hash": { "$ref": "#/$defs/sha256" },
+    "id": { "$ref": "#/$defs/identifier" },
+    "kind": { "$ref": "#/$defs/evidenceKind" },
+    "locator": { "$ref": "#/$defs/locator" },
+    "mimeType": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$"
+    },
+    "payloadRef": { "$ref": "#/$defs/identifier" },
+    "permissionSnapshot": { "$ref": "#/$defs/permissionSnapshot" },
+    "provider": { "$ref": "#/$defs/provider" },
+    "redactions": {
+      "type": "array",
+      "maxItems": 128,
+      "items": { "$ref": "#/$defs/redaction" }
+    },
+    "resourceGrantId": { "$ref": "#/$defs/identifier" },
+    "scope": { "$ref": "#/$defs/scope" },
+    "sizeBytes": { "type": "integer", "minimum": 0, "maximum": 64000000 },
+    "sourceTrust": {
+      "enum": ["deterministic_verified", "external_untrusted"]
+    },
+    "truncation": { "$ref": "#/$defs/truncation" }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "provider": {
+      "enum": [
+        "cloudflare",
+        "github",
+        "microsoft",
+        "notion",
+        "sentry",
+        "supabase"
+      ]
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/identifier" },
+        "userId": { "$ref": "#/$defs/identifier" },
+        "workspaceId": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "evidenceKind": {
+      "enum": [
+        "binding",
+        "check",
+        "commit",
+        "dependency",
+        "deployment",
+        "file",
+        "issue",
+        "microsoft_attachment",
+        "microsoft_email",
+        "microsoft_file",
+        "migration",
+        "pull_request",
+        "release",
+        "repository",
+        "requirement",
+        "rls_policy",
+        "route",
+        "runtime_event",
+        "runtime_issue",
+        "runtime_log_cluster",
+        "runtime_trace",
+        "schema",
+        "security_alert",
+        "symbol",
+        "table",
+        "test",
+        "verification",
+        "view",
+        "workflow",
+        "worker_function"
+      ]
+    },
+    "locator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contentHash",
+        "provider",
+        "providerObjectId",
+        "providerVersion",
+        "resourceGrantId",
+        "snapshotId"
+      ],
+      "properties": {
+        "contentHash": { "$ref": "#/$defs/sha256" },
+        "provider": { "$ref": "#/$defs/provider" },
+        "providerObjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "providerVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "resourceGrantId": { "$ref": "#/$defs/identifier" },
+        "snapshotId": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "freshness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generation", "observedAt", "staleAfter", "state"],
+      "properties": {
+        "generation": { "type": "integer", "minimum": 1 },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "providerModifiedAt": { "type": "string", "format": "date-time" },
+        "staleAfter": { "type": "string", "format": "date-time" },
+        "state": { "enum": ["fresh", "revoked", "stale"] }
+      }
+    },
+    "permissionSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkedAt",
+        "connectionId",
+        "contractVersion",
+        "hash",
+        "providerPermissions",
+        "providerPrincipalId",
+        "resourceGrantId",
+        "status"
+      ],
+      "properties": {
+        "checkedAt": { "type": "string", "format": "date-time" },
+        "connectionId": { "$ref": "#/$defs/identifier" },
+        "contractVersion": { "const": "2026-08-14.1" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "hash": { "$ref": "#/$defs/sha256" },
+        "providerPermissions": {
+          "type": "array",
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "providerPrincipalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "resourceGrantId": { "$ref": "#/$defs/identifier" },
+        "status": { "enum": ["active", "expired", "revoked"] }
+      }
+    },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "kind"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 1 },
+        "kind": {
+          "enum": [
+            "credential",
+            "oversize",
+            "personal_data",
+            "secret_like",
+            "unsupported_content"
+          ]
+        }
+      }
+    },
+    "truncation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["truncated"],
+      "properties": {
+        "originalBytes": { "type": "integer", "minimum": 0 },
+        "reason": {
+          "enum": [
+            "binary_metadata_only",
+            "budget",
+            "generated_metadata_only",
+            "item_limit",
+            "provider_limit",
+            "size_limit",
+            "vendored_metadata_only"
+          ]
+        },
+        "truncated": { "type": "boolean" }
+      }
+    }
+  }
+}

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.teyrin.local/workspace-file-v1.schema.json",
+  "title": "WorkspaceFileV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "classification",
+    "contractVersion",
+    "createdAt",
+    "destination",
+    "displayName",
+    "extractionStatus",
+    "fileId",
+    "mediaType",
+    "revision",
+    "scope",
+    "sha256",
+    "sizeBytes",
+    "status",
+    "updatedAt"
+  ],
+  "properties": {
+    "classification": {
+      "enum": ["public", "internal", "confidential", "restricted"]
+    },
+    "contractVersion": { "const": "2026-08-14" },
+    "conversationId": { "$ref": "#/$defs/identifier" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "destination": { "enum": ["chat_only", "workspace_knowledge"] },
+    "displayName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^[^\\u0000-\\u001F\\u007F\\\\/]+$"
+    },
+    "extractionStatus": {
+      "enum": ["extracted", "failed", "not_requested", "unsupported"]
+    },
+    "fileId": { "$ref": "#/$defs/identifier" },
+    "mediaType": {
+      "enum": [
+        "application/epub+zip",
+        "application/pdf",
+        "application/rtf",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/xml",
+        "message/rfc822",
+        "text/calendar",
+        "text/csv",
+        "text/plain",
+        "text/vcard"
+      ]
+    },
+    "revision": { "type": "integer", "minimum": 1 },
+    "projectId": { "$ref": "#/$defs/identifier" },
+    "scope": { "$ref": "#/$defs/scope" },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "sizeBytes": { "type": "integer", "minimum": 1, "maximum": 33554432 },
+    "status": { "enum": ["deleted", "ready"] },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "destination": { "const": "chat_only" } } },
+      "then": { "required": ["conversationId"] },
+      "else": { "not": { "required": ["conversationId"] } }
+    }
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/identifier" },
+        "userId": { "$ref": "#/$defs/identifier" },
+        "workspaceId": { "$ref": "#/$defs/identifier" }
+      }
+    }
+  }
+}

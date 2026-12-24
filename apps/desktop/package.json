@@ -1,0 +1,249 @@
+{
+  "name": "@teyrin/desktop",
+  "version": "0.10.1",
+  "private": true,
+  "description": "Teyrin desktop application",
+  "desktopName": "teyrin.desktop",
+  "homepage": "https://teyrin.app",
+  "author": "Teyrin",
+  "license": "Apache-2.0",
+  "main": "dist/main/main.js",
+  "scripts": {
+    "build": "corepack pnpm run build:main && corepack pnpm run build:renderer",
+    "build:main": "node -e \"require('node:fs').rmSync('dist/main',{recursive:true,force:true})\" && tsc -p tsconfig.main.json && node scripts/write-build-info.mjs",
+    "build:renderer": "vite build && node scripts/verify-renderer-output.mjs",
+    "dev": "vite",
+    "pack:mac": "corepack pnpm run build && electron-builder --mac dmg --arm64 --publish never && node ../../scripts/check-package-artifact.mjs release/mac-arm64/Teyrin.app/Contents/Resources/app.asar",
+    "pack:win": "corepack pnpm run build && electron-builder --win nsis --publish never && node ../../scripts/check-package-artifact.mjs release/win-unpacked/resources/app.asar",
+    "pack:linux": "corepack pnpm run build && electron-builder --linux deb rpm --x64 --arm64 --publish never && node ../../scripts/check-package-artifact.mjs release/linux-unpacked/resources/app.asar && node ../../scripts/check-package-artifact.mjs release/linux-arm64-unpacked/resources/app.asar",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "test": "node -e \"const fs=require('node:fs');if(fs.existsSync('test-dist/tests-main')){for(const f of fs.readdirSync('test-dist/tests-main')){if(f.endsWith('.test.js')&&!fs.existsSync('tests-main/'+f.slice(0,-3)+'.ts'))fs.rmSync('test-dist/tests-main/'+f,{force:true})}}\" && tsc -p tsconfig.main-test.json && node scripts/run-main-tests.mjs && node --test scripts/*.test.mjs",
+    "test:main": "node -e \"const fs=require('node:fs');if(fs.existsSync('test-dist/tests-main')){for(const f of fs.readdirSync('test-dist/tests-main')){if(f.endsWith('.test.js')&&!fs.existsSync('tests-main/'+f.slice(0,-3)+'.ts'))fs.rmSync('test-dist/tests-main/'+f,{force:true})}}\" && tsc -p tsconfig.main-test.json && node scripts/run-main-tests.mjs && node --test scripts/*.test.mjs",
+    "test:run": "node -e \"const fs=require('node:fs');if(fs.existsSync('test-dist/tests-main')){for(const f of fs.readdirSync('test-dist/tests-main')){if(f.endsWith('.test.js')&&!fs.existsSync('tests-main/'+f.slice(0,-3)+'.ts'))fs.rmSync('test-dist/tests-main/'+f,{force:true})}}\" && tsc -p tsconfig.main-test.json && node scripts/run-main-tests.mjs && node --test scripts/*.test.mjs",
+    "test:packaged-r2": "node --test tests-packaged/r2-chat-lifecycle.test.mjs",
+    "test:packaged-mac": "node --test tests-packaged/mac-packaged-smoke.test.mjs",
+    "test:app-start": "corepack pnpm run build && node --test tests-packaged/app-start.test.mjs",
+    "test:computer-background": "node --test tests-packaged/computer-background.test.mjs",
+    "test:browser-pane": "corepack pnpm run build:main && node --test tests-packaged/browser-pane.test.mjs",
+    "test:storage-smoke": "node --test tests-packaged/storage-migration-smoke.test.mjs",
+    "test:ui": "corepack pnpm run build && playwright test",
+    "check:live-engine": "node scripts/live-engine-check.mjs",
+    "check:live-benchmark": "node scripts/run-engine-benchmark-subset.mjs",
+    "check:live-cd": "node scripts/live-parallel-cd-check.mjs",
+    "typecheck": "node -e \"const {spawn}=require('node:child_process');const tsc=require.resolve('typescript/bin/tsc');const cfgs=[['tsconfig.main.json','tsconfig.main.tsbuildinfo'],['tsconfig.renderer.json','tsconfig.renderer.tsbuildinfo'],['tsconfig.test.json','tsconfig.test.tsbuildinfo']];Promise.all(cfgs.map(([p,b])=>new Promise((res)=>spawn(process.execPath,[tsc,'-p',p,'--noEmit','--incremental','--tsBuildInfoFile',b],{stdio:'inherit'}).on('exit',(c)=>res(c??1))))).then((codes)=>process.exit(codes.find((c)=>c!==0)??0))\"",
+    "check:live-containment": "node scripts/live-native-containment-check.mjs",
+    "check:build-release": "corepack pnpm run build:main && node scripts/accept-build-release.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@teyrin/actions": "workspace:*",
+    "@teyrin/chat-runtime": "workspace:*",
+    "@teyrin/cloudflare-connector": "workspace:*",
+    "@teyrin/collab-protocol": "workspace:*",
+    "@teyrin/companion-protocol": "workspace:*",
+    "@teyrin/context-engine": "workspace:*",
+    "@teyrin/contracts": "workspace:*",
+    "@teyrin/developer-intelligence": "workspace:*",
+    "@teyrin/document-engine": "workspace:*",
+    "@teyrin/document-worker": "workspace:*",
+    "@teyrin/file-extraction": "workspace:*",
+    "@teyrin/filesystem-grants": "workspace:*",
+    "@teyrin/founder-state": "workspace:*",
+    "@teyrin/github-connector": "workspace:*",
+    "@teyrin/google-connector": "workspace:*",
+    "@teyrin/licensing": "workspace:*",
+    "@teyrin/local-state": "workspace:*",
+    "@teyrin/microsoft-connector": "workspace:*",
+    "@teyrin/microsoft-evidence": "workspace:*",
+    "@teyrin/model-fabric": "workspace:*",
+    "@teyrin/notion-connector": "workspace:*",
+    "@teyrin/office-writer": "workspace:*",
+    "@teyrin/research-fabric": "workspace:*",
+    "@teyrin/release-fabric": "workspace:*",
+    "@teyrin/scheduler": "workspace:*",
+    "@teyrin/secret-broker": "workspace:*",
+    "@teyrin/sentry-connector": "workspace:*",
+    "@teyrin/supabase-connector": "workspace:*",
+    "@teyrin/task-runtime": "workspace:*",
+    "@teyrin/workspace": "workspace:*",
+    "@teyrin/workspace-catalogue": "workspace:*",
+    "@teyrin/workspace-files": "workspace:*",
+    "playwright-core": "1.62.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.62.1",
+    "@teyrin/design-system": "workspace:*",
+    "@types/node": "26.2.0",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.4",
+    "@vitejs/plugin-react": "6.0.5",
+    "electron": "43.9.1",
+    "electron-builder": "26.15.3",
+    "fflate": "0.8.3",
+    "highlight.js": "11.12.0",
+    "katex": "0.19.1",
+    "marked": "18.4.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "vite": "8.2.6"
+  },
+  "build": {
+    "appId": "com.teyrin.desktop",
+    "productName": "Teyrin",
+    "icon": "assets/teyrin.ico",
+    "asar": true,
+    "afterSign": "scripts/notarize.mjs",
+    "afterAllArtifactBuild": "scripts/notarize-dmg.mjs",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/main/**/*",
+      "!dist/main/**/*.test.*",
+      "dist/renderer/**/*",
+      "package.json",
+      "assets/teyrin.ico",
+      "assets/teyrin-logo-v1.png",
+      "assets/teyrin-trayTemplate.png",
+      "assets/teyrin-trayTemplate@2x.png",
+      "!node_modules/@teyrin/*/src/**/*",
+      "!node_modules/@teyrin/*/schemas/**/*",
+      "!node_modules/@teyrin/*/tsconfig.json",
+      "!node_modules/@teyrin/*/dist/**/*.test.*",
+      "!node_modules/@teyrin/file-extraction/dist/fixtures.*",
+      "!node_modules/@teyrin/*/dist/**/*.map",
+      "!node_modules/@teyrin/*/dist/**/*.d.ts",
+      "!node_modules/playwright-core/lib/vite/**/*",
+      "!node_modules/playwright-core/types/**/*",
+      "!node_modules/@teyrin/*/dist/**/*.tsbuildinfo",
+      "!node_modules/@teyrin/*/tsconfig.tsbuildinfo",
+      "!node_modules/**/*.test.js",
+      "!node_modules/**/*.map",
+      "!node_modules/**/*.ts",
+      "!node_modules/**/*.d.ts",
+      "!node_modules/**/*.d.cts",
+      "!node_modules/**/*.d.mts",
+      "!node_modules/pdfjs-dist/build/**/*",
+      "!node_modules/pdfjs-dist/web/**/*",
+      "!node_modules/pdfjs-dist/image_decoders/**/*",
+      "!node_modules/pdfjs-dist/legacy/web/**/*",
+      "!node_modules/pdfjs-dist/legacy/image_decoders/**/*",
+      "!node_modules/pdfjs-dist/legacy/build/*.min.mjs",
+      "!node_modules/pdfjs-dist/legacy/build/pdf.sandbox.*",
+      "!node_modules/docx/dist/*.umd.cjs",
+      "!node_modules/docx/dist/*.iife.js",
+      "!node_modules/zod/src/**/*",
+      "!node_modules/docx/dist/*.cjs",
+      "!node_modules/@modelcontextprotocol/sdk/dist/*/examples/**/*",
+      "!node_modules/pptxgenjs/dist/pptxgen.bundle.js",
+      "!node_modules/pptxgenjs/dist/pptxgen.min.js",
+      "!node_modules/jszip/dist/jszip.min.js",
+      "!node_modules/web-streams-polyfill/dist/*.min.js",
+      "!node_modules/**/.env",
+      "!node_modules/**/.env.*"
+    ],
+    "extraResources": [
+      {
+        "from": "chrome-extension",
+        "to": "chrome-extension"
+      },
+      {
+        "from": "../../LICENSE",
+        "to": "licences/Teyrin-LICENSE.txt"
+      },
+      {
+        "from": "../../THIRD_PARTY_NOTICES.md",
+        "to": "licences/THIRD_PARTY_NOTICES.md"
+      }
+    ],
+    "win": {
+      "artifactName": "Teyrin-${version}-win-${arch}.${ext}",
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "artifactName": "Teyrin-${version}-linux-${arch}.${ext}",
+      "category": "Office",
+      "executableName": "teyrin",
+      "icon": "assets/linux",
+      "maintainer": "FIELDRADAR LTD <hello@teyrin.app>",
+      "synopsis": "AI workspace for documents, research and code",
+      "syncDesktopName": true,
+      "target": [
+        "deb",
+        "rpm"
+      ],
+      "vendor": "FIELDRADAR LTD"
+    },
+    "deb": {
+      "depends": [
+        "libasound2t64 | libasound2",
+        "libatspi2.0-0",
+        "libgbm1",
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libsecret-1-0",
+        "libuuid1",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils"
+      ],
+      "recommends": [
+        "gnome-keyring | kwalletmanager",
+        "libappindicator3-1"
+      ]
+    },
+    "rpm": {
+      "afterRemove": "packaging/rpm-after-remove.sh",
+      "depends": [
+        "(alsa-lib or libasound2)",
+        "(libXtst or libXtst6)",
+        "(libuuid or libuuid1)",
+        "(mesa-libgbm or libgbm1)",
+        "at-spi2-core",
+        "gtk3",
+        "libXScrnSaver",
+        "libnotify",
+        "libsecret",
+        "nss",
+        "xdg-utils"
+      ]
+    },
+    "mac": {
+      "artifactName": "Teyrin-${version}-mac-${arch}.${ext}",
+      "category": "public.app-category.productivity",
+      "entitlements": "packaging/entitlements.mac.plist",
+      "entitlementsInherit": "packaging/entitlements.mac.plist",
+      "icon": "assets/teyrin.icns",
+      "hardenedRuntime": true,
+      "extraResources": [
+        {
+          "from": "node_modules/electron/dist/LICENSE",
+          "to": "licences/Electron-LICENSE.txt"
+        },
+        {
+          "from": "node_modules/electron/dist/LICENSES.chromium.html",
+          "to": "licences/LICENSES.chromium.html"
+        }
+      ],
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "sign": true,
+      "title": "Teyrin"
+    }
+  }
+}

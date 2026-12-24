@@ -1,0 +1,29 @@
+{
+  "name": "@teyrin/office-writer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "test": "tsc -p tsconfig.json && node --test dist/*.test.js",
+    "test:run": "node --test dist/*.test.js"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "0.9.12",
+    "docx": "9.9.0",
+    "fflate": "0.8.3",
+    "pptxgenjs": "4.0.1"
+  },
+  "devDependencies": {
+    "@teyrin/file-extraction": "workspace:*",
+    "@types/node": "26.2.0"
+  }
+}

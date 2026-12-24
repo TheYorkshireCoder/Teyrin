@@ -1,0 +1,27 @@
+{
+  "name": "@teyrin/collab-web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json --noEmit --incremental false && vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false && tsc -p tsconfig.test.json --noEmit --incremental false",
+    "test": "tsc -p tsconfig.test.json && node --test test-dist/collab-web.test.js",
+    "test:run": "tsc -p tsconfig.test.json && node --test test-dist/collab-web.test.js"
+  },
+  "dependencies": {
+    "@teyrin/collab-protocol": "workspace:*",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@teyrin/design-system": "workspace:*",
+    "@types/node": "26.2.0",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.4",
+    "@vitejs/plugin-react": "6.0.5",
+    "typescript": "6.0.3",
+    "vite": "8.2.6"
+  }
+}

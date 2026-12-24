@@ -1,0 +1,736 @@
+import { app, powerMonitor, powerSaveBlocker, safeStorage } from "electron";
+import { hostname } from "node:os";
+import { join } from "node:path";
+
+import type { ApprovalBrokerV1 } from "./approval-broker.js";
+import { CompanionAuthStoreV1 } from "./companion-auth.js";
+import {
+  assertCompanionCodeWorkspace,
+  companionMayCancelRun,
+  createCompanionRuntimeBridge,
+  resolveCompanionChatMode,
+} from "./companion-bridge.js";
+import { CompanionServerV1 } from "./companion-server.js";
+import {
+  configureTailscaleServe,
+  probeTailscale,
+  type TailscaleProbeResultV1,
+} from "./companion-tailscale.js";
+import { connectedServices } from "./connected-services.js";
+import { withMainConversationId } from "./conversation-id.js";
+import type { DesktopSessionAuthority } from "./desktop-session.js";
+import type { DeveloperDesktopRuntime } from "./developer-runtime.js";
+import type {
+  FounderChatExecutionV1,
+  FounderDesktopRuntime,
+} from "./founder-runtime.js";
+import type { GoogleDesktopRuntime } from "./google-runtime.js";
+import type { MicrosoftDesktopRuntime } from "./microsoft-runtime.js";
+import { loadPhoneLinkIdentity } from "./phone-link-identity.js";
+import { PhoneLinkV1, readPhoneLinkUrl } from "./phone-link.js";
+import type {
+  ProactiveCandidateItemV1,
+  ProactiveCollectorsV1,
+  ProactiveHeartbeatService,
+} from "./proactive-heartbeat.js";
+import { DesktopScheduledTaskRuntime } from "./scheduled-task-runtime.js";
+import type { DesktopWorkspaceRuntime } from "./workspace-runtime.js";
+import type {
+  ActiveChatOperationV1,
+  CompanionConfigSnapshotV1,
+  CompanionPairingViewV1,
+  CompanionStatusViewV1,
+} from "./main-context.js";
+
+export function buildProactiveCollectors(deps: {
+  readonly getDeveloperRuntime: () => DeveloperDesktopRuntime | undefined;
+  readonly getGoogleRuntime: () => GoogleDesktopRuntime | undefined;
+  readonly getMicrosoftRuntime: () => MicrosoftDesktopRuntime | undefined;
+}): ProactiveCollectorsV1 {
+  return {
+    checkEmail: async (signal) => {
+      try {
+        const googleRuntime = deps.getGoogleRuntime();
+        const microsoftRuntime = deps.getMicrosoftRuntime();
+        const services = await connectedServices({
+          ...(googleRuntime ? { google: googleRuntime } : {}),
+          ...(microsoftRuntime ? { microsoft: microsoftRuntime } : {}),
+        });
+        const items: ProactiveCandidateItemV1[] = [];
+        if (services.google) {
+          const hits = await services.google
+            .searchMail("is:unread newer_than:1d", 5, signal)
+            .catch(() => []);
+          for (const hit of hits.slice(0, 5)) {
+            items.push({
+              draftedAction: {
+                kind: "reply_email",
+                label: "Draft reply in Chat",
+                prompt: `Help me review and draft a reply to this Gmail message:\n\nFrom: ${hit.from}\nSubject: ${hit.subject}\nPreview: ${hit.snippet}`,
+                requiresApproval: true,
+              },
+              fingerprint: `email:google:${hit.id}`,
+              severity: "important",
+              source: "email",
+              summary: hit.snippet || `Unread message from ${hit.from}.`,
+              title: hit.subject || "Unread Gmail message",
+            });
+          }
+        }
+        if (services.microsoft) {
+          const hits = await services.microsoft
+            .searchMail("isRead:false", 5, signal)
+            .catch(() => []);
+          for (const hit of hits.slice(0, 5)) {
+            items.push({
+              draftedAction: {
+                kind: "reply_email",
+                label: "Draft reply in Chat",
+                prompt: `Help me review and draft a reply to this Outlook email:\n\nFrom: ${hit.from}\nSubject: ${hit.subject}\nPreview: ${hit.snippet}`,
+                requiresApproval: true,
+              },
+              fingerprint: `email:microsoft:${hit.id}`,
+              severity: "important",
+              source: "email",
+              summary: hit.snippet || `Unread message from ${hit.from}.`,
+              title: hit.subject || "Unread Outlook message",
+            });
+          }
+        }
+        return items;
+      } catch {
+        return [];
+      }
+    },
+    checkCalendar: async (signal) => {
+      try {
+        const googleRuntime = deps.getGoogleRuntime();
+        const microsoftRuntime = deps.getMicrosoftRuntime();
+        const services = await connectedServices({
+          ...(googleRuntime ? { google: googleRuntime } : {}),
+          ...(microsoftRuntime ? { microsoft: microsoftRuntime } : {}),
+        });
+        const now = new Date();
+        const horizon = new Date(now.getTime() + 2 * 60 * 60_000);
+        const window = {
+          from: now.toISOString(),
+          to: horizon.toISOString(),
+        };
+        const items: ProactiveCandidateItemV1[] = [];
+        if (services.google) {
+          const events = await services.google
+            .listEvents(window, signal)
+            .catch(() => []);
+          for (const ev of events.slice(0, 5)) {
+            items.push({
+              draftedAction: {
+                kind: "open_chat",
+                label: "Prep meeting brief",
+                prompt: `Prepare a concise 5-bullet meeting prep brief for "${ev.title}" starting at ${ev.start}${ev.description ? `.\n\nNotes: ${ev.description}` : "."}`,
+                requiresApproval: true,
+              },
+              fingerprint: `calendar:google:${ev.id}`,
+              severity: "important",
+              source: "calendar",
+              summary: ev.description || `Starts ${ev.start}`,
+              title: ev.title || "Upcoming meeting",
+            });
+          }
+        }
+        if (services.microsoft) {
+          const events = await services.microsoft
+            .listEvents(window, signal)
+            .catch(() => []);
+          for (const ev of events.slice(0, 5)) {
+            items.push({
+              draftedAction: {
+                kind: "open_chat",
+                label: "Prep meeting brief",
+                prompt: `Prepare a concise 5-bullet meeting prep brief for "${ev.title}" starting at ${ev.start}${ev.description ? `.\n\nNotes: ${ev.description}` : "."}`,
+                requiresApproval: true,
+              },
+              fingerprint: `calendar:microsoft:${ev.id}`,
+              severity: "important",
+              source: "calendar",
+              summary: ev.description || `Starts ${ev.start}`,
+              title: ev.title || "Upcoming meeting",
+            });
+          }
+        }
+        return items;
+      } catch {
+        return [];
+      }
+    },
+    checkGithub: async (signal) => {
+      try {
+        const developerRuntime = deps.getDeveloperRuntime();
+        const services = await connectedServices({
+          ...(developerRuntime ? { developer: developerRuntime } : {}),
+        });
+        if (!services.github || !developerRuntime) return [];
+        const devState = await developerRuntime.getState();
+        const approvedRepos = devState.github.repositories
+          .filter((repo) => repo.approved && repo.readable)
+          .slice(0, 3);
+        const items: ProactiveCandidateItemV1[] = [];
+        for (const repo of approvedRepos) {
+          const prs = await services.github
+            .listPullRequests(
+              { repository: repo.displayName, state: "open" },
+              signal,
+            )
+            .catch(() => []);
+          for (const pr of prs.slice(0, 3)) {
+            items.push({
+              draftedAction: {
+                kind: "review_pr",
+                label: "Review PR in Chat",
+                prompt: `Review open pull request #${pr.number} "${pr.title}" by ${pr.author} in ${repo.displayName} and highlight risks, bugs, and test gaps.`,
+                requiresApproval: true,
+              },
+              fingerprint: `github:pr:${repo.displayName}:${pr.number}`,
+              severity: "info",
+              source: "github",
+              summary: pr.body
+                ? pr.body.slice(0, 180)
+                : `Open PR #${pr.number} by ${pr.author} in ${repo.displayName}`,
+              title: `${repo.displayName} #${pr.number}: ${pr.title}`,
+            });
+          }
+        }
+        return items;
+      } catch {
+        return [];
+      }
+    },
+  };
+}
+
+export function createScheduledTaskRuntimeForMain(
+  session: ReturnType<DesktopSessionAuthority["issue"]>,
+  deps: {
+    readonly getCompanionServer: () => CompanionServerV1 | undefined;
+    readonly getDeveloperRuntime: () => DeveloperDesktopRuntime | undefined;
+    readonly getGoogleRuntime: () => GoogleDesktopRuntime | undefined;
+    readonly getMicrosoftRuntime: () => MicrosoftDesktopRuntime | undefined;
+    readonly openSchedule?: (scheduleId: string) => void;
+    readonly requireFounderRuntime: () => FounderDesktopRuntime;
+    readonly requireMicrosoftRuntime: () => MicrosoftDesktopRuntime;
+    readonly trackWorkspaceOperation: (result: unknown) => unknown;
+  },
+): Promise<DesktopScheduledTaskRuntime> {
+  return DesktopScheduledTaskRuntime.create(
+    app.getPath("userData"),
+    session,
+    deps.requireFounderRuntime(),
+    async (query, sourceIds) => {
+      if (sourceIds.length === 0) return [];
+      const selected = new Set(sourceIds);
+      return (
+        await deps.requireMicrosoftRuntime().searchFounderChatEvidence(query)
+      )
+        .filter((result) => selected.has(result.rootId))
+        .map((result) => ({
+          citation: result.citation,
+          classification: result.classification,
+          content: result.snippet,
+          score: 1,
+        }));
+    },
+    (operation) => {
+      deps.trackWorkspaceOperation(operation);
+    },
+    () => {
+      const developerRuntime = deps.getDeveloperRuntime();
+      const googleRuntime = deps.getGoogleRuntime();
+      const microsoftRuntime = deps.getMicrosoftRuntime();
+      return connectedServices({
+        ...(developerRuntime ? { developer: developerRuntime } : {}),
+        ...(googleRuntime ? { google: googleRuntime } : {}),
+        ...(microsoftRuntime ? { microsoft: microsoftRuntime } : {}),
+      });
+    },
+    (event) => {
+      deps.getCompanionServer()?.publishBriefingCompleted({
+        scheduleId: event.scheduleId,
+        scheduleName: event.scheduleName,
+        runId: event.runId,
+        status: event.status,
+        completedAt: new Date().toISOString(),
+        summary: event.summary,
+        ...(event.conversationId
+          ? { conversationId: event.conversationId }
+          : {}),
+      });
+    },
+    deps.openSchedule,
+  );
+}
+
+export function createCompanionLifecycleController(deps: {
+  readonly activeChatOperations: Map<string, ActiveChatOperationV1>;
+  readonly approvalBroker: ApprovalBrokerV1;
+  readonly cancelChatOperation: (operation: ActiveChatOperationV1) => boolean;
+  readonly enqueueProjectSwitch?: (mutate: () => unknown) => Promise<unknown>;
+  readonly getFounderRuntime: () => FounderDesktopRuntime | undefined;
+  readonly getProactiveHeartbeat: () => ProactiveHeartbeatService | undefined;
+  readonly launchCompanionChatOperation: (
+    chatInput: {
+      readonly attachmentIds?: readonly string[];
+      readonly conversationId: string;
+      readonly chatMode?: "ask" | "plan" | "build" | "orchestrate";
+      readonly codeWorkspaceId?: string | null;
+      readonly incognitoLocalOnly?: boolean;
+      readonly privacyMode?: "incognito" | "standard";
+      readonly projectId?: string | null;
+      readonly prompt: string;
+      readonly routeId?: string;
+      readonly modelId?: string;
+    },
+    execution: FounderChatExecutionV1,
+    companionContext?: {
+      readonly companionDeviceId?: string;
+      readonly isPrivate?: boolean;
+    },
+  ) => Promise<void>;
+  readonly requireFounderRuntime: () => FounderDesktopRuntime;
+  readonly requireProactiveHeartbeat: () => ProactiveHeartbeatService;
+  readonly requireScheduledTaskRuntime: () => DesktopScheduledTaskRuntime;
+  readonly requireWorkspaceRuntime: () => DesktopWorkspaceRuntime;
+  readonly onBypassPermissionsChanged?: (enabled: boolean) => void;
+  readonly confirmBypassPermissions?: () => Promise<void>;
+  readonly syncDesktopTray: (config?: {
+    readonly enabled: boolean;
+    readonly runInTray: boolean;
+  }) => void;
+  readonly syncLoginItemSetting: (startWithWindows: boolean) => void;
+}) {
+  let companionAuthStore: CompanionAuthStoreV1 | undefined;
+  let companionServer: CompanionServerV1 | undefined;
+  let companionPowerSaveId: number | undefined;
+  let phoneLink: PhoneLinkV1 | undefined;
+  const phoneLinkUrl = readPhoneLinkUrl(app.getAppPath());
+
+  const reconnectPhoneLink = () => phoneLink?.reconnect();
+
+  function stopPhoneLink(): void {
+    if (!phoneLink) return;
+    powerMonitor.off("resume", reconnectPhoneLink);
+    phoneLink.stop();
+    phoneLink = undefined;
+  }
+
+  /** Opens or closes the hosted link to match the owner's settings. */
+  async function syncPhoneLink(
+    config: CompanionConfigSnapshotV1,
+  ): Promise<void> {
+    const server = companionServer;
+    if (!phoneLinkUrl || !config.linkEnabled || !server?.isRunning) {
+      stopPhoneLink();
+      return;
+    }
+    if (phoneLink) return;
+    const auth = await requireCompanionAuthStore();
+    const identity = await loadPhoneLinkIdentity({
+      decrypt: (ciphertext) =>
+        Buffer.from(safeStorage.decryptString(ciphertext), "base64"),
+      encrypt: (plaintext) =>
+        safeStorage.encryptString(plaintext.toString("base64")),
+      path: join(app.getPath("userData"), "secure", "phone-link.enc"),
+      replaceUnreadable: auth.listDevices().every(({ revoked }) => revoked),
+    });
+    const link = await PhoneLinkV1.create({
+      identity,
+      relayUrl: phoneLinkUrl,
+    });
+    // The owner may have turned it off, or on twice, in the meantime.
+    const latest = deps.getFounderRuntime()?.getCompanionConfig();
+    if (
+      phoneLink ||
+      companionServer !== server ||
+      !latest?.enabled ||
+      !latest.linkEnabled
+    ) {
+      return;
+    }
+    phoneLink = link;
+    powerMonitor.on("resume", reconnectPhoneLink);
+    link.start(
+      server.acceptLinkConnections({
+        certificatePem: identity.certificatePem,
+        privateKeyPem: identity.tlsPrivateKeyPem,
+      }),
+    );
+  }
+
+  async function requireCompanionAuthStore(): Promise<CompanionAuthStoreV1> {
+    if (companionAuthStore) return companionAuthStore;
+    if (!safeStorage.isEncryptionAvailable()) {
+      throw new Error(
+        "Secure storage is unavailable for mobile companion pairing.",
+      );
+    }
+    companionAuthStore = await CompanionAuthStoreV1.create({
+      vaultPath: join(
+        app.getPath("userData"),
+        "secure",
+        "companion-devices.enc",
+      ),
+      encrypt: (plaintext) =>
+        safeStorage.encryptString(plaintext.toString("base64")),
+      decrypt: (ciphertext) =>
+        Buffer.from(safeStorage.decryptString(ciphertext), "base64"),
+    });
+    return companionAuthStore;
+  }
+
+  function releaseCompanionPowerSave(): void {
+    if (companionPowerSaveId !== undefined) {
+      try {
+        if (powerSaveBlocker.isStarted(companionPowerSaveId)) {
+          powerSaveBlocker.stop(companionPowerSaveId);
+        }
+      } catch {
+        // Ignore cleanup errors during shutdown.
+      }
+      companionPowerSaveId = undefined;
+    }
+  }
+
+  function updateCompanionKeepAwake(active: boolean): void {
+    if (active) {
+      if (
+        companionPowerSaveId === undefined ||
+        !powerSaveBlocker.isStarted(companionPowerSaveId)
+      ) {
+        companionPowerSaveId = powerSaveBlocker.start("prevent-app-suspension");
+      }
+    } else {
+      releaseCompanionPowerSave();
+    }
+  }
+
+  function stopCompanionServerInBackground(): void {
+    releaseCompanionPowerSave();
+    stopPhoneLink();
+    void companionServer?.stop().catch(() => undefined);
+    companionServer = undefined;
+  }
+
+  async function syncCompanionLifecycle(
+    overrideConfig?: CompanionConfigSnapshotV1,
+  ): Promise<void> {
+    const runtime = deps.getFounderRuntime();
+    if (!runtime) return;
+    const config = overrideConfig ?? runtime.getCompanionConfig();
+    deps.syncLoginItemSetting(config.startWithWindows);
+    if (!config.enabled) {
+      releaseCompanionPowerSave();
+      stopPhoneLink();
+      if (companionServer) {
+        await companionServer.stop().catch(() => undefined);
+        companionServer = undefined;
+      }
+      deps.syncDesktopTray(config);
+      return;
+    }
+    updateCompanionKeepAwake(config.keepAwake);
+    if (companionServer && companionServer.isRunning) {
+      if (companionServer.port === config.port) {
+        deps.syncDesktopTray(config);
+        await syncPhoneLink(config);
+        return;
+      }
+      stopPhoneLink();
+      await companionServer.stop().catch(() => undefined);
+      companionServer = undefined;
+    }
+    const auth = await requireCompanionAuthStore();
+    const proactiveHeartbeat = deps.getProactiveHeartbeat();
+    const bridge = createCompanionRuntimeBridge({
+      approvalBroker: deps.approvalBroker,
+      getFounderRuntime: deps.requireFounderRuntime,
+      getScheduledTaskRuntime: deps.requireScheduledTaskRuntime,
+      getWorkspaceRuntime: deps.requireWorkspaceRuntime,
+      hasActiveChatRuns: () => deps.activeChatOperations.size > 0,
+      ...(deps.onBypassPermissionsChanged
+        ? {
+            onBypassPermissionsChanged: (enabled: boolean) => {
+              deps.onBypassPermissionsChanged?.(enabled);
+              // A phone request confirmed here is only announced now.
+              if (enabled) {
+                companionServer?.publishBypassPermissionsChanged(true);
+              }
+            },
+          }
+        : {}),
+      ...(deps.confirmBypassPermissions
+        ? { confirmBypassPermissions: deps.confirmBypassPermissions }
+        : {}),
+      startChat: async (request, context, receipt) => {
+        const fRuntime = deps.requireFounderRuntime();
+        const targetProjectId =
+          request.projectId === undefined
+            ? fRuntime.getActiveProjectId()
+            : request.projectId === "workspace_root"
+              ? undefined
+              : request.projectId;
+        const scopedProjectValue =
+          request.projectId !== undefined
+            ? (targetProjectId ?? null)
+            : undefined;
+        if (request.privacyMode !== "incognito") {
+          assertCompanionCodeWorkspace(
+            request.codeWorkspaceId,
+            fRuntime.codeState(scopedProjectValue).workspaces,
+          );
+        }
+        const chatMode = await resolveCompanionChatMode(
+          request,
+          (!request.chatMode || request.chatMode === "auto") &&
+            request.privacyMode !== "incognito" &&
+            request.codeWorkspaceId === undefined &&
+            request.conversationId
+            ? fRuntime.getConversationSummaries(false, scopedProjectValue)
+            : undefined,
+        );
+        if (request.privacyMode === "incognito") {
+          if (request.conversationId) {
+            fRuntime.assertConversationContinuation(request.conversationId);
+          }
+          const rawIncognitoInput = {
+            ...(request.conversationId
+              ? { conversationId: request.conversationId }
+              : {}),
+            ...(request.budgetUsd !== undefined
+              ? { budgetUsd: request.budgetUsd }
+              : {}),
+            ...(request.engineId !== undefined
+              ? { engineId: request.engineId }
+              : {}),
+            ...(request.incognitoLocalOnly ? { incognitoLocalOnly: true } : {}),
+            privacyMode: "incognito" as const,
+            prompt: request.prompt,
+            chatMode,
+            ...(request.routeId ? { routeId: request.routeId } : {}),
+            ...(request.modelId ? { modelId: request.modelId } : {}),
+          };
+          const execution = fRuntime.prepareChatExecution(rawIncognitoInput);
+          await deps.launchCompanionChatOperation(
+            {
+              ...rawIncognitoInput,
+              ...(context?.ephemeralAttachments?.length
+                ? { ephemeralAttachments: context.ephemeralAttachments }
+                : {}),
+              conversationId: execution.conversationId,
+            },
+            execution,
+            {
+              ...(context?.deviceId
+                ? { companionDeviceId: context.deviceId }
+                : {}),
+              isPrivate: true,
+            },
+          );
+          return execution;
+        }
+        const chatInput = withMainConversationId(
+          {
+            ...(request.conversationId
+              ? { conversationId: request.conversationId }
+              : {}),
+            ...(scopedProjectValue !== undefined
+              ? { projectId: scopedProjectValue }
+              : {}),
+            ...(request.codeWorkspaceId !== undefined
+              ? { codeWorkspaceId: request.codeWorkspaceId }
+              : {}),
+            ...(request.attachmentIds?.length
+              ? { attachmentIds: request.attachmentIds }
+              : {}),
+            ...(request.budgetUsd !== undefined
+              ? { budgetUsd: request.budgetUsd }
+              : {}),
+            ...(request.engineId !== undefined
+              ? { engineId: request.engineId }
+              : {}),
+            prompt: request.prompt,
+            chatMode,
+            ...(request.routeId ? { routeId: request.routeId } : {}),
+            ...(request.modelId ? { modelId: request.modelId } : {}),
+          },
+          (conversationId) =>
+            fRuntime.assertConversationContinuation(
+              conversationId,
+              scopedProjectValue,
+            ),
+        );
+        const execution = fRuntime.prepareChatExecution(chatInput, receipt);
+        await deps.launchCompanionChatOperation(
+          {
+            conversationId: execution.conversationId,
+            ...(scopedProjectValue !== undefined
+              ? { projectId: scopedProjectValue }
+              : {}),
+            ...(request.codeWorkspaceId !== undefined
+              ? { codeWorkspaceId: request.codeWorkspaceId }
+              : {}),
+            ...(request.attachmentIds?.length
+              ? { attachmentIds: request.attachmentIds }
+              : {}),
+            ...(request.budgetUsd !== undefined
+              ? { budgetUsd: request.budgetUsd }
+              : {}),
+            ...(request.engineId !== undefined
+              ? { engineId: request.engineId }
+              : {}),
+            prompt: request.prompt,
+            chatMode,
+            ...(request.routeId ? { routeId: request.routeId } : {}),
+            ...(request.modelId ? { modelId: request.modelId } : {}),
+          },
+          execution,
+        );
+        return execution;
+      },
+      cancelChat: (runId, deviceId) => {
+        for (const operation of deps.activeChatOperations.values()) {
+          if (operation.execution.runId === runId) {
+            if (
+              !companionMayCancelRun(
+                operation.isPrivate,
+                operation.companionDeviceId,
+                deviceId,
+              )
+            )
+              return false;
+            return deps.cancelChatOperation(operation);
+          }
+        }
+        return false;
+      },
+      ...(proactiveHeartbeat
+        ? {
+            proactive: {
+              approveItem: (id, actor) =>
+                deps.requireProactiveHeartbeat().approveItem(id, actor),
+              dismissItem: (id, actor) =>
+                deps.requireProactiveHeartbeat().dismissItem(id, actor),
+              getInbox: () =>
+                deps.requireProactiveHeartbeat().getCompanionInboxSnapshot(),
+              snoozeItem: (id, minutes, actor) =>
+                deps.requireProactiveHeartbeat().snoozeItem(id, minutes, actor),
+            },
+          }
+        : {}),
+    });
+    const server = await CompanionServerV1.create({
+      auth,
+      bridge,
+      port: config.port,
+    });
+    await server.start();
+    companionServer = server;
+    deps.syncDesktopTray(config);
+    await syncPhoneLink(config);
+  }
+
+  /** Names already re-pointed this session, so a failure is not retried in a loop. */
+  const repairedServeNames = new Set<string>();
+
+  /**
+   * Tailscale keys HTTPS forwarding by machine name. When the owner already
+   * set it up for the companion and the machine was renamed since, the old
+   * forwarding is dead; apply the owner's same setting to the new name.
+   */
+  async function probeTailscaleWithRepair(
+    port: number,
+    enabled: boolean,
+  ): Promise<TailscaleProbeResultV1> {
+    const tailscale = await probeTailscale(port);
+    if (
+      !enabled ||
+      tailscale.serveActive ||
+      !tailscale.dnsName ||
+      tailscale.staleServeNames.length === 0 ||
+      repairedServeNames.has(tailscale.dnsName)
+    )
+      return tailscale;
+    repairedServeNames.add(tailscale.dnsName);
+    const result = await configureTailscaleServe(port);
+    return result.ok ? probeTailscale(port) : tailscale;
+  }
+
+  async function getCompanionStatusView(): Promise<CompanionStatusViewV1> {
+    const config = deps.requireFounderRuntime().getCompanionConfig();
+    const auth = await requireCompanionAuthStore();
+    const tailscale = await probeTailscaleWithRepair(
+      config.port,
+      config.enabled,
+    );
+    return {
+      enabled: config.enabled,
+      running: companionServer?.isRunning ?? false,
+      port: companionServer?.port ?? config.port,
+      tailscaleDnsName: tailscale.dnsName,
+      tailscaleServeActive: tailscale.serveActive,
+      serverUrl: tailscale.serverUrl,
+      keepAwake: config.keepAwake,
+      link: phoneLinkUrl ? (phoneLink?.state ?? "stopped") : "unavailable",
+      runInTray: config.runInTray,
+      startWithWindows: config.startWithWindows,
+      connectedClients: companionServer?.connectedClientCount ?? 0,
+      devices: auth.listDevices(),
+    };
+  }
+
+  /** The address a phone is given, its name, and how to recognise it. */
+  async function pairingAddress(
+    config: CompanionConfigSnapshotV1,
+    server: CompanionServerV1,
+  ): Promise<[serverUrl: string, hostName: string, fingerprint?: string]> {
+    if (phoneLink) {
+      if (!(await phoneLink.waitUntilOnline(10_000))) {
+        throw new Error(
+          "Teyrin's phone connection isn't ready. Check that this computer is online, then try again.",
+        );
+      }
+      const { fingerprint, serverUrl } = phoneLink.address;
+      return [serverUrl, hostname(), fingerprint];
+    }
+    const tailscale = await probeTailscaleWithRepair(config.port, true);
+    return [
+      tailscale.serverUrl ?? `https://localhost:${server.port ?? config.port}`,
+      hostname(),
+    ];
+  }
+
+  async function createCompanionPairingSession(): Promise<CompanionPairingViewV1> {
+    const config = deps.requireFounderRuntime().getCompanionConfig();
+    if (!config.enabled || !companionServer?.isRunning) {
+      throw new Error("Turn on Mobile Companion before pairing a device.");
+    }
+    const auth = await requireCompanionAuthStore();
+    const session = auth.issuePairingSession(
+      ...(await pairingAddress(config, companionServer)),
+    );
+    return {
+      expiresAt: session.expiresAt,
+      qrPath: session.qrPath,
+      qrViewBoxSize: session.qrViewBoxSize,
+      serverUrl: session.payload.serverUrl,
+      uri: session.uri,
+    };
+  }
+
+  return {
+    createCompanionPairingSession,
+    getCompanionServer: () => companionServer,
+    getCompanionStatusView,
+    releaseCompanionPowerSave,
+    requireCompanionAuthStore,
+    stopCompanionServerInBackground,
+    syncCompanionLifecycle,
+  };
+}

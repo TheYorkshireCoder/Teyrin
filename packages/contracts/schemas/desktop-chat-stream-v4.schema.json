@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/desktop-chat-stream/2026-08-30",
+  "title": "DesktopChatStreamEventV4",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "conversationId",
+    "occurredAt",
+    "requestId",
+    "sequence",
+    "taskId",
+    "type"
+  ],
+  "properties": {
+    "contractVersion": { "const": "2026-08-30" },
+    "conversationId": { "type": "string", "minLength": 1 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "requestId": { "type": "string", "minLength": 1 },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "type": {
+      "enum": [
+        "chat.citation",
+        "chat.completed",
+        "chat.delta",
+        "chat.routed",
+        "chat.response_reset",
+        "chat.started",
+        "chat.tool_progress"
+      ]
+    },
+    "content": { "type": "string" },
+    "citation": { "type": "object" },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "profileId", "provider", "reason"],
+      "properties": {
+        "model": { "type": "string", "minLength": 1 },
+        "profileId": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "toolProgress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "phase", "round"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "phase": { "enum": ["proposed", "running", "completed"] },
+        "round": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["completionTokens", "model", "promptTokens", "provider"],
+      "properties": {
+        "cacheCreationTokens": { "type": "integer", "minimum": 0 },
+        "cacheReadTokens": { "type": "integer", "minimum": 0 },
+        "completionTokens": { "type": "integer", "minimum": 0 },
+        "costUsd": { "type": "number", "minimum": 0 },
+        "model": { "type": "string", "minLength": 1 },
+        "promptTokens": { "type": "integer", "minimum": 0 },
+        "provider": { "type": "string", "minLength": 1 }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "chat.delta" } } },
+      "then": { "required": ["content"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "chat.routed" } } },
+      "then": { "required": ["route"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "chat.tool_progress" } } },
+      "then": { "required": ["toolProgress"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "chat.response_reset" } } },
+      "then": {
+        "properties": {
+          "content": false,
+          "citation": false,
+          "route": false,
+          "toolProgress": false,
+          "usage": false
+        }
+      }
+    }
+  ]
+}

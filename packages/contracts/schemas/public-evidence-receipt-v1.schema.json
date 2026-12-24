@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/public-evidence-receipt/2026-09-13",
+  "title": "PublicEvidenceReceiptEventV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "conversationId",
+    "eventHash",
+    "id",
+    "occurredAt",
+    "parentChatAttemptId",
+    "parentChatRunId",
+    "payload",
+    "receiptRunId",
+    "scope",
+    "sequence",
+    "state",
+    "taskId",
+    "type"
+  ],
+  "properties": {
+    "contractVersion": { "const": "2026-09-13" },
+    "conversationId": { "$ref": "#/$defs/id" },
+    "eventHash": { "$ref": "#/$defs/hash" },
+    "id": { "$ref": "#/$defs/id" },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "parentChatAttemptId": { "$ref": "#/$defs/id" },
+    "parentChatRunId": { "$ref": "#/$defs/id" },
+    "payload": {
+      "oneOf": [
+        { "$ref": "#/$defs/preparedPayload" },
+        { "$ref": "#/$defs/evidencePayload" },
+        { "$ref": "#/$defs/completedPayload" }
+      ]
+    },
+    "previousHash": { "$ref": "#/$defs/hash" },
+    "receiptRunId": { "$ref": "#/$defs/id" },
+    "scope": { "$ref": "#/$defs/scope" },
+    "sequence": { "type": "integer", "minimum": 1, "maximum": 3 },
+    "state": { "enum": ["preparing", "evidence_recorded", "completed"] },
+    "taskId": { "$ref": "#/$defs/id" },
+    "type": { "enum": ["run.prepared", "evidence.recorded", "run.completed"] }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/id" },
+        "userId": { "$ref": "#/$defs/id" },
+        "workspaceId": { "$ref": "#/$defs/id" }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "conversationId",
+        "eventHash",
+        "eventId",
+        "messageDigest",
+        "sequence"
+      ],
+      "properties": {
+        "conversationId": { "$ref": "#/$defs/id" },
+        "eventHash": { "$ref": "#/$defs/hash" },
+        "eventId": { "$ref": "#/$defs/id" },
+        "messageDigest": { "$ref": "#/$defs/hash" },
+        "sequence": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "sourceLocator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checksum",
+        "displayLocator",
+        "kind",
+        "sourceId",
+        "versionId"
+      ],
+      "properties": {
+        "checksum": { "$ref": "#/$defs/hash" },
+        "displayLocator": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "kind": { "const": "public_web" },
+        "sourceId": { "$ref": "#/$defs/id" },
+        "versionId": { "$ref": "#/$defs/id" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["citationClass", "locator", "permissionStatus", "title"],
+      "properties": {
+        "citationClass": { "enum": ["search", "fetch"] },
+        "locator": { "$ref": "#/$defs/sourceLocator" },
+        "permissionStatus": { "const": "active" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 }
+      }
+    },
+    "preparedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "userAnchor"],
+      "properties": {
+        "kind": { "const": "run.prepared" },
+        "userAnchor": { "$ref": "#/$defs/anchor" }
+      }
+    },
+    "evidencePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "evidenceManifestHash",
+        "kind",
+        "resultClassification",
+        "sources"
+      ],
+      "properties": {
+        "evidenceManifestHash": { "$ref": "#/$defs/hash" },
+        "kind": { "const": "evidence.recorded" },
+        "resultClassification": { "const": "public" },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/source" }
+        }
+      }
+    },
+    "completedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assistantAnchor",
+        "completionHash",
+        "finalClassification",
+        "kind"
+      ],
+      "properties": {
+        "assistantAnchor": { "$ref": "#/$defs/anchor" },
+        "completionHash": { "$ref": "#/$defs/hash" },
+        "finalClassification": {
+          "enum": ["public", "internal", "confidential", "restricted"]
+        },
+        "kind": { "const": "run.completed" }
+      }
+    }
+  }
+}

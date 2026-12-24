@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Teyrin",
+  "version": "1.0.0",
+  "description": "Lets Teyrin on this computer use tabs you choose, on sites you allow.",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "activeTab",
+    "alarms",
+    "debugger",
+    "storage",
+    "tabGroups",
+    "webNavigation"
+  ],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Teyrin" },
+  "icons": { "128": "icon-128.png" },
+  "incognito": "not_allowed"
+}

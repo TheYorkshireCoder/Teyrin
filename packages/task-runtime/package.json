@@ -1,0 +1,26 @@
+{
+  "name": "@teyrin/task-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "test": "tsc -p tsconfig.json && node --test dist/task-runtime.test.js dist/orchestrator.test.js dist/parallel-campaign.test.js",
+    "test:run": "node --test dist/task-runtime.test.js dist/orchestrator.test.js dist/parallel-campaign.test.js"
+  },
+  "dependencies": {
+    "@teyrin/contracts": "workspace:*",
+    "@teyrin/local-state": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0"
+  }
+}

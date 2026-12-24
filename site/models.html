@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Models, Auto Routing &amp; Local AI Discovery · Teyrin</title>
+    <meta
+      name="description"
+      content="Auto-discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan. Connect Claude, ChatGPT, Gemini, DeepSeek or OpenRouter — with five smart Auto presets, Custom team roles, GBP/USD cost disclosure and optional zero-retention plans."
+    />
+    <link rel="canonical" href="https://teyrin.app/models" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="AI Models, Auto Routing &amp; Local AI Discovery · Teyrin"
+    />
+    <meta
+      property="og:description"
+      content="Auto-discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan. Connect Claude, ChatGPT, Gemini, DeepSeek or OpenRouter — with five smart Auto presets, Custom team roles, GBP/USD cost disclosure and optional zero-retention plans."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/models" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="AI Models, Auto Routing &amp; Local AI Discovery · Teyrin"
+    />
+    <meta
+      name="twitter:description"
+      content="Auto-discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan. Connect Claude, ChatGPT, Gemini, DeepSeek or OpenRouter — with five smart Auto presets, Custom team roles, GBP/USD cost disclosure and optional zero-retention plans."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Models",
+                "item": "https://teyrin.app/models"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Which local model runners does Teyrin detect automatically?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Install Ollama, LM Studio, MLX-LM, llama.cpp or Jan and Teyrin discovers your local models automatically — ready for offline work and Local-only Incognito chats."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do Auto routing presets work?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Pick Auto Economy for lowest verified cost, Auto Balanced (default) for speed, reliability and value, Auto Maximum for flagship quality, Auto Local only to stay strictly on-device, or Manual lock to pin one model. Custom team mode lets you assign preferred models to Planner, Builder, Independent Checker and Fixer roles."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Do I have to buy a Teyrin plan to use Claude, ChatGPT or Gemini?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Teyrin is free with your own API keys, supported Claude, ChatGPT or Gemini plans (via each company’s own software), OpenRouter, DeepSeek or local on-device models."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What happens if I use up my monthly allowance on Plus or Pro?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "You can keep working on the included always-on free overflow models at no extra charge, connect your own API key or local model, or add an optional £10 Extra AI Credit top-up ($8 of wholesale AI usage) that rolls over while your plan is active."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models" aria-current="page">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models" aria-current="page">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Models</span>
+          </nav>
+          <h1>
+            Every cloud provider, auto-detected local AI and smart routing
+          </h1>
+          <p class="lead">
+            Teyrin never locks you to one AI company. Bring your own keys or
+            supported plans, run offline with Ollama, LM Studio, MLX-LM,
+            llama.cpp or Jan, let Auto pick the right model for every task, or
+            use Teyrin’s optional zero-retention plans when they roll out.
+          </p>
+          <div class="hero-actions">
+            <a class="button" href="/pricing">View plans</a>
+            <a class="button-secondary" href="/download">Download free</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Smart routing &amp; local discovery</p>
+            <h2>Choose a preset, lock a model, or build a custom team</h2>
+          </div>
+          <ul class="feature-grid">
+            <li class="feature-card">
+              <h3>Auto Economy, Balanced &amp; Maximum</h3>
+              <p>
+                Economy picks the lowest verified-cost suitable model; Balanced
+                (default) weighs speed, reliability and cost; Maximum selects
+                flagship quality for demanding reasoning.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Auto Local only &amp; Manual lock</h3>
+              <p>
+                Local only guarantees prompts stay on your machine across
+                Ollama, LM Studio, MLX-LM, llama.cpp or Jan. Manual lock pins
+                one exact model with no silent switching.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Custom team &amp; GBP/USD disclosure</h3>
+              <p>
+                Pick separate models for planning, building, independent
+                checking and fixing. Every reply explains why that model ran,
+                how long it took and known spend in GBP or USD.
+              </p>
+            </li>
+          </ul>
+          <ul class="provider-strip" aria-label="Supported AI options">
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>Claude
+            </li>
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>ChatGPT
+            </li>
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>Gemini
+            </li>
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>DeepSeek
+            </li>
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>OpenRouter
+            </li>
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>Your own API
+              key
+            </li>
+            <li class="provider-pill">
+              <span
+                class="provider-dot provider-dot-local"
+                aria-hidden="true"
+              ></span
+              >Ollama · LM Studio · MLX-LM · llama.cpp · Jan
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">
+              Optional Teyrin plans (rolling out next)
+            </p>
+            <h2>Curated zero-retention model roster</h2>
+            <p>
+              For anyone who wants Teyrin to work straight away without managing
+              separate API keys, Plus and Pro include these six zero-retention
+              models. Paid plans and optional free starter models are rolling
+              out in an upcoming desktop update.
+            </p>
+          </div>
+          <div class="compare-scroll">
+            <table class="model-table">
+              <thead>
+                <tr>
+                  <th scope="col">Model</th>
+                  <th scope="col">Role in Teyrin</th>
+                  <th scope="col">Availability</th>
+                  <th scope="col">Data handling</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">DeepSeek V4.1 Flash</th>
+                  <td>
+                    Everyday default (Auto Balanced) — vision, tools and
+                    reasoning
+                  </td>
+                  <td>Plus &amp; Pro allowance</td>
+                  <td>Zero data retention</td>
+                </tr>
+                <tr>
+                  <th scope="row">MiniMax M3.1 Flash</th>
+                  <td>
+                    Fast tool loops and long-context jobs (1M context window)
+                  </td>
+                  <td>Plus &amp; Pro allowance</td>
+                  <td>Zero data retention</td>
+                </tr>
+                <tr>
+                  <th scope="row">GLM-5.3</th>
+                  <td>
+                    Complex multi-step reasoning and harder drafting tasks
+                  </td>
+                  <td>Plus &amp; Pro allowance</td>
+                  <td>Zero data retention</td>
+                </tr>
+                <tr>
+                  <th scope="row">Kimi K3.1 Pro</th>
+                  <td>
+                    Deep research, vision analysis and demanding reasoning
+                  </td>
+                  <td>Plus &amp; Pro allowance</td>
+                  <td>Zero data retention</td>
+                </tr>
+                <tr>
+                  <th scope="row">MiniMax M3.1 Flash (Free)</th>
+                  <td>Always-on overflow and optional free starter model</td>
+                  <td>Free daily cap (fair use)</td>
+                  <td>Zero data retention</td>
+                </tr>
+                <tr>
+                  <th scope="row">Nemotron 3.5 Lightning (Free)</th>
+                  <td>
+                    Fast always-on overflow and optional free starter model
+                  </td>
+                  <td>Free daily cap (fair use)</td>
+                  <td>Zero data retention</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="meta-note">
+            Premium proprietary models stay on your own API key or subscription
+            so you never pay a markup on them. See
+            <a href="/pricing">full pricing and allowance details</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Model questions</h2>
+            <p>Clear answers about local discovery, Auto presets and limits.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span
+                  >Which local model runners does Teyrin detect
+                  automatically?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Install Ollama, LM Studio, MLX-LM, llama.cpp or Jan and Teyrin
+                discovers your local models automatically — ready for offline
+                work and Local-only Incognito chats.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>How do Auto routing presets work?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Pick Auto Economy for lowest verified cost, Auto Balanced
+                (default) for speed, reliability and value, Auto Maximum for
+                flagship quality, Auto Local only to stay strictly on-device, or
+                Manual lock to pin one model. Custom team mode lets you assign
+                preferred models to Planner, Builder, Independent Checker and
+                Fixer roles.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >Do I have to buy a Teyrin plan to use Claude, ChatGPT or
+                  Gemini?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                No. Teyrin is free with your own API keys, supported Claude,
+                ChatGPT or Gemini plans (via each company’s own software),
+                OpenRouter, DeepSeek or local on-device models.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >What happens if I use up my monthly allowance on Plus or
+                  Pro?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                You can keep working on the included always-on free overflow
+                models at no extra charge, connect your own API key or local
+                model, or add an optional £10 Extra AI Credit top-up ($8 of
+                wholesale AI usage) that rolls over while your plan is active.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Model independent</p>
+            <h2>Start with your own keys or local models today</h2>
+            <p>Connect a model in seconds — no Teyrin account needed.</p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a class="button-secondary" href="/compare"
+                >Compare open-source tools</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
+              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+              <li>
+                <a href="/teyrin-vs-cline-kilo"
+                  >Teyrin vs Cline &amp; Kilo Code</a
+                >
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Claude, ChatGPT, Gemini, OpenCode, Goose, Orca, OpenWork,
+            OpenCowork, AnythingLLM, Cline and Kilo Code belong to their
+            respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

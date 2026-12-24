@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/developer-workspace/2026-08-14.1",
+  "title": "DeveloperWorkspaceViewV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "changeMap",
+    "connections",
+    "contractVersion",
+    "generatedAt",
+    "snapshots",
+    "workspaceId"
+  ],
+  "properties": {
+    "contractVersion": { "const": "2026-08-14.1" },
+    "workspaceId": { "$ref": "#/$defs/identifier" },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "connections": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/connection" }
+    },
+    "snapshots": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": { "$ref": "#/$defs/snapshot" }
+    },
+    "changeMap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["edges", "nodes", "omissions"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/node" }
+        },
+        "edges": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/edge" }
+        },
+        "omissions": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/omission" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$"
+    },
+    "connection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkedAt",
+        "displayIdentity",
+        "id",
+        "provider",
+        "resources",
+        "status"
+      ],
+      "properties": {
+        "checkedAt": { "type": "string", "format": "date-time" },
+        "displayIdentity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "health": { "$ref": "#/$defs/health" },
+        "id": { "$ref": "#/$defs/identifier" },
+        "provider": {
+          "enum": [
+            "cloudflare",
+            "github",
+            "microsoft",
+            "notion",
+            "sentry",
+            "supabase"
+          ]
+        },
+        "resources": {
+          "type": "array",
+          "maxItems": 512,
+          "items": { "$ref": "#/$defs/resource" }
+        },
+        "status": {
+          "enum": [
+            "connected",
+            "degraded",
+            "needs_reauthorisation",
+            "rate_limited",
+            "revoked"
+          ]
+        }
+      }
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkedAt", "status"],
+      "properties": {
+        "checkedAt": { "type": "string", "format": "date-time" },
+        "errorCode": {
+          "enum": [
+            "access_denied",
+            "configuration",
+            "consent_required",
+            "invalid_provider_response",
+            "provider_unavailable",
+            "rate_limited",
+            "token_expired"
+          ]
+        },
+        "lastSuccessfulSyncAt": { "type": "string", "format": "date-time" },
+        "retryAt": { "type": "string", "format": "date-time" },
+        "status": {
+          "enum": [
+            "connected",
+            "degraded",
+            "needs_reauthorisation",
+            "not_configured",
+            "rate_limited",
+            "revoked"
+          ]
+        }
+      }
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkedAt",
+        "classificationCeiling",
+        "displayName",
+        "id",
+        "providerResourceId",
+        "resourceKind",
+        "status"
+      ],
+      "properties": {
+        "checkedAt": { "type": "string", "format": "date-time" },
+        "classificationCeiling": {
+          "enum": ["public", "internal", "confidential", "restricted"]
+        },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "id": { "$ref": "#/$defs/identifier" },
+        "latestSnapshotAt": { "type": "string", "format": "date-time" },
+        "latestSnapshotId": { "$ref": "#/$defs/identifier" },
+        "providerResourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "resourceKind": {
+          "enum": [
+            "cloudflare_account",
+            "cloudflare_pages_project",
+            "cloudflare_worker",
+            "cloudflare_zone",
+            "github_repository",
+            "microsoft_drive",
+            "microsoft_mail_folder",
+            "sentry_project",
+            "supabase_project"
+          ]
+        },
+        "status": { "enum": ["active", "revoked"] }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "componentCount",
+        "createdAt",
+        "id",
+        "manifestHash",
+        "providers",
+        "status"
+      ],
+      "properties": {
+        "componentCount": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "id": { "$ref": "#/$defs/identifier" },
+        "manifestHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "providers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string" }
+        },
+        "status": { "enum": ["complete", "incomplete", "revoked"] }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "evidenceCount",
+        "family",
+        "freshness",
+        "id",
+        "label",
+        "reason"
+      ],
+      "properties": {
+        "evidenceCount": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "family": {
+          "enum": [
+            "code",
+            "data",
+            "deployment",
+            "intent",
+            "review",
+            "runtime",
+            "verification"
+          ]
+        },
+        "freshness": { "enum": ["fresh", "revoked", "stale", "unavailable"] },
+        "id": { "$ref": "#/$defs/identifier" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fromNodeId", "id", "label", "toNodeId"],
+      "properties": {
+        "fromNodeId": { "$ref": "#/$defs/identifier" },
+        "id": { "$ref": "#/$defs/identifier" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "toNodeId": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "omission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": [
+            "budget_limited",
+            "no_evidence",
+            "not_connected",
+            "permission_limited",
+            "revoked",
+            "stale",
+            "truncated"
+          ]
+        },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "provider": {
+          "enum": [
+            "cloudflare",
+            "github",
+            "microsoft",
+            "notion",
+            "sentry",
+            "supabase"
+          ]
+        }
+      }
+    }
+  }
+}

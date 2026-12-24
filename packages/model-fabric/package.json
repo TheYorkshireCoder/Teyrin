@@ -1,0 +1,27 @@
+{
+  "name": "@teyrin/model-fabric",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test dist/model-fabric.test.js dist/adapters-p2.test.js dist/local-cli.test.js dist/native-cli-session.test.js dist/local-inference-benchmark.test.js dist/models-dev-catalogue.test.js dist/__tests__/local-models-discovery.test.js",
+    "test:tool-protocol-live:deepseek": "tsc -p tsconfig.json && node --test --test-name-pattern=live-deepseek-tool-protocol dist/model-fabric.test.js",
+    "test:tool-protocol-live:openrouter": "tsc -p tsconfig.json && node --test --test-name-pattern=live-openrouter-tool-protocol dist/model-fabric.test.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "test:run": "node --test dist/model-fabric.test.js dist/adapters-p2.test.js dist/local-cli.test.js dist/native-cli-session.test.js dist/local-inference-benchmark.test.js dist/models-dev-catalogue.test.js dist/__tests__/local-models-discovery.test.js"
+  },
+  "dependencies": {
+    "@teyrin/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0"
+  }
+}

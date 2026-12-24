@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/bridge-idempotency/2026-08-12",
+  "title": "CapabilityRequestFingerprintV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["deviceId", "grantId", "requestHash", "scope", "taskId"],
+  "properties": {
+    "deviceId": { "type": "string", "minLength": 1 },
+    "grantId": { "type": "string", "minLength": 1 },
+    "requestHash": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "workspaceId": { "type": "string", "minLength": 1 }
+      }
+    },
+    "taskId": { "type": "string", "minLength": 1 }
+  }
+}

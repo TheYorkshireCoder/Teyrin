@@ -1,0 +1,1259 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Teyrin: Apache-2.0 AI workspace for documents, research and code
+    </title>
+    <meta
+      name="description"
+      content="Teyrin is an Apache-2.0 licensed desktop AI workspace for macOS, Windows and Linux with parallel verified AI teams, Auto GBP/USD routing, native Word/Excel/PowerPoint Work Studio, local AI discovery and encrypted phone companion."
+    />
+    <link rel="canonical" href="https://teyrin.app/" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Teyrin: One AI workspace for documents, research and code"
+    />
+    <meta
+      property="og:description"
+      content="Apache-2.0 desktop AI workspace with parallel verified teams, native Office Work Studio, auto-detected local AI, strict approval controls and no account required."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Teyrin: One AI workspace for documents, research and code"
+    />
+    <meta
+      name="twitter:description"
+      content="Apache-2.0 desktop AI workspace with parallel verified teams, native Office Work Studio, auto-detected local AI, strict approval controls and no account required."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://teyrin.app/#software",
+            "name": "Teyrin",
+            "applicationCategory": "BusinessApplication",
+            "operatingSystem": "macOS, Windows, Linux",
+            "license": "https://www.apache.org/licenses/LICENSE-2.0",
+            "url": "https://teyrin.app/",
+            "downloadUrl": "https://teyrin.app/download",
+            "image": "https://teyrin.app/img/og-teyrin.png",
+            "description": "Apache-2.0 licensed desktop AI workspace for documents, research, browser automation and parallel verified coding teams. Free with your own API keys or local models, encrypted locally with AES-256, and no account required.",
+            "publisher": { "@id": "https://teyrin.app/#organization" },
+            "offers": [
+              {
+                "@type": "Offer",
+                "name": "Personal",
+                "price": "0",
+                "priceCurrency": "GBP",
+                "description": "Complete Apache-2.0 desktop and companion apps free with your own API keys, supported subscriptions, or local models."
+              },
+              {
+                "@type": "Offer",
+                "name": "Plus",
+                "price": "12.00",
+                "priceCurrency": "GBP",
+                "description": "Optional monthly plan including zero-retention AI models and always-on free overflow models on up to three computers (inc. VAT)."
+              },
+              {
+                "@type": "Offer",
+                "name": "Pro",
+                "price": "30.00",
+                "priceCurrency": "GBP",
+                "description": "Optional monthly plan with more than three times the Plus AI allowance on up to five computers (inc. VAT)."
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What does Teyrin require?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "A computer running macOS on Apple silicon, 64-bit Windows, or a current Linux distribution, and access to a model: an API key, a supported plan or a model running locally."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How is Teyrin priced?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Every desktop feature and companion app is free under Apache-2.0 with your own API keys, supported subscriptions or local models. Optional zero-retention plans (Plus £12/month and Pro £30/month, with yearly options and £10 Extra AI Credit top-ups buying $8 of wholesale AI usage, all including VAT) are rolling out next."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Which files can it access?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Only the folders you select. Control of other applications is off by default. Once enabled, it covers the applications you allow."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How is Google Workspace data handled?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The connection is optional. Teyrin can read Gmail, find Google Drive files, and view or add Google Calendar events, directly from your computer. Sending e-mail requires approval unless you grant a standing permission in Settings. Google data is never used to train AI models."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is there a mobile application?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Teyrin for Android is live now on Google Play, and Teyrin for iPhone is awaiting Apple App Store review. Both pair with Teyrin on your computer over an end-to-end encrypted phone link, with links on the download page."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Who develops Teyrin?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Teyrin is developed by FIELDRADAR LTD, a company registered in England and Wales."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <div class="hero-shell">
+        <div class="hero wrap">
+          <span class="eyebrow">
+            <span class="status-dot" aria-hidden="true"></span>
+            Apache-2.0 · macOS, Windows and Linux
+          </span>
+          <h1>One AI workspace for documents, research and code</h1>
+          <p class="lead">
+            Teyrin is a desktop application that works directly in your files,
+            browser and code repositories. It supports models from several
+            providers and asks for approval before sensitive actions.
+          </p>
+          <div class="hero-actions">
+            <a class="button" href="/download">Download for Mac</a>
+            <a class="button-secondary" href="/download#linux"
+              >Linux (Preview)</a
+            >
+          </div>
+          <p class="hero-note">
+            Apache-2.0 licensed · Free with your own keys or local models · No
+            account required
+          </p>
+        </div>
+
+        <section
+          class="stage-section"
+          id="examples"
+          aria-label="Interactive product examples"
+        >
+          <div class="demo wrap">
+            <input
+              class="pick"
+              type="radio"
+              name="job"
+              id="job-quotes"
+              checked
+            />
+            <input class="pick" type="radio" name="job" id="job-proposal" />
+            <input class="pick" type="radio" name="job" id="job-schedule" />
+            <div class="jobs" role="tablist" aria-label="Choose an example">
+              <label for="job-quotes">Quote comparison</label>
+              <label for="job-proposal">Client proposal</label>
+              <label for="job-schedule">Scheduled work</label>
+            </div>
+
+            <figure class="panel panel-quotes">
+              <div class="stage">
+                <div class="mac-window">
+                  <div class="mac-titlebar" aria-hidden="true">
+                    <span class="mac-dots">
+                      <span></span><span></span><span></span>
+                    </span>
+                    <span class="mac-title">Teyrin — Kitchen refit</span>
+                    <span></span>
+                  </div>
+                  <picture class="shot-dark">
+                    <source
+                      srcset="/img/quotes-small-dark.webp"
+                      media="(max-width: 640px)"
+                      width="840"
+                      height="896"
+                    />
+                    <img
+                      src="/img/quotes-dark.webp"
+                      width="2360"
+                      height="1660"
+                      alt="Teyrin compares three builders’ quotes in a table and names the best value."
+                    />
+                  </picture>
+                  <picture class="shot-light">
+                    <source
+                      srcset="/img/quotes-small-light.webp"
+                      media="(max-width: 640px)"
+                      width="840"
+                      height="896"
+                    />
+                    <img
+                      src="/img/quotes-light.webp"
+                      width="2360"
+                      height="1660"
+                      alt="Teyrin compares three builders’ quotes in a table and names the best value."
+                    />
+                  </picture>
+                </div>
+              </div>
+              <figcaption>
+                Three supplier quotes checked against the drawings, with
+                omissions priced in. Sample data.
+              </figcaption>
+            </figure>
+
+            <figure class="panel panel-proposal">
+              <div class="stage">
+                <div class="mac-window">
+                  <div class="mac-titlebar" aria-hidden="true">
+                    <span class="mac-dots">
+                      <span></span><span></span><span></span>
+                    </span>
+                    <span class="mac-title">Teyrin — Pottery shop</span>
+                    <span></span>
+                  </div>
+                  <picture class="shot-dark">
+                    <source
+                      srcset="/img/proposal-small-dark.webp"
+                      media="(max-width: 640px)"
+                      width="840"
+                      height="896"
+                    />
+                    <img
+                      src="/img/proposal-dark.webp"
+                      width="2360"
+                      height="1660"
+                      loading="lazy"
+                      alt="Teyrin has made a one-page Word proposal from notes and asks which deposit figure is right."
+                    />
+                  </picture>
+                  <picture class="shot-light">
+                    <source
+                      srcset="/img/proposal-small-light.webp"
+                      media="(max-width: 640px)"
+                      width="840"
+                      height="896"
+                    />
+                    <img
+                      src="/img/proposal-light.webp"
+                      width="2360"
+                      height="1660"
+                      loading="lazy"
+                      alt="Teyrin has made a one-page Word proposal from notes and asks which deposit figure is right."
+                    />
+                  </picture>
+                </div>
+              </div>
+              <figcaption>
+                Working notes turned into a formatted Word proposal, with one
+                conflicting figure raised for a decision. Sample data.
+              </figcaption>
+            </figure>
+
+            <figure class="panel panel-schedule">
+              <div class="stage">
+                <div class="mac-window">
+                  <div class="mac-titlebar" aria-hidden="true">
+                    <span class="mac-dots">
+                      <span></span><span></span><span></span>
+                    </span>
+                    <span class="mac-title">Teyrin — Automations</span>
+                    <span></span>
+                  </div>
+                  <picture class="shot-dark">
+                    <source
+                      srcset="/img/schedule-small-dark.webp"
+                      media="(max-width: 640px)"
+                      width="840"
+                      height="896"
+                    />
+                    <img
+                      src="/img/schedule-dark.webp"
+                      width="2360"
+                      height="1660"
+                      loading="lazy"
+                      alt="Three scheduled jobs: a morning summary, shop takings and what needs a reply."
+                    />
+                  </picture>
+                  <picture class="shot-light">
+                    <source
+                      srcset="/img/schedule-small-light.webp"
+                      media="(max-width: 640px)"
+                      width="840"
+                      height="896"
+                    />
+                    <img
+                      src="/img/schedule-light.webp"
+                      width="2360"
+                      height="1660"
+                      loading="lazy"
+                      alt="Three scheduled jobs: a morning summary, shop takings and what needs a reply."
+                    />
+                  </picture>
+                </div>
+              </div>
+              <figcaption>
+                Recurring tasks with defined schedules. Teyrin must be running
+                for a task to start. Sample data.
+              </figcaption>
+            </figure>
+          </div>
+        </section>
+      </div>
+
+      <section class="section band" id="capabilities">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Capabilities</p>
+            <h2>What Teyrin does</h2>
+            <p>
+              Documents, web research and software development share the same
+              projects, context and approval controls.
+            </p>
+          </div>
+          <ul class="bento">
+            <li class="bento-card">
+              <div class="bento-preview" aria-hidden="true">
+                <div class="mini-files">
+                  <div class="mini-file">
+                    <span class="file-badge file-pptx">PPTX</span>
+                    <span class="mini-file-meta">
+                      <strong>Quarterly_Review.pptx</strong>
+                      <span>12 slides · charts included</span>
+                    </span>
+                    <span class="pill-ok">Editable</span>
+                  </div>
+                  <div class="mini-file">
+                    <span class="file-badge file-docx">DOCX</span>
+                    <span class="mini-file-meta">
+                      <strong>Client_Proposal.docx</strong>
+                      <span>Formatted Word document</span>
+                    </span>
+                    <span class="pill-ok">Editable</span>
+                  </div>
+                  <div class="mini-file">
+                    <span class="file-badge file-xlsx">XLSX</span>
+                    <span class="mini-file-meta">
+                      <strong>Budget_Comparison.xlsx</strong>
+                      <span>Live formulas · totals</span>
+                    </span>
+                    <span class="pill-ok">Editable</span>
+                  </div>
+                </div>
+              </div>
+              <h3>Documents</h3>
+              <p>
+                Creates Word, Excel and PowerPoint files in native formats, with
+                live formulas and editable charts, and exports to PDF.
+              </p>
+            </li>
+
+            <li class="bento-card">
+              <div class="bento-preview" aria-hidden="true">
+                <div class="mini-browser">
+                  <div class="mini-browser-bar">
+                    <span class="mini-url">
+                      <svg
+                        width="11"
+                        height="11"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <rect x="4" y="11" width="16" height="10" rx="2" />
+                        <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                      </svg>
+                      booking.example/venue-hotels
+                    </span>
+                    <span class="mini-stop">Stop</span>
+                  </div>
+                  <div class="mini-results">
+                    <div class="mini-result">
+                      <strong>Harbour House Hotel</strong>
+                      <span>0.3 miles · £118</span>
+                      <span class="mini-source">Source 1</span>
+                    </div>
+                    <div class="mini-result">
+                      <strong>Canal Street Inn</strong>
+                      <span>0.5 miles · £104</span>
+                      <span class="mini-source">Source 2</span>
+                    </div>
+                    <div class="mini-result">
+                      <strong>The Station Rooms</strong>
+                      <span>0.6 miles · £96</span>
+                      <span class="mini-source">Source 3</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <h3>Research and browser</h3>
+              <p>
+                Cites its sources for web research, and operates a separate
+                built-in browser when a task has to be completed on a website.
+              </p>
+            </li>
+
+            <li class="bento-card">
+              <div class="bento-preview" aria-hidden="true">
+                <div class="mini-diff">
+                  <div class="mini-diff-head">
+                    <span>src/pricing.ts</span>
+                    <span class="pill-ok">Checks passed</span>
+                  </div>
+                  <div class="mini-diff-body">
+                    <div class="diff-line diff-ctx">
+                      function applyOff(total: number) {
+                    </div>
+                    <div class="diff-line diff-del">
+                      −&nbsp;return total - total * 0.15;
+                    </div>
+                    <div class="diff-line diff-add">
+                      +&nbsp;return Math.max(0, total * 0.85);
+                    </div>
+                    <div class="diff-line diff-ctx">}</div>
+                  </div>
+                </div>
+              </div>
+              <h3>Software development</h3>
+              <p>
+                Plans, edits and tests code in the repositories you open, and
+                presents each change as a diff for review.
+              </p>
+            </li>
+
+            <li class="bento-card">
+              <div class="bento-preview mini-phone-wrap" aria-hidden="true">
+                <div class="mini-phone">
+                  <div class="mini-phone-top">
+                    <span class="paired-badge">
+                      <span class="paired-dot"></span>
+                      Paired
+                    </span>
+                    <span>Android</span>
+                  </div>
+                  <div class="mini-phone-task">
+                    <strong>Drafting Monday summary</strong>
+                    <span>Waiting for your approval to send</span>
+                  </div>
+                  <div class="mini-phone-actions">
+                    <span class="chip-btn">Stop</span>
+                    <span class="chip-btn chip-btn-primary">Review</span>
+                  </div>
+                </div>
+              </div>
+              <h3>Mobile companion</h3>
+              <p>
+                Follow running work, send instructions and respond to approvals
+                from an Android device paired with your computer.
+              </p>
+            </li>
+          </ul>
+          <a class="section-link" href="/features">Explore all features</a>
+        </div>
+      </section>
+
+      <section class="section" id="why-teyrin">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Why Teyrin stands apart</p>
+            <h2>Built to beat single-purpose open-source AI tools</h2>
+            <p>
+              Instead of stitching together a coding loop, a document script, a
+              RAG chat box and a local launcher, Teyrin puts the whole job in
+              one encrypted, zero-setup desktop workspace.
+            </p>
+          </div>
+          <ul class="feature-grid">
+            <li class="feature-card">
+              <h3>Parallel AI teams &amp; independent checking</h3>
+              <p>
+                Ask in one calm conversation. Simple jobs stay fast on a single
+                agent; complex work fans out across parallel specialist workers
+                with live milestones, mid-run steering, isolated Git worktrees
+                and independent verification before merge.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Smart Auto routing &amp; exact cost disclosure</h3>
+              <p>
+                Switch between five presets — Auto Economy, Auto Balanced, Auto
+                Maximum, Auto Local only and Manual lock — or assign Custom team
+                roles. Every reply explains why that model ran, how long it took
+                and exact spend in GBP or USD.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Native Office Work Studio (zero setup)</h3>
+              <p>
+                Generates editable Word, Excel (live formulas) and PowerPoint
+                (charts) files plus PDF, CSV, XML and Markdown on a fresh
+                install — with scanned-PDF text recognition and pre-share
+                quality checks. No Python, LibreOffice or VM needed.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Auto-detected local AI &amp; Local-only Incognito</h3>
+              <p>
+                Automatically discovers Ollama, LM Studio, MLX-LM, llama.cpp and
+                Jan running on your computer. Keep sensitive chats strictly
+                on-device with Local-only Incognito and temporary-memory
+                previews backed by AES-256 encryption.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Background app &amp; browser control with Stop bar</h3>
+              <p>
+                Operate Teyrin’s isolated browser pane, your own Chrome tab via
+                the extension, or background Mac applications without losing
+                your window. A visible Stop pill and global halt hotkey stay
+                ready at all times.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Apache-2.0 licensed, zero paywall &amp; phone link</h3>
+              <p>
+                Every desktop feature is free with your own keys or local
+                models, with no account and no telemetry. Pair Android or iPhone
+                free over Teyrin’s encrypted phone link for live tracking,
+                biometric approvals and offline message queuing.
+              </p>
+            </li>
+          </ul>
+          <a class="section-link" href="/open-source"
+            >Why Teyrin under Apache-2.0</a
+          >
+          &nbsp;&nbsp;&nbsp;
+          <a class="section-link" href="/compare"
+            >Compare vs OpenCode, Goose, Orca, OpenWork &amp; more</a
+          >
+        </div>
+      </section>
+
+      <section class="section safety-band" id="security">
+        <div class="wrap split">
+          <div class="safety-copy">
+            <p class="eyebrow-plain">Security and control</p>
+            <h2>Approvals for sensitive actions</h2>
+            <p>
+              Actions that send, publish, spend or delete are held for approval,
+              with the exact details shown. You can relax this for routine work,
+              within fixed limits.
+            </p>
+            <ul class="check-list">
+              <li>
+                <span class="check-icon" aria-hidden="true">
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="3"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M5 12l5 5L20 7" />
+                  </svg>
+                </span>
+                <span
+                  >Purchases and payments always require individual
+                  approval.</span
+                >
+              </li>
+              <li>
+                <span class="check-icon" aria-hidden="true">
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="3"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M5 12l5 5L20 7" />
+                  </svg>
+                </span>
+                <span
+                  >So does deleting data. The exception is a file removed by the
+                  coding tools, which follows your setting and can be
+                  undone.</span
+                >
+              </li>
+              <li>
+                <span class="check-icon" aria-hidden="true">
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="3"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M5 12l5 5L20 7" />
+                  </svg>
+                </span>
+                <span
+                  >Standing permissions are granted only in the desktop
+                  application, never by a web page, file, message or
+                  phone.</span
+                >
+              </li>
+              <li>
+                <span class="check-icon" aria-hidden="true"
+                  ><svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="3"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M5 12l5 5L20 7" /></svg></span
+                ><span
+                  >A Stop control stays on screen whenever Teyrin is operating a
+                  browser or another application.</span
+                >
+              </li>
+            </ul>
+            <a class="section-link" href="/security"
+              >Read how security and approvals work</a
+            >
+          </div>
+
+          <div class="safety-demo" aria-hidden="true">
+            <div class="stop-pill">
+              <span class="stop-pill-state">
+                <span class="pulse-dot"></span>
+                Teyrin is using the browser
+              </span>
+              <span class="stop-pill-btn">Stop</span>
+            </div>
+            <div class="approval-card">
+              <div class="approval-head">
+                <span class="approval-kicker">Approval needed</span>
+                <span class="approval-tag">One-time</span>
+              </div>
+              <h3>Send reply to Harlow &amp; Sons</h3>
+              <dl class="approval-details">
+                <div class="approval-row">
+                  <dt>To</dt>
+                  <dd>quotes@harlowbuild.example</dd>
+                </div>
+                <div class="approval-row">
+                  <dt>Subject</dt>
+                  <dd>Kitchen refit — fixed start date</dd>
+                </div>
+                <div class="approval-row">
+                  <dt>Attachment</dt>
+                  <dd>Kitchen_notes.pdf</dd>
+                </div>
+              </dl>
+              <div class="approval-actions">
+                <span class="mock-btn">Deny</span>
+                <span class="mock-btn mock-btn-allow">Allow once</span>
+              </div>
+              <p class="approval-foot">
+                Example approval card. The reply isn’t sent until you allow it.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="models">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Models and data</p>
+            <h2>Choice of model provider</h2>
+            <p>
+              Teyrin is not tied to one AI company. Select a provider for each
+              conversation, or run a model on your own hardware.
+            </p>
+          </div>
+
+          <ul class="provider-strip" aria-label="Supported AI options">
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>Claude
+            </li>
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>ChatGPT
+            </li>
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>Gemini
+            </li>
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>DeepSeek
+            </li>
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>OpenRouter
+            </li>
+            <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>Your own API
+              key
+            </li>
+            <li class="provider-pill">
+              <span
+                class="provider-dot provider-dot-local"
+                aria-hidden="true"
+              ></span
+              >Local models
+            </li>
+          </ul>
+
+          <dl class="trust-grid">
+            <div class="trust-card">
+              <span class="trust-icon" aria-hidden="true">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <circle cx="8" cy="15" r="4" />
+                  <path d="m10.85 12.15 8.15-8.15" />
+                  <path d="m17 6 3 3" />
+                  <path d="m14.5 8.5 2 2" />
+                </svg>
+              </span>
+              <dt>Provider choice</dt>
+              <dd>
+                Connect your own API keys. Claude, ChatGPT and Gemini plans also
+                work through each company’s own software.
+              </dd>
+            </div>
+
+            <div class="trust-card">
+              <span class="trust-icon" aria-hidden="true">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="4" y="4" width="16" height="12" rx="2" />
+                  <path d="M2 20h20" />
+                </svg>
+              </span>
+              <dt>On-device models</dt>
+              <dd>
+                Run a model on your own computer and prompts are not sent to an
+                AI provider.
+              </dd>
+            </div>
+
+            <div class="trust-card">
+              <span class="trust-icon" aria-hidden="true">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="5" y="11" width="14" height="10" rx="2" />
+                  <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                </svg>
+              </span>
+              <dt>Local storage</dt>
+              <dd>
+                Conversations, memory and settings are held on your computer,
+                encrypted with AES-256. There is no analytics or advertising.
+              </dd>
+            </div>
+
+            <div class="trust-card">
+              <span class="trust-icon" aria-hidden="true">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path
+                    d="M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7l7-4z"
+                  />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+              </span>
+              <dt>Cloud data flow</dt>
+              <dd>
+                With a cloud model, your prompt and the content a task needs go
+                directly to that provider. The model picker shows where each
+                model runs.
+              </dd>
+            </div>
+          </dl>
+          <a class="section-link" href="/models"
+            >Auto routing, local AI discovery &amp; zero-retention models</a
+          >
+        </div>
+      </section>
+
+      <section class="section platform-section" id="platforms">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Platforms</p>
+            <h2>macOS, Windows and Linux</h2>
+            <p>
+              The same application and projects on each. Where a feature depends
+              on the operating system, the difference is listed here.
+            </p>
+          </div>
+          <div class="platform-scroll">
+            <table class="platform-table" role="table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader" scope="col">Capability</th>
+                  <th role="columnheader" scope="col">macOS</th>
+                  <th role="columnheader" scope="col">Windows</th>
+                  <th role="columnheader" scope="col">Linux</th>
+                </tr>
+              </thead>
+              <tbody role="rowgroup">
+                <tr role="row">
+                  <th role="rowheader" scope="row">Beta status</th>
+                  <td role="cell">Public beta</td>
+                  <td role="cell">Private beta</td>
+                  <td role="cell">Preview</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">Processor</th>
+                  <td role="cell">Apple silicon</td>
+                  <td role="cell">x64</td>
+                  <td role="cell">x64, ARM64</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">
+                    Documents, research and automations
+                  </th>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Yes</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">
+                    Coding in local repositories
+                  </th>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Yes</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">Isolated coding sandbox</th>
+                  <td role="cell">Yes</td>
+                  <td role="cell">With WSL</td>
+                  <td role="cell">Not yet</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">
+                    Control of other applications
+                  </th>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Not yet</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">
+                    Claude Code, Codex or Gemini CLI as coding engine
+                  </th>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Not yet</td>
+                  <td role="cell">Not yet</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">
+                    On-device speech recognition
+                  </th>
+                  <td role="cell">With whisper.cpp</td>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Not yet</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="pricing">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Pricing</p>
+            <h2>Simple, optional plans</h2>
+            <p>
+              The desktop and phone apps are free with your own API keys,
+              supported subscriptions or local models. Optional plans add
+              included zero-retention AI models with no API key to manage.
+            </p>
+          </div>
+          <ul class="pricing-grid" aria-label="Teyrin plans">
+            <li class="bento-card pricing-card">
+              <h3>Personal</h3>
+              <p class="pricing-price">Free</p>
+              <p class="pricing-cycle">No card or account required</p>
+              <p>
+                The complete desktop and companion apps with your own API keys,
+                Claude, ChatGPT or Gemini plans, or local models — plus optional
+                zero-retention free starter models under a daily fair-use limit.
+              </p>
+            </li>
+            <li class="bento-card pricing-card pricing-featured">
+              <h3>Plus</h3>
+              <p class="pricing-price">£12<span>/month</span></p>
+              <p class="pricing-cycle">
+                Or £120/year (2 months free) · inc. VAT
+              </p>
+              <p>
+                Monthly zero-retention AI allowance across DeepSeek V4.1 Flash,
+                MiniMax M3.1 Flash, GLM-5.3 and Kimi K3.1 Pro, plus always-on
+                free overflow models, on up to three computers. Optional £10
+                top-ups (inc. VAT) add $8 of wholesale AI usage that rolls over
+                while your plan is active.
+              </p>
+            </li>
+            <li class="bento-card pricing-card">
+              <h3>Pro</h3>
+              <p class="pricing-price">£30<span>/month</span></p>
+              <p class="pricing-cycle">
+                Or £300/year (2 months free) · inc. VAT
+              </p>
+              <p>
+                More than three times the monthly Plus allowance across the same
+                zero-retention models, plus always-on free overflow models, on
+                up to five computers. Optional £10 top-ups (inc. VAT) add $8 of
+                wholesale AI usage that rolls over while your plan is active.
+              </p>
+            </li>
+          </ul>
+          <p class="pricing-note">
+            All paid plan prices include VAT. Paid plans and optional free
+            starter models are rolling out in the next desktop update; today’s
+            download includes the complete free Personal edition. Optional paid
+            plans are sold through Onelink (Stripe Managed Payments) acting as
+            Merchant of Record on behalf of FIELDRADAR LTD (shown as “Sold
+            through Onelink” at checkout). Cancel any time — see our
+            <a href="/terms">Terms of service</a> and
+            <a href="/refunds">Refund policy</a>.
+          </p>
+          <a class="section-link" href="/pricing">Full pricing details</a>
+          &nbsp;&nbsp;&nbsp;
+          <a class="section-link" href="/compare"
+            >Compare vs OpenCode, Goose, Orca &amp; OpenWork</a
+          >
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Questions</h2>
+            <p>Requirements, pricing, data access and availability.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span>What does Teyrin require?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                A computer running macOS on Apple silicon, 64-bit Windows, or a
+                current Linux distribution, and access to a model: an API key, a
+                supported plan or a model running locally.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>How is Teyrin priced?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                The desktop and companion apps are free with your own API keys,
+                supported subscriptions or local models. Optional zero-retention
+                plans (<a href="#pricing">Plus £12/month and Pro £30/month</a>,
+                with yearly options and £10 Extra AI Credit top-ups buying $8 of
+                wholesale AI usage, all including VAT) are rolling out next. See
+                our <a href="/terms">Terms</a> and
+                <a href="/refunds">Refund policy</a>.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>Which files can it access?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Only the folders you select. Control of other applications is
+                off by default. Once enabled, it covers the applications you
+                allow.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>How is Google Workspace data handled?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                The connection is optional. Teyrin can read Gmail, find Google
+                Drive files, and view or add Google Calendar events, directly
+                from your computer. Sending e-mail requires approval unless you
+                grant a standing permission in Settings. Google data is never
+                used to train AI models.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>Is there a mobile application?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Teyrin for Android is live now on
+                <a
+                  href="https://play.google.com/store/apps/details?id=com.teyrin.companion"
+                  rel="noopener noreferrer"
+                  target="_blank"
+                  >Google Play</a
+                >, and Teyrin for iPhone is awaiting Apple App Store review.
+                Both pair over Teyrin’s encrypted phone link — see the
+                <a href="/download#phone">download page</a> for details.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>Who develops Teyrin?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Teyrin is developed by FIELDRADAR LTD, a company registered in
+                England and Wales.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Public beta &amp; Linux preview</p>
+            <h2>Download Teyrin</h2>
+            <p>
+              Public beta for Macs with Apple silicon and preview packages for
+              Debian/Ubuntu and Fedora. Windows is available on request.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a
+                class="button-secondary"
+                href="mailto:hello@teyrin.app?subject=Teyrin%20Windows%20beta"
+                >Request Windows access</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
+              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+              <li>
+                <a href="/teyrin-vs-cline-kilo"
+                  >Teyrin vs Cline &amp; Kilo Code</a
+                >
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Claude, ChatGPT, Gemini, OpenCode, Goose, Orca, OpenWork,
+            OpenCowork, AnythingLLM, Cline and Kilo Code belong to their
+            respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

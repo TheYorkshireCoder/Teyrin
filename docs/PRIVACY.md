@@ -1,0 +1,184 @@
+# Teyrin privacy policy
+
+Last updated: 24 December 2026.
+
+Teyrin is made by FIELDRADAR LTD, a company registered in England and Wales
+(number 17347198). In this policy, "we" means FIELDRADAR LTD. You can reach us at
+hello@teyrin.app.
+
+## In short
+
+Teyrin runs on your computer. There is no Teyrin account and no Teyrin server
+that holds your data. Teyrin has no analytics, no advertising and no automatic
+crash reports.
+
+## What is kept on your computer
+
+- **Chats, memory, projects and settings** are in a local database whose contents
+  are encrypted (AES-256-GCM).
+- **API keys and sign-in tokens** are encrypted with your computer's own
+  protected storage. They are not shown to web pages, documents, commands or AI
+  models.
+- **Files** stay where they are. Teyrin works only in folders you choose.
+- **Files Teyrin makes for you**, previews of them, and a record of what each
+  task cost are ordinary files on your computer. They are not encrypted by
+  Teyrin.
+- **Teyrin's own browser** keeps its cookies and sign-ins on your computer, apart
+  from your everyday browser. Settings → Safety & Spending signs out of all of
+  them at once.
+- **Your phone**, if you pair one, keeps its pairing key in protected storage. An
+  Android phone also keeps recent chats, encrypted with a key held by Android; an
+  iPhone does not. Files you open from either are saved in the app's private
+  storage. Unpairing clears them.
+- **Diagnostic and crash records** are plain text files in Teyrin's `logs`
+  folder. They say what failed and where in Teyrin's code. Keys, e-mail addresses
+  and home folder names are removed, but an error message can occasionally quote
+  other text, so read a record before you share it. If Teyrin itself crashes, a
+  technical crash file is saved in its `Crashpad` folder. It can hold pieces of
+  what was in memory, so don't share it unless you trust who gets it. Nothing
+  sends any of these for you.
+
+## What leaves your computer, and when
+
+- **AI providers.** Your message, and the parts of chats, files, memory or
+  screenshots the task needs, go to the provider of the model that answers. If
+  you choose Auto, Teyrin picks among the providers you connected. The model
+  picker says where each model runs. With a local model, the message is not sent
+  to an AI provider. Providers handle what they receive under their own policies.
+- **Private-looking work.** Teyrin marks some messages and files as confidential.
+  The cloud providers you connect may receive these unless you untick them,
+  during setup or in Settings. Anything marked restricted is never sent to one.
+- **Subscriptions.** If you use Claude, ChatGPT or Gemini through a plan you pay
+  for, the message goes through that company's own app on your computer. That app
+  may keep its own history and send its own usage information.
+- **Services you connect**, such as e-mail, calendars, GitHub or MCP servers,
+  when you or a task you started uses them.
+- **Web search and browsing.** Searches go to the search service in use
+  (DuckDuckGo unless you connect another), and pages load from their own sites as
+  they would in any browser.
+- **Weather.** Asking about the weather sends the place you name to Open-Meteo.
+- **Your own Chrome**, only if you install Teyrin's extension and choose it. The
+  extension talks to Teyrin on the same computer.
+- **Voice.** Speech uses your computer's own tools, or OpenAI or Google if you
+  select or have connected them for voice.
+- **Your phone and invited people.** The phone apps and shared projects can connect
+  to your computer directly or through a tunnel you set up. Some of those tunnels
+  are run by other companies, such as Tailscale or Cloudflare.
+- **Our phone connection**, only if you turn it on in Settings → Phone. Your phone
+  and computer then meet through our own service, which runs on Cloudflare. What
+  they send is encrypted between the two, so neither we nor Cloudflare can read
+  it. The service sees both network addresses while they are connected. It keeps a
+  daily count of how much each computer sends, under a random-looking number and
+  not your name.
+- **Reporting a reply.** If you report a reply from the phone app, your reason, any
+  note and the app version are e-mailed to us. The reply is included only if you
+  choose. We use reports to make Teyrin safer.
+- **Optional paid plans and free starter models.** If you subscribe to Teyrin
+  Plus or Pro, buy Extra AI Credit, or explicitly turn on free starter models,
+  purchases are sold through Onelink (Stripe Managed Payments) acting as
+  Merchant of Record on behalf of FIELDRADAR LTD (shown as “Sold through
+  Onelink” at checkout).
+  Our billing service on Cloudflare stores only opaque subscription and device
+  IDs plus anonymous usage totals — never your name, e-mail address, card
+  details or chat contents. For free starter models, the billing service also
+  stores a daily one-way hash of your network (IP) address to prevent abuse of
+  the free daily limit; old daily counters are deleted automatically after two
+  days. Included model requests are forwarded to Fireworks AI (with optional
+  failover to DeepInfra or Cloudflare Workers AI) under zero data retention and
+  are not used to train AI models. If you do not subscribe, opt into free
+  starter models, or choose to view plans in Settings, your computer never
+  contacts our billing service.
+- **Model lists and prices.** Once you connect a cloud provider, Teyrin
+  regularly downloads public model information from that provider, OpenRouter and
+  models.dev. If you add an Artificial Analysis key, it also downloads their
+  model ratings. These requests contain no chats or files.
+- **Updates.** A released copy asks the update address built into it for the
+  latest version when it opens, once a day while it stays open, and when you open
+  Settings → About. The update server sees your IP address, as any web server
+  does.
+
+A new copy with nothing connected contacts nobody except, in a released copy, the
+update address.
+
+## Google Workspace and Google APIs
+
+Connecting Google Workspace (Gmail, Google Drive and Google Calendar) is
+optional. If you connect it, Teyrin requests only the permissions needed for the
+features you use: reading Gmail messages, creating or sending Gmail drafts and
+messages with your approval, reading Google Drive files, and viewing or updating
+Google Calendar events.
+
+Teyrin's use and transfer to any other app of information received from Google
+APIs will adhere to the
+[Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy),
+including the Limited Use requirements.
+
+- **Only for features you trigger.** Teyrin accesses Google data only to carry
+  out the user-facing features you explicitly request inside the app. Sending an
+  e-mail or changing a calendar event asks for your approval first unless you
+  choose otherwise in Settings.
+- **No server and no human reading.** Because Teyrin runs on your computer with
+  no Teyrin server holding your data, FIELDRADAR LTD does not receive, store or
+  read your Gmail, Drive or Calendar data. Humans at FIELDRADAR LTD never read
+  Google user data.
+- **No advertising or data sales.** We never use or transfer Google user data for
+  serving advertising (including personalised or interest-based ads) and never
+  sell Google user data.
+- **No general AI training.** Teyrin does not use Google user data to train
+  generalised artificial intelligence (AI) or machine learning (ML) models. When
+  you ask Teyrin to work with a Google e-mail, file or calendar event using a
+  cloud AI provider you connected, only the specific content needed for that
+  request is sent directly from your computer to the provider you chose, under
+  your own agreement with that provider. With a local model, that content is not
+  sent to an AI provider.
+- **Disconnecting and revoking access.** You can disconnect Google in Teyrin's
+  Settings at any time, which removes the saved sign-in tokens from your
+  computer. You can also revoke Teyrin's access at any time from your
+  [Google Account permissions](https://myaccount.google.com/permissions).
+
+## Things Teyrin will not do without asking
+
+Purchases, payments and deleting your data always need your approval, even with
+approvals switched off. The one exception is deleting a file with the coding
+tools in a folder you opened for coding: that follows your approval setting, and
+Undo restores it. Passwords and private keys that Teyrin detects in content are
+not sent to cloud models. Detection is not perfect, so avoid pasting them.
+
+## Your choices
+
+Delete a chat or memory in the app; disconnect a provider or service in Settings;
+use a chat in Incognito, or a local model, for things you want kept closer.
+Removing Teyrin's data folder removes what Teyrin stored on that computer.
+Information already sent to a provider or service has to be deleted there.
+
+## Deleting your data
+
+Teyrin has no accounts, and your chats and files stay on your own computer and
+phone, so you can delete those yourself as described above. FIELDRADAR LTD holds
+only the e-mails and reply reports you send us. To have them deleted:
+
+1. E-mail hello@teyrin.app with the subject "Delete my data".
+2. For e-mails, write from the address you used. For a reply report, say roughly
+   when you sent it and what it was about, because reports don't carry your name.
+
+We delete what you ask for and tell you when it is done, within one month. Reports
+and e-mails you don't ask about are kept while we need them to answer you or make
+Teyrin safer.
+
+## This website and e-mail
+
+teyrin.app sets no cookies and has no analytics. Cloudflare hosts it and, like any
+web host, handles your IP address to deliver the pages and keep them secure.
+
+If you e-mail us, Cloudflare passes the message on and Google stores it in our
+mailbox. We use your address and what you wrote to answer you and to run
+testing, because we have a legitimate interest in doing so. We keep it while it
+is needed for that, and delete it if you ask.
+
+## Your rights
+
+You can ask us for a copy of the personal information we hold about you, or ask
+us to correct it, delete it or stop using it. E-mail hello@teyrin.app. We hold
+only what you send us: we can't see what is in your copy of Teyrin. If you are
+unhappy with our answer, you can complain to the Information Commissioner's
+Office at ico.org.uk.

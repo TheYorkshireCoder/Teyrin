@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "jsx": "react-jsx",
+    "rootDir": "src",
+    "outDir": "test-dist",
+    "types": ["node"],
+    "skipLibCheck": true,
+    "incremental": false
+  },
+  "include": [
+    "src/collab-client.ts",
+    "src/byom-client.ts",
+    "src/components/ByomDrawer.tsx",
+    "src/components/LiveCodePanel.tsx",
+    "src/App.tsx",
+    "src/collab-web.test.ts"
+  ]
+}

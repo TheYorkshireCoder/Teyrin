@@ -1,0 +1,43 @@
+{
+  "name": "teyrin",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Model-independent AI workspace",
+  "packageManager": "pnpm@11.16.0",
+  "engines": {
+    "node": ">=24.0.0 <25",
+    "pnpm": ">=11.16.0 <12"
+  },
+  "scripts": {
+    "build": "corepack pnpm --recursive --if-present --workspace-concurrency=8 run build",
+    "android:check": "node scripts/deliver-android.mjs --check-only",
+    "android:deliver": "node scripts/deliver-android.mjs",
+    "android:play": "node scripts/release-android.mjs build",
+    "dev": "corepack pnpm --filter @teyrin/desktop run dev",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "generate": "node scripts/generate-contracts.mjs",
+    "generate:check": "node scripts/generate-contracts.mjs --check",
+    "eval:core": "corepack pnpm --recursive --if-present --workspace-concurrency=8 run build && corepack pnpm --filter @teyrin/evals run core",
+    "lint": "eslint .",
+    "scan:secrets": "node scripts/scan-secrets.mjs",
+    "smoke:tool-protocol:deepseek": "corepack pnpm --filter @teyrin/model-fabric run test:tool-protocol-live:deepseek",
+    "smoke:tool-protocol:openrouter": "corepack pnpm --filter @teyrin/model-fabric run test:tool-protocol-live:openrouter",
+    "check:visual-tokens": "node scripts/check-visual-tokens.mjs",
+    "check:contrast": "node scripts/check-contrast.mjs",
+    "test:phone-link": "node scripts/test-phone-link.mjs",
+    "test:tooling": "node --test scripts/*.test.mjs",
+    "typecheck": "corepack pnpm --recursive --if-present --workspace-concurrency=8 --filter \"./packages/*\" --filter \"./services/*\" run build && corepack pnpm --filter @teyrin/desktop run typecheck && corepack pnpm --filter @teyrin/collab-web run typecheck",
+    "test": "corepack pnpm --recursive --if-present --workspace-concurrency=8 --filter \"./packages/*\" --filter \"./services/*\" run build && corepack pnpm --recursive --if-present --no-sort --workspace-concurrency=8 run test:run",
+    "check": "corepack pnpm generate:check && corepack pnpm format:check && corepack pnpm lint && corepack pnpm check:visual-tokens && corepack pnpm check:contrast && corepack pnpm typecheck && corepack pnpm test && corepack pnpm test:tooling && corepack pnpm scan:secrets"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.2.0",
+    "eslint": "10.8.1",
+    "prettier": "3.9.6",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.67.0"
+  }
+}

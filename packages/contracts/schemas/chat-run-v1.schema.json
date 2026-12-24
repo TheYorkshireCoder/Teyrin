@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/chat-run/2026-09-12",
+  "title": "ChatRunRecordV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "attempts",
+    "contractVersion",
+    "conversationId",
+    "createdAt",
+    "recordHash",
+    "request",
+    "revision",
+    "runId",
+    "scope",
+    "status",
+    "updatedAt",
+    "userEventDigest",
+    "userEventId"
+  ],
+  "properties": {
+    "attempts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": { "$ref": "#/$defs/attempt" }
+    },
+    "contractVersion": { "const": "2026-09-12" },
+    "conversationId": { "$ref": "#/$defs/id" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "memoryConsideredAt": { "type": "string", "format": "date-time" },
+    "previousRecordHash": { "$ref": "#/$defs/hash" },
+    "recordHash": { "$ref": "#/$defs/hash" },
+    "request": { "$ref": "#/$defs/request" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "runId": { "$ref": "#/$defs/id" },
+    "scope": { "$ref": "#/$defs/scope" },
+    "status": {
+      "enum": [
+        "abandoned",
+        "active",
+        "completed",
+        "reconciliation_required",
+        "retryable"
+      ]
+    },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "userEventDigest": { "$ref": "#/$defs/hash" },
+    "userEventId": { "$ref": "#/$defs/id" }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "classification": {
+      "enum": ["public", "internal", "confidential", "restricted"]
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/id" },
+        "userId": { "$ref": "#/$defs/id" },
+        "workspaceId": { "$ref": "#/$defs/id" }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inputClassification", "modelRoute", "promptDigest"],
+      "properties": {
+        "inputClassification": { "$ref": "#/$defs/classification" },
+        "intent": { "enum": ["auto", "chat", "research", "work"] },
+        "modelId": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}|~[A-Za-z0-9][A-Za-z0-9._:/-]{0,254})$"
+        },
+        "modelRoute": { "$ref": "#/$defs/id" },
+        "promptDigest": { "$ref": "#/$defs/hash" },
+        "researchProviderId": {
+          "enum": [
+            "auto",
+            "duckduckgo",
+            "firecrawl",
+            "openrouter",
+            "perplexity",
+            "tavily"
+          ]
+        }
+      }
+    },
+    "sourceLocator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checksum",
+        "displayLocator",
+        "kind",
+        "sourceId",
+        "versionId"
+      ],
+      "properties": {
+        "checksum": { "$ref": "#/$defs/hash" },
+        "displayLocator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "kind": {
+          "enum": ["connector", "local_file", "public_web", "workspace"]
+        },
+        "sourceId": { "$ref": "#/$defs/id" },
+        "versionId": { "$ref": "#/$defs/id" }
+      }
+    },
+    "artifactLocator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifactId", "contentHash", "taskId", "versionId"],
+      "properties": {
+        "artifactId": { "$ref": "#/$defs/id" },
+        "contentHash": { "$ref": "#/$defs/hash" },
+        "taskId": { "$ref": "#/$defs/id" },
+        "versionId": { "$ref": "#/$defs/id" }
+      }
+    },
+    "attempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifactLocators",
+        "attemptId",
+        "checkpointSequence",
+        "createdAt",
+        "leaseStatus",
+        "partialText",
+        "partialTextTruncated",
+        "requestId",
+        "sourceLocators",
+        "status",
+        "streamId",
+        "taskId",
+        "updatedAt"
+      ],
+      "properties": {
+        "artifactLocators": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/artifactLocator" }
+        },
+        "attemptId": { "$ref": "#/$defs/id" },
+        "checkpointSequence": { "type": "integer", "minimum": 0 },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "eventDigest": { "$ref": "#/$defs/hash" },
+        "leaseStatus": {
+          "enum": [
+            "active",
+            "not_started",
+            "reconciliation_required",
+            "settled"
+          ]
+        },
+        "partialText": { "type": "string", "maxLength": 65536 },
+        "partialTextTruncated": { "type": "boolean" },
+        "previousEventDigest": { "$ref": "#/$defs/hash" },
+        "requestId": { "$ref": "#/$defs/id" },
+        "safeErrorCode": { "$ref": "#/$defs/id" },
+        "sourceLocators": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/sourceLocator" }
+        },
+        "status": {
+          "enum": [
+            "cancel_requested",
+            "cancelled",
+            "completed",
+            "failed",
+            "interrupted",
+            "prepared",
+            "reconciliation_required",
+            "running"
+          ]
+        },
+        "streamId": { "$ref": "#/$defs/id" },
+        "taskId": { "$ref": "#/$defs/id" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

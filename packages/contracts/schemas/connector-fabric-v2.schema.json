@@ -1,0 +1,554 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.teyrin.local/connector-fabric-v2.schema.json",
+  "title": "ConnectorFabricV2",
+  "oneOf": [
+    { "$ref": "#/$defs/ConnectorManifestV2" },
+    { "$ref": "#/$defs/AccountConnectionV2" },
+    { "$ref": "#/$defs/ResourceOptionV2" },
+    { "$ref": "#/$defs/ResourceGrantV2" },
+    { "$ref": "#/$defs/EvidenceGenerationV2" },
+    { "$ref": "#/$defs/ConnectorErrorV2" },
+    { "$ref": "#/$defs/ConnectorHealthV2" },
+    { "$ref": "#/$defs/OpenSourceResultV2" },
+    { "$ref": "#/$defs/ConnectRequestV2" },
+    { "$ref": "#/$defs/ConnectionRequestV2" },
+    { "$ref": "#/$defs/GrantResourceRequestV2" },
+    { "$ref": "#/$defs/SyncResourceRequestV2" },
+    { "$ref": "#/$defs/RevokeRequestV2" },
+    { "$ref": "#/$defs/OpenSourceRequestV2" }
+  ],
+  "$defs": {
+    "Version": { "const": "2026-08-20.1" },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "Sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "Timestamp": { "type": "string", "format": "date-time" },
+    "Provider": {
+      "enum": [
+        "cloudflare",
+        "github",
+        "google",
+        "microsoft",
+        "notion",
+        "sentry",
+        "supabase"
+      ]
+    },
+    "Classification": {
+      "enum": ["public", "internal", "confidential", "restricted"]
+    },
+    "PrincipalScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/Identifier" },
+        "userId": { "$ref": "#/$defs/Identifier" }
+      }
+    },
+    "CanonicalScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/Identifier" },
+        "userId": { "$ref": "#/$defs/Identifier" },
+        "workspaceId": { "$ref": "#/$defs/Identifier" }
+      }
+    },
+    "AuthMode": {
+      "enum": [
+        "api_token",
+        "delegated_pkce",
+        "oauth_browser",
+        "oauth_device",
+        "personal_token"
+      ]
+    },
+    "ConnectorErrorCode": {
+      "enum": [
+        "action_required",
+        "permission_denied",
+        "unavailable",
+        "rate_limited",
+        "invalid_response",
+        "stale",
+        "revoked",
+        "configuration"
+      ]
+    },
+    "ConnectorManifestV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authModes",
+        "contractVersion",
+        "dataClasses",
+        "deniedCapabilities",
+        "id",
+        "limits",
+        "manifestHash",
+        "normalizerVersion",
+        "provider",
+        "readMethods",
+        "resourceKinds",
+        "retryPolicy",
+        "reviewedAt",
+        "transport"
+      ],
+      "properties": {
+        "authModes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/AuthMode" }
+        },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "dataClasses": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "calendar_content",
+              "configuration_metadata",
+              "contact_content",
+              "deployment_metadata",
+              "file_content",
+              "identity_metadata",
+              "incident_metadata",
+              "issue_metadata",
+              "mail_content",
+              "repository_content",
+              "runtime_summary",
+              "schema_metadata",
+              "verification_metadata"
+            ]
+          }
+        },
+        "deniedCapabilities": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": { "type": "string", "maxLength": 128 }
+        },
+        "id": { "$ref": "#/$defs/Identifier" },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "maxAttempts",
+            "maxItemsPerRequest",
+            "maxResponseBytes",
+            "timeoutMs"
+          ],
+          "properties": {
+            "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 4 },
+            "maxItemsPerRequest": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
+            },
+            "maxResponseBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64000000
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 120000
+            }
+          }
+        },
+        "manifestHash": { "$ref": "#/$defs/Sha256" },
+        "normalizerVersion": { "$ref": "#/$defs/Identifier" },
+        "provider": { "$ref": "#/$defs/Provider" },
+        "readMethods": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]+$" }
+        },
+        "resourceKinds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]+$" }
+        },
+        "retryPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["baseDelayMs", "maxAttempts", "retryableErrors"],
+          "properties": {
+            "baseDelayMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            },
+            "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 4 },
+            "retryableErrors": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "enum": ["unavailable", "rate_limited"] }
+            }
+          }
+        },
+        "reviewedAt": { "$ref": "#/$defs/Timestamp" },
+        "transport": {
+          "enum": ["fixed_https", "official_sdk", "hosted_mcp_https"]
+        }
+      }
+    },
+    "AccountConnectionV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authMode",
+        "checkedAt",
+        "contractVersion",
+        "createdAt",
+        "displayIdentity",
+        "id",
+        "manifestHash",
+        "manifestId",
+        "principal",
+        "provider",
+        "status"
+      ],
+      "properties": {
+        "authMode": { "$ref": "#/$defs/AuthMode" },
+        "checkedAt": { "$ref": "#/$defs/Timestamp" },
+        "connectedAt": { "$ref": "#/$defs/Timestamp" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "createdAt": { "$ref": "#/$defs/Timestamp" },
+        "displayIdentity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "id": { "$ref": "#/$defs/Identifier" },
+        "manifestHash": { "$ref": "#/$defs/Sha256" },
+        "manifestId": { "$ref": "#/$defs/Identifier" },
+        "principal": { "$ref": "#/$defs/PrincipalScope" },
+        "provider": { "$ref": "#/$defs/Provider" },
+        "status": {
+          "enum": ["connected", "degraded", "reconnect_required", "revoked"]
+        }
+      }
+    },
+    "ResourceOptionV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "connectionId",
+        "contractVersion",
+        "displayName",
+        "id",
+        "provider",
+        "resourceKind",
+        "selectable"
+      ],
+      "properties": {
+        "connectionId": { "$ref": "#/$defs/Identifier" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "id": { "$ref": "#/$defs/Identifier" },
+        "parentId": { "$ref": "#/$defs/Identifier" },
+        "provider": { "$ref": "#/$defs/Provider" },
+        "resourceKind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]+$",
+          "maxLength": 128
+        },
+        "selectable": { "type": "boolean" },
+        "unavailableReason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        }
+      }
+    },
+    "ResourceGrantV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "capabilityMethods",
+        "checkedAt",
+        "classificationCeiling",
+        "connectionId",
+        "contractVersion",
+        "displayName",
+        "grantedAt",
+        "id",
+        "provider",
+        "providerResourceId",
+        "resourceKind",
+        "scope",
+        "status"
+      ],
+      "properties": {
+        "capabilityMethods": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]+$" }
+        },
+        "checkedAt": { "$ref": "#/$defs/Timestamp" },
+        "classificationCeiling": { "$ref": "#/$defs/Classification" },
+        "connectionId": { "$ref": "#/$defs/Identifier" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "grantedAt": { "$ref": "#/$defs/Timestamp" },
+        "id": { "$ref": "#/$defs/Identifier" },
+        "provider": { "$ref": "#/$defs/Provider" },
+        "providerResourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "resourceKind": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]+$" },
+        "revokedAt": { "$ref": "#/$defs/Timestamp" },
+        "scope": { "$ref": "#/$defs/CanonicalScope" },
+        "status": { "enum": ["active", "revoked"] }
+      }
+    },
+    "EvidenceGenerationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "completedAt",
+        "componentIds",
+        "connectionId",
+        "contractVersion",
+        "generation",
+        "grantId",
+        "id",
+        "omissions",
+        "scope",
+        "snapshotId",
+        "startedAt",
+        "status"
+      ],
+      "properties": {
+        "completedAt": { "$ref": "#/$defs/Timestamp" },
+        "componentIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 512,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/Identifier" }
+        },
+        "connectionId": { "$ref": "#/$defs/Identifier" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "grantId": { "$ref": "#/$defs/Identifier" },
+        "id": { "$ref": "#/$defs/Identifier" },
+        "omissions": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "component", "safeMessage"],
+            "properties": {
+              "code": {
+                "enum": [
+                  "budget",
+                  "binary",
+                  "generated",
+                  "permission",
+                  "provider_unavailable",
+                  "rate_limited",
+                  "unsupported",
+                  "vendor"
+                ]
+              },
+              "component": { "$ref": "#/$defs/Identifier" },
+              "safeMessage": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              }
+            }
+          }
+        },
+        "scope": { "$ref": "#/$defs/CanonicalScope" },
+        "snapshotId": { "$ref": "#/$defs/Identifier" },
+        "startedAt": { "$ref": "#/$defs/Timestamp" },
+        "status": { "enum": ["complete", "complete_with_omissions"] }
+      }
+    },
+    "ConnectorErrorV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "contractVersion", "recoveryAction", "safeMessage"],
+      "properties": {
+        "code": { "$ref": "#/$defs/ConnectorErrorCode" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "correlationId": { "$ref": "#/$defs/Identifier" },
+        "recoveryAction": {
+          "enum": [
+            "connect",
+            "reconnect",
+            "select_resources",
+            "retry",
+            "wait",
+            "contact_admin",
+            "open_settings",
+            "none"
+          ]
+        },
+        "retryAt": { "$ref": "#/$defs/Timestamp" },
+        "safeMessage": { "type": "string", "minLength": 1, "maxLength": 240 }
+      }
+    },
+    "ConnectorHealthV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checkedAt",
+        "connectionId",
+        "contractVersion",
+        "lifecycle",
+        "provider",
+        "resourceCount"
+      ],
+      "properties": {
+        "checkedAt": { "$ref": "#/$defs/Timestamp" },
+        "connectionId": { "$ref": "#/$defs/Identifier" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "error": { "$ref": "#/$defs/ConnectorErrorV2" },
+        "lastSuccessfulSyncAt": { "$ref": "#/$defs/Timestamp" },
+        "lifecycle": {
+          "enum": [
+            "unavailable",
+            "connectable",
+            "authenticating",
+            "connected_no_resources",
+            "selecting_resources",
+            "syncing",
+            "ready",
+            "stale",
+            "degraded",
+            "reconnect_required",
+            "revoked"
+          ]
+        },
+        "provider": { "$ref": "#/$defs/Provider" },
+        "resourceCount": { "type": "integer", "minimum": 0, "maximum": 100000 }
+      }
+    },
+    "OpenSourceResultV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "classification",
+        "contractVersion",
+        "displayTitle",
+        "locatorId"
+      ],
+      "properties": {
+        "classification": { "$ref": "#/$defs/Classification" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "displayTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "excerpt": { "type": "string", "minLength": 1, "maxLength": 64000 },
+        "lineEnd": { "type": "integer", "minimum": 1 },
+        "lineStart": { "type": "integer", "minimum": 1 },
+        "locatorId": { "$ref": "#/$defs/Identifier" },
+        "safeUrl": { "type": "string", "format": "uri", "maxLength": 2048 }
+      },
+      "anyOf": [{ "required": ["excerpt"] }, { "required": ["safeUrl"] }]
+    },
+    "ConnectRequestV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contractVersion", "idempotencyKey", "requestId"],
+      "properties": {
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "idempotencyKey": { "$ref": "#/$defs/Identifier" },
+        "requestId": { "$ref": "#/$defs/Identifier" }
+      }
+    },
+    "ConnectionRequestV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connectionId", "contractVersion", "requestId"],
+      "properties": {
+        "connectionId": { "$ref": "#/$defs/Identifier" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "requestId": { "$ref": "#/$defs/Identifier" }
+      }
+    },
+    "GrantResourceRequestV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "classificationCeiling",
+        "connectionId",
+        "contractVersion",
+        "idempotencyKey",
+        "requestId",
+        "resourceOptionId"
+      ],
+      "properties": {
+        "classificationCeiling": { "$ref": "#/$defs/Classification" },
+        "connectionId": { "$ref": "#/$defs/Identifier" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "idempotencyKey": { "$ref": "#/$defs/Identifier" },
+        "requestId": { "$ref": "#/$defs/Identifier" },
+        "resourceOptionId": { "$ref": "#/$defs/Identifier" }
+      }
+    },
+    "SyncResourceRequestV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "connectionId",
+        "contractVersion",
+        "grantId",
+        "idempotencyKey",
+        "requestId"
+      ],
+      "properties": {
+        "connectionId": { "$ref": "#/$defs/Identifier" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "grantId": { "$ref": "#/$defs/Identifier" },
+        "idempotencyKey": { "$ref": "#/$defs/Identifier" },
+        "requestId": { "$ref": "#/$defs/Identifier" }
+      }
+    },
+    "RevokeRequestV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connectionId", "contractVersion", "requestId", "target"],
+      "properties": {
+        "connectionId": { "$ref": "#/$defs/Identifier" },
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "grantId": { "$ref": "#/$defs/Identifier" },
+        "requestId": { "$ref": "#/$defs/Identifier" },
+        "target": { "enum": ["account", "grant"] }
+      }
+    },
+    "OpenSourceRequestV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contractVersion", "locatorId", "requestId"],
+      "properties": {
+        "contractVersion": { "$ref": "#/$defs/Version" },
+        "locatorId": { "$ref": "#/$defs/Identifier" },
+        "requestId": { "$ref": "#/$defs/Identifier" }
+      }
+    }
+  }
+}

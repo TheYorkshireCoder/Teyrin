@@ -1,0 +1,510 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/chat-loop/2026-08-30",
+  "title": "ChatLoopEventV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "budget",
+    "contractVersion",
+    "conversationId",
+    "eventHash",
+    "id",
+    "occurredAt",
+    "payload",
+    "round",
+    "runId",
+    "scope",
+    "sequence",
+    "state",
+    "taskId",
+    "type"
+  ],
+  "properties": {
+    "budget": { "$ref": "#/$defs/budget" },
+    "contractVersion": { "const": "2026-08-30" },
+    "conversationId": { "$ref": "#/$defs/id" },
+    "eventHash": { "$ref": "#/$defs/hash" },
+    "id": { "$ref": "#/$defs/id" },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "payload": { "$ref": "#/$defs/payload" },
+    "previousHash": { "$ref": "#/$defs/hash" },
+    "round": { "type": "integer", "minimum": 1, "maximum": 8 },
+    "runId": { "$ref": "#/$defs/id" },
+    "scope": { "$ref": "#/$defs/scope" },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "state": {
+      "enum": [
+        "preparing",
+        "model_running",
+        "model_response_recorded",
+        "tool_calls_proposed",
+        "tool_execution",
+        "tool_results_ready",
+        "model_continuation",
+        "completed",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "taskId": { "$ref": "#/$defs/id" },
+    "type": {
+      "enum": [
+        "run.prepared",
+        "round.dispatch_intent",
+        "round.response_recorded",
+        "tool.batch.proposed",
+        "tool.started",
+        "tool.completed",
+        "tool.failed",
+        "round.results_ready",
+        "round.synthesis_ready",
+        "round.continuation_ready",
+        "run.completed",
+        "run.failed",
+        "run.cancelled",
+        "transcript.invalidated"
+      ]
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "classification": {
+      "enum": ["public", "internal", "confidential", "restricted"]
+    },
+    "sourceLocator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checksum",
+        "displayLocator",
+        "kind",
+        "sourceId",
+        "versionId"
+      ],
+      "properties": {
+        "checksum": { "$ref": "#/$defs/hash" },
+        "displayLocator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "kind": {
+          "enum": ["connector", "local_file", "public_web", "workspace"]
+        },
+        "sourceId": { "$ref": "#/$defs/id" },
+        "versionId": { "$ref": "#/$defs/id" }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/id" },
+        "userId": { "$ref": "#/$defs/id" },
+        "workspaceId": { "$ref": "#/$defs/id" }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "completionTokens",
+        "estimatedCostUsdCents",
+        "modelRounds",
+        "promptTokens",
+        "reservedCostUsdCents",
+        "resultBytes",
+        "toolCalls",
+        "totalTokens"
+      ],
+      "properties": {
+        "completionTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8000
+        },
+        "estimatedCostUsdCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 25
+        },
+        "modelRounds": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "promptTokens": { "type": "integer", "minimum": 0, "maximum": 32000 },
+        "reservedCostUsdCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 25
+        },
+        "resultBytes": { "type": "integer", "minimum": 0, "maximum": 524288 },
+        "toolCalls": { "type": "integer", "minimum": 0, "maximum": 16 },
+        "totalTokens": { "type": "integer", "minimum": 0, "maximum": 40000 }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "modelRounds",
+        "toolExecutionDurationMs",
+        "toolRounds",
+        "totalDurationMs"
+      ],
+      "properties": {
+        "modelRounds": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "toolExecutionDurationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1920000
+        },
+        "toolRounds": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "totalDurationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120000
+        }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "conversationId",
+        "eventHash",
+        "eventId",
+        "messageDigest",
+        "sequence"
+      ],
+      "properties": {
+        "conversationId": { "$ref": "#/$defs/id" },
+        "eventHash": { "$ref": "#/$defs/hash" },
+        "eventId": { "$ref": "#/$defs/id" },
+        "messageDigest": { "$ref": "#/$defs/hash" },
+        "sequence": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["digest", "model", "profileId", "provider"],
+      "properties": {
+        "digest": { "$ref": "#/$defs/hash" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "textBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "type"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 32768 },
+        "type": { "const": "text" }
+      }
+    },
+    "toolCallBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["argumentsJson", "id", "name", "type"],
+      "properties": {
+        "argumentsJson": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32768
+        },
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/id" },
+        "type": { "const": "tool_call" }
+      }
+    },
+    "toolResultBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "content",
+        "name",
+        "status",
+        "toolCallId",
+        "truncated",
+        "type"
+      ],
+      "properties": {
+        "content": { "type": "string", "minLength": 1, "maxLength": 32768 },
+        "name": { "$ref": "#/$defs/id" },
+        "status": { "enum": ["success", "error"] },
+        "toolCallId": { "$ref": "#/$defs/id" },
+        "truncated": { "type": "boolean" },
+        "type": { "const": "tool_result" }
+      }
+    },
+    "assistantMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["content", "id", "role", "sourceTrust"],
+      "properties": {
+        "content": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/textBlock" },
+              { "$ref": "#/$defs/toolCallBlock" }
+            ]
+          }
+        },
+        "id": { "$ref": "#/$defs/id" },
+        "role": { "const": "assistant" },
+        "sourceTrust": { "const": "external" }
+      }
+    },
+    "toolMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["content", "id", "role", "sourceTrust"],
+      "properties": {
+        "content": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": { "$ref": "#/$defs/toolResultBlock" }
+        },
+        "id": { "$ref": "#/$defs/id" },
+        "role": { "const": "tool" },
+        "sourceTrust": { "const": "external" }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["completionTokens", "promptTokens", "totalTokens"],
+      "properties": {
+        "completionTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8000
+        },
+        "promptTokens": { "type": "integer", "minimum": 0, "maximum": 32000 },
+        "totalTokens": { "type": "integer", "minimum": 0, "maximum": 40000 }
+      }
+    },
+    "payload": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["anchor", "inputFingerprint", "kind"],
+          "properties": {
+            "anchor": { "$ref": "#/$defs/anchor" },
+            "inputFingerprint": { "$ref": "#/$defs/hash" },
+            "kind": { "const": "run.prepared" },
+            "parentChatAttemptId": { "$ref": "#/$defs/id" },
+            "parentChatRunId": { "$ref": "#/$defs/id" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "classification",
+            "kind",
+            "manifestDigest",
+            "requestHash",
+            "requestId",
+            "route"
+          ],
+          "properties": {
+            "classification": { "$ref": "#/$defs/classification" },
+            "kind": { "const": "round.dispatch_intent" },
+            "manifestDigest": { "$ref": "#/$defs/hash" },
+            "requestHash": { "$ref": "#/$defs/hash" },
+            "requestId": { "$ref": "#/$defs/id" },
+            "route": { "$ref": "#/$defs/route" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "completion",
+            "kind",
+            "responseClassification",
+            "responseHash",
+            "usage"
+          ],
+          "properties": {
+            "completion": { "$ref": "#/$defs/assistantMessage" },
+            "kind": { "const": "round.response_recorded" },
+            "responseClassification": { "$ref": "#/$defs/classification" },
+            "responseHash": { "$ref": "#/$defs/hash" },
+            "usage": { "$ref": "#/$defs/usage" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "callIds",
+            "classification",
+            "kind",
+            "manifestDigest",
+            "requestId"
+          ],
+          "properties": {
+            "callIds": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": { "$ref": "#/$defs/id" }
+            },
+            "classification": { "$ref": "#/$defs/classification" },
+            "kind": { "const": "tool.batch.proposed" },
+            "manifestDigest": { "$ref": "#/$defs/hash" },
+            "requestId": { "$ref": "#/$defs/id" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "requestHash", "toolCallId", "toolName"],
+          "properties": {
+            "kind": { "const": "tool.started" },
+            "requestHash": { "$ref": "#/$defs/hash" },
+            "toolCallId": { "$ref": "#/$defs/id" },
+            "toolName": { "$ref": "#/$defs/id" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "durationMs",
+            "kind",
+            "result",
+            "resultClassification",
+            "resultHash"
+          ],
+          "properties": {
+            "durationMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 120000
+            },
+            "kind": { "const": "tool.completed" },
+            "result": { "$ref": "#/$defs/toolMessage" },
+            "resultClassification": { "$ref": "#/$defs/classification" },
+            "resultHash": { "$ref": "#/$defs/hash" },
+            "sourceLocators": {
+              "type": "array",
+              "maxItems": 64,
+              "items": { "$ref": "#/$defs/sourceLocator" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "durationMs",
+            "errorCode",
+            "kind",
+            "result",
+            "resultClassification",
+            "resultHash"
+          ],
+          "properties": {
+            "durationMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 120000
+            },
+            "errorCode": { "$ref": "#/$defs/id" },
+            "kind": { "const": "tool.failed" },
+            "result": { "$ref": "#/$defs/toolMessage" },
+            "resultClassification": { "$ref": "#/$defs/classification" },
+            "resultHash": { "$ref": "#/$defs/hash" },
+            "sourceLocators": {
+              "type": "array",
+              "maxItems": 64,
+              "items": { "$ref": "#/$defs/sourceLocator" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "round.results_ready" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "round.continuation_ready" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "round.synthesis_ready" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "assistantAnchor",
+            "completionHash",
+            "finalClassification",
+            "kind",
+            "metrics"
+          ],
+          "properties": {
+            "assistantAnchor": { "$ref": "#/$defs/anchor" },
+            "completionHash": { "$ref": "#/$defs/hash" },
+            "finalClassification": { "$ref": "#/$defs/classification" },
+            "kind": { "const": "run.completed" },
+            "metrics": { "$ref": "#/$defs/metrics" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["errorCode", "kind", "metrics"],
+          "properties": {
+            "errorCode": { "$ref": "#/$defs/id" },
+            "kind": { "const": "run.failed" },
+            "metrics": { "$ref": "#/$defs/metrics" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "metrics", "reason"],
+          "properties": {
+            "kind": { "const": "run.cancelled" },
+            "metrics": { "$ref": "#/$defs/metrics" },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 1024 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "reason"],
+          "properties": {
+            "kind": { "const": "transcript.invalidated" },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 1024 }
+          }
+        }
+      ]
+    }
+  }
+}

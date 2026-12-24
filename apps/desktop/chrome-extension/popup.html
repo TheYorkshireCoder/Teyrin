@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Teyrin</title>
+    <link href="popup.css" rel="stylesheet" />
+  </head>
+  <body>
+    <h1>Teyrin</h1>
+    <p id="status" role="status"></p>
+    <form hidden id="pair">
+      <label for="code">Pairing code</label>
+      <input autocomplete="off" id="code" required spellcheck="false" />
+      <p class="note">In Teyrin: Settings, Safety, Your own Chrome.</p>
+      <button type="submit">Connect</button>
+    </form>
+    <button hidden id="share" type="button"></button>
+    <button class="stop" hidden id="stop" type="button">Stop Teyrin</button>
+    <button class="plain" hidden id="again" type="button">
+      Enter a new code
+    </button>
+    <script src="popup.js"></script>
+  </body>
+</html>

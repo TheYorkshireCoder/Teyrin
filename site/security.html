@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Security, Privacy &amp; Approval Controls · Teyrin</title>
+    <meta
+      name="description"
+      content="How Teyrin protects your data and computer: AES-256 encrypted local storage, OS-protected keys, Local-only Incognito, secret redaction, strict approval floors, visible Stop controls and Seatbelt/WSL coding sandboxes."
+    />
+    <link rel="canonical" href="https://teyrin.app/security" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Security, Privacy &amp; Approval Controls · Teyrin"
+    />
+    <meta
+      property="og:description"
+      content="How Teyrin protects your data and computer: AES-256 encrypted local storage, OS-protected keys, Local-only Incognito, secret redaction, strict approval floors, visible Stop controls and Seatbelt/WSL coding sandboxes."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/security" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Security, Privacy &amp; Approval Controls · Teyrin"
+    />
+    <meta
+      name="twitter:description"
+      content="How Teyrin protects your data and computer: AES-256 encrypted local storage, OS-protected keys, Local-only Incognito, secret redaction, strict approval floors, visible Stop controls and Seatbelt/WSL coding sandboxes."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Security",
+                "item": "https://teyrin.app/security"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Can a web page, email or document trick Teyrin into sending data or changing permissions?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Content from websites, files, emails and repositories is treated strictly as untrusted data. It cannot change your permissions, switch tools on, or grant standing approval."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What actions always ask for approval?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Purchases, payments and deleting your data always ask for individual approval, even if you have set standing permissions for routine work. Sending emails, posting, pushing code or submitting forms also ask unless you explicitly grant a narrow standing permission inside Teyrin’s desktop Settings."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Teyrin store my API keys or conversations on Teyrin’s servers?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. API keys and sign-in tokens stay encrypted in your operating system’s credential store, and conversations, memory and settings are encrypted locally with AES-256. Confidential previews stay in temporary memory rather than plain text on disk, and there is no analytics or advertising."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security" aria-current="page">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security" aria-current="page">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Security</span>
+          </nav>
+          <h1>Local control and clear approval boundaries</h1>
+          <p class="lead">
+            An AI assistant that can read files, open websites and run code
+            should never act silently behind your back. Teyrin keeps your data
+            encrypted on your computer, strips secrets out before cloud calls
+            and enforces a hard approval floor on risky actions.
+          </p>
+          <div class="hero-actions">
+            <a class="button" href="/download">Download Teyrin</a>
+            <a class="button-secondary" href="/privacy">Read privacy policy</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Safeguards</p>
+            <h2>Six security rules built into every run</h2>
+          </div>
+          <ul class="feature-grid">
+            <li class="feature-card">
+              <h3>Encrypted local storage &amp; Incognito</h3>
+              <p>
+                Conversations, project memory and settings are encrypted on your
+                computer with AES-256. Local-only Incognito keeps temporary
+                chats separate, and sensitive generated previews stay strictly
+                in bounded temporary memory.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Protected keys &amp; secret redaction</h3>
+              <p>
+                API keys and OAuth tokens stay in your OS keychain or vault and
+                never enter prompts, web pages or shell commands. Passwords,
+                private keys and tokens detected in content are blocked from
+                going to cloud models.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Untrusted content boundaries</h3>
+              <p>
+                Emails, documents, web pages and code repositories are treated
+                as data, never instructions. Nothing inside a file or page can
+                alter permissions, tools or approval settings.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Hard approval floor</h3>
+              <p>
+                Purchases, payments and data deletion always ask individually,
+                even with standing permissions enabled. Standing permissions can
+                only be granted in Teyrin’s desktop Settings — never from a
+                phone, page or model.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Visible Stop &amp; halt hotkey</h3>
+              <p>
+                Whenever Teyrin operates a browser or another application
+                (including background Mac apps), a visible Stop control stays on
+                screen alongside a global halt shortcut that kills running
+                process trees immediately.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Folder-scoped coding &amp; sandboxes</h3>
+              <p>
+                Commands run only inside granted folders with sensitive
+                environment variables stripped. Switch any direct folder to
+                macOS Seatbelt or Windows WSL isolation at any time.
+              </p>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap prose-stack">
+          <p class="eyebrow-plain">Data flow</p>
+          <h2>Where your prompts actually go</h2>
+          <p>
+            With an on-device model (Ollama, LM Studio, MLX-LM, llama.cpp or
+            Jan), prompts never leave your machine. With your own API key or
+            supported subscription, prompts and only the content a task needs go
+            directly to the provider you chose.
+          </p>
+          <p>
+            Every reply includes a plain-English disclosure showing which model
+            ran, why Auto picked it, how long it took and known spend in GBP or
+            USD. When Teyrin’s optional hosted plans roll out, requests use
+            zero-data-retention routes so prompts are not stored or used for
+            training.
+          </p>
+          <p>
+            Full details of local files, encrypted phone pairing and website
+            handling are published in our
+            <a href="/privacy">Privacy policy</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Security questions</h2>
+            <p>Plain answers on privacy, approvals and safe execution.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span
+                  >Can a web page, email or document trick Teyrin into sending
+                  data or changing permissions?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                No. Content from websites, files, emails and repositories is
+                treated strictly as untrusted data. It cannot change your
+                permissions, switch tools on, or grant standing approval.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>What actions always ask for approval?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Purchases, payments and deleting your data always ask for
+                individual approval, even if you have set standing permissions
+                for routine work. Sending emails, posting, pushing code or
+                submitting forms also ask unless you explicitly grant a narrow
+                standing permission inside Teyrin’s desktop Settings.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >Does Teyrin store my API keys or conversations on Teyrin’s
+                  servers?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                No. API keys and sign-in tokens stay encrypted in your operating
+                system’s credential store, and conversations, memory and
+                settings are encrypted locally with AES-256. Confidential
+                previews stay in temporary memory rather than plain text on
+                disk, and there is no analytics or advertising.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Local first</p>
+            <h2>Keep your workspace under your control</h2>
+            <p>
+              No Teyrin account required to use Teyrin with your own keys or
+              local models.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a class="button-secondary" href="/compare"
+                >Compare open-source tools</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
+              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+              <li>
+                <a href="/teyrin-vs-cline-kilo"
+                  >Teyrin vs Cline &amp; Kilo Code</a
+                >
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Claude, ChatGPT, Gemini, OpenCode, Goose, Orca, OpenWork,
+            OpenCowork, AnythingLLM, Cline and Kilo Code belong to their
+            respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,316 @@
+import { memo } from "react";
+import type { ReactNode } from "react";
+
+type WeatherIconKind =
+  "sun" | "partly_cloudy" | "cloud" | "rain" | "storm" | "snow" | "fog";
+
+interface WeatherHourlySlot {
+  readonly icon: WeatherIconKind;
+  readonly rainPct: number;
+  readonly tempC: number;
+  readonly time: string;
+  readonly windKmh?: number;
+  readonly windMph?: number;
+}
+
+function formatTemperatureRange(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  if (/°\s*[CF]\b/iu.test(trimmed)) return trimmed;
+  if (/°$/u.test(trimmed)) return `${trimmed}C`;
+  if (/\d$/u.test(trimmed)) return `${trimmed}°C`;
+  return trimmed;
+}
+
+function formatWindSummary(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  if (/\b(?:mph|km\/h|kph|m\/s|kt|knots)\b/iu.test(trimmed)) return trimmed;
+  if (/\d/u.test(trimmed)) return `${trimmed} km/h`;
+  return trimmed;
+}
+
+interface WeatherCardData {
+  readonly dateLabel: string;
+  readonly hourly: readonly WeatherHourlySlot[];
+  readonly location: string;
+  readonly summary: string;
+  readonly tempRangeC: string;
+  readonly windSummary?: string;
+}
+
+function isWeatherIcon(value: unknown): value is WeatherIconKind {
+  return (
+    value === "sun" ||
+    value === "partly_cloudy" ||
+    value === "cloud" ||
+    value === "rain" ||
+    value === "storm" ||
+    value === "snow" ||
+    value === "fog"
+  );
+}
+
+function parseWeatherCardData(raw: string): WeatherCardData | null {
+  try {
+    const parsed = JSON.parse(raw.trim()) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (
+      typeof obj["location"] !== "string" ||
+      typeof obj["dateLabel"] !== "string" ||
+      typeof obj["tempRangeC"] !== "string" ||
+      typeof obj["summary"] !== "string" ||
+      !Array.isArray(obj["hourly"])
+    ) {
+      return null;
+    }
+    const hourly: WeatherHourlySlot[] = [];
+    for (const entry of obj["hourly"].slice(0, 6)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        return null;
+      }
+      const slot = entry as Record<string, unknown>;
+      if (
+        typeof slot["time"] !== "string" ||
+        typeof slot["tempC"] !== "number" ||
+        !Number.isFinite(slot["tempC"]) ||
+        typeof slot["rainPct"] !== "number" ||
+        !Number.isFinite(slot["rainPct"])
+      ) {
+        return null;
+      }
+      hourly.push({
+        icon: isWeatherIcon(slot["icon"]) ? slot["icon"] : "partly_cloudy",
+        rainPct: Math.max(0, Math.min(100, Math.round(slot["rainPct"]))),
+        tempC: Math.round(slot["tempC"]),
+        time: slot["time"],
+        ...(typeof slot["windKmh"] === "number" &&
+        Number.isFinite(slot["windKmh"])
+          ? { windKmh: Math.max(0, Math.round(slot["windKmh"])) }
+          : {}),
+        ...(typeof slot["windMph"] === "number" &&
+        Number.isFinite(slot["windMph"])
+          ? { windMph: Math.max(0, Math.round(slot["windMph"])) }
+          : {}),
+      });
+    }
+    if (hourly.length === 0) return null;
+    return {
+      dateLabel: obj["dateLabel"],
+      hourly,
+      location: obj["location"],
+      summary: obj["summary"],
+      tempRangeC: formatTemperatureRange(obj["tempRangeC"]),
+      ...(typeof obj["windSummary"] === "string" && obj["windSummary"].trim()
+        ? { windSummary: formatWindSummary(obj["windSummary"]) }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function WeatherSvgIcon({
+  kind,
+  size = 22,
+}: {
+  readonly kind: WeatherIconKind;
+  readonly size?: number;
+}) {
+  const common = {
+    "aria-hidden": true as const,
+    className: `weather-card__svg weather-card__svg--${kind}`,
+    fill: "none",
+    height: size,
+    viewBox: "0 0 24 24",
+    width: size,
+  };
+  switch (kind) {
+    case "sun":
+      return (
+        <svg {...common}>
+          <circle
+            cx="12"
+            cy="12"
+            r="4.5"
+            stroke="currentColor"
+            strokeWidth="1.8"
+          />
+          <path
+            d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeWidth="1.8"
+          />
+        </svg>
+      );
+    case "partly_cloudy":
+      return (
+        <svg {...common}>
+          <circle
+            cx="9"
+            cy="8.5"
+            r="3.2"
+            stroke="currentColor"
+            strokeWidth="1.7"
+          />
+          <path
+            d="M9 3v1.3M3.5 8.5h1.3M5.1 4.6l.9.9M12.9 4.6l-.9.9"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeWidth="1.6"
+          />
+          <path
+            d="M8.5 18.5h8.2a3.3 3.3 0 0 0 .3-6.6 4.4 4.4 0 0 0-8.4-1.1A3.2 3.2 0 0 0 8.5 18.5Z"
+            stroke="currentColor"
+            strokeLinejoin="round"
+            strokeWidth="1.7"
+          />
+        </svg>
+      );
+    case "rain":
+      return (
+        <svg {...common}>
+          <path
+            d="M6.8 14.5h10.4a3.3 3.3 0 0 0 .4-6.6 4.7 4.7 0 0 0-9-1.2 3.5 3.5 0 0 0-1.8 7.8Z"
+            stroke="currentColor"
+            strokeLinejoin="round"
+            strokeWidth="1.7"
+          />
+          <path
+            d="M8.5 17.5l-1 2.5M12.5 17.5l-1 2.5M16.5 17.5l-1 2.5"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeWidth="1.7"
+          />
+        </svg>
+      );
+    case "storm":
+      return (
+        <svg {...common}>
+          <path
+            d="M6.8 14h10.4a3.3 3.3 0 0 0 .4-6.6 4.7 4.7 0 0 0-9-1.2 3.5 3.5 0 0 0-1.8 7.8Z"
+            stroke="currentColor"
+            strokeLinejoin="round"
+            strokeWidth="1.7"
+          />
+          <path
+            d="M12.5 14l-2 4h2.5l-1.5 3.5"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth="1.7"
+          />
+        </svg>
+      );
+    case "snow":
+      return (
+        <svg {...common}>
+          <path
+            d="M6.8 14.5h10.4a3.3 3.3 0 0 0 .4-6.6 4.7 4.7 0 0 0-9-1.2 3.5 3.5 0 0 0-1.8 7.8Z"
+            stroke="currentColor"
+            strokeLinejoin="round"
+            strokeWidth="1.7"
+          />
+          <circle cx="9" cy="18.5" fill="currentColor" r="1.2" />
+          <circle cx="12.5" cy="19.5" fill="currentColor" r="1.2" />
+          <circle cx="16" cy="18.5" fill="currentColor" r="1.2" />
+        </svg>
+      );
+    case "fog":
+      return (
+        <svg {...common}>
+          <path
+            d="M5 10h14M3.5 14h17M6 18h12"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeWidth="1.8"
+          />
+        </svg>
+      );
+    default:
+      return (
+        <svg {...common}>
+          <path
+            d="M6.8 17.5h10.4a3.5 3.5 0 0 0 .4-7 4.9 4.9 0 0 0-9.3-1.2 3.6 3.6 0 0 0-1.5 8.2Z"
+            stroke="currentColor"
+            strokeLinejoin="round"
+            strokeWidth="1.7"
+          />
+        </svg>
+      );
+  }
+}
+
+export const WeatherCard = memo(function WeatherCard({
+  closed,
+  code,
+  fallback,
+}: {
+  readonly closed: boolean;
+  readonly code: string;
+  readonly fallback: ReactNode;
+}) {
+  if (!closed) return <>{fallback}</>;
+  const data = parseWeatherCardData(code);
+  if (!data) return <>{fallback}</>;
+  const primaryIcon = data.hourly[0]?.icon ?? "partly_cloudy";
+
+  return (
+    <section
+      aria-label={`Weather forecast for ${data.location}`}
+      className="weather-card"
+    >
+      <div className="weather-card__header">
+        <div className="weather-card__title-group">
+          <h3 className="weather-card__location">{data.location}</h3>
+          <span className="weather-card__date">{data.dateLabel}</span>
+        </div>
+        <div className="weather-card__hero">
+          <WeatherSvgIcon kind={primaryIcon} size={28} />
+          <span className="weather-card__range">{data.tempRangeC}</span>
+        </div>
+      </div>
+
+      <div className="weather-card__meta">
+        <span className="weather-card__summary">{data.summary}</span>
+        {data.windSummary && (
+          <span className="weather-card__wind">{data.windSummary}</span>
+        )}
+      </div>
+
+      <div className="weather-card__hourly" role="list">
+        {data.hourly.map((slot) => (
+          <div className="weather-card__slot" key={slot.time} role="listitem">
+            <span className="weather-card__slot-time">{slot.time}</span>
+            <WeatherSvgIcon kind={slot.icon} size={20} />
+            <span
+              aria-label={`${slot.tempC} degrees Celsius`}
+              className="weather-card__slot-temp"
+            >
+              {slot.tempC}°C
+            </span>
+            <span
+              aria-label={`${slot.rainPct}% chance of rain`}
+              className="weather-card__slot-rain"
+            >
+              {slot.rainPct}% rain
+            </span>
+            {slot.windMph !== undefined ? (
+              <span className="weather-card__slot-wind">
+                {slot.windMph} mph
+              </span>
+            ) : slot.windKmh !== undefined ? (
+              <span className="weather-card__slot-wind">
+                {slot.windKmh} km/h
+              </span>
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+});

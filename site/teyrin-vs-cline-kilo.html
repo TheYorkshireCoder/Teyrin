@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Teyrin vs Cline &amp; Kilo Code (2026) · Open-Source AI Comparison
+    </title>
+    <meta
+      name="description"
+      content="Compare Teyrin against Apache-2.0 IDE coding extensions Cline and Kilo Code: inline VS Code coding vs a standalone desktop AI workspace for documents, research, email, browser automation, parallel code teams and phone approvals."
+    />
+    <link rel="canonical" href="https://teyrin.app/teyrin-vs-cline-kilo" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Teyrin vs Cline &amp; Kilo Code (2026) · Open-Source AI Comparison"
+    />
+    <meta
+      property="og:description"
+      content="Compare Teyrin against Apache-2.0 IDE coding extensions Cline and Kilo Code: inline VS Code coding vs a standalone desktop AI workspace for documents, research, email, browser automation, parallel code teams and phone approvals."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/teyrin-vs-cline-kilo" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Teyrin vs Cline &amp; Kilo Code (2026) · Open-Source AI Comparison"
+    />
+    <meta
+      name="twitter:description"
+      content="Compare Teyrin against Apache-2.0 IDE coding extensions Cline and Kilo Code: inline VS Code coding vs a standalone desktop AI workspace for documents, research, email, browser automation, parallel code teams and phone approvals."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Compare",
+                "item": "https://teyrin.app/compare"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Teyrin vs Cline & Kilo Code",
+                "item": "https://teyrin.app/teyrin-vs-cline-kilo"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Can I keep using VS Code with Cline or Kilo Code alongside Teyrin?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Teyrin works cleanly alongside VS Code and any editor. Many builders use an IDE extension for tight single-file edits and Teyrin for proposals, spreadsheets, cited research, inbox work, scheduled tasks, parallel worktree runs and mobile approvals."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Teyrin support local models just like Cline and Kilo Code?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes — and Teyrin automatically discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan with one-click Auto Local only and Local-only Incognito modes."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare" aria-current="page">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare" aria-current="page">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <a href="/compare">Compare</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Teyrin vs Cline & Kilo Code</span>
+          </nav>
+          <h1>Teyrin vs Cline & Kilo Code</h1>
+          <p class="lead">
+            Cline and Kilo Code are leading Apache-2.0 autonomous coding agents
+            that live inside VS Code (and CLI). Teyrin is a standalone desktop
+            AI workspace that runs beside your editor — bringing parallel
+            verified teams, native Word/Excel/PowerPoint creation, cited web
+            research, Gmail/Calendar connectors, browser and Mac app control,
+            Auto GBP/USD routing and encrypted phone approvals.
+          </p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="verdict-grid">
+            <div class="verdict-card verdict-card-primary">
+              <h3>Choose Teyrin when you want…</h3>
+              <ul>
+                <li>
+                  Standalone desktop workspace covering documents, spreadsheets,
+                  slide decks, research, email and code — not tied to VS Code.
+                </li>
+                <li>
+                  Native Work Studio (.docx, .xlsx, .pptx, PDF + quality checks)
+                  with zero Python or LibreOffice setup.
+                </li>
+                <li>
+                  Parallel AI teams inside isolated Git worktrees with
+                  independent verification and exact-commit merge approval.
+                </li>
+                <li>
+                  Built-in browser pane, Chrome extension bridge, background Mac
+                  app control and recurring scheduled automations.
+                </li>
+                <li>
+                  AES-256 encrypted local storage, secret redaction, hard
+                  payment/deletion approval floor and encrypted phone companion.
+                </li>
+              </ul>
+            </div>
+            <div class="verdict-card">
+              <h3>Choose Cline & Kilo Code when you want…</h3>
+              <ul>
+                <li>
+                  Tight inside-the-editor experience directly inside VS Code
+                  source buffers, diagnostics and terminal panes.
+                </li>
+                <li>
+                  Established Apache-2.0 IDE ecosystems: Cline’s Plan-and-Act
+                  loop and Kilo Code’s Architect/Coder/Debugger modes with
+                  zero-markup model access.
+                </li>
+                <li>
+                  Public GitHub repositories with large IDE-developer
+                  communities.
+                </li>
+              </ul>
+            </div>
+          </div>
+          <p class="meta-note">
+            Reviewed 24 December 2026. Published pages note Cline is joining
+            Replit with ClinePass winding down after 15 January 2027, while Kilo
+            Code offers Teams ($15/user/mo without models) and Kilo Pass ($19
+            credits). Neither project is affiliated with Teyrin.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Side by side</p>
+            <h2>Key differences at a glance</h2>
+          </div>
+          <div class="compare-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Area</th>
+                  <th scope="col" class="col-teyrin">Teyrin</th>
+                  <th scope="col">Cline & Kilo Code</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Licence</th>
+                  <td>Apache-2.0</td>
+                  <td>Apache-2.0</td>
+                </tr>
+                <tr>
+                  <th scope="row">Where it runs</th>
+                  <td>Standalone desktop app + Android/iPhone companion</td>
+                  <td>VS Code extension / CLI</td>
+                </tr>
+                <tr>
+                  <th scope="row">Native Office Work Studio</th>
+                  <td class="cell-yes">
+                    Built in (.docx/.xlsx/.pptx + PDF + checks)
+                  </td>
+                  <td class="cell-no">No</td>
+                </tr>
+                <tr>
+                  <th scope="row">Direct IDE buffer integration</th>
+                  <td class="cell-part">
+                    Edits repos &amp; diffs alongside any editor
+                  </td>
+                  <td class="cell-yes">Core strength inside VS Code</td>
+                </tr>
+                <tr>
+                  <th scope="row">Parallel teams &amp; Git worktrees</th>
+                  <td class="cell-yes">
+                    Yes + independent checker + merge approval
+                  </td>
+                  <td class="cell-part">Sequential modes / sub-tasks</td>
+                </tr>
+                <tr>
+                  <th scope="row">Connectors &amp; scheduled jobs</th>
+                  <td class="cell-yes">
+                    Gmail, Drive, Calendar, Microsoft, GitHub, Notion +
+                    schedules
+                  </td>
+                  <td class="cell-part">MCP tools inside editor</td>
+                </tr>
+                <tr>
+                  <th scope="row">Auto routing &amp; GBP/USD card</th>
+                  <td class="cell-yes">
+                    5 presets + Custom team + per-reply spend
+                  </td>
+                  <td class="cell-part">Manual model picker / modes</td>
+                </tr>
+                <tr>
+                  <th scope="row">Phone companion</th>
+                  <td class="cell-yes">
+                    Android &amp; iPhone (live progress, biometric approvals)
+                  </td>
+                  <td class="cell-no">No</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="meta-note">
+            Explore
+            <a href="/open-source">why Teyrin stands apart under Apache-2.0</a>
+            or browse <a href="/compare">all seven open-source comparisons</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Common questions</h2>
+            <p>Practical answers for comparing Teyrin and Cline & Kilo Code.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span
+                  >Can I keep using VS Code with Cline or Kilo Code alongside
+                  Teyrin?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Teyrin works cleanly alongside VS Code and any editor. Many
+                builders use an IDE extension for tight single-file edits and
+                Teyrin for proposals, spreadsheets, cited research, inbox work,
+                scheduled tasks, parallel worktree runs and mobile approvals.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >Does Teyrin support local models just like Cline and Kilo
+                  Code?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes — and Teyrin automatically discovers Ollama, LM Studio,
+                MLX-LM, llama.cpp and Jan with one-click Auto Local only and
+                Local-only Incognito modes.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Apache-2.0 licensed</p>
+            <h2>
+              Keep your editor — give the rest of your desk an AI workspace
+            </h2>
+            <p>
+              Download free for macOS or Linux Preview with no account required.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a class="button-secondary" href="/compare"
+                >Compare open-source tools</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
+              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+              <li>
+                <a href="/teyrin-vs-cline-kilo"
+                  >Teyrin vs Cline &amp; Kilo Code</a
+                >
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Claude, ChatGPT, Gemini, OpenCode, Goose, Orca, OpenWork,
+            OpenCowork, AnythingLLM, Cline and Kilo Code belong to their
+            respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

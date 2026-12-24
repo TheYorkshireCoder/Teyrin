@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Teyrin vs Goose (2026) · Apache-2.0 AI Workspace Comparison</title>
+    <meta
+      name="description"
+      content="Compare Teyrin and Block/Linux Foundation’s Goose: both Apache-2.0, local-friendly AI agents. See where Goose’s Rust MCP CLI excels and where Teyrin adds native Office Work Studio, Auto routing, approvals and phone companion."
+    />
+    <link rel="canonical" href="https://teyrin.app/teyrin-vs-goose" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Teyrin vs Goose (2026) · Apache-2.0 AI Workspace Comparison"
+    />
+    <meta
+      property="og:description"
+      content="Compare Teyrin and Block/Linux Foundation’s Goose: both Apache-2.0, local-friendly AI agents. See where Goose’s Rust MCP CLI excels and where Teyrin adds native Office Work Studio, Auto routing, approvals and phone companion."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/teyrin-vs-goose" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Teyrin vs Goose (2026) · Apache-2.0 AI Workspace Comparison"
+    />
+    <meta
+      name="twitter:description"
+      content="Compare Teyrin and Block/Linux Foundation’s Goose: both Apache-2.0, local-friendly AI agents. See where Goose’s Rust MCP CLI excels and where Teyrin adds native Office Work Studio, Auto routing, approvals and phone companion."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Compare",
+                "item": "https://teyrin.app/compare"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Teyrin vs Goose",
+                "item": "https://teyrin.app/teyrin-vs-goose"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Both Teyrin and Goose are Apache-2.0 — what is the real difference?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Goose shines as a lightweight, developer-centric Rust MCP agent with YAML recipes and IDE ACP integration. Teyrin is built as an all-in-one desktop workspace for non-technical owners and developers alike, with built-in Office document creation, visual approval floors, smart Auto cost routing, encrypted storage and mobile approvals ready on first launch."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Teyrin support MCP connectors too?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Teyrin connects to optional MCP servers and built-in connectors (Gmail, Drive, Calendar, Microsoft 365, GitHub, Notion) while keeping tool permissions visible and owner-controlled in Settings."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare" aria-current="page">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare" aria-current="page">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <a href="/compare">Compare</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Teyrin vs Goose</span>
+          </nav>
+          <h1>Teyrin vs Goose</h1>
+          <p class="lead">
+            Goose (created by Block, now under the Linux Foundation’s Agentic AI
+            Foundation) is a fast Apache-2.0 Rust desktop and CLI agent known
+            for MCP extensibility and YAML recipes. Teyrin shares the same
+            Apache-2.0 commitment while adding a complete zero-setup Work
+            Studio, visual approval cards, background Mac app control, smart
+            Auto GBP/USD routing and a paired phone app.
+          </p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="verdict-grid">
+            <div class="verdict-card verdict-card-primary">
+              <h3>Choose Teyrin when you want…</h3>
+              <ul>
+                <li>
+                  Native Word, Excel, PowerPoint and PDF Work Studio with
+                  quality checks — no MCP servers or Python scripts required.
+                </li>
+                <li>
+                  Five smart Auto routing presets plus per-reply model choice
+                  reasoning and GBP/USD cost disclosure.
+                </li>
+                <li>
+                  Plain-English scheduled tasks, built-in browser pane, Chrome
+                  bridge and background Mac app control with Stop bar.
+                </li>
+                <li>
+                  Hard approval floor for purchases, payments and data deletion,
+                  plus secret redaction before cloud calls.
+                </li>
+                <li>
+                  AES-256 encrypted local storage, Local-only Incognito and
+                  encrypted Android/iPhone companion apps.
+                </li>
+              </ul>
+            </div>
+            <div class="verdict-card">
+              <h3>Choose Goose when you want…</h3>
+              <ul>
+                <li>
+                  Lightweight Rust binary with both a desktop UI and a
+                  scriptable CI/CD-friendly CLI.
+                </li>
+                <li>
+                  Deep reference-client support for Model Context Protocol (MCP)
+                  extensions and Agent Client Protocol (ACP) inside IDEs.
+                </li>
+                <li>
+                  Repeatable YAML recipes and neutral Linux Foundation open
+                  governance with 85+ provider adapters.
+                </li>
+              </ul>
+            </div>
+          </div>
+          <p class="meta-note">
+            Reviewed 24 December 2026. Goose is Apache-2.0 licensed under the
+            Agentic AI Foundation (Linux Foundation) and is not affiliated with
+            Teyrin.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Side by side</p>
+            <h2>Key differences at a glance</h2>
+          </div>
+          <div class="compare-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Area</th>
+                  <th scope="col" class="col-teyrin">Teyrin</th>
+                  <th scope="col">Goose</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Licence</th>
+                  <td>Apache-2.0</td>
+                  <td>Apache-2.0</td>
+                </tr>
+                <tr>
+                  <th scope="row">Core architecture</th>
+                  <td>Electron + TypeScript workspace</td>
+                  <td>Rust desktop + CLI agent</td>
+                </tr>
+                <tr>
+                  <th scope="row">Native Office Work Studio</th>
+                  <td class="cell-yes">
+                    Built in (.docx/.xlsx/.pptx + PDF + checks)
+                  </td>
+                  <td class="cell-part">Via MCP extensions / scripts</td>
+                </tr>
+                <tr>
+                  <th scope="row">Auto routing &amp; cost cards</th>
+                  <td class="cell-yes">
+                    5 presets + Custom team + GBP/USD per reply
+                  </td>
+                  <td class="cell-part">Manual provider / model config</td>
+                </tr>
+                <tr>
+                  <th scope="row">Local model discovery</th>
+                  <td class="cell-yes">
+                    Auto-detects Ollama, LM Studio, MLX-LM, llama.cpp &amp; Jan
+                  </td>
+                  <td class="cell-yes">In-process / Ollama / LM Studio</td>
+                </tr>
+                <tr>
+                  <th scope="row">CI/CD YAML recipes &amp; ACP</th>
+                  <td class="cell-part">
+                    Desktop schedules &amp; CLI coding engines
+                  </td>
+                  <td class="cell-yes">Core strength (YAML recipes + ACP)</td>
+                </tr>
+                <tr>
+                  <th scope="row">Background app &amp; browser control</th>
+                  <td class="cell-yes">
+                    Built-in browser, Chrome bridge &amp; Mac background apps
+                  </td>
+                  <td class="cell-part">Via MCP extensions</td>
+                </tr>
+                <tr>
+                  <th scope="row">Phone companion</th>
+                  <td class="cell-yes">
+                    Android &amp; iPhone (encrypted link, biometric approvals)
+                  </td>
+                  <td class="cell-no">No official mobile app</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="meta-note">
+            Explore
+            <a href="/open-source">why Teyrin stands apart under Apache-2.0</a>
+            or browse <a href="/compare">all seven open-source comparisons</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Common questions</h2>
+            <p>Practical answers for comparing Teyrin and Goose.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span
+                  >Both Teyrin and Goose are Apache-2.0 — what is the real
+                  difference?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Goose shines as a lightweight, developer-centric Rust MCP agent
+                with YAML recipes and IDE ACP integration. Teyrin is built as an
+                all-in-one desktop workspace for non-technical owners and
+                developers alike, with built-in Office document creation, visual
+                approval floors, smart Auto cost routing, encrypted storage and
+                mobile approvals ready on first launch.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>Does Teyrin support MCP connectors too?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Teyrin connects to optional MCP servers and built-in
+                connectors (Gmail, Drive, Calendar, Microsoft 365, GitHub,
+                Notion) while keeping tool permissions visible and
+                owner-controlled in Settings.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Apache-2.0 licensed</p>
+            <h2>Zero-setup Apache-2.0 workspace, ready in minutes</h2>
+            <p>
+              Download free for macOS or Linux Preview with no account required.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a class="button-secondary" href="/compare"
+                >Compare open-source tools</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
+              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+              <li>
+                <a href="/teyrin-vs-cline-kilo"
+                  >Teyrin vs Cline &amp; Kilo Code</a
+                >
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Claude, ChatGPT, Gemini, OpenCode, Goose, Orca, OpenWork,
+            OpenCowork, AnythingLLM, Cline and Kilo Code belong to their
+            respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

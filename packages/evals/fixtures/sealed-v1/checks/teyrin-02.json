@@ -1,0 +1,9 @@
+{
+  "taskId": "teyrin-02",
+  "repo": "teyrin",
+  "forbiddenDiffPatterns": ["\\.skip\\(", "\\.only\\(", "@ts-ignore"],
+  "verificationCommands": [
+    "node --test apps/desktop/test-dist/tests-main/code-replace-matcher.test.js"
+  ],
+  "requiresCleanWorktree": false
+}

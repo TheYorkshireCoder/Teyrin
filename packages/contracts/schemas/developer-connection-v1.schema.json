@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/developer-connection/2026-08-14.1",
+  "title": "ConnectionProfileV1",
+  "$ref": "#/$defs/connectionProfile",
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/identifier" },
+        "userId": { "$ref": "#/$defs/identifier" },
+        "workspaceId": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "provider": {
+      "enum": [
+        "cloudflare",
+        "github",
+        "microsoft",
+        "notion",
+        "sentry",
+        "supabase"
+      ]
+    },
+    "readMethod": {
+      "enum": [
+        "cloudflare.logs.summary",
+        "cloudflare.pages.snapshot",
+        "cloudflare.resources.read",
+        "cloudflare.source_maps.read",
+        "cloudflare.workers.snapshot",
+        "github.checks.read",
+        "github.issue.read",
+        "github.pull_request.snapshot",
+        "github.release.read",
+        "github.repository.snapshot",
+        "github.security.read",
+        "microsoft.files.read",
+        "microsoft.identity.read",
+        "microsoft.mail.read",
+        "microsoft.sites.read",
+        "sentry.events.sample",
+        "sentry.issues.read",
+        "sentry.logs.summary",
+        "sentry.profiles.summary",
+        "sentry.releases.read",
+        "sentry.traces.summary",
+        "supabase.functions.snapshot",
+        "supabase.logs.summary",
+        "supabase.migrations.snapshot",
+        "supabase.rls.snapshot",
+        "supabase.schema.snapshot",
+        "supabase.views.snapshot"
+      ]
+    },
+    "connectionProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authType",
+        "capabilityManifestHash",
+        "capabilityManifestId",
+        "checkedAt",
+        "contractVersion",
+        "createdAt",
+        "displayIdentity",
+        "id",
+        "provider",
+        "scope",
+        "status"
+      ],
+      "properties": {
+        "authType": {
+          "enum": [
+            "api_token",
+            "delegated_pkce",
+            "oauth_browser",
+            "oauth_device",
+            "personal_token"
+          ]
+        },
+        "capabilityManifestHash": { "$ref": "#/$defs/sha256" },
+        "capabilityManifestId": { "$ref": "#/$defs/identifier" },
+        "checkedAt": { "type": "string", "format": "date-time" },
+        "connectedAt": { "type": "string", "format": "date-time" },
+        "contractVersion": { "const": "2026-08-14.1" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "displayIdentity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "id": { "$ref": "#/$defs/identifier" },
+        "provider": { "$ref": "#/$defs/provider" },
+        "providerPrincipalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "scope": { "$ref": "#/$defs/scope" },
+        "status": {
+          "enum": [
+            "connected",
+            "degraded",
+            "needs_reauthorisation",
+            "not_configured",
+            "rate_limited",
+            "revoked"
+          ]
+        }
+      }
+    },
+    "resourceGrant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "capabilityMethods",
+        "checkedAt",
+        "classificationCeiling",
+        "connectionId",
+        "contractVersion",
+        "displayName",
+        "grantedAt",
+        "id",
+        "provider",
+        "providerResourceId",
+        "resourceKind",
+        "scope",
+        "selectors",
+        "status"
+      ],
+      "properties": {
+        "capabilityMethods": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/readMethod" }
+        },
+        "checkedAt": { "type": "string", "format": "date-time" },
+        "classificationCeiling": {
+          "enum": ["public", "internal", "confidential", "restricted"]
+        },
+        "connectionId": { "$ref": "#/$defs/identifier" },
+        "contractVersion": { "const": "2026-08-14.1" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "grantedAt": { "type": "string", "format": "date-time" },
+        "id": { "$ref": "#/$defs/identifier" },
+        "provider": { "$ref": "#/$defs/provider" },
+        "providerParentResourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "providerResourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "resourceKind": {
+          "enum": [
+            "cloudflare_account",
+            "cloudflare_pages_project",
+            "cloudflare_worker",
+            "cloudflare_zone",
+            "github_repository",
+            "microsoft_drive",
+            "microsoft_mail_folder",
+            "sentry_project",
+            "supabase_project"
+          ]
+        },
+        "revokedAt": { "type": "string", "format": "date-time" },
+        "scope": { "$ref": "#/$defs/scope" },
+        "selectors": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "value"],
+            "properties": {
+              "kind": { "enum": ["branch", "environment", "path", "ref"] },
+              "value": { "type": "string", "minLength": 1, "maxLength": 1024 }
+            }
+          }
+        },
+        "status": { "enum": ["active", "revoked"] }
+      }
+    }
+  }
+}

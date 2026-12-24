@@ -1,0 +1,56 @@
+:root {
+  color-scheme: light dark;
+  font:
+    14px/1.45 system-ui,
+    sans-serif;
+}
+body {
+  width: 280px;
+  margin: 0;
+  padding: 16px;
+}
+h1 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+p {
+  margin: 0 0 12px;
+}
+.note {
+  opacity: 0.75;
+}
+label {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+input,
+button {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font: inherit;
+}
+input {
+  margin-bottom: 8px;
+  border: 1px solid GrayText;
+}
+button {
+  margin-top: 8px;
+  border: 0;
+  background: #0f766e;
+  color: #fff;
+  cursor: pointer;
+  font-weight: 600;
+}
+.stop {
+  background: #b42318;
+}
+.plain {
+  background: none;
+  color: inherit;
+  font-weight: 400;
+  text-decoration: underline;
+}

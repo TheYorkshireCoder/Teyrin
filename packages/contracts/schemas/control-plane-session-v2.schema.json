@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/control-plane-session/2026-08-13.1",
+  "title": "AuthenticatedControlPlaneSessionV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "authenticatedAt",
+    "capabilities",
+    "contractVersion",
+    "deviceId",
+    "expiresAt",
+    "processInstanceId",
+    "sessionId",
+    "scope",
+    "transport"
+  ],
+  "properties": {
+    "authenticatedAt": { "type": "string", "format": "date-time" },
+    "capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "artifact.create",
+          "artifact.read",
+          "chat.stream",
+          "developer.configure",
+          "developer.read",
+          "memory.read",
+          "memory.write",
+          "microsoft.configure",
+          "microsoft.read",
+          "preferences.write",
+          "provider.configure",
+          "schedule.configure",
+          "schedule.read",
+          "workspace.configure",
+          "workspace.read"
+        ]
+      }
+    },
+    "contractVersion": { "const": "2026-08-13.1" },
+    "deviceId": { "$ref": "#/$defs/identifier" },
+    "expiresAt": { "type": "string", "format": "date-time" },
+    "processInstanceId": { "$ref": "#/$defs/identifier" },
+    "sessionId": { "$ref": "#/$defs/identifier" },
+    "scope": { "$ref": "#/$defs/scope" },
+    "transport": { "enum": ["electron-ipc", "loopback"] }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/identifier" },
+        "userId": { "$ref": "#/$defs/identifier" },
+        "workspaceId": { "$ref": "#/$defs/identifier" }
+      }
+    }
+  }
+}

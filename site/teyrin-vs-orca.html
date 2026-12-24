@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Teyrin vs Orca (2026) · Parallel AI Workspace Comparison</title>
+    <meta
+      name="description"
+      content="Compare Teyrin and Stably AI’s Orca: parallel Git worktree orchestration, coding CLI fleets and mobile companions vs Teyrin’s full desktop workspace with Office documents, research, Auto routing, secret redaction and hard approval floors."
+    />
+    <link rel="canonical" href="https://teyrin.app/teyrin-vs-orca" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Teyrin vs Orca (2026) · Parallel AI Workspace Comparison"
+    />
+    <meta
+      property="og:description"
+      content="Compare Teyrin and Stably AI’s Orca: parallel Git worktree orchestration, coding CLI fleets and mobile companions vs Teyrin’s full desktop workspace with Office documents, research, Auto routing, secret redaction and hard approval floors."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/teyrin-vs-orca" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Teyrin vs Orca (2026) · Parallel AI Workspace Comparison"
+    />
+    <meta
+      name="twitter:description"
+      content="Compare Teyrin and Stably AI’s Orca: parallel Git worktree orchestration, coding CLI fleets and mobile companions vs Teyrin’s full desktop workspace with Office documents, research, Auto routing, secret redaction and hard approval floors."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Compare",
+                "item": "https://teyrin.app/compare"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Teyrin vs Orca",
+                "item": "https://teyrin.app/teyrin-vs-orca"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "If I already use coding CLIs, why look at Teyrin instead of Orca?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "If you spend 100% of your day inside GPU terminals and remote SSH worktrees, Orca is purpose-built for that. If you also need client proposals, spreadsheets, cited research, email/calendar workflows, smart Auto cost routing, strict approval floors and secret redaction in the same app, Teyrin covers the whole desk."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Teyrin support parallel Git worktrees safely?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Orchestrate runs verification inside isolated Git worktrees with environment secrets stripped, full process-tree termination on Stop, and exact-commit merge approval before anything touches your main branch."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare" aria-current="page">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare" aria-current="page">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <a href="/compare">Compare</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Teyrin vs Orca</span>
+          </nav>
+          <h1>Teyrin vs Orca</h1>
+          <p class="lead">
+            Orca (by Stably AI) is an impressive MIT-licensed Electron Agent
+            Development Environment built for running a fleet of terminal coding
+            CLIs in parallel Git worktrees. Teyrin also orchestrates parallel
+            verified teams in isolated worktrees — and wraps that engine inside
+            a complete workspace for documents, research, email/calendar
+            connectors, Auto GBP/USD routing and strict approval safety.
+          </p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="verdict-grid">
+            <div class="verdict-card verdict-card-primary">
+              <h3>Choose Teyrin when you want…</h3>
+              <ul>
+                <li>
+                  Everything beyond code too: native Word, Excel, PowerPoint,
+                  PDFs, cited web research and Inbox/Drive/Calendar connectors.
+                </li>
+                <li>
+                  Intelligent Auto routing across five presets plus per-reply
+                  model reasoning and GBP/USD spend tracking.
+                </li>
+                <li>
+                  Independent verification built into every parallel team before
+                  exact-commit Git merge approval.
+                </li>
+                <li>
+                  Hard approval floor (payments and data deletion always ask),
+                  secret redaction and Local-only Incognito.
+                </li>
+                <li>
+                  Optional zero-retention hosted plans (coming next) if you ever
+                  want models with no API key to manage.
+                </li>
+              </ul>
+            </div>
+            <div class="verdict-card">
+              <h3>Choose Orca when you want…</h3>
+              <ul>
+                <li>
+                  Dedicated GPU-accelerated terminal fleet built specifically
+                  around Claude Code, Codex, Gemini CLI and OpenCode.
+                </li>
+                <li>
+                  Headless server mode (orca serve), remote SSH worktrees and an
+                  agent-driving CLI (orca).
+                </li>
+                <li>
+                  MIT-licensed public repository with linear/Jira
+                  ticket-to-worktree workflows and scoped CSS-picking browser
+                  mode.
+                </li>
+              </ul>
+            </div>
+          </div>
+          <p class="meta-note">
+            Reviewed 24 December 2026. Orca is MIT-licensed (Stably AI) and is
+            not affiliated with Teyrin.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Side by side</p>
+            <h2>Key differences at a glance</h2>
+          </div>
+          <div class="compare-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Area</th>
+                  <th scope="col" class="col-teyrin">Teyrin</th>
+                  <th scope="col">Orca</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Licence</th>
+                  <td>Apache-2.0</td>
+                  <td>MIT (public repo)</td>
+                </tr>
+                <tr>
+                  <th scope="row">Parallel Git worktrees</th>
+                  <td class="cell-yes">
+                    Yes + independent checker + merge approval
+                  </td>
+                  <td class="cell-yes">Yes (core fleet strength)</td>
+                </tr>
+                <tr>
+                  <th scope="row">External CLI engines</th>
+                  <td class="cell-yes">
+                    Claude Code, Codex &amp; Gemini CLI (macOS)
+                  </td>
+                  <td class="cell-yes">
+                    Claude Code, Codex, Gemini CLI, OpenCode &amp; more
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Native Office Work Studio</th>
+                  <td class="cell-yes">
+                    Yes (.docx/.xlsx/.pptx + PDF + checks)
+                  </td>
+                  <td class="cell-no">No (coding focused)</td>
+                </tr>
+                <tr>
+                  <th scope="row">Email, Drive &amp; Calendar connectors</th>
+                  <td class="cell-yes">
+                    Gmail, Drive, Calendar, Microsoft, GitHub, Notion
+                  </td>
+                  <td class="cell-part">GitHub, Linear &amp; Jira focus</td>
+                </tr>
+                <tr>
+                  <th scope="row">Auto routing &amp; GBP/USD spend</th>
+                  <td class="cell-yes">
+                    5 presets + Custom team + per-reply card
+                  </td>
+                  <td class="cell-part">Bring-your-own CLI subscriptions</td>
+                </tr>
+                <tr>
+                  <th scope="row">Remote SSH &amp; headless server</th>
+                  <td class="cell-part">
+                    Encrypted phone link to your computer
+                  </td>
+                  <td class="cell-yes">orca serve + remote SSH / cloud VMs</td>
+                </tr>
+                <tr>
+                  <th scope="row">Mobile companion</th>
+                  <td class="cell-yes">Android &amp; iPhone (in review)</td>
+                  <td class="cell-yes">iOS &amp; Android</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="meta-note">
+            Explore
+            <a href="/open-source">why Teyrin stands apart under Apache-2.0</a>
+            or browse <a href="/compare">all seven open-source comparisons</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Common questions</h2>
+            <p>Practical answers for comparing Teyrin and Orca.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span
+                  >If I already use coding CLIs, why look at Teyrin instead of
+                  Orca?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                If you spend 100% of your day inside GPU terminals and remote
+                SSH worktrees, Orca is purpose-built for that. If you also need
+                client proposals, spreadsheets, cited research, email/calendar
+                workflows, smart Auto cost routing, strict approval floors and
+                secret redaction in the same app, Teyrin covers the whole desk.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>Does Teyrin support parallel Git worktrees safely?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Orchestrate runs verification inside isolated Git worktrees
+                with environment secrets stripped, full process-tree termination
+                on Stop, and exact-commit merge approval before anything touches
+                your main branch.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Apache-2.0 licensed</p>
+            <h2>Parallel teams for code — plus your whole desk</h2>
+            <p>
+              Download free for macOS or Linux Preview with no account required.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a class="button-secondary" href="/compare"
+                >Compare open-source tools</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
+              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+              <li>
+                <a href="/teyrin-vs-cline-kilo"
+                  >Teyrin vs Cline &amp; Kilo Code</a
+                >
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Claude, ChatGPT, Gemini, OpenCode, Goose, Orca, OpenWork,
+            OpenCowork, AnythingLLM, Cline and Kilo Code belong to their
+            respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

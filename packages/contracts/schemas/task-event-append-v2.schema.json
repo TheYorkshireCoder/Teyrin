@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/task-event-append/2026-08-12",
+  "title": "TaskEventAppendInputV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "idempotencyKey",
+    "occurredAt",
+    "payload",
+    "taskId",
+    "type"
+  ],
+  "properties": {
+    "contractVersion": { "const": "2026-08-12" },
+    "idempotencyKey": { "type": "string", "minLength": 1 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "payload": {
+      "$ref": "https://teyrin.local/contracts/task-event/2026-08-12#/$defs/payload"
+    },
+    "taskId": { "type": "string", "minLength": 1 },
+    "type": {
+      "enum": [
+        "task.cancelled",
+        "task.completed",
+        "task.created",
+        "task.failed",
+        "task.progressed",
+        "tool.completed",
+        "tool.failed",
+        "tool.started"
+      ]
+    }
+  }
+}

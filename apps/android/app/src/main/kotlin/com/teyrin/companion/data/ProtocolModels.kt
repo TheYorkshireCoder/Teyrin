@@ -1,0 +1,922 @@
+package com.teyrin.companion.data
+
+import com.teyrin.companion.BuildConfig
+import com.teyrin.companion.ui.theme.ThemeMode
+import java.net.URI
+import java.time.Instant
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+
+@Serializable
+data class PairingUriPayload(
+    val serverUrl: String,
+    val pairingCode: String,
+    val hostName: String,
+    val fingerprint: String,
+    val expiresAt: String,
+)
+
+object PairingUriParser {
+    private val codePattern = Regex("^[A-Za-z0-9_-]{12,128}$")
+
+    fun parse(raw: String, nowMs: Long = System.currentTimeMillis()): PairingUriPayload {
+        val trimmed = raw.trim()
+        require(trimmed.isNotEmpty()) { "Pairing link cannot be empty." }
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Pairing link is malformed.")
+        }
+        require(uri.scheme == "teyrin-pair" && uri.host == "v1") {
+            "This is not a valid Teyrin pairing QR code."
+        }
+        val params = parseQueryParams(uri.rawQuery.orEmpty())
+        require(params["v"] == "1") { "Unsupported pairing version." }
+        val serverUrl = normalizeServerUrl(params["url"].orEmpty())
+        val code = params["code"].orEmpty().trim()
+        require(codePattern.matches(code)) { "Pairing code format is invalid." }
+        val host = params["host"].orEmpty().trim()
+        require(host.isNotEmpty()) { "Host name is missing." }
+        val fp = params["fp"].orEmpty().trim()
+        require(fp.length >= 8) { "Host fingerprint is missing." }
+        val exp = params["exp"].orEmpty().trim()
+        val expMs = try {
+            Instant.parse(exp).toEpochMilli()
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Pairing expiry timestamp is invalid.")
+        }
+        require(nowMs <= expMs) { "This QR code has expired. Generate a new one on your computer." }
+        return PairingUriPayload(
+            serverUrl = serverUrl,
+            pairingCode = code,
+            hostName = host,
+            fingerprint = fp,
+            expiresAt = exp,
+        )
+    }
+
+    fun normalizeServerUrl(raw: String, allowDebugLoopbackHttp: Boolean = BuildConfig.DEBUG): String {
+        val trimmed = raw.trim().trimEnd('/')
+        require(trimmed.isNotEmpty()) { "Server address is required." }
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Server address is invalid.")
+        }
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        val isLocalDebugHost = allowDebugLoopbackHttp && (host == "127.0.0.1" || host == "10.0.2.2" || host == "localhost")
+        require(scheme == "https" || (scheme == "http" && isLocalDebugHost)) {
+            "Server URL must use HTTPS (for example https://your-pc.ts.net)."
+        }
+        require(uri.userInfo == null) { "Server URL must not contain credentials." }
+        val portPart = if (uri.port != -1) ":${uri.port}" else ""
+        return "$scheme://$host$portPart"
+    }
+
+    private fun parseQueryParams(rawQuery: String): Map<String, String> {
+        if (rawQuery.isBlank()) return emptyMap()
+        return rawQuery.split('&').mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx <= 0) null
+            else {
+                val key = java.net.URLDecoder.decode(part.substring(0, idx), "UTF-8")
+                val value = java.net.URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+                key to value
+            }
+        }.toMap()
+    }
+}
+
+@Serializable
+data class CompanionCredentials(
+    val serverUrl: String,
+    val accessToken: String,
+    val deviceId: String,
+    val hostName: String,
+    val fingerprint: String = "",
+)
+
+@Serializable
+data class CompanionPreferences(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val requireBiometricForApprovals: Boolean = true,
+    val backgroundAlertsEnabled: Boolean = true,
+    val selectedModelValue: String = "auto",
+    val selectedChatMode: String = "auto",
+)
+
+@Serializable
+data class PairRequestDto(
+    val pairingCode: String,
+    val deviceName: String,
+    val platform: String = "android",
+    val appVersion: String,
+)
+
+@Serializable
+data class PairResponseDto(
+    val deviceId: String,
+    val accessToken: String,
+    val hostName: String,
+    val protocolVersion: String,
+    val expiresAt: String? = null,
+)
+
+@Serializable
+data class ModelOptionDto(
+    val value: String,
+    val routeId: String,
+    val modelId: String? = null,
+    val label: String,
+    val provider: String,
+    val local: Boolean = false,
+)
+
+@Serializable
+data class ModelsResponseDto(
+    val models: List<ModelOptionDto> = emptyList(),
+)
+
+@Serializable
+data class ConversationSummaryDto(
+    val id: String,
+    val title: String,
+    val updatedAt: String,
+    val pinned: Boolean = false,
+    val projectId: String? = null,
+    val codeWorkspaceId: String? = null,
+    val preview: String = "",
+    val hasActiveRun: Boolean = false,
+)
+
+@Serializable
+data class ToolStepDto(
+    val id: String,
+    val name: String,
+    val label: String,
+    val status: String,
+    val argsPreview: String? = null,
+    val durationMs: Long? = null,
+)
+
+@Serializable
+data class CitationDto(
+    val id: String,
+    val title: String,
+    val locator: String,
+)
+
+@Serializable
+data class ArtifactRefDto(
+    val artifactId: String,
+    val versionId: String,
+    val title: String,
+    val format: String,
+    val sizeBytes: Long,
+)
+
+@Serializable
+data class OrchestrationStepDto(
+    val id: String,
+    val title: String,
+    val status: String,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val workerRole: String? = null,
+    val engine: String? = null,
+    val health: String? = null,
+    val progressNote: String? = null,
+    val pausedReason: String? = null,
+)
+
+@Serializable
+data class OrchestrationCheckDto(
+    val name: String,
+    val passed: Boolean,
+    val summary: String? = null,
+)
+
+@Serializable
+data class OrchestrationSummaryDto(
+    val workPackageId: String,
+    val status: String,
+    val currentStage: String = "",
+    val goal: String = "",
+    val baseBranch: String? = null,
+    val worktreeBranch: String? = null,
+    val cloudEscalated: Boolean = false,
+    val spentUsd: Double = 0.0,
+    val maxSpendUsd: Double = 0.0,
+    val verificationPassed: Boolean? = null,
+    val verificationSummary: String? = null,
+    val mergeCommitSha: String? = null,
+    val escalationReason: String? = null,
+    val completedSteps: Int? = null,
+    val totalSteps: Int? = null,
+    val parallelMode: Boolean = false,
+    val activeConcurrency: Int? = null,
+    val maxConcurrency: Int? = null,
+    val integrationStage: String? = null,
+    val checks: List<OrchestrationCheckDto> = emptyList(),
+    val goalSteps: List<OrchestrationStepDto> = emptyList(),
+)
+
+@Serializable
+data class ChatMessageDto(
+    val id: String,
+    val role: String,
+    val content: String,
+    val createdAt: String,
+    val thinking: String? = null,
+    val modelLabel: String? = null,
+    val routeReason: String? = null,
+    val costUsd: Double? = null,
+    val orchestration: OrchestrationSummaryDto? = null,
+    val toolSteps: List<ToolStepDto> = emptyList(),
+    val citations: List<CitationDto> = emptyList(),
+    val artifacts: List<ArtifactRefDto> = emptyList(),
+    val attachedNames: List<String> = emptyList(),
+    val pendingOffline: Boolean = false,
+    /** Written while Teyrin was still working; it is sent when that run finishes. */
+    val queuedForRun: Boolean = false,
+)
+
+@Serializable
+data class ConversationDetailDto(
+    val id: String,
+    val title: String,
+    val updatedAt: String,
+    val pinned: Boolean = false,
+    val projectId: String? = null,
+    val codeWorkspaceId: String? = null,
+    val activeRunId: String? = null,
+    val messages: List<ChatMessageDto> = emptyList(),
+)
+
+@Serializable
+data class CodeWorkspaceSummaryDto(
+    val id: String,
+    val name: String,
+    val projectId: String? = null,
+    val branch: String? = null,
+    val mode: String = "git",
+    val execution: String? = null,
+    val hostPathLabel: String? = null,
+)
+
+@Serializable
+data class CodeWorkspacesResponseDto(
+    val codeWorkspaces: List<CodeWorkspaceSummaryDto> = emptyList(),
+    val activeCodeWorkspaceId: String? = null,
+)
+
+@Serializable
+data class SelectCodeWorkspaceRequestDto(
+    val codeWorkspaceId: String? = null,
+)
+
+@Serializable
+data class SelectCodeWorkspaceResponseDto(
+    val activeCodeWorkspaceId: String? = null,
+)
+
+@Serializable
+data class ProjectSummaryDto(
+    val id: String,
+    val name: String,
+    val description: String? = null,
+    val updatedAt: String,
+    val conversationCount: Int = 0,
+    val parentProjectId: String? = null,
+)
+
+@Serializable
+data class ProjectsResponseDto(
+    val activeProjectId: String,
+    val projects: List<ProjectSummaryDto> = emptyList(),
+    val codeWorkspaces: List<CodeWorkspaceSummaryDto> = emptyList(),
+    val activeCodeWorkspaceId: String? = null,
+)
+
+@Serializable
+data class ApprovalFieldDto(
+    val label: String,
+    val value: String,
+)
+
+@Serializable
+data class ApprovalScopeDto(
+    val workspaceId: String? = null,
+    val worktreePath: String? = null,
+    val projectId: String? = null,
+    val targetBranch: String? = null,
+    val targetOrigin: String? = null,
+    val operation: String? = null,
+    val permittedDomains: List<String> = emptyList(),
+)
+
+@Serializable
+data class ApprovalItemDto(
+    val allowAlwaysPermitted: Boolean = true,
+    val approvalId: String,
+    val conversationId: String? = null,
+    val createdAt: String,
+    val destination: String? = null,
+    val effectClass: String = "write",
+    val expectedHeadSha: String? = null,
+    val fields: List<ApprovalFieldDto> = emptyList(),
+    val payloadDigest: String,
+    val payloadText: String,
+    val runId: String? = null,
+    val scope: ApprovalScopeDto? = null,
+    val summary: String,
+    val title: String,
+    val toolName: String,
+)
+
+/** One scheduled automation. The computer sends when it runs already in words. */
+@Serializable
+data class AutomationDto(
+    val scheduleId: String,
+    val name: String,
+    val enabled: Boolean = true,
+    @SerialName("when") val timing: String = "",
+    val nextRunAt: String? = null,
+)
+
+@Serializable
+data class AutomationsResponseDto(val automations: List<AutomationDto> = emptyList())
+
+@Serializable
+data class AutomationEnabledRequestDto(val enabled: Boolean)
+
+@Serializable
+data class BriefingSummaryDto(
+    val scheduleId: String,
+    val scheduleName: String,
+    val runId: String,
+    val status: String,
+    val completedAt: String,
+    val summary: String,
+    val conversationId: String? = null,
+)
+
+@Serializable
+data class ProactiveDraftedActionDto(
+    val label: String,
+    val kind: String = "open_chat",
+    val prompt: String,
+    val requiresApproval: Boolean = true,
+)
+
+@Serializable
+data class ProactiveInboxItemDto(
+    val id: String,
+    val fingerprint: String = "",
+    val source: String = "system",
+    val severity: String = "info",
+    val title: String,
+    val summary: String,
+    val detail: String? = null,
+    val draftedAction: ProactiveDraftedActionDto? = null,
+    val status: String = "unread",
+    val snoozedUntil: String? = null,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class ProactiveInboxResponseDto(
+    val items: List<ProactiveInboxItemDto> = emptyList(),
+    val unreadCount: Int = 0,
+)
+
+@Serializable
+data class ProactiveActionIdRequestDto(
+    val id: String,
+)
+
+@Serializable
+data class ProactiveSnoozeRequestDto(
+    val id: String,
+    val minutes: Int = 60,
+)
+
+@Serializable
+data class ProactiveApproveResponseDto(
+    val approved: Boolean = true,
+    val item: ProactiveInboxItemDto? = null,
+    val draftedAction: ProactiveDraftedActionDto? = null,
+    val prompt: String = "",
+    val requiresApproval: Boolean = true,
+)
+
+@Serializable
+data class MissionControlStepDto(
+    val stepId: String,
+    val title: String,
+    val status: String,
+    val health: String? = null,
+    val workerRole: String? = null,
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val engine: String? = null,
+    val dependencies: List<String> = emptyList(),
+    val branch: String? = null,
+    val commitSha: String? = null,
+    val progressNote: String? = null,
+    val pausedReason: String? = null,
+    val startedAt: String? = null,
+    val completedAt: String? = null,
+)
+
+@Serializable
+data class MissionControlCampaignDto(
+    val goalRunId: String,
+    val conversationId: String? = null,
+    val projectId: String? = null,
+    val title: String,
+    val status: String,
+    val activeConcurrency: Int = 0,
+    val maxConcurrency: Int = 1,
+    val spentUsd: Double = 0.0,
+    val reservedUsd: Double = 0.0,
+    val budgetUsd: Double = 0.0,
+    val baseBranch: String? = null,
+    val baseHeadSha: String? = null,
+    val verifiedCommitSha: String? = null,
+    val worktreeBranch: String? = null,
+    val verificationPassed: Boolean? = null,
+    val verificationSummary: String? = null,
+    val steps: List<MissionControlStepDto> = emptyList(),
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class MissionControlResourcePressureDto(
+    val pressureLevel: String = "normal",
+    val highSwap: Boolean = false,
+    val heavyBuildActive: Boolean = false,
+    val loadedModelId: String? = null,
+    val maxLocalConcurrent: Int = 1,
+)
+
+@Serializable
+data class MissionControlResponseDto(
+    val campaigns: List<MissionControlCampaignDto> = emptyList(),
+    val resourcePressure: MissionControlResourcePressureDto? = null,
+)
+
+@Serializable
+data class MissionControlStepActionResponseDto(
+    val ok: Boolean = false,
+    val campaign: MissionControlCampaignDto? = null,
+)
+
+@Serializable
+data class MissionControlDiffFileDto(
+    val path: String,
+    val status: String,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+)
+
+@Serializable
+data class MissionControlDiffResponseDto(
+    val goalRunId: String,
+    val baseHeadSha: String? = null,
+    val verifiedCommitSha: String? = null,
+    val files: List<MissionControlDiffFileDto> = emptyList(),
+    val diffText: String = "",
+    val truncated: Boolean = false,
+)
+
+@Serializable
+data class MissionControlMergeRequestDto(
+    val expectedCommitSha: String,
+)
+
+@Serializable
+data class MissionControlMergeResponseDto(
+    val ok: Boolean = false,
+    val mergeCommitSha: String? = null,
+    val campaign: MissionControlCampaignDto? = null,
+)
+
+@Serializable
+data class EphemeralIncognitoAttachmentRequestDto(
+    val fileName: String,
+    val mimeType: String,
+    val dataBase64: String,
+    val conversationId: String? = null,
+)
+
+@Serializable
+data class EphemeralIncognitoAttachmentResponseDto(
+    val ephemeralAttachmentId: String,
+    val fileName: String,
+    val mediaType: String,
+    val sizeBytes: Long,
+)
+
+@Serializable
+data class CompanionCapabilitiesDto(
+    val chatModesV1: Boolean = false,
+    val codeWorkspacesV1: Boolean = false,
+    val missionControlV1: Boolean = false,
+    val incognitoAttachmentsV1: Boolean = false,
+    val buildReleaseV1: Boolean = false,
+    val bypassPermissionsV1: Boolean = false,
+    val automationsV1: Boolean = false,
+)
+
+@Serializable
+data class BypassPermissionsRequestDto(
+    val enabled: Boolean,
+)
+
+@Serializable
+data class BypassPermissionsResponseDto(
+    val enabled: Boolean = false,
+    val pendingDesktopConfirmation: Boolean = false,
+)
+
+@Serializable
+data class BootstrapResponseDto(
+    val hostName: String,
+    val protocolVersion: String,
+    val capabilities: CompanionCapabilitiesDto = CompanionCapabilitiesDto(),
+    val latestSeq: Long = 0,
+    val models: List<ModelOptionDto> = emptyList(),
+    val conversations: List<ConversationSummaryDto> = emptyList(),
+    val projects: List<ProjectSummaryDto> = emptyList(),
+    val activeProjectId: String = "workspace_root",
+    val codeWorkspaces: List<CodeWorkspaceSummaryDto> = emptyList(),
+    val activeCodeWorkspaceId: String? = null,
+    val pendingApprovals: List<ApprovalItemDto> = emptyList(),
+    val briefings: List<BriefingSummaryDto> = emptyList(),
+    val automations: List<AutomationDto> = emptyList(),
+    val bypassPermissions: Boolean = false,
+    val tokenExpiresAt: String? = null,
+)
+
+@Serializable
+data class ChatStartRequestDto(
+    val conversationId: String? = null,
+    val projectId: String? = null,
+    val codeWorkspaceId: String? = null,
+    val prompt: String,
+    val routeId: String? = null,
+    val modelId: String? = null,
+    val chatMode: String? = null,
+    val budgetUsd: Double? = null,
+    val engineId: String? = null,
+    val attachmentIds: List<String>? = null,
+    /** Incognito-only ephemeral attachment IDs — never persisted to OutboxItem or SQLite. */
+    val ephemeralAttachmentIds: List<String>? = null,
+    val privacyMode: String? = null,
+    val incognitoLocalOnly: Boolean? = null,
+    /** Stable outbox id so the PC can ignore a retry of a message it already started. */
+    val clientMessageId: String? = null,
+)
+
+@Serializable
+data class IncognitoClearRequestDto(
+    val conversationId: String,
+)
+
+@Serializable
+data class ChatStartResponseDto(
+    val runId: String,
+    val conversationId: String,
+    val runActive: Boolean? = null,
+)
+
+@Serializable
+data class ChatCancelRequestDto(
+    val runId: String,
+    val conversationId: String? = null,
+)
+
+@Serializable
+data class AttachmentUploadRequestDto(
+    val fileName: String,
+    val mimeType: String,
+    val dataBase64: String,
+    val conversationId: String? = null,
+    val projectId: String? = null,
+    val clientUploadId: String? = null,
+)
+
+@Serializable
+data class AttachmentUploadResponseDto(
+    val fileId: String,
+    val fileName: String,
+    val extractionSummary: String? = null,
+    val conversationId: String? = null,
+)
+
+@Serializable
+data class ApprovalDecideRequestDto(
+    val decision: String,
+    val payloadDigest: String? = null,
+)
+
+@Serializable
+data class ConversationPatchRequestDto(
+    val title: String? = null,
+    val pinned: Boolean? = null,
+)
+
+@Serializable
+data class WsEnvelopeDto(
+    val seq: Long = 0,
+    val occurredAt: String = "",
+    val type: String,
+    val payload: JsonObject = JsonObject(emptyMap()),
+)
+
+@Serializable
+data class PendingAttachment(
+    val localId: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val dataBase64: String,
+)
+
+@Serializable
+data class OutboxItem(
+    val id: String,
+    val conversationId: String? = null,
+    val projectId: String? = null,
+    val codeWorkspaceId: String? = null,
+    val prompt: String,
+    val routeId: String? = null,
+    val modelId: String? = null,
+    val chatMode: String? = null,
+    val budgetUsd: Double? = null,
+    val engineId: String? = null,
+    val attachments: List<PendingAttachment> = emptyList(),
+    val uploadedFileIds: List<String> = emptyList(),
+    val uploadConversationId: String? = null,
+    val createdAt: String,
+    val error: String? = null,
+    /** Hold until the conversation's current run finishes; the Mac accepts one run per chat. */
+    val waitForRun: Boolean = false,
+)
+
+enum class ConnectionState {
+    UNPAIRED,
+    CONNECTING,
+    CONNECTED,
+    RECONNECTING,
+    OFFLINE,
+    REVOKED,
+}
+
+@Serializable
+data class CachedSnapshot(
+    val hostName: String = "",
+    val supportsChatModes: Boolean = false,
+    val supportsCodeWorkspaces: Boolean = false,
+    val supportsMissionControl: Boolean = false,
+    val supportsIncognitoAttachments: Boolean = false,
+    val supportsBuildRelease: Boolean = false,
+    val supportsBypassPermissions: Boolean = false,
+    val bypassPermissionsEnabled: Boolean = false,
+    val models: List<ModelOptionDto> = emptyList(),
+    val conversations: List<ConversationSummaryDto> = emptyList(),
+    val projects: List<ProjectSummaryDto> = emptyList(),
+    val activeProjectId: String = "workspace_root",
+    val codeWorkspaces: List<CodeWorkspaceSummaryDto> = emptyList(),
+    val activeCodeWorkspaceId: String? = null,
+    val briefings: List<BriefingSummaryDto> = emptyList(),
+    val automations: List<AutomationDto> = emptyList(),
+    val lastUpdatedAt: String? = null,
+)
+
+data class CompanionUiState(
+    val connectionState: ConnectionState = ConnectionState.UNPAIRED,
+    val isDemoMode: Boolean = false,
+    val hostName: String = "",
+    val serverUrl: String = "",
+    val models: List<ModelOptionDto> = emptyList(),
+    val selectedModelValue: String = "auto",
+    val supportsChatModes: Boolean = false,
+    val supportsCodeWorkspaces: Boolean = false,
+    val supportsMissionControl: Boolean = false,
+    val supportsIncognitoAttachments: Boolean = false,
+    val supportsBuildRelease: Boolean = false,
+    val supportsBypassPermissions: Boolean = false,
+    val bypassPermissionsEnabled: Boolean = false,
+    val conversations: List<ConversationSummaryDto> = emptyList(),
+    val activeConversationId: String? = null,
+    val activeConversationTitle: String = "New chat",
+    val activeMessages: List<ChatMessageDto> = emptyList(),
+    val activeRunId: String? = null,
+    val projects: List<ProjectSummaryDto> = emptyList(),
+    val activeProjectId: String = "workspace_root",
+    val codeWorkspaces: List<CodeWorkspaceSummaryDto> = emptyList(),
+    val activeCodeWorkspaceId: String? = null,
+    val pendingApprovals: List<ApprovalItemDto> = emptyList(),
+    val briefings: List<BriefingSummaryDto> = emptyList(),
+    val automations: List<AutomationDto> = emptyList(),
+    val busyAutomationId: String? = null,
+    val proactiveItems: List<ProactiveInboxItemDto> = emptyList(),
+    val proactiveUnreadCount: Int = 0,
+    val missionControlCampaigns: List<MissionControlCampaignDto> = emptyList(),
+    val missionControlResourcePressure: MissionControlResourcePressureDto? = null,
+    val isMissionControlLoading: Boolean = false,
+    val activeMissionControlDiff: MissionControlDiffResponseDto? = null,
+    val isMissionControlDiffLoading: Boolean = false,
+    val missionControlBusyGoalId: String? = null,
+    val missionControlBusyStepKey: String? = null,
+    val buildRelease: BuildReleaseResponseDto? = null,
+    val buildDownloadProgress: Map<String, Long> = emptyMap(),
+    val isBuildReleaseLoading: Boolean = false,
+    val buildReleaseBusyKey: String? = null,
+    val buildPlan: BuildPlanResponseDto? = null,
+    val buildPlanWorkspaceId: String? = null,
+    val buildPlanProfileId: String? = null,
+    val buildPlanPlatform: String? = null,
+    val buildPlanKind: String? = null,
+    val buildPlanVersion: String? = null,
+    val releaseApproval: ReleaseApprovalDto? = null,
+    val releaseApprovalPurpose: String? = null,
+    val isIncognito: Boolean = false,
+    val incognitoLocalOnly: Boolean = false,
+    val outbox: List<OutboxItem> = emptyList(),
+    val pendingAttachments: List<PendingAttachment> = emptyList(),
+    /** S01: volatile memory-only incognito attachments; NEVER persisted to outbox or SQLite. */
+    val ephemeralIncognitoAttachments: List<PendingAttachment> = emptyList(),
+    val preferences: CompanionPreferences = CompanionPreferences(),
+    val isPairingBusy: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val syncWarning: String? = null,
+    val restorableDraft: String? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val lastUpdatedAt: String? = null,
+    val stopPendingRunId: String? = null,
+)
+
+/* ------------------------------------------------------------------------- */
+/* Build and release management (additive, 2026-12-06)                       */
+/* ------------------------------------------------------------------------- */
+
+@Serializable
+data class BuildArtifactDto(
+    val artifactId: String = "",
+    val buildId: String = "",
+    val buildKind: String = "",
+    val buildNumber: String = "",
+    val commitSha: String = "",
+    val fileName: String = "",
+    val platform: String = "",
+    val projectName: String = "",
+    val sha256: String = "",
+    val signingStatus: String = "",
+    val sizeBytes: Long = 0,
+    val version: String = "",
+)
+
+@Serializable
+data class ReleaseRunDto(
+    val attempt: Int = 1,
+    val buildId: String? = null,
+    val buildNumber: String = "",
+    val commitSha: String = "",
+    val destinationId: String = "",
+    val platform: String = "",
+    val runId: String = "",
+    val stage: String = "",
+    val statusText: String = "",
+    val track: String? = null,
+    val updatedAt: String = "",
+    val version: String = "",
+)
+
+@Serializable
+data class BuildDestinationDto(
+    val defaultTrack: String? = null,
+    val id: String = "",
+    val kind: String = "",
+    val label: String = "",
+    val platform: String = "",
+    val profileId: String = "",
+    val profileName: String = "",
+)
+
+@Serializable
+data class BuildProfileSummaryDto(
+    val platforms: List<String> = emptyList(),
+    val profileId: String = "",
+    val projectId: String = "",
+    val projectName: String = "",
+)
+
+@Serializable
+data class BuildWorkspaceDto(
+    val hostCapable: Boolean = false,
+    val id: String = "",
+    val name: String = "",
+)
+
+@Serializable
+data class BuildOperationDto(
+    val authorisedCostUsdCents: Long = 0,
+    val buildNumber: String = "",
+    val commitSha: String = "",
+    val detail: String = "",
+    val environment: String = "",
+    val error: String? = null,
+    val estimatedCostUsdCents: Long = 0,
+    val finishedAt: String? = null,
+    val kind: String = "",
+    val operationId: String = "",
+    val platform: String = "",
+    val profileId: String = "",
+    val projectId: String = "",
+    val remoteBuildId: String? = null,
+    val stage: String = "",
+    val status: String = "",
+    val stepCount: Int = 0,
+    val stepIndex: Int = 0,
+    val stepLabel: String = "",
+    val updatedAt: String = "",
+    val version: String = "",
+)
+
+@Serializable
+data class BuildReleaseResponseDto(
+    val activeBuildIds: List<String> = emptyList(),
+    val artifacts: List<BuildArtifactDto> = emptyList(),
+    val operations: List<BuildOperationDto> = emptyList(),
+    val destinations: List<BuildDestinationDto> = emptyList(),
+    val profiles: List<BuildProfileSummaryDto> = emptyList(),
+    val runs: List<ReleaseRunDto> = emptyList(),
+    val workspaces: List<BuildWorkspaceDto> = emptyList(),
+)
+
+@Serializable
+data class BuildPlanRequestDto(
+    val kind: String,
+    val platform: String,
+    val profileId: String,
+    val version: String? = null,
+    val workspaceId: String,
+)
+
+@Serializable
+data class BuildPlanResponseDto(
+    val blockers: List<String> = emptyList(),
+    val commands: List<String> = emptyList(),
+    val environment: String = "",
+    val estimatedCostUsdCents: Long = 0,
+    val planId: String = "",
+    val platform: String = "",
+)
+
+@Serializable
+data class BuildStartRequestDto(
+    val destinationId: String? = null,
+    val kind: String,
+    val planId: String,
+    val platform: String,
+    val profileId: String,
+    val track: String? = null,
+    val version: String? = null,
+    val workspaceId: String,
+)
+
+@Serializable
+data class BuildStartResponseDto(
+    val operation: BuildOperationDto? = null,
+    val run: ReleaseRunDto? = null,
+    val started: Boolean = false,
+)
+
+@Serializable
+data class ReleaseApprovalDto(
+    val approvalDigest: String = "",
+    val fields: List<ApprovalFieldDto> = emptyList(),
+    val run: ReleaseRunDto = ReleaseRunDto(),
+)
+
+@Serializable
+data class ReleaseActionRequestDto(
+    val action: String,
+    val digest: String? = null,
+    val userFraction: Double? = null,
+)
+
+@Serializable
+data class TokenRenewResponseDto(
+    val accessToken: String,
+    val deviceId: String,
+    val expiresAt: String,
+    val protocolVersion: String = "",
+)

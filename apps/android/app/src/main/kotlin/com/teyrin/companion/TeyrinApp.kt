@@ -1,0 +1,426 @@
+package com.teyrin.companion
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.teyrin.companion.data.ApprovalItemDto
+import com.teyrin.companion.data.ConnectionState
+import com.teyrin.companion.security.requiresBiometricGate
+import com.teyrin.companion.ui.AutomationsScreen
+import com.teyrin.companion.ui.ChatsScreen
+import com.teyrin.companion.ui.ConversationScreen
+import com.teyrin.companion.ui.DemoModeBanner
+import com.teyrin.companion.ui.NoticeBar
+import com.teyrin.companion.ui.NoticeTone
+import com.teyrin.companion.ui.PairingScreen
+import com.teyrin.companion.ui.ProjectsScreen
+import com.teyrin.companion.ui.SettingsScreen
+import com.teyrin.companion.ui.TeyrinNavBar
+import com.teyrin.companion.ui.computeAutomationsBadgeCount
+import com.teyrin.companion.ui.theme.TeyrinTheme
+
+enum class AppTab {
+    CHATS,
+    PROJECTS,
+    AUTOMATIONS,
+    SETTINGS,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TeyrinApp(
+    viewModel: MainViewModel,
+    onVoiceInputClick: ((String) -> Unit) -> Unit,
+    onRequestApprovalDecision: (ApprovalItemDto, String) -> Unit = { approval, decision ->
+        viewModel.decideApproval(approval.approvalId, decision, approval.payloadDigest)
+    },
+    biometricFeedback: String? = null,
+    onDismissBiometricFeedback: () -> Unit = {},
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val launchIntent by viewModel.launchIntent.collectAsStateWithLifecycle()
+    var activeTab by rememberSaveable { mutableStateOf(AppTab.CHATS) }
+    var showBuilds by rememberSaveable { mutableStateOf(false) }
+    var onlyActiveProject by rememberSaveable { mutableStateOf(false) }
+    var highlightedGoalRunId by remember { mutableStateOf<String?>(null) }
+    var inConversation by rememberSaveable { mutableStateOf(false) }
+    // Android may end the app in the background. Coming back reopens the same chat, but an
+    // incognito chat is gone by design, so its id is never written down.
+    var savedConversationId by rememberSaveable { mutableStateOf<String?>(null) }
+    var wasIncognito by rememberSaveable { mutableStateOf(false) }
+    var pendingDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        val restoring = inConversation && state.activeConversationId == null
+        if (restoring && wasIncognito && !state.isIncognito) {
+            inConversation = false
+        } else if (restoring) {
+            savedConversationId?.let(viewModel::openConversation)
+        }
+    }
+    LaunchedEffect(inConversation, state.isIncognito, state.activeConversationId) {
+        wasIncognito = inConversation && state.isIncognito
+        savedConversationId = state.activeConversationId.takeIf { inConversation && !state.isIncognito }
+    }
+
+    LaunchedEffect(activeTab, state.connectionState) {
+        if (activeTab == AppTab.AUTOMATIONS &&
+            (state.isDemoMode || state.connectionState == ConnectionState.CONNECTED)
+        ) {
+            viewModel.refreshMissionControl()
+            viewModel.refreshProactiveInbox()
+        }
+    }
+
+    // Back returns to Chats before it leaves the app.
+    BackHandler(enabled = !inConversation && activeTab != AppTab.CHATS) { activeTab = AppTab.CHATS }
+    BackHandler(enabled = inConversation) {
+        if (state.isIncognito) {
+            viewModel.clearAndExitIncognito()
+        }
+        inConversation = false
+    }
+
+    LaunchedEffect(launchIntent, state.connectionState) {
+        val intent = launchIntent ?: return@LaunchedEffect
+        if (state.connectionState == ConnectionState.UNPAIRED ||
+            state.connectionState == ConnectionState.REVOKED
+        ) {
+            return@LaunchedEffect
+        }
+        when {
+            !intent.openConversationId.isNullOrBlank() -> {
+                viewModel.openConversation(intent.openConversationId)
+                inConversation = true
+            }
+            intent.openTab != null -> {
+                activeTab = intent.openTab
+                if (intent.openTab == AppTab.AUTOMATIONS) {
+                    showBuilds = intent.openBuilds
+                    highlightedGoalRunId = intent.openGoalRunId
+                }
+                inConversation = false
+            }
+            intent.openNewChat -> {
+                viewModel.openConversation(null)
+                pendingDraft = intent.prefillDraft.orEmpty()
+                inConversation = true
+                if (intent.startVoiceCapture) {
+                    onVoiceInputClick { spoken ->
+                        pendingDraft = if (pendingDraft.isBlank()) spoken else "$pendingDraft $spoken"
+                    }
+                }
+            }
+        }
+        viewModel.consumeLaunchIntent()
+    }
+
+    TeyrinTheme(themeMode = state.preferences.themeMode) {
+        if (!state.isDemoMode &&
+            (state.connectionState == ConnectionState.UNPAIRED ||
+                state.connectionState == ConnectionState.REVOKED)
+        ) {
+            PairingScreen(
+                state = state,
+                onPairWithUri = { uri, name -> viewModel.pairWithUri(uri, name) },
+                onPairManual = { url, code, name -> viewModel.pairManual(url, code, name) },
+                onStartDemoMode = {
+                    activeTab = AppTab.CHATS
+                    showBuilds = false
+                    highlightedGoalRunId = null
+                    inConversation = false
+                    pendingDraft = ""
+                    viewModel.enterDemoMode()
+                },
+            )
+            return@TeyrinTheme
+        }
+
+        val exitDemoToPair: () -> Unit = {
+            inConversation = false
+            pendingDraft = ""
+            activeTab = AppTab.CHATS
+            showBuilds = false
+            highlightedGoalRunId = null
+            viewModel.exitDemoMode()
+        }
+
+        val decideApprovalWithGate: (String, String, String?) -> Unit = { id, decision, digest ->
+            val approval = state.pendingApprovals.find { it.approvalId == id }
+            if (approval != null) {
+                onRequestApprovalDecision(approval, decision)
+            } else if (!requiresBiometricGate(state.preferences.requireBiometricForApprovals, decision)) {
+                viewModel.decideApproval(id, decision, digest)
+            }
+        }
+
+
+        val automationsBadgeCount = remember(
+            state.pendingApprovals,
+            state.proactiveUnreadCount,
+            state.missionControlCampaigns,
+        ) {
+            computeAutomationsBadgeCount(state)
+        }
+
+        AnimatedContent(
+            targetState = inConversation,
+            transitionSpec = {
+                val towards = if (targetState) 1 else -1
+                (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { towards * it / 10 }) togetherWith
+                    (fadeOut(tween(120)) + slideOutHorizontally(tween(220)) { -towards * it / 10 })
+            },
+            label = "screen",
+        ) { showConversation ->
+            if (showConversation) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ConversationScreen(
+                        state = state,
+                        initialDraft = pendingDraft,
+                        onEditQueuedMessage = viewModel::editQueuedMessage,
+                        onBack = {
+                            if (state.isIncognito) {
+                                viewModel.clearAndExitIncognito()
+                            }
+                            inConversation = false
+                            pendingDraft = ""
+                        },
+                        onSend = { prompt ->
+                            pendingDraft = ""
+                            viewModel.sendMessage(prompt)
+                        },
+                        onStop = viewModel::stopActiveRun,
+                        onSelectModel = viewModel::setSelectedModel,
+                        onSelectChatMode = viewModel::setSelectedChatMode,
+                        onSelectProject = viewModel::selectProject,
+                        onSelectCodeWorkspace = viewModel::selectCodeWorkspace,
+                        onSetBypassPermissions = viewModel::setBypassPermissions,
+                        onStartObjective = { prompt, projectId, workspaceId, mode, modelValue, engineId, budgetUsd ->
+                            pendingDraft = ""
+                            viewModel.startRemoteObjective(
+                                prompt = prompt,
+                                projectId = projectId,
+                                codeWorkspaceId = workspaceId,
+                                chatMode = mode,
+                                modelValue = modelValue,
+                                engineId = engineId,
+                                budgetUsd = budgetUsd,
+                            )
+                        },
+                        onRefresh = viewModel::refresh,
+                        onRefreshModels = viewModel::refreshModels,
+                        onConsumeRestorableDraft = viewModel::consumeRestorableDraft,
+                        onStartIncognito = { viewModel.startIncognitoChat() },
+                        onToggleIncognitoLocalOnly = viewModel::setIncognitoLocalOnly,
+                        onClearAndExitIncognito = {
+                            viewModel.clearAndExitIncognito()
+                            pendingDraft = ""
+                            inConversation = false
+                        },
+                        onAddAttachment = viewModel::addPendingAttachment,
+                        onRemoveAttachment = viewModel::removePendingAttachment,
+                        onDecideApproval = decideApprovalWithGate,
+                        onDownloadArtifact = viewModel::downloadArtifact,
+                        onReportReply = viewModel::reportReply,
+                        onVoiceInputClick = onVoiceInputClick,
+                        onDismissStatus = viewModel::clearFeedback,
+                        onPairPc = exitDemoToPair,
+                    )
+                    if (!biometricFeedback.isNullOrBlank()) {
+                        NoticeBar(
+                            text = biometricFeedback,
+                            tone = NoticeTone.WARNING,
+                            modifier = Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                            onDismiss = onDismissBiometricFeedback,
+                        )
+                    }
+                }
+            } else {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    bottomBar = {
+                        TeyrinNavBar(active = activeTab, automationsBadge = automationsBadgeCount, onSelect = { activeTab = it })
+                    },
+                ) { innerPadding ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .consumeWindowInsets(innerPadding),
+                    ) {
+                        if (state.isDemoMode) {
+                            DemoModeBanner(onPairPc = exitDemoToPair)
+                        }
+
+                        if (!biometricFeedback.isNullOrBlank()) {
+                            NoticeBar(
+                                text = biometricFeedback,
+                                tone = NoticeTone.WARNING,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                onDismiss = onDismissBiometricFeedback,
+                            )
+                        }
+
+                        if (state.pendingApprovals.isNotEmpty() && activeTab != AppTab.AUTOMATIONS) {
+                            val reviewApprovals = {
+                                activeTab = AppTab.AUTOMATIONS
+                                showBuilds = false
+                            }
+                            val waiting = state.pendingApprovals.size
+                            NoticeBar(
+                                text = if (waiting == 1) "Waiting for your approval" else "$waiting things need your approval",
+                                detail = state.pendingApprovals.first().title,
+                                tone = NoticeTone.WARNING,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                actionLabel = "Review",
+                                onAction = reviewApprovals,
+                            )
+                        }
+
+                        when (activeTab) {
+                            AppTab.CHATS -> ChatsScreen(
+                                state = state,
+                                onNewChat = {
+                                    viewModel.openConversation(null)
+                                    pendingDraft = ""
+                                    inConversation = true
+                                },
+                                onStartIncognito = {
+                                    viewModel.startIncognitoChat()
+                                    pendingDraft = ""
+                                    inConversation = true
+                                },
+                                onOpenChat = { id ->
+                                    viewModel.openConversation(id)
+                                    pendingDraft = ""
+                                    inConversation = true
+                                },
+                                onOpenProjects = { activeTab = AppTab.PROJECTS },
+                                onRefresh = viewModel::refresh,
+                                onRename = viewModel::renameConversation,
+                                onPin = viewModel::pinConversation,
+                                onDelete = viewModel::deleteConversation,
+                                onlyActiveProject = onlyActiveProject,
+                                onShowOnlyActiveProject = { onlyActiveProject = it },
+                            )
+                            AppTab.PROJECTS -> ProjectsScreen(
+                                state = state,
+                                onSelectProject = { id ->
+                                    viewModel.selectProject(id)
+                                    onlyActiveProject = true
+                                    activeTab = AppTab.CHATS
+                                },
+                                onSelectCodeWorkspace = viewModel::selectCodeWorkspace,
+                                onRefresh = viewModel::refresh,
+                            )
+                            AppTab.AUTOMATIONS -> AutomationsScreen(
+                                state = state,
+                                showBuilds = showBuilds,
+                                onSetShowBuilds = { showBuilds = it },
+                                highlightedGoalRunId = highlightedGoalRunId,
+                                onClearHighlightedGoal = { highlightedGoalRunId = null },
+                                onRefresh = {
+                                    viewModel.refresh()
+                                    viewModel.refreshMissionControl()
+                                    viewModel.refreshProactiveInbox()
+                                },
+                                onStopActiveRun = viewModel::stopActiveRun,
+                                onDecideApproval = decideApprovalWithGate,
+                                onRunBriefingNow = viewModel::runBriefingNow,
+                                onSetAutomationEnabled = viewModel::setAutomationEnabled,
+                                onApproveProactive = { itemId ->
+                                    val hasPrompt = state.proactiveItems
+                                        .find { it.id == itemId }
+                                        ?.draftedAction
+                                        ?.prompt
+                                        ?.isNotBlank() == true
+                                    viewModel.approveProactiveItem(itemId, runInChat = true)
+                                    if (hasPrompt) {
+                                        pendingDraft = ""
+                                        inConversation = true
+                                    }
+                                },
+                                onSnoozeProactive = { itemId ->
+                                    viewModel.snoozeProactiveItem(itemId, 60)
+                                },
+                                onDismissProactive = { itemId ->
+                                    viewModel.dismissProactiveItem(itemId)
+                                },
+                                onStepAction = viewModel::performMissionControlStepAction,
+                                onInspectDiff = viewModel::loadMissionControlDiff,
+                                onDismissDiff = viewModel::dismissMissionControlDiff,
+                                onMergeGoal = viewModel::mergeMissionControlGoal,
+                                onOpenConversation = { cid ->
+                                    viewModel.openConversation(cid)
+                                    pendingDraft = ""
+                                    inConversation = true
+                                },
+                                onStartObjective = { prompt, projectId, workspaceId, mode, modelValue, engineId, budgetUsd ->
+                                    viewModel.startRemoteObjective(
+                                        prompt = prompt,
+                                        projectId = projectId,
+                                        codeWorkspaceId = workspaceId,
+                                        chatMode = mode,
+                                        modelValue = modelValue,
+                                        engineId = engineId,
+                                        budgetUsd = budgetUsd,
+                                    )
+                                    if (!state.isDemoMode) {
+                                        pendingDraft = ""
+                                        inConversation = true
+                                    }
+                                },
+                                onDismissFeedback = viewModel::clearFeedback,
+                                onRefreshBuildRelease = viewModel::refreshBuildRelease,
+                                onPlanBuild = viewModel::planBuild,
+                                onStartBuild = viewModel::startBuild,
+                                onClearBuildPlan = viewModel::clearBuildPlan,
+                                onCancelOperation = viewModel::cancelBuildOperation,
+                                onPrepareRelease = viewModel::prepareRelease,
+                                onReleaseAction = viewModel::performReleaseAction,
+                                onDismissReleaseApproval = viewModel::dismissReleaseApproval,
+                                onDownloadBuildArtifact = viewModel::downloadBuildArtifact,
+                            )
+                            AppTab.SETTINGS -> SettingsScreen(
+                                state = state,
+                                onReconnect = if (state.isDemoMode) exitDemoToPair else viewModel::refresh,
+                                onThemeChange = viewModel::setThemeMode,
+                                onBiometricChange = viewModel::setBiometricForApprovals,
+                                onBackgroundAlertsChange = viewModel::setBackgroundAlerts,
+                                onBypassPermissionsChange = viewModel::setBypassPermissions,
+                                onUnpair = if (state.isDemoMode) exitDemoToPair else viewModel::unpair,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Features · Parallel AI Teams, Work Studio &amp; Local AI · Teyrin
+    </title>
+    <meta
+      name="description"
+      content="Every Teyrin feature in one Apache-2.0 desktop app: parallel AI teams with independent checking, Auto routing with GBP/USD spend, native Word/Excel/PowerPoint Work Studio, local AI discovery, browser and background Mac app control, and encrypted phone companion."
+    />
+    <link rel="canonical" href="https://teyrin.app/features" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Features · Parallel AI Teams, Work Studio &amp; Local AI · Teyrin"
+    />
+    <meta
+      property="og:description"
+      content="Every Teyrin feature in one Apache-2.0 desktop app: parallel AI teams with independent checking, Auto routing with GBP/USD spend, native Word/Excel/PowerPoint Work Studio, local AI discovery, browser and background Mac app control, and encrypted phone companion."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/features" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Features · Parallel AI Teams, Work Studio &amp; Local AI · Teyrin"
+    />
+    <meta
+      name="twitter:description"
+      content="Every Teyrin feature in one Apache-2.0 desktop app: parallel AI teams with independent checking, Auto routing with GBP/USD spend, native Word/Excel/PowerPoint Work Studio, local AI discovery, browser and background Mac app control, and encrypted phone companion."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Features",
+                "item": "https://teyrin.app/features"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Do I need Python, LibreOffice or developer tools installed to make documents?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Work Studio creates Word, Excel and PowerPoint files natively with editable text, live formulas, charts and pre-share quality checks on a fresh install, with nothing else to set up."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do parallel AI teams work in Teyrin?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Stay in a single conversation. Simple requests run quickly on one model, while larger decomposable projects fan out across parallel workers with dependency tracking, live progress milestones, pause/stop/mid-run steering, and an independent checker before you approve the result or Git merge."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can Teyrin run tasks automatically while I am away from my desk?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Recurring scheduled tasks obey your folder grants and standing permissions. Teyrin must be running on your computer for a scheduled task to start, and purchases, payments and data deletion always ask."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does the mobile companion work away from home?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Pair Android or iPhone by QR code over Teyrin’s encrypted phone link without setting up a VPN or tunnel. Messages are encrypted end to end between your phone and your computer, and Android includes biometric approvals and offline message queuing."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features" aria-current="page">Features</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features" aria-current="page">Features</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Features</span>
+          </nav>
+          <h1>One complete desktop AI workspace, zero bolt-ons</h1>
+          <p class="lead">
+            Most open-source AI tools solve one slice — a terminal coding loop,
+            a RAG chat box, or a local model runner. Teyrin brings documents,
+            research, browser and app control, parallel verified coding teams,
+            smart routing and mobile approvals into one calm desktop app.
+          </p>
+          <div class="hero-actions">
+            <a class="button" href="/download">Download Teyrin</a>
+            <a class="button-secondary" href="/open-source"
+              >Why Teyrin (Apache-2.0)</a
+            >
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">What sets Teyrin apart</p>
+            <h2>Six flagship capabilities included free</h2>
+          </div>
+          <ul class="feature-grid">
+            <li class="feature-card">
+              <h3>Parallel AI teams &amp; independent checking</h3>
+              <p>
+                Ask in one calm conversation. Simple jobs stay fast on a single
+                agent; complex work fans out across parallel specialist workers
+                with live milestones, mid-run steering, isolated Git worktrees
+                and independent verification before merge.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Smart Auto routing &amp; exact cost disclosure</h3>
+              <p>
+                Switch between five presets — Auto Economy, Auto Balanced, Auto
+                Maximum, Auto Local only and Manual lock — or assign Custom team
+                roles. Every reply explains why that model ran, how long it took
+                and exact spend in GBP or USD.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Native Office Work Studio (zero setup)</h3>
+              <p>
+                Generates editable Word, Excel (live formulas) and PowerPoint
+                (charts) files plus PDF, CSV, XML and Markdown on a fresh
+                install — with scanned-PDF text recognition and pre-share
+                quality checks. No Python, LibreOffice or VM needed.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Auto-detected local AI &amp; Local-only Incognito</h3>
+              <p>
+                Automatically discovers Ollama, LM Studio, MLX-LM, llama.cpp and
+                Jan running on your computer. Keep sensitive chats strictly
+                on-device with Local-only Incognito and temporary-memory
+                previews backed by AES-256 encryption.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Background app &amp; browser control with Stop bar</h3>
+              <p>
+                Operate Teyrin’s isolated browser pane, your own Chrome tab via
+                the extension, or background Mac applications without losing
+                your window. A visible Stop pill and global halt hotkey stay
+                ready at all times.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Apache-2.0 licensed, zero paywall &amp; phone link</h3>
+              <p>
+                Every desktop feature is free with your own keys or local
+                models, with no account and no telemetry. Pair Android or iPhone
+                free over Teyrin’s encrypted phone link for live tracking,
+                biometric approvals and offline message queuing.
+              </p>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Everyday &amp; engineering workflows</p>
+            <h2>Built for founders, analysts and developers alike</h2>
+          </div>
+          <ul class="feature-grid">
+            <li class="feature-card">
+              <h3>Cited web research</h3>
+              <p>
+                Searches public sources, compares figures side by side and
+                attaches source citations so every number can be checked before
+                it leaves your desk.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Gmail, Drive, Microsoft &amp; GitHub</h3>
+              <p>
+                Optional connectors for Gmail, Google Drive, Google Calendar,
+                Microsoft 365, GitHub and Notion — every tool permission visible
+                and controllable in Settings.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Scheduled automations</h3>
+              <p>
+                Recurring morning briefings, inbox summaries and project checks
+                on schedules you pick, governed by narrow desktop-only standing
+                permissions.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Direct or sandboxed coding</h3>
+              <p>
+                Run approved commands directly in your granted folder with
+                secrets stripped out, or switch any folder to macOS Seatbelt or
+                Windows WSL isolation at any time.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>External coding engines</h3>
+              <p>
+                On macOS, plug Claude Code, Codex or Gemini CLI directly into
+                Teyrin’s worktrees, approval cards and spend tracking alongside
+                native execution.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Work Studio quality checks</h3>
+              <p>
+                Flags broken charts, missing fields and likely text overflow
+                before you share a document, while keeping sensitive previews in
+                temporary memory rather than plain text on disk.
+              </p>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Platforms</p>
+            <h2>Feature availability by operating system</h2>
+            <p>
+              The same core workspace runs on macOS, Windows and Linux. Where a
+              feature relies on operating-system tools, the difference is listed
+              plainly below.
+            </p>
+          </div>
+          <div class="platform-scroll">
+            <table class="platform-table" role="table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader" scope="col">Capability</th>
+                  <th role="columnheader" scope="col">macOS</th>
+                  <th role="columnheader" scope="col">Windows</th>
+                  <th role="columnheader" scope="col">Linux</th>
+                </tr>
+              </thead>
+              <tbody role="rowgroup">
+                <tr role="row">
+                  <th role="rowheader" scope="row">Beta status</th>
+                  <td role="cell">Public beta</td>
+                  <td role="cell">Private beta</td>
+                  <td role="cell">Preview</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">Processor</th>
+                  <td role="cell">Apple silicon</td>
+                  <td role="cell">x64</td>
+                  <td role="cell">x64, ARM64</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">
+                    Documents, research and automations
+                  </th>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Yes</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">
+                    Coding in local repositories
+                  </th>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Yes</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">Isolated coding sandbox</th>
+                  <td role="cell">Yes</td>
+                  <td role="cell">With WSL</td>
+                  <td role="cell">Not yet</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">
+                    Control of other applications
+                  </th>
+                  <td role="cell">Yes (incl. background apps)</td>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Not yet</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">
+                    Claude Code, Codex or Gemini CLI as coding engine
+                  </th>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Not yet</td>
+                  <td role="cell">Not yet</td>
+                </tr>
+                <tr role="row">
+                  <th role="rowheader" scope="row">
+                    On-device speech recognition
+                  </th>
+                  <td role="cell">With whisper.cpp</td>
+                  <td role="cell">Yes</td>
+                  <td role="cell">Not yet</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="meta-note">
+            See how Teyrin stacks up against OpenCode, Goose, Orca, OpenWork,
+            OpenCowork, AnythingLLM and Cline/Kilo Code:
+            <a href="/compare">compare open-source AI workspaces</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Feature questions</h2>
+            <p>Common questions about day-to-day workflows.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span
+                  >Do I need Python, LibreOffice or developer tools installed to
+                  make documents?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                No. Work Studio creates Word, Excel and PowerPoint files
+                natively with editable text, live formulas, charts and pre-share
+                quality checks on a fresh install, with nothing else to set up.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>How do parallel AI teams work in Teyrin?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Stay in a single conversation. Simple requests run quickly on
+                one model, while larger decomposable projects fan out across
+                parallel workers with dependency tracking, live progress
+                milestones, pause/stop/mid-run steering, and an independent
+                checker before you approve the result or Git merge.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >Can Teyrin run tasks automatically while I am away from my
+                  desk?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Recurring scheduled tasks obey your folder grants and
+                standing permissions. Teyrin must be running on your computer
+                for a scheduled task to start, and purchases, payments and data
+                deletion always ask.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>Does the mobile companion work away from home?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Pair Android or iPhone by QR code over Teyrin’s encrypted
+                phone link without setting up a VPN or tunnel. Messages are
+                encrypted end to end between your phone and your computer, and
+                Android includes biometric approvals and offline message
+                queuing.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Get started</p>
+            <h2>Try Teyrin free on your computer</h2>
+            <p>
+              Public beta for Macs with Apple silicon and preview builds for
+              Debian/Ubuntu and Fedora.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a class="button-secondary" href="/compare"
+                >Compare open-source tools</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
+              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+              <li>
+                <a href="/teyrin-vs-cline-kilo"
+                  >Teyrin vs Cline &amp; Kilo Code</a
+                >
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Claude, ChatGPT, Gemini, OpenCode, Goose, Orca, OpenWork,
+            OpenCowork, AnythingLLM, Cline and Kilo Code belong to their
+            respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

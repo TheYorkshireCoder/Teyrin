@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/repository-index/2026-08-14",
+  "title": "RepositoryIndexRequestV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "createdAt",
+    "egress",
+    "files",
+    "limits",
+    "recipe",
+    "scope",
+    "snapshotId"
+  ],
+  "properties": {
+    "contractVersion": { "const": "2026-08-14" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "egress": { "const": "none" },
+    "files": {
+      "type": "array",
+      "maxItems": 20000,
+      "items": { "$ref": "#/$defs/inputFile" }
+    },
+    "limits": { "$ref": "#/$defs/limits" },
+    "recipe": { "const": "repository.index-v1" },
+    "scope": { "$ref": "#/$defs/scope" },
+    "snapshotId": { "$ref": "#/$defs/identifier" }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/identifier" },
+        "userId": { "$ref": "#/$defs/identifier" },
+        "workspaceId": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maximumChunkBytes",
+        "maximumChunks",
+        "maximumFiles",
+        "maximumInputBytes",
+        "maximumSymbols",
+        "timeoutMs"
+      ],
+      "properties": {
+        "maximumChunkBytes": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 65536
+        },
+        "maximumChunks": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "maximumFiles": { "type": "integer", "minimum": 1, "maximum": 20000 },
+        "maximumInputBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64000000
+        },
+        "maximumSymbols": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "timeoutMs": { "type": "integer", "minimum": 100, "maximum": 120000 }
+      }
+    },
+    "inputFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "evidenceId",
+        "locatorHash",
+        "mode",
+        "path",
+        "sha256",
+        "sizeBytes",
+        "type"
+      ],
+      "properties": {
+        "contentBase64": { "type": "string", "maxLength": 12000000 },
+        "evidenceId": { "$ref": "#/$defs/identifier" },
+        "locatorHash": { "$ref": "#/$defs/sha256" },
+        "mode": { "type": "string", "minLength": 1, "maxLength": 12 },
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "sizeBytes": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "type": { "enum": ["blob", "commit"] }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chunks",
+        "contractVersion",
+        "createdAt",
+        "edges",
+        "files",
+        "inputManifestHash",
+        "manifestHash",
+        "nodes",
+        "recipe",
+        "scope",
+        "snapshotId",
+        "symbols",
+        "truncated",
+        "warnings",
+        "workerVersion"
+      ],
+      "properties": {
+        "chunks": { "type": "array", "maxItems": 100000 },
+        "contractVersion": { "const": "2026-08-14" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "edges": { "type": "array", "maxItems": 300000 },
+        "files": { "type": "array", "maxItems": 20000 },
+        "inputManifestHash": { "$ref": "#/$defs/sha256" },
+        "manifestHash": { "$ref": "#/$defs/sha256" },
+        "nodes": { "type": "array", "maxItems": 200000 },
+        "recipe": { "const": "repository.index-v1" },
+        "scope": { "$ref": "#/$defs/scope" },
+        "snapshotId": { "$ref": "#/$defs/identifier" },
+        "symbols": { "type": "array", "maxItems": 100000 },
+        "truncated": { "type": "boolean" },
+        "warnings": { "type": "array", "maxItems": 16 },
+        "workerVersion": { "type": "string", "minLength": 1, "maxLength": 120 }
+      }
+    }
+  }
+}

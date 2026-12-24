@@ -1,0 +1,31 @@
+{
+  "name": "@teyrin/chat-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "test": "tsc -p tsconfig.json && node --test dist/chat-runtime.test.js dist/chat-loop-tools.test.js dist/chat-loop-web.test.js dist/public-evidence-receipt.test.js dist/long-conversation.test.js dist/one-loop.test.js dist/verification-reducer.test.js dist/phase3-agents-loop.test.js dist/transport-recovery.test.js dist/failure-taxonomy.test.js dist/context-prefix-stability.test.js dist/coding-workflow.test.js dist/early-lookups.test.js",
+    "test:run": "node --test dist/chat-runtime.test.js dist/chat-loop-tools.test.js dist/chat-loop-web.test.js dist/public-evidence-receipt.test.js dist/long-conversation.test.js dist/one-loop.test.js dist/verification-reducer.test.js dist/phase3-agents-loop.test.js dist/transport-recovery.test.js dist/failure-taxonomy.test.js dist/context-prefix-stability.test.js dist/coding-workflow.test.js dist/early-lookups.test.js"
+  },
+  "dependencies": {
+    "@teyrin/context-engine": "workspace:*",
+    "@teyrin/contracts": "workspace:*",
+    "@teyrin/founder-state": "workspace:*",
+    "@teyrin/local-state": "workspace:*",
+    "@teyrin/memory": "workspace:*",
+    "@teyrin/task-runtime": "workspace:*",
+    "@teyrin/workspace": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0"
+  }
+}

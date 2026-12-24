@@ -1,0 +1,22 @@
+{
+  "name": "@teyrin/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "test": "tsc -p tsconfig.json && node --test dist/action-intent-v1.test.js dist/chat-run-v1.test.js dist/chat-loop-v1.test.js dist/public-evidence-receipt-v1.test.js dist/artifact-v1.test.js dist/artifact-v2.test.js dist/connector-fabric-v2.test.js dist/connector.test.js dist/context.test.js dist/developer-intelligence-v1.test.js dist/development-agent-v1.test.js dist/foundation-v2.test.js dist/generated/health.test.js dist/github-confidential-egress-v1.test.js dist/github-discovery-cache-v1.test.js dist/web-research-v1.test.js dist/memory.test.js dist/mission-control-v1.test.js dist/model.test.js dist/project-catalogue-v1.test.js dist/research.test.js dist/sandbox.test.js dist/schedule-v1.test.js dist/workspace-catalogue.test.js dist/workspace-file-v1.test.js",
+    "test:run": "node --test dist/action-intent-v1.test.js dist/chat-run-v1.test.js dist/chat-loop-v1.test.js dist/public-evidence-receipt-v1.test.js dist/artifact-v1.test.js dist/artifact-v2.test.js dist/connector-fabric-v2.test.js dist/connector.test.js dist/context.test.js dist/developer-intelligence-v1.test.js dist/development-agent-v1.test.js dist/foundation-v2.test.js dist/generated/health.test.js dist/github-confidential-egress-v1.test.js dist/github-discovery-cache-v1.test.js dist/web-research-v1.test.js dist/memory.test.js dist/mission-control-v1.test.js dist/model.test.js dist/project-catalogue-v1.test.js dist/research.test.js dist/sandbox.test.js dist/schedule-v1.test.js dist/workspace-catalogue.test.js dist/workspace-file-v1.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0"
+  }
+}

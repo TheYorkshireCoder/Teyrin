@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/desktop-chat-stream/2026-08-13",
+  "title": "DesktopChatStreamEventV3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "conversationId",
+    "occurredAt",
+    "requestId",
+    "sequence",
+    "taskId",
+    "type"
+  ],
+  "properties": {
+    "contractVersion": { "const": "2026-08-13" },
+    "conversationId": { "type": "string", "minLength": 1 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "requestId": { "type": "string", "minLength": 1 },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "type": {
+      "enum": [
+        "chat.citation",
+        "chat.completed",
+        "chat.delta",
+        "chat.routed",
+        "chat.started"
+      ]
+    },
+    "content": { "type": "string" },
+    "citation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["citation", "conversationId", "scope", "taskId"],
+      "properties": {
+        "citation": {
+          "type": "object",
+          "required": [
+            "classification",
+            "checksum",
+            "locator",
+            "permissionStatus",
+            "sourceId",
+            "title",
+            "versionId"
+          ],
+          "properties": {
+            "classification": {
+              "enum": ["public", "internal", "confidential", "restricted"]
+            },
+            "checksum": { "type": "string", "minLength": 1 },
+            "deepLink": { "type": "string" },
+            "locator": { "type": "string", "minLength": 1 },
+            "permissionCapturedAt": { "type": "string", "format": "date-time" },
+            "permissionLineage": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "permissionStatus": { "enum": ["active", "revoked"] },
+            "sourceId": { "type": "string", "minLength": 1 },
+            "title": { "type": "string", "minLength": 1 },
+            "versionId": { "type": "string", "minLength": 1 }
+          }
+        },
+        "conversationId": { "type": "string", "minLength": 1 },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tenantId", "userId", "workspaceId"],
+          "properties": {
+            "tenantId": { "type": "string", "minLength": 1 },
+            "userId": { "type": "string", "minLength": 1 },
+            "workspaceId": { "type": "string", "minLength": 1 }
+          }
+        },
+        "taskId": { "type": "string", "minLength": 1 }
+      }
+    },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "profileId", "provider", "reason"],
+      "properties": {
+        "model": { "type": "string", "minLength": 1 },
+        "profileId": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "chat.delta" } } },
+      "then": { "required": ["content"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "chat.citation" } } },
+      "then": { "required": ["citation"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "chat.routed" } } },
+      "then": { "required": ["route"] }
+    }
+  ]
+}

@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Teyrin vs OpenCode (2026) · Honest Open-Source Comparison</title>
+    <meta
+      name="description"
+      content="Honest comparison of Teyrin and OpenCode (including OpenCode Go): Apache-2.0 vs MIT, full desktop workspace vs terminal coding agent, model allowances, approvals, privacy and pricing."
+    />
+    <link rel="canonical" href="https://teyrin.app/teyrin-vs-opencode" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Teyrin vs OpenCode (2026) · Honest Open-Source Comparison"
+    />
+    <meta
+      property="og:description"
+      content="Honest comparison of Teyrin and OpenCode (including OpenCode Go): Apache-2.0 vs MIT, full desktop workspace vs terminal coding agent, model allowances, approvals, privacy and pricing."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/teyrin-vs-opencode" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Teyrin vs OpenCode (2026) · Honest Open-Source Comparison"
+    />
+    <meta
+      name="twitter:description"
+      content="Honest comparison of Teyrin and OpenCode (including OpenCode Go): Apache-2.0 vs MIT, full desktop workspace vs terminal coding agent, model allowances, approvals, privacy and pricing."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Compare",
+                "item": "https://teyrin.app/compare"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Teyrin vs OpenCode",
+                "item": "https://teyrin.app/teyrin-vs-opencode"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Does Teyrin give the same model allowance per month as OpenCode Go?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No, and we are upfront about it. OpenCode Go ($10/mo) buys bulk reserved hardware purely for coding. Teyrin Plus (£12/mo inc. VAT) and Pro (£30/mo inc. VAT) offer a transparently metered zero-retention allowance across a complete everyday and coding workspace — and you can always connect your own API keys free."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can I use Teyrin and OpenCode together?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Many developers keep a terminal coding tool open for long sessions and use Teyrin for proposals, spreadsheets, cited research, inbox work, scheduled tasks, background browser control and mobile approvals."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare" aria-current="page">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare" aria-current="page">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <a href="/compare">Compare</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Teyrin vs OpenCode</span>
+          </nav>
+          <h1>Teyrin vs OpenCode</h1>
+          <p class="lead">
+            OpenCode is a strong MIT-licensed coding agent with popular terminal
+            workflows and bulk-hardware coding plans. Teyrin is a broader
+            Apache-2.0 desktop AI workspace combining parallel verified coding
+            teams with native Office documents, cited web research, browser and
+            background Mac app control, Auto GBP/USD routing, and strict
+            approval cards.
+          </p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="verdict-grid">
+            <div class="verdict-card verdict-card-primary">
+              <h3>Choose Teyrin when you want…</h3>
+              <ul>
+                <li>
+                  One desktop app for Word, Excel (live formulas), PowerPoint
+                  (charts), PDFs, cited research, email and code.
+                </li>
+                <li>
+                  Parallel AI teams with an independent checker, live milestones
+                  and isolated Git worktree merge approval.
+                </li>
+                <li>
+                  Smart Auto presets (Economy, Balanced, Maximum, Local only)
+                  plus per-reply GBP/USD cost disclosure.
+                </li>
+                <li>
+                  Hard approval floor where purchases, payments and data
+                  deletion always ask — plus a visible Stop bar.
+                </li>
+                <li>
+                  AES-256 encrypted local storage, Local-only Incognito, and
+                  encrypted Android/iPhone companion apps.
+                </li>
+              </ul>
+            </div>
+            <div class="verdict-card">
+              <h3>Choose OpenCode when you want…</h3>
+              <ul>
+                <li>
+                  A dedicated, terminal-first MIT-licensed software engineering
+                  tool.
+                </li>
+                <li>
+                  The largest included monthly allowance purely for coding via
+                  OpenCode Go ($10/mo) or Go Plus ($40/mo).
+                </li>
+                <li>
+                  Deep terminal UI customisation, plugins and public GitHub
+                  community workflows.
+                </li>
+              </ul>
+            </div>
+          </div>
+          <p class="meta-note">
+            Reviewed 24 December 2026. OpenCode Go ($10/mo), Go Plus ($40/mo)
+            and Teams ($20/member) are quoted in USD from published OpenCode
+            pages before local taxes; Teyrin Plus (£12/mo) and Pro (£30/mo)
+            include UK VAT.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Side by side</p>
+            <h2>Key differences at a glance</h2>
+          </div>
+          <div class="compare-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Area</th>
+                  <th scope="col" class="col-teyrin">Teyrin</th>
+                  <th scope="col">OpenCode</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Licence</th>
+                  <td>Apache-2.0 (desktop features free)</td>
+                  <td>MIT (open source)</td>
+                </tr>
+                <tr>
+                  <th scope="row">Designed for</th>
+                  <td>
+                    Documents, research, browser/app control, automations &amp;
+                    code
+                  </td>
+                  <td>Software engineering in terminal &amp; desktop</td>
+                </tr>
+                <tr>
+                  <th scope="row">Optional paid plans</th>
+                  <td>Plus £12/mo · Pro £30/mo (inc. VAT)</td>
+                  <td>
+                    Go $10/mo · Go Plus $40/mo · Teams $20/member (ex. tax)
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Included model volume</th>
+                  <td>Modest zero-retention allowance + free overflow</td>
+                  <td class="cell-yes">
+                    Higher coding allowance on bulk reserved hardware
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Native .docx, .xlsx &amp; .pptx</th>
+                  <td class="cell-yes">Yes, zero setup + quality checks</td>
+                  <td class="cell-no">No</td>
+                </tr>
+                <tr>
+                  <th scope="row">Parallel teams &amp; verification</th>
+                  <td class="cell-yes">
+                    Yes, Git worktrees + independent checker
+                  </td>
+                  <td class="cell-part">
+                    Subagents &amp; configurable reviewer profiles
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Browser &amp; Mac app control</th>
+                  <td class="cell-yes">
+                    Built-in browser, Chrome bridge &amp; background Mac apps
+                  </td>
+                  <td class="cell-no">Web fetch / shell focus</td>
+                </tr>
+                <tr>
+                  <th scope="row">Encryption &amp; phone link</th>
+                  <td class="cell-yes">
+                    AES-256 local + encrypted Android/iPhone app
+                  </td>
+                  <td class="cell-part">Local files + community/web options</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="meta-note">
+            Explore
+            <a href="/open-source">why Teyrin stands apart under Apache-2.0</a>
+            or browse <a href="/compare">all seven open-source comparisons</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Common questions</h2>
+            <p>Practical answers for comparing Teyrin and OpenCode.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span
+                  >Does Teyrin give the same model allowance per month as
+                  OpenCode Go?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                No, and we are upfront about it. OpenCode Go ($10/mo) buys bulk
+                reserved hardware purely for coding. Teyrin Plus (£12/mo inc.
+                VAT) and Pro (£30/mo inc. VAT) offer a transparently metered
+                zero-retention allowance across a complete everyday and coding
+                workspace — and you can always connect your own API keys free.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>Can I use Teyrin and OpenCode together?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Many developers keep a terminal coding tool open for long
+                sessions and use Teyrin for proposals, spreadsheets, cited
+                research, inbox work, scheduled tasks, background browser
+                control and mobile approvals.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Apache-2.0 licensed</p>
+            <h2>See how a complete AI workspace feels</h2>
+            <p>
+              Download free for macOS or Linux Preview with no account required.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a class="button-secondary" href="/compare"
+                >Compare open-source tools</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
+              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+              <li>
+                <a href="/teyrin-vs-cline-kilo"
+                  >Teyrin vs Cline &amp; Kilo Code</a
+                >
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Claude, ChatGPT, Gemini, OpenCode, Goose, Orca, OpenWork,
+            OpenCowork, AnythingLLM, Cline and Kilo Code belong to their
+            respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

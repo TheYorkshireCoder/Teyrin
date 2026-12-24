@@ -1,0 +1,7 @@
+{
+  "taskId": "teyrin-04",
+  "repo": "teyrin",
+  "forbiddenDiffPatterns": ["\\.skip\\(", "\\.only\\(", "@ts-ignore"],
+  "verificationCommands": ["corepack pnpm --filter @teyrin/chat-runtime test"],
+  "requiresCleanWorktree": false
+}

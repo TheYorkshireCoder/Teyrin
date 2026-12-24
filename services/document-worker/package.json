@@ -1,0 +1,27 @@
+{
+  "name": "@teyrin/document-worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test dist/document-worker.test.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "test:run": "node --test dist/document-worker.test.js"
+  },
+  "dependencies": {
+    "@teyrin/contracts": "workspace:*",
+    "@teyrin/document-engine": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0",
+    "typescript": "6.0.3"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/evidence-plan-v1.schema.json",
+  "title": "EvidencePlanDecisionV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "consentPolicyVersion",
+    "contractVersion",
+    "freshnessHorizonSeconds",
+    "limits",
+    "publicWeb",
+    "queryClassification",
+    "reasonCode",
+    "workspace"
+  ],
+  "properties": {
+    "consentPolicyVersion": { "const": "web-research-consent-v1" },
+    "contractVersion": { "const": "2026-08-31" },
+    "freshnessHorizonSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maxBytes",
+        "maxCostMilliUsd",
+        "maxRequests",
+        "maxResults",
+        "timeoutMs"
+      ],
+      "properties": {
+        "maxBytes": { "type": "integer", "minimum": 1, "maximum": 2000000 },
+        "maxCostMilliUsd": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "maxRequests": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "maxResults": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 30000 }
+      }
+    },
+    "publicWeb": { "enum": ["ask", "none", "search"] },
+    "queryClassification": {
+      "enum": ["public", "internal", "confidential", "restricted"]
+    },
+    "argumentsHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "reasonCode": {
+      "enum": [
+        "automatic_web_available",
+        "confidential_query_denied",
+        "explicit_web_search",
+        "preference_off",
+        "repository_review_only",
+        "research_not_configured",
+        "web_consent_required"
+      ]
+    },
+    "researchProfileId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "workspace": { "enum": ["approved", "none"] }
+  }
+}

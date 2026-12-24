@@ -1,0 +1,1896 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
+
+import "../styles/chat-compact.css";
+
+import { Icon } from "../components";
+import { formatArtifactDisplayFilename } from "../utils/artifact-filename";
+import {
+  defaultBrowserStopLabel,
+  primaryModLabel,
+} from "../utils/platform-shortcuts";
+import type { InteractiveArtifactPayload } from "../markdown/artifact-extract";
+import type { ActiveCodePaneState } from "../services/use-active-code-pane";
+import { chatStore } from "../store/chat-store";
+import type {
+  OrchestrationSummaryViewV1,
+  PendingApprovalItem,
+  RichArtifactRef,
+  RichChatMessage,
+  RichCitation,
+  SplitPaneDrawerState,
+} from "../store/chat-store";
+import type {
+  ChatPrivacyMode,
+  InputSensitivity,
+  ModelOption,
+  PastedImageItem,
+} from "../types/app";
+import {
+  AgentActivitySidebar,
+  deriveAgentSidebarSnapshot,
+} from "./AgentActivitySidebar";
+import { ApprovalCard, OtherChatApprovalBanner } from "./ApprovalCard";
+import {
+  ArtifactPreviewDrawer,
+  type ArtifactPreviewPageV1,
+  type PreviewableArtifactV1,
+} from "./ArtifactPreviewDrawer";
+import { TeyrinRibbonMark } from "./BrandLogos";
+import { CodeRemoteStatusPill } from "./CodeRemoteStatusPill";
+import { Composer, type ChatMode, type ChatModePreference } from "./Composer";
+import { IncognitoBanner } from "./IncognitoBanner";
+import { MessageItem } from "./MessageItem";
+import { SplitPane } from "./SplitPane";
+import { VoiceModeOverlay } from "./VoiceModeOverlay";
+
+/** States with nothing for the owner to do. */
+const QUIET_REMOTE_STATES: ReadonlySet<CodeRemoteStatusView["status"]> =
+  new Set(["up_to_date", "no_remote", "unreachable"]);
+
+const UNIFIED_STARTER_ACTIONS = [
+  {
+    id: "create",
+    label: "Create something",
+    prompt: "Create a polished document, deck, or spreadsheet from my notes",
+  },
+  {
+    id: "develop",
+    label: "Develop software",
+    prompt: "Help me build or fix a software feature in this project",
+  },
+  {
+    id: "research",
+    label: "Research a topic",
+    prompt: "Research this topic thoroughly and compare the best options",
+  },
+  {
+    id: "open-project",
+    label: "Open a project",
+    prompt: "",
+  },
+] as const;
+
+const INCOGNITO_STARTER_PROMPTS = [
+  "Brainstorm ideas without saving to memory",
+  "Draft a private message",
+  "Explain a concept privately",
+  "Think through a sensitive decision",
+] as const;
+
+interface BrowserControlStatusView {
+  readonly active: boolean;
+  readonly hotkey?: string;
+  readonly title?: string;
+  readonly url?: string;
+}
+
+interface BrowserControlBridge {
+  readonly getStatus?: () => Promise<BrowserControlStatusView>;
+  readonly onStatus?: (
+    listener: (status: BrowserControlStatusView) => void,
+  ) => () => void;
+  readonly stop?: () => Promise<void>;
+}
+
+function getBrowserControlBridge(): BrowserControlBridge | undefined {
+  const teyrin = window.teyrin as
+    { readonly browserControl?: BrowserControlBridge } | undefined;
+  return teyrin?.browserControl;
+}
+
+export interface ChatViewProps {
+  readonly conversationId: string | null;
+  readonly conversationTitle: string;
+  readonly activeProjectId?: string | null;
+  readonly activeProjectName?: string;
+  readonly messages: readonly RichChatMessage[];
+  readonly isStreaming: boolean;
+  readonly currentApprovals: readonly PendingApprovalItem[];
+  readonly otherChatApprovals: readonly PendingApprovalItem[];
+  readonly drawer: SplitPaneDrawerState;
+  readonly decisions: readonly ProjectDecisionRecordView[];
+  readonly codePane?: ActiveCodePaneState;
+  readonly onCodingFolderSelected?: (workspaceId: string | null) => void;
+  readonly onSelectChatProject?: (projectId: string | null) => void;
+  readonly onCreateChatProject?: () => void;
+  readonly composerValue: string;
+  readonly chatMode?: ChatModePreference;
+  readonly suggestedChatMode?: ChatMode;
+  readonly activeOrchestration?: OrchestrationSummaryViewV1;
+  readonly backgroundRunsCount?: number;
+  readonly currencyDisplay?: "GBP" | "USD";
+  readonly agentsSidebarOpen?: boolean;
+  readonly modelOptions: readonly ModelOption[];
+  readonly selectedModelValue: string;
+  readonly sensitivity: InputSensitivity;
+  readonly attachedFiles: readonly WorkspaceFileSummaryView[];
+  readonly excludedFileIds?: readonly string[];
+  readonly excludeMemory?: boolean;
+  readonly mentionableFiles: readonly WorkspaceFileSummaryView[];
+  readonly mentionableProjects: readonly {
+    readonly id: string;
+    readonly name: string;
+  }[];
+  readonly pastedImages: readonly PastedImageItem[];
+  readonly preflight: ChatPreflightResultView | null;
+  readonly statusMessage: string | null;
+  readonly skillSlashCommands?: readonly {
+    readonly cmd: string;
+    readonly hint: string;
+  }[];
+  readonly onComposerChange: (value: string) => void;
+  readonly onChatModeChange?: (mode: ChatModePreference) => void;
+  readonly onToggleAgentsSidebar?: () => void;
+  readonly onCloseAgentsSidebar?: () => void;
+  readonly onGoalControlUpdated?: (
+    messageId: string,
+    nextOrchestration: OrchestrationSummaryViewV1,
+    previousOrchestration: OrchestrationSummaryViewV1,
+  ) => void;
+  readonly onOpenCompare?: () => void;
+  readonly onOpenMissionControl?: () => void;
+  readonly onOpenProjects?: () => void;
+  readonly privacyMode?: ChatPrivacyMode;
+  readonly incognitoLocalOnly?: boolean;
+  readonly hasPreviousRegularDraft?: boolean;
+  readonly onBringPreviousRegularDraft?: () => void;
+  readonly onStartIncognito?: () => void;
+  readonly onMoveChatToProject?: (
+    conversationId: string,
+    projectId: string | null,
+  ) => Promise<void> | void;
+  readonly onMoveChatToPrivate?: (
+    conversationId: string,
+  ) => Promise<void> | void;
+  readonly onToggleIncognitoLocalOnly?: (localOnly: boolean) => void;
+  readonly onClearAndExitIncognito?: () => void;
+  readonly onLockVault?: () => void;
+  readonly onApprovePlan?: (planSummary: string) => void;
+  readonly onBranchFromMessage?: (messageId: string) => void;
+  readonly onOpenArtifact?: (artifact: InteractiveArtifactPayload) => void;
+  readonly onSelectModel: (value: string) => void;
+  readonly onSelectSensitivity: (value: InputSensitivity) => void;
+  readonly onSend: (overridePrompt?: string) => void;
+  readonly onStop: () => void;
+  readonly onRefreshRunStatus?: () => void;
+  readonly onStopDetachedRun?: (runId: string) => Promise<void>;
+  readonly onSteer: (note: string) => Promise<boolean> | boolean;
+  readonly onRetry: (runId: string, chatMode?: ChatMode) => void;
+  readonly onEnableConfidentialAndRetry?: (
+    retryRunId?: string,
+    previousPrompt?: string,
+    blockedProfileId?: string,
+    chatMode?: ChatMode,
+  ) => Promise<void> | void;
+  readonly onConnectAi?: () => void;
+  readonly onOpenModelsSettings?: () => void;
+  readonly onRegenerate: (prompt: string, chatMode?: ChatMode) => void;
+  readonly onReconciliationResolved?: (
+    messageId: string,
+    workPackageId: string,
+    resolution: "committed" | "failed",
+  ) => void;
+  readonly onPickFile: () => void;
+  readonly onDropFiles: (files: readonly File[]) => void;
+  readonly onRemoveFile: (fileId: string) => void;
+  readonly onPasteImages: (files: readonly File[]) => void;
+  readonly onRemovePastedImage: (id: string) => void;
+  readonly onToggleExcludeFile?: (fileId: string) => void;
+  readonly onToggleExcludeMemory?: (exclude: boolean) => void;
+  readonly onOpenCodeView?: () => void;
+  readonly onOpenCodeReference?: (filePath: string, line?: number) => void;
+  readonly onOpenConnections?: () => void;
+  readonly onDecideApproval: (
+    approval: PendingApprovalItem,
+    decision: ApprovalDecisionKindView,
+    commandPattern?: string,
+  ) => Promise<void> | void;
+  readonly onJumpToConversation: (conversationId: string) => void;
+  readonly onOpenDrawer: (
+    kind: "artifact" | "browser" | "code" | "decisions" | "sources",
+    options?: {
+      readonly selectedId?: string;
+      readonly title?: string;
+      readonly payload?: unknown;
+    },
+  ) => void;
+  readonly onCloseDrawer: () => void;
+  readonly onOpenLink: (url: string) => void;
+  readonly onArtifactAction: (
+    action: "open" | "save",
+    artifact: RichArtifactRef,
+  ) => void;
+  readonly onSaveDecision: (input: {
+    readonly title: string;
+    readonly decision: string;
+    readonly rationale: string;
+  }) => Promise<void> | void;
+  readonly onUpdateDecision?: (input: {
+    readonly id: string;
+    readonly projectId: string;
+    readonly status: "active" | "superseded";
+    readonly title: string;
+    readonly decision: string;
+    readonly rationale: string;
+  }) => Promise<void> | void;
+  readonly onDeleteDecision: (id: string) => Promise<void> | void;
+  readonly onSlashAction: (command: string) => void;
+  readonly recentReturnConversation?: {
+    readonly id: string;
+    readonly title: string;
+    readonly updatedAt?: string;
+  } | null;
+  readonly recentReturnArtifact?: DesktopArtifactView | null;
+  readonly pendingApprovalCount?: number;
+  readonly onResumeConversation?: (conversationId: string) => void;
+  readonly onOpenReturnArtifact?: (artifact: DesktopArtifactView) => void;
+}
+
+export function ChatView({
+  conversationId,
+  conversationTitle,
+  activeProjectId = null,
+  activeProjectName,
+  messages,
+  isStreaming,
+  currentApprovals,
+  otherChatApprovals,
+  drawer,
+  decisions,
+  codePane,
+  onCodingFolderSelected,
+  onSelectChatProject,
+  onCreateChatProject,
+  composerValue,
+  chatMode = "auto",
+  suggestedChatMode = "ask",
+  activeOrchestration,
+  backgroundRunsCount = 0,
+  currencyDisplay = "USD",
+  agentsSidebarOpen = false,
+  modelOptions,
+  selectedModelValue,
+  sensitivity,
+  attachedFiles,
+  excludedFileIds,
+  excludeMemory,
+  mentionableFiles,
+  mentionableProjects,
+  pastedImages,
+  preflight,
+  statusMessage,
+  skillSlashCommands,
+  onComposerChange,
+  onChatModeChange,
+  onToggleAgentsSidebar,
+  onCloseAgentsSidebar,
+  onGoalControlUpdated,
+  onOpenCompare,
+  onOpenMissionControl,
+  onOpenProjects,
+  privacyMode = "standard",
+  incognitoLocalOnly = false,
+  hasPreviousRegularDraft = false,
+  onBringPreviousRegularDraft,
+  onStartIncognito,
+  onMoveChatToProject,
+  onMoveChatToPrivate,
+  onToggleIncognitoLocalOnly,
+  onClearAndExitIncognito,
+  onLockVault,
+  onApprovePlan,
+  onBranchFromMessage,
+  onOpenArtifact,
+  onSelectModel,
+  onSelectSensitivity,
+  onSend,
+  onStop,
+  onRefreshRunStatus,
+  onStopDetachedRun,
+  onSteer,
+  onRetry,
+  onEnableConfidentialAndRetry,
+  onConnectAi,
+  onOpenModelsSettings,
+  onRegenerate,
+  onReconciliationResolved,
+  onPickFile,
+  onDropFiles,
+  onRemoveFile,
+  onPasteImages,
+  onRemovePastedImage,
+  onToggleExcludeFile,
+  onToggleExcludeMemory,
+  onOpenCodeView,
+  onOpenCodeReference,
+  onOpenConnections,
+  onDecideApproval,
+  onJumpToConversation,
+  onOpenDrawer,
+  onCloseDrawer,
+  onOpenLink,
+  onArtifactAction,
+  onSaveDecision,
+  onUpdateDecision,
+  onDeleteDecision,
+  onSlashAction,
+  recentReturnConversation = null,
+  recentReturnArtifact = null,
+  pendingApprovalCount = 0,
+  onResumeConversation,
+  onOpenReturnArtifact,
+}: ChatViewProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const autoScrollRef = useRef(true);
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [browserStatus, setBrowserStatus] =
+    useState<BrowserControlStatusView | null>(null);
+  const [stoppingBrowser, setStoppingBrowser] = useState(false);
+  const [previewArtifact, setPreviewArtifact] =
+    useState<PreviewableArtifactV1 | null>(null);
+  const [previewSourceRef, setPreviewSourceRef] =
+    useState<RichArtifactRef | null>(null);
+  const [moveMenuOpen, setMoveMenuOpen] = useState(false);
+  const [moveMenuSection, setMoveMenuSection] = useState<
+    "confirm_private" | "projects" | "root"
+  >("root");
+  const [moveBusy, setMoveBusy] = useState(false);
+  const moveTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const movePopoverRef = useRef<HTMLDivElement | null>(null);
+  // One "Details" menu holds the side panels that are not live activity:
+  // Sources always, Decisions and Workspace only inside a project.
+  const [detailsMenuOpen, setDetailsMenuOpen] = useState(false);
+  const detailsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const detailsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!detailsMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (detailsMenuRef.current?.contains(target)) return;
+      if (detailsTriggerRef.current?.contains(target)) return;
+      setDetailsMenuOpen(false);
+    };
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setDetailsMenuOpen(false);
+      window.requestAnimationFrame(() => detailsTriggerRef.current?.focus());
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [detailsMenuOpen]);
+
+  useEffect(() => {
+    setMoveMenuOpen(false);
+    setMoveMenuSection("root");
+  }, [conversationId, privacyMode]);
+
+  useEffect(() => {
+    if (!moveMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (movePopoverRef.current?.contains(target)) return;
+      if (moveTriggerRef.current?.contains(target)) return;
+      setMoveMenuOpen(false);
+      setMoveMenuSection("root");
+    };
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMoveMenuOpen(false);
+        setMoveMenuSection("root");
+        window.requestAnimationFrame(() => {
+          moveTriggerRef.current?.focus();
+        });
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [moveMenuOpen]);
+
+  useEffect(() => {
+    if (!moveMenuOpen) return;
+    const first = movePopoverRef.current?.querySelector<HTMLButtonElement>(
+      "button:not(:disabled)",
+    );
+    first?.focus();
+  }, [moveMenuOpen, moveMenuSection]);
+
+  function handleMovePopoverKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const container = movePopoverRef.current;
+    if (!container) return;
+    const items = [
+      ...container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+    ];
+    if (items.length === 0) return;
+    event.preventDefault();
+    const currentIndex = items.indexOf(
+      document.activeElement as HTMLButtonElement,
+    );
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    const nextIndex =
+      currentIndex < 0
+        ? 0
+        : (currentIndex + delta + items.length) % items.length;
+    items[nextIndex]?.focus();
+  }
+
+  async function handleHeaderMoveToProject(projectId: string | null) {
+    if (!conversationId || !onMoveChatToProject) return;
+    setMoveBusy(true);
+    try {
+      await onMoveChatToProject(conversationId, projectId);
+      setMoveMenuOpen(false);
+      setMoveMenuSection("root");
+    } finally {
+      setMoveBusy(false);
+    }
+  }
+
+  async function handleHeaderMoveToPrivate() {
+    if (!conversationId || !onMoveChatToPrivate) return;
+    setMoveBusy(true);
+    try {
+      await onMoveChatToPrivate(conversationId);
+      setMoveMenuOpen(false);
+      setMoveMenuSection("root");
+    } finally {
+      setMoveBusy(false);
+    }
+  }
+
+  async function openRichArtifactPreview(
+    artifact: RichArtifactRef,
+    initialPage?: number,
+    previewPages?: readonly ArtifactPreviewPageV1[],
+  ) {
+    setPreviewSourceRef(artifact);
+    const fallbackKind =
+      artifact.format === "pdf"
+        ? "pdf"
+        : artifact.format === "png"
+          ? "image"
+          : artifact.format === "xlsx"
+            ? "spreadsheet"
+            : artifact.format === "pptx"
+              ? "presentation"
+              : artifact.format === "xml"
+                ? "xml"
+                : artifact.format === "docx"
+                  ? "document"
+                  : "structured";
+    const fallbackFileName = formatArtifactDisplayFilename(
+      artifact.title,
+      artifact.format,
+    );
+    setPreviewArtifact({
+      ...(artifact.previewDataUrl ? { dataUrl: artifact.previewDataUrl } : {}),
+      fileName: fallbackFileName,
+      id: artifact.artifactId,
+      ...(initialPage !== undefined ? { initialPage } : {}),
+      kind: fallbackKind,
+      ...(previewPages && previewPages.length > 0 ? { previewPages } : {}),
+    });
+    try {
+      const loaded = await window.teyrin?.artifact?.preview?.(
+        artifact.artifactId,
+      );
+      if (loaded) {
+        setPreviewArtifact({
+          ...(loaded.dataUrl
+            ? { dataUrl: loaded.dataUrl }
+            : artifact.previewDataUrl
+              ? { dataUrl: artifact.previewDataUrl }
+              : {}),
+          fileName: formatArtifactDisplayFilename(
+            loaded.fileName,
+            artifact.format,
+          ),
+          id: loaded.artifactId,
+          ...(initialPage !== undefined ? { initialPage } : {}),
+          kind: loaded.kind,
+          mimeType: loaded.mimeType,
+          ...(previewPages && previewPages.length > 0 ? { previewPages } : {}),
+          ...(loaded.previewText ? { previewText: loaded.previewText } : {}),
+        });
+      }
+    } catch {
+      // Keep fallback preview already shown.
+    }
+  }
+
+  useEffect(() => {
+    const bridge = getBrowserControlBridge();
+    if (!bridge) return;
+    let active = true;
+    if (bridge.getStatus) {
+      void bridge
+        .getStatus()
+        .then((next) => {
+          if (active) setBrowserStatus(next);
+        })
+        .catch(() => undefined);
+    }
+    const unsubscribe = bridge.onStatus?.((next) => {
+      if (active) setBrowserStatus(next);
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, []);
+
+  // Bring the browser into view when Teyrin starts using it. A code workspace
+  // that is already open shows it in its own Browser tab instead.
+  const openDrawer = useRef(onOpenDrawer);
+  const drawerKind = useRef(drawer.kind);
+  useEffect(() => {
+    openDrawer.current = onOpenDrawer;
+    drawerKind.current = drawer.kind;
+  });
+  useEffect(() => {
+    let driven = false;
+    return window.teyrin?.browserPane?.onChanged((next) => {
+      if (next.controlled && !driven && drawerKind.current !== "code") {
+        openDrawer.current("browser", { title: "Browser" });
+      }
+      driven = next.controlled;
+    });
+  }, []);
+
+  async function handleStopBrowser() {
+    const bridge = getBrowserControlBridge();
+    if (!bridge?.stop) return;
+    setStoppingBrowser(true);
+    try {
+      await bridge.stop();
+      setBrowserStatus((prev) => (prev ? { ...prev, active: false } : null));
+    } finally {
+      setStoppingBrowser(false);
+    }
+  }
+  const latestAssistantText = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const candidate = messages[index];
+      if (candidate?.role === "assistant" && candidate.content.trim()) {
+        return candidate.content;
+      }
+    }
+    return "";
+  }, [messages]);
+  const voiceLocalOnly =
+    sensitivity === "restricted" ||
+    (privacyMode === "incognito" && incognitoLocalOnly);
+
+  const allCitations = useMemo<readonly RichCitation[]>(() => {
+    const out: RichCitation[] = [];
+    for (const msg of messages) {
+      if (!msg.citations) continue;
+      for (const cite of msg.citations) {
+        if (
+          !out.some((c) => c.locator === cite.locator && c.title === cite.title)
+        ) {
+          out.push(cite);
+        }
+      }
+    }
+    return out;
+  }, [messages]);
+
+  const agentSnapshot = useMemo(
+    () => deriveAgentSidebarSnapshot(messages, isStreaming),
+    [messages, isStreaming],
+  );
+
+  const contentSignature = useMemo(() => {
+    const last = messages.at(-1);
+    return `${messages.length}:${last?.content.length ?? 0}:${last?.thinking?.length ?? 0}:${last?.toolSteps?.length ?? 0}:${last?.memorySaved?.length ?? 0}:${last?.memoryUsed?.length ?? 0}:${last?.orchestration?.status ?? ""}:${last?.orchestration?.localAttempts ?? 0}:${last?.orchestration?.checks?.length ?? 0}:${last?.orchestration?.goalSteps?.length ?? 0}:${last?.orchestration?.completedSteps ?? 0}:${last?.orchestration?.pausedReason ?? ""}:${last?.orchestration?.agents?.length ?? 0}:${currentApprovals.length}`;
+  }, [messages, currentApprovals.length]);
+
+  useEffect(() => {
+    autoScrollRef.current = true;
+    setShowJumpLatest(false);
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [conversationId]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (autoScrollRef.current) {
+      el.scrollTop = el.scrollHeight;
+      setShowJumpLatest(false);
+    }
+  }, [contentSignature]);
+
+  function handleScroll() {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 64;
+    autoScrollRef.current = nearBottom;
+    setShowJumpLatest(!nearBottom && messages.length > 0);
+  }
+
+  function jumpToLatest() {
+    const el = scrollRef.current;
+    if (!el) return;
+    autoScrollRef.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    setShowJumpLatest(false);
+  }
+
+  const [folderPickerBusy, setFolderPickerBusy] = useState(false);
+  const [folderPickerError, setFolderPickerError] = useState("");
+  const latestDraft = useRef(composerValue);
+  latestDraft.current = composerValue;
+  const activeCodeWorkspace =
+    privacyMode === "standard" &&
+    codePane?.activeWorkspace?.projectId === (activeProjectId ?? undefined)
+      ? (codePane?.activeWorkspace ?? null)
+      : null;
+  const scopedCodePane = activeCodeWorkspace ? codePane : undefined;
+  const codeApi = window.teyrin?.code;
+  const lastMessage = messages.at(-1);
+  const detachedRunId =
+    privacyMode === "standard" && !isStreaming && lastMessage?.streaming
+      ? lastMessage.runId
+      : undefined;
+  async function chooseCodingFolder() {
+    if (!codeApi || folderPickerBusy) return;
+    setFolderPickerBusy(true);
+    setFolderPickerError("");
+    try {
+      const workspace = await codeApi.openFolder(activeProjectId);
+      if (workspace) onCodingFolderSelected?.(workspace.id);
+    } catch (error) {
+      setFolderPickerError(
+        error instanceof Error
+          ? error.message
+          : "Could not open the coding folder.",
+      );
+    } finally {
+      setFolderPickerBusy(false);
+    }
+  }
+  const isEmptyChat = messages.length === 0 && currentApprovals.length === 0;
+  const showWorkPanel = Boolean(agentsSidebarOpen && drawer.kind === "none");
+  const recentArtifacts = [
+    ...new Map(
+      messages
+        .flatMap((message) => message.artifacts ?? [])
+        .map((artifact) => [artifact.artifactId, artifact] as const),
+    ).values(),
+  ].reverse();
+  // The welcome screen and an unanswered message each offer this already.
+  const offersConnectAi =
+    preflight?.noAiConnected === true &&
+    (messages.length === 0 || lastMessage?.error !== undefined);
+  const composerNode = (
+    <Composer
+      activeOrchestration={activeOrchestration}
+      attachedFiles={attachedFiles}
+      chatMode={chatMode}
+      incognitoLocalOnly={incognitoLocalOnly}
+      onToggleIncognitoLocalOnly={onToggleIncognitoLocalOnly}
+      privacyMode={privacyMode}
+      suggestedChatMode={suggestedChatMode}
+      excludeMemory={excludeMemory}
+      excludedFileIds={excludedFileIds}
+      isStreaming={isStreaming}
+      mentionableFiles={mentionableFiles}
+      mentionableProjects={mentionableProjects}
+      modelOptions={modelOptions}
+      onChange={onComposerChange}
+      workingFolderLabel={activeCodeWorkspace?.name}
+      workingBranch={activeCodeWorkspace ? codePane?.branch : undefined}
+      workingInWorktree={activeCodeWorkspace?.source.kind === "worktree"}
+      chatProjectId={activeProjectId}
+      onSelectChatProject={
+        privacyMode === "standard" && !conversationId
+          ? onSelectChatProject
+          : undefined
+      }
+      onCreateChatProject={
+        privacyMode === "standard" && !conversationId
+          ? onCreateChatProject
+          : undefined
+      }
+      onRemoveWorkingFolder={
+        privacyMode === "standard" &&
+        activeCodeWorkspace &&
+        onCodingFolderSelected
+          ? () => onCodingFolderSelected(null)
+          : undefined
+      }
+      onChooseWorkingFolder={
+        privacyMode === "standard" && codeApi?.openFolder
+          ? () => void chooseCodingFolder()
+          : undefined
+      }
+      onChatModeChange={onChatModeChange}
+      onDropFiles={onDropFiles}
+      onOpenCompare={onOpenCompare}
+      onOpenVoice={() => setVoiceOpen(true)}
+      onConnectAi={onConnectAi}
+      onOpenModelsSettings={onOpenModelsSettings}
+      onPasteImages={onPasteImages}
+      onPickFile={onPickFile}
+      onRemoveFile={onRemoveFile}
+      onRemovePastedImage={onRemovePastedImage}
+      onSelectModel={onSelectModel}
+      onSelectSensitivity={onSelectSensitivity}
+      onSlashAction={onSlashAction}
+      onSteer={onSteer}
+      onStop={onStop}
+      onSubmit={() => onSend()}
+      onToggleExcludeFile={onToggleExcludeFile}
+      onToggleExcludeMemory={onToggleExcludeMemory}
+      pastedImages={pastedImages}
+      preflight={offersConnectAi ? null : preflight}
+      selectedModelValue={selectedModelValue}
+      sensitivity={sensitivity}
+      skillSlashCommands={skillSlashCommands}
+      statusMessage={statusMessage}
+      value={composerValue}
+    />
+  );
+
+  return (
+    <div className="chat-workspace">
+      <div className="chat-column">
+        <header className="chat-topbar">
+          <div className="chat-topbar__left">
+            <h2 className="chat-topbar__title">{conversationTitle}</h2>
+            {privacyMode === "vault" && (
+              <span className="pill pill--accent private-vault-badge">
+                <Icon name="lock" />
+                <span>Private Vault</span>
+              </span>
+            )}
+            {activeProjectName &&
+              privacyMode === "standard" &&
+              !activeCodeWorkspace && (
+                <span className="pill pill--accent">{activeProjectName}</span>
+              )}
+            {activeCodeWorkspace && privacyMode === "standard" && (
+              <div aria-label="Active folder" className="chat-folder">
+                <Icon name="folder" />
+                <span className="chat-folder__name">
+                  {activeCodeWorkspace.name}
+                </span>
+                {codePane?.branch && (
+                  <span className="chat-folder__branch">{codePane.branch}</span>
+                )}
+                {/* Only news is worth the space: being up to date is not. */}
+                {codePane?.remoteStatus &&
+                  !QUIET_REMOTE_STATES.has(codePane.remoteStatus.status) && (
+                    <CodeRemoteStatusPill
+                      busy={codePane.busy}
+                      checking={codePane.remoteChecking}
+                      compact
+                      onOpenConnections={onOpenConnections}
+                      onPullLatest={
+                        codeApi?.pull
+                          ? () => void codePane.pullLatest()
+                          : undefined
+                      }
+                      remoteStatus={codePane.remoteStatus}
+                    />
+                  )}
+              </div>
+            )}
+          </div>
+          <div className="chat-topbar__right">
+            {activeCodeWorkspace && privacyMode === "standard" && (
+              <button
+                aria-label="Open changes"
+                aria-pressed={drawer.kind === "code"}
+                className={
+                  drawer.kind === "code"
+                    ? "text-button chat-topbar__agents-btn--active"
+                    : "text-button"
+                }
+                onClick={() =>
+                  drawer.kind === "code"
+                    ? onCloseDrawer()
+                    : onOpenDrawer("code", {
+                        title: `Changes · ${activeCodeWorkspace.name}`,
+                      })
+                }
+                type="button"
+              >
+                <Icon name="code" />
+                <span>
+                  Changes
+                  {codePane && codePane.changedFilesCount > 0
+                    ? ` (${codePane.changedFilesCount})`
+                    : ""}
+                </span>
+              </button>
+            )}
+            {privacyMode === "standard" &&
+              conversationId &&
+              (onMoveChatToProject || onMoveChatToPrivate) && (
+                <button
+                  aria-expanded={moveMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="Move chat"
+                  className="text-button"
+                  data-testid="chat-header-move-btn"
+                  onClick={() => {
+                    setMoveMenuOpen((prev) => !prev);
+                    setMoveMenuSection("root");
+                  }}
+                  ref={moveTriggerRef}
+                  title="Move chat to a project or Private Vault"
+                  type="button"
+                >
+                  <Icon name="folder" />
+                  <span>Move</span>
+                </button>
+              )}
+            {privacyMode === "standard" && isEmptyChat && onStartIncognito && (
+              <button
+                aria-label="Start Incognito chat"
+                className="text-button"
+                onClick={onStartIncognito}
+                title={`Incognito chat (${primaryModLabel()}+Shift+N)`}
+                type="button"
+              >
+                <Icon name="incognito" />
+                <span>Incognito</span>
+              </button>
+            )}
+            {privacyMode === "vault" && onLockVault && (
+              <button
+                aria-label="Lock Private Vault"
+                className="text-button"
+                onClick={onLockVault}
+                title="Lock the Private Vault"
+                type="button"
+              >
+                <Icon name="lock" />
+                <span>Lock</span>
+              </button>
+            )}
+            <button
+              aria-label="Open work panel"
+              aria-pressed={agentsSidebarOpen && drawer.kind === "none"}
+              className={
+                agentsSidebarOpen && drawer.kind === "none"
+                  ? "text-button chat-topbar__agents-btn chat-topbar__agents-btn--active"
+                  : "text-button chat-topbar__agents-btn"
+              }
+              data-testid="chat-header-agents-btn"
+              onClick={onToggleAgentsSidebar}
+              type="button"
+            >
+              {agentSnapshot.activeCount > 0 ? (
+                <span aria-hidden="true" className="chat-topbar__agents-dot" />
+              ) : (
+                <Icon name="memory" />
+              )}
+              <span>
+                {agentSnapshot.activeCount > 0
+                  ? `Work · ${agentSnapshot.activeCount} active`
+                  : "Work"}
+              </span>
+            </button>
+            <button
+              aria-expanded={detailsMenuOpen}
+              aria-haspopup="menu"
+              aria-label="Chat details"
+              className={
+                drawer.kind === "sources" ||
+                drawer.kind === "decisions" ||
+                drawer.kind === "code"
+                  ? "text-button chat-topbar__agents-btn chat-topbar__agents-btn--active"
+                  : "text-button"
+              }
+              data-testid="chat-header-details-btn"
+              onClick={() => setDetailsMenuOpen((open) => !open)}
+              ref={detailsTriggerRef}
+              type="button"
+            >
+              <Icon name="panel" />
+              <span>Details</span>
+            </button>
+          </div>
+        </header>
+
+        {detailsMenuOpen && (
+          <div
+            aria-label="Chat details"
+            className="chat-move-popover"
+            data-testid="chat-header-details-menu"
+            ref={detailsMenuRef}
+            role="menu"
+          >
+            {privacyMode === "standard" && !isEmptyChat && onStartIncognito && (
+              <button
+                aria-label="Start Incognito chat"
+                className="sidebar__chat-menu-item"
+                onClick={() => {
+                  setDetailsMenuOpen(false);
+                  onStartIncognito();
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <Icon name="incognito" />
+                <span className="sidebar__chat-menu-label">Incognito chat</span>
+              </button>
+            )}
+            <button
+              aria-label="Open Sources panel"
+              className="sidebar__chat-menu-item"
+              onClick={() => {
+                setDetailsMenuOpen(false);
+                if (drawer.kind === "sources") onCloseDrawer();
+                else onOpenDrawer("sources", { title: "Sources" });
+              }}
+              role="menuitem"
+              type="button"
+            >
+              <Icon name="book" />
+              <span className="sidebar__chat-menu-label">
+                Sources
+                {allCitations.length > 0 ? ` (${allCitations.length})` : ""}
+              </span>
+            </button>
+            {window.teyrin?.browserPane && (
+              <button
+                aria-label="Open Browser panel"
+                className="sidebar__chat-menu-item"
+                onClick={() => {
+                  setDetailsMenuOpen(false);
+                  if (drawer.kind === "browser") onCloseDrawer();
+                  else onOpenDrawer("browser", { title: "Browser" });
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <Icon name="eye" />
+                <span className="sidebar__chat-menu-label">Browser</span>
+              </button>
+            )}
+            {activeProjectId && (
+              <button
+                aria-label="Open Decisions panel"
+                className="sidebar__chat-menu-item"
+                onClick={() => {
+                  setDetailsMenuOpen(false);
+                  if (drawer.kind === "decisions") onCloseDrawer();
+                  else
+                    onOpenDrawer("decisions", { title: "Project decisions" });
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <Icon name="panel" />
+                <span className="sidebar__chat-menu-label">Decisions</span>
+              </button>
+            )}
+            {activeProjectId &&
+              !activeCodeWorkspace &&
+              privacyMode === "standard" &&
+              codeApi && (
+                <button
+                  aria-label="Open folder panel"
+                  className="sidebar__chat-menu-item"
+                  onClick={() => {
+                    setDetailsMenuOpen(false);
+                    if (drawer.kind === "code") onCloseDrawer();
+                    else onOpenDrawer("code", { title: "Folder" });
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <Icon name="code" />
+                  <span className="sidebar__chat-menu-label">Folder</span>
+                </button>
+              )}
+          </div>
+        )}
+
+        {moveMenuOpen && privacyMode === "standard" && conversationId && (
+          <div
+            aria-label="Move chat"
+            className="chat-move-popover"
+            data-testid="chat-header-move-menu"
+            onKeyDown={handleMovePopoverKeyDown}
+            ref={movePopoverRef}
+            role="menu"
+          >
+            {moveMenuSection === "root" && (
+              <>
+                {onMoveChatToProject && (
+                  <button
+                    className="sidebar__chat-menu-item"
+                    disabled={moveBusy}
+                    onClick={() => setMoveMenuSection("projects")}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <Icon name="folder" />
+                    <span className="sidebar__chat-menu-label">
+                      Move to project…
+                    </span>
+                    <Icon
+                      className="sidebar__chat-menu-chevron"
+                      name="chevron"
+                    />
+                  </button>
+                )}
+                {onMoveChatToPrivate && (
+                  <button
+                    className="sidebar__chat-menu-item"
+                    disabled={moveBusy}
+                    onClick={() => setMoveMenuSection("confirm_private")}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <Icon name="lock" />
+                    <span className="sidebar__chat-menu-label">
+                      Move to Private Vault
+                    </span>
+                  </button>
+                )}
+              </>
+            )}
+
+            {moveMenuSection === "projects" && (
+              <div className="sidebar__chat-menu-sub">
+                <div className="sidebar__chat-menu-head">
+                  <button
+                    aria-label="Back to move actions"
+                    className="sidebar__chat-menu-back"
+                    disabled={moveBusy}
+                    onClick={() => setMoveMenuSection("root")}
+                    type="button"
+                  >
+                    ← Back
+                  </button>
+                  <span className="sidebar__chat-menu-title">
+                    Move to project
+                  </span>
+                </div>
+                {mentionableProjects.length === 0 &&
+                activeProjectId === null ? (
+                  <p className="sidebar__chat-menu-empty">No projects yet.</p>
+                ) : (
+                  <>
+                    {mentionableProjects.map((project) => {
+                      const isCurrent = activeProjectId === project.id;
+                      return (
+                        <button
+                          aria-checked={isCurrent}
+                          className="sidebar__chat-menu-item"
+                          data-current={isCurrent ? "true" : "false"}
+                          disabled={moveBusy || isCurrent}
+                          key={project.id}
+                          onClick={() =>
+                            void handleHeaderMoveToProject(project.id)
+                          }
+                          role="menuitemradio"
+                          type="button"
+                        >
+                          <Icon name="folder" />
+                          <span className="sidebar__chat-menu-label">
+                            {project.name}
+                          </span>
+                          {isCurrent && (
+                            <Icon
+                              className="sidebar__chat-menu-check"
+                              name="check"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                    {activeProjectId !== null && (
+                      <button
+                        aria-checked={false}
+                        className="sidebar__chat-menu-item sidebar__chat-menu-item--divider"
+                        disabled={moveBusy}
+                        onClick={() => void handleHeaderMoveToProject(null)}
+                        role="menuitemradio"
+                        type="button"
+                      >
+                        <Icon name="message" />
+                        <span className="sidebar__chat-menu-label">
+                          General (no project)
+                        </span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {moveMenuSection === "confirm_private" && (
+              <div
+                aria-label="Confirm move to Private Vault"
+                className="sidebar__chat-menu-confirm"
+                data-testid="header-move-to-private-confirm"
+                role="group"
+              >
+                <p className="sidebar__chat-menu-confirm-text">
+                  Encrypt into your Private Vault and delete the regular copy?
+                </p>
+                <div className="sidebar__chat-menu-confirm-actions">
+                  <button
+                    className="primary-button sidebar__chat-menu-btn"
+                    disabled={moveBusy}
+                    onClick={() => void handleHeaderMoveToPrivate()}
+                    type="button"
+                  >
+                    {moveBusy ? "Moving…" : "Move to Private"}
+                  </button>
+                  <button
+                    className="secondary-button sidebar__chat-menu-btn"
+                    disabled={moveBusy}
+                    onClick={() => {
+                      setMoveMenuOpen(false);
+                      setMoveMenuSection("root");
+                      window.requestAnimationFrame(() => {
+                        moveTriggerRef.current?.focus();
+                      });
+                    }}
+                    type="button"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {browserStatus?.active && (
+          <div
+            aria-live="assertive"
+            className="browser-control-banner"
+            data-testid="browser-control-banner"
+            role="status"
+          >
+            <div className="browser-control-banner__meta">
+              <span
+                aria-hidden="true"
+                className="browser-control-banner__dot"
+              />
+              <strong>Browser active</strong>
+              {(browserStatus.title || browserStatus.url) && (
+                <span className="browser-control-banner__target">
+                  · {browserStatus.title || browserStatus.url}
+                </span>
+              )}
+              <span className="kbd-hint">
+                {browserStatus.hotkey || defaultBrowserStopLabel()}
+              </span>
+            </div>
+            <button
+              className="browser-control-banner__stop"
+              disabled={stoppingBrowser}
+              onClick={() => void handleStopBrowser()}
+              type="button"
+            >
+              <Icon name="stop" />
+              <span>{stoppingBrowser ? "Stopping…" : "Stop Browser"}</span>
+            </button>
+          </div>
+        )}
+
+        {privacyMode === "incognito" && (
+          <IncognitoBanner
+            busy={isStreaming}
+            hasPreviousDraft={hasPreviousRegularDraft && !composerValue.trim()}
+            localOnly={incognitoLocalOnly}
+            onBringPreviousDraft={onBringPreviousRegularDraft}
+            onClearAndExit={() => onClearAndExitIncognito?.()}
+            onToggleLocalOnly={(next) => onToggleIncognitoLocalOnly?.(next)}
+          />
+        )}
+
+        {privacyMode === "standard" &&
+          (!isEmptyChat || composerValue.trim().length > 0) &&
+          chatMode === "orchestrate" && (
+            <p
+              className="chat-orchestrate-target"
+              data-testid="orchestrate-target"
+              role="note"
+            >
+              {activeCodeWorkspace ? (
+                <>
+                  Orchestrate will work in{" "}
+                  <strong>{activeCodeWorkspace.name}</strong>
+                  {workspaceLocation(activeCodeWorkspace)
+                    ? ` (${workspaceLocation(activeCodeWorkspace)})`
+                    : ""}
+                  , on a separate worktree branch.
+                </>
+              ) : (
+                <>
+                  <button
+                    className="text-button"
+                    disabled={folderPickerBusy || isStreaming}
+                    onClick={() => void chooseCodingFolder()}
+                    type="button"
+                  >
+                    {suggestedChatMode === "orchestrate"
+                      ? "Choose repository folder"
+                      : "Choose coding folder"}
+                  </button>
+                  {suggestedChatMode === "orchestrate" &&
+                    " Teyrin creates the isolated worktree for this run."}
+                </>
+              )}
+            </p>
+          )}
+        {folderPickerError && <p role="alert">{folderPickerError}</p>}
+        {detachedRunId && (
+          <div className="chat-orchestrate-target" role="status">
+            <span>
+              This run is marked active. Live progress is unavailable in this
+              window.
+            </span>
+            {onRefreshRunStatus && (
+              <button
+                className="text-button"
+                type="button"
+                onClick={onRefreshRunStatus}
+              >
+                Refresh status
+              </button>
+            )}
+            {onStopDetachedRun && (
+              <button
+                className="text-button"
+                type="button"
+                onClick={() => void onStopDetachedRun(detachedRunId)}
+              >
+                Stop run
+              </button>
+            )}
+          </div>
+        )}
+
+        <OtherChatApprovalBanner
+          approvals={otherChatApprovals}
+          onJumpToConversation={onJumpToConversation}
+        />
+
+        {backgroundRunsCount > 0 && privacyMode === "standard" && (
+          <div
+            className="home-attention-strip"
+            data-testid="home-attention-strip"
+            role="status"
+          >
+            <span>
+              {backgroundRunsCount} background{" "}
+              {backgroundRunsCount === 1 ? "task" : "tasks"} running
+            </span>
+            {onOpenMissionControl && (
+              <button
+                className="text-button"
+                onClick={onOpenMissionControl}
+                type="button"
+              >
+                See them
+              </button>
+            )}
+          </div>
+        )}
+
+        <div
+          className={
+            isEmptyChat ? "chat-scroll chat-scroll--empty" : "chat-scroll"
+          }
+          onScroll={handleScroll}
+          ref={scrollRef}
+        >
+          {isEmptyChat ? (
+            <div className="chat-empty-stage">
+              <section
+                className="chat-welcome"
+                aria-labelledby="welcome-heading"
+              >
+                <div
+                  aria-hidden="true"
+                  className="chat-welcome__emblem"
+                  data-testid="chat-welcome-emblem"
+                >
+                  <TeyrinRibbonMark size={40} />
+                </div>
+                <h1 className="chat-welcome__heading" id="welcome-heading">
+                  What are we working on?
+                </h1>
+                <p className="chat-welcome__sub">
+                  {privacyMode === "incognito"
+                    ? "Private session — nothing here is saved to chat history, search, or memory."
+                    : "Ask anything. Build anything."}
+                </p>
+                {preflight?.noAiConnected && onConnectAi ? (
+                  <div className="chat-welcome__prompts">
+                    <button
+                      className="primary-button"
+                      onClick={onConnectAi}
+                      type="button"
+                    >
+                      <Icon name="spark" /> Connect an AI to get started
+                    </button>
+                  </div>
+                ) : privacyMode === "incognito" ? (
+                  <div className="chat-welcome__prompts">
+                    {INCOGNITO_STARTER_PROMPTS.map((starter) => (
+                      <button
+                        className="chat-starter-chip"
+                        key={starter}
+                        onClick={() => onComposerChange(starter)}
+                        type="button"
+                      >
+                        {starter}
+                      </button>
+                    ))}
+                  </div>
+                ) : activeCodeWorkspace ? (
+                  <div className="chat-welcome__prompts">
+                    {(
+                      [
+                        `Review ${activeCodeWorkspace.name}`,
+                        "Look for bugs",
+                        "Run the tests and fix what fails",
+                        "Explain how it works",
+                      ] as const
+                    ).map((starter) => (
+                      <button
+                        className="chat-starter-chip"
+                        key={starter}
+                        onClick={() => onComposerChange(starter)}
+                        type="button"
+                      >
+                        {starter}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="chat-welcome__prompts">
+                    {UNIFIED_STARTER_ACTIONS.map((starter) => (
+                      <button
+                        className="chat-starter-chip"
+                        data-starter-id={starter.id}
+                        key={starter.id}
+                        onClick={() => {
+                          if (starter.id === "open-project") {
+                            if (codeApi?.openFolder) {
+                              void chooseCodingFolder();
+                            } else if (onOpenProjects) {
+                              onOpenProjects();
+                            } else {
+                              onCreateChatProject?.();
+                            }
+                          } else {
+                            onComposerChange(starter.prompt);
+                          }
+                        }}
+                        type="button"
+                      >
+                        {starter.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+              {composerNode}
+              {privacyMode === "standard" &&
+                (recentReturnArtifact ||
+                  recentReturnConversation ||
+                  pendingApprovalCount > 0) && (
+                  <section
+                    aria-label="Continue where you left off"
+                    className="home-return-card"
+                    data-testid="home-return-card"
+                  >
+                    <div className="home-return-card__head">
+                      <strong>Continue where you left off</strong>
+                      <div className="home-return-card__actions">
+                        {pendingApprovalCount > 0 && (
+                          <button
+                            className="pill pill--warn"
+                            onClick={onOpenMissionControl}
+                            type="button"
+                          >
+                            {pendingApprovalCount}{" "}
+                            {pendingApprovalCount === 1
+                              ? "approval"
+                              : "approvals"}{" "}
+                            waiting
+                          </button>
+                        )}
+                        {onOpenProjects && (
+                          <button
+                            className="text-button"
+                            data-testid="home-return-open-projects"
+                            onClick={onOpenProjects}
+                            type="button"
+                          >
+                            Open Projects
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="home-return-card__items">
+                      {recentReturnArtifact && (
+                        <div className="home-return-card__row">
+                          <div className="home-return-card__meta">
+                            <span>{recentReturnArtifact.title}</span>
+                            <span className="pill">
+                              {(
+                                recentReturnArtifact.format || "file"
+                              ).toUpperCase()}
+                            </span>
+                          </div>
+                          <button
+                            className="secondary-button"
+                            data-testid="home-return-open-artifact"
+                            onClick={() =>
+                              onOpenReturnArtifact?.(recentReturnArtifact)
+                            }
+                            type="button"
+                          >
+                            Open deliverable
+                          </button>
+                        </div>
+                      )}
+                      {recentReturnConversation && (
+                        <div className="home-return-card__row">
+                          <div className="home-return-card__meta">
+                            <span>{recentReturnConversation.title}</span>
+                          </div>
+                          <button
+                            className="secondary-button"
+                            data-testid="home-return-resume-chat"
+                            onClick={() =>
+                              onResumeConversation?.(
+                                recentReturnConversation.id,
+                              )
+                            }
+                            type="button"
+                          >
+                            Resume chat
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                )}
+            </div>
+          ) : (
+            <div className="chat-stream" role="log" aria-live="polite">
+              {messages.map((message, index) => {
+                const previousUser =
+                  message.role === "assistant"
+                    ? [...messages.slice(0, index)]
+                        .reverse()
+                        .find((m) => m.role === "user")
+                    : undefined;
+                const messageMode: ChatMode | undefined =
+                  message.chatMode ??
+                  (message.orchestration ? "orchestrate" : undefined);
+                return (
+                  <MessageItem
+                    chatMode={messageMode ?? suggestedChatMode}
+                    currencyDisplay={currencyDisplay}
+                    key={message.id}
+                    message={message}
+                    onOpenMissionControl={onOpenMissionControl}
+                    onRerunWithMode={
+                      previousUser
+                        ? (mode) => onRegenerate(previousUser.content, mode)
+                        : undefined
+                    }
+                    onStopActiveRun={onStop}
+                    showWorkingStatus={
+                      !detachedRunId || message.runId !== detachedRunId
+                    }
+                    onApprovePlan={onApprovePlan}
+                    onArtifactAction={onArtifactAction}
+                    onBranchFromMessage={onBranchFromMessage}
+                    onCitationClick={(citeId) =>
+                      onOpenDrawer("sources", {
+                        selectedId: citeId,
+                        title: "Sources",
+                      })
+                    }
+                    onEditResend={
+                      message.role === "user"
+                        ? (edited) => onSend(edited)
+                        : undefined
+                    }
+                    onEnableConfidentialAndRetry={
+                      onEnableConfidentialAndRetry
+                        ? () =>
+                            onEnableConfidentialAndRetry(
+                              message.error?.retryable
+                                ? message.runId
+                                : undefined,
+                              previousUser?.content,
+                              message.route?.routeId,
+                              messageMode,
+                            )
+                        : undefined
+                    }
+                    onOpenArtifact={(artifact) => {
+                      if (onOpenArtifact) {
+                        onOpenArtifact(artifact);
+                      } else {
+                        onOpenDrawer("artifact", {
+                          selectedId: artifact.id,
+                          title: artifact.title,
+                          payload: artifact,
+                        });
+                      }
+                    }}
+                    onFixAllFindings={(prompt) => onSend(prompt)}
+                    onOpenCodeDiff={
+                      activeCodeWorkspace
+                        ? () =>
+                            onOpenDrawer("code", {
+                              title: `Changes · ${activeCodeWorkspace.name}`,
+                            })
+                        : undefined
+                    }
+                    onOpenWorktreeDiff={({ text, truncated }) => {
+                      if (
+                        chatStore.getState().activeConversationId !==
+                        conversationId
+                      )
+                        return;
+                      onOpenDrawer("code", {
+                        selectedId: "orchestration-review",
+                        title: truncated
+                          ? "Worktree diff (excerpt)"
+                          : "Worktree diff",
+                        payload: text,
+                      });
+                    }}
+                    onChooseCodingFolder={
+                      codeApi?.openFolder && !isStreaming && !folderPickerBusy
+                        ? () => void chooseCodingFolder()
+                        : undefined
+                    }
+                    onOpenCodeReference={(filePath, line) => {
+                      if (onOpenCodeReference) {
+                        onOpenCodeReference(filePath, line);
+                      } else {
+                        onOpenDrawer("code", {
+                          selectedId: filePath,
+                          title: activeCodeWorkspace
+                            ? `Code · ${activeCodeWorkspace.name}`
+                            : filePath,
+                          payload: { filePath, line },
+                        });
+                      }
+                    }}
+                    onAskAboutSelection={(promptText) =>
+                      onComposerChange(
+                        composerValue.trim()
+                          ? `${composerValue.trimEnd()}\n\n${promptText}`
+                          : promptText,
+                      )
+                    }
+                    onOpenLink={onOpenLink}
+                    connectFirst={
+                      preflight?.noAiConnected === true &&
+                      message === lastMessage
+                    }
+                    onConnectAi={onConnectAi}
+                    onOpenModelsSettings={onOpenModelsSettings}
+                    onOpenSources={() =>
+                      onOpenDrawer("sources", { title: "Sources" })
+                    }
+                    onPreviewArtifact={(artifact, initialPage, previewPages) =>
+                      void openRichArtifactPreview(
+                        artifact,
+                        initialPage,
+                        previewPages,
+                      )
+                    }
+                    onReconciliationResolved={
+                      onReconciliationResolved
+                        ? (workPackageId, resolution) =>
+                            onReconciliationResolved(
+                              message.id,
+                              workPackageId,
+                              resolution,
+                            )
+                        : undefined
+                    }
+                    onRegenerate={
+                      previousUser
+                        ? () => onRegenerate(previousUser.content, messageMode)
+                        : undefined
+                    }
+                    onRetry={(runId) => onRetry(runId, messageMode)}
+                    onReviseArtifact={(artifact) =>
+                      onComposerChange(
+                        `Please revise "${formatArtifactDisplayFilename(artifact.title, artifact.format)}" (${artifact.format.toUpperCase()}): `,
+                      )
+                    }
+                  />
+                );
+              })}
+
+              {!showWorkPanel &&
+                currentApprovals.map((approval) => (
+                  <ApprovalCard
+                    approval={approval}
+                    key={approval.approvalId}
+                    onDecide={onDecideApproval}
+                  />
+                ))}
+            </div>
+          )}
+        </div>
+
+        {showJumpLatest && (
+          <button className="jump-latest" onClick={jumpToLatest} type="button">
+            <Icon name="arrow-down" />
+            <span>Jump to latest</span>
+          </button>
+        )}
+
+        {!isEmptyChat && composerNode}
+      </div>
+
+      <SplitPane
+        key={conversationId ?? activeProjectId ?? "new-chat"}
+        viewId={
+          privacyMode === "standard" ? (conversationId ?? undefined) : undefined
+        }
+        activeCodeWorkspace={activeCodeWorkspace}
+        citations={allCitations}
+        codeActionMessage={scopedCodePane?.actionMessage}
+        codeAdditions={scopedCodePane?.additions}
+        codeBranch={scopedCodePane?.branch}
+        codeBusy={scopedCodePane?.busy}
+        codeDeletions={scopedCodePane?.deletions}
+        codeDiff={scopedCodePane?.rawDiff}
+        codeMessages={messages}
+        codeHasRemote={scopedCodePane?.hasRemote}
+        codeParsedDiff={scopedCodePane?.parsedDiff}
+        codeTerminalTail={scopedCodePane?.terminalTail}
+        codeShellRunning={scopedCodePane?.shellRunning}
+        decisions={decisions}
+        drawer={drawer}
+        onArtifactAction={onArtifactAction}
+        onClose={onCloseDrawer}
+        onCodeCommit={
+          scopedCodePane && codeApi?.commit
+            ? (msg) => scopedCodePane.commit(msg)
+            : undefined
+        }
+        onCodeExportApply={
+          scopedCodePane && codeApi?.exportApply
+            ? () => scopedCodePane.exportApply()
+            : undefined
+        }
+        onCodeExportPreview={
+          scopedCodePane && codeApi?.exportPreview
+            ? () => scopedCodePane.exportPreview()
+            : undefined
+        }
+        onCodePush={
+          scopedCodePane && codeApi?.push
+            ? (targetBranch) => scopedCodePane.push(targetBranch)
+            : undefined
+        }
+        onDeleteDecision={onDeleteDecision}
+        onOpenInCode={onOpenCodeView}
+        onShellRunningChange={scopedCodePane?.setShellRunning}
+        onAddReviewNote={(location, note) => {
+          const context = `Review note for ${JSON.stringify(location)}\n${note}`;
+          const draft = latestDraft.current.trimEnd();
+          onComposerChange(draft ? `${draft}\n\n${context}` : context);
+        }}
+        onOpenLink={onOpenLink}
+        onRevertCodeFile={
+          scopedCodePane
+            ? (filePath) => void scopedCodePane.revertFile(filePath)
+            : undefined
+        }
+        onRevertCodeHunk={
+          scopedCodePane
+            ? (filePath, hunkIndex) =>
+                void scopedCodePane.revertHunk(filePath, hunkIndex)
+            : undefined
+        }
+        onReviseArtifact={(artifact) => {
+          onComposerChange(
+            `Please revise "${formatArtifactDisplayFilename(artifact.title, artifact.format)}" (${artifact.format.toUpperCase()}): `,
+          );
+          onCloseDrawer();
+        }}
+        onSaveDecision={onSaveDecision}
+        onUpdateDecision={onUpdateDecision}
+      />
+      <AgentActivitySidebar
+        onClose={() => onCloseAgentsSidebar?.()}
+        onGoalControlUpdated={onGoalControlUpdated}
+        open={showWorkPanel}
+        snapshot={agentSnapshot}
+        workSections={
+          <div className="work-panel-sections">
+            <div className="work-panel-shortcuts">
+              <button
+                className="text-button"
+                onClick={() => onOpenDrawer("sources", { title: "Sources" })}
+                type="button"
+              >
+                <Icon name="file" /> Sources
+              </button>
+              <button
+                className="text-button"
+                onClick={() =>
+                  onOpenDrawer("decisions", { title: "Project decisions" })
+                }
+                type="button"
+              >
+                <Icon name="check" /> Decisions
+              </button>
+              {activeCodeWorkspace && (
+                <button
+                  className="text-button"
+                  onClick={() =>
+                    onOpenDrawer("code", {
+                      title: `Changes · ${activeCodeWorkspace.name}`,
+                    })
+                  }
+                  type="button"
+                >
+                  <Icon name="code" /> Workspace
+                </button>
+              )}
+            </div>
+            {currentApprovals.length > 0 && (
+              <section aria-label="Approvals">
+                <h3>Approvals</h3>
+                {currentApprovals.map((approval) => (
+                  <ApprovalCard
+                    key={approval.approvalId}
+                    approval={approval}
+                    onDecide={onDecideApproval}
+                  />
+                ))}
+              </section>
+            )}
+            {(recentArtifacts.length > 0 || attachedFiles.length > 0) && (
+              <section aria-label="Files">
+                <h3>Files</h3>
+                <ul>
+                  {recentArtifacts.map((artifact) => (
+                    <li key={artifact.artifactId}>
+                      <button
+                        type="button"
+                        className="text-button work-panel-file"
+                        onClick={() => void openRichArtifactPreview(artifact)}
+                      >
+                        <Icon name="file" />
+                        <span>
+                          {formatArtifactDisplayFilename(
+                            artifact.title,
+                            artifact.format,
+                          )}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                  {attachedFiles.map((file) => (
+                    <li key={file.fileId} className="work-panel-file">
+                      <Icon name="attach" />
+                      <span>{file.displayName}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {agentSnapshot.totalCount > 0 && <h3>Progress</h3>}
+          </div>
+        }
+      />
+      <VoiceModeOverlay
+        isStreaming={isStreaming}
+        latestAssistantText={latestAssistantText}
+        localOnly={voiceLocalOnly}
+        onClose={() => setVoiceOpen(false)}
+        onSendTranscript={(text) => onSend(text)}
+        onStopAssistant={onStop}
+        open={voiceOpen}
+        sensitivity={sensitivity}
+      />
+      <ArtifactPreviewDrawer
+        artifact={previewArtifact}
+        onClose={() => {
+          setPreviewArtifact(null);
+          setPreviewSourceRef(null);
+        }}
+        onOpenExternal={
+          previewSourceRef
+            ? () => onArtifactAction("open", previewSourceRef)
+            : undefined
+        }
+        onRevise={
+          previewSourceRef
+            ? (section) => {
+                const filename = formatArtifactDisplayFilename(
+                  previewSourceRef.title,
+                  previewSourceRef.format,
+                );
+                onComposerChange(
+                  section
+                    ? `Please revise ${section.toLowerCase()} of "${filename}": `
+                    : `Please revise "${filename}": `,
+                );
+                setPreviewArtifact(null);
+                setPreviewSourceRef(null);
+              }
+            : undefined
+        }
+        onSaveAs={
+          previewSourceRef
+            ? () => onArtifactAction("save", previewSourceRef)
+            : undefined
+        }
+      />
+    </div>
+  );
+}
+
+/** Where a code workspace lives, as shown before an Orchestrate run. */
+function workspaceLocation(workspace: CodeWorkspaceView): string | undefined {
+  const source = workspace.source as {
+    readonly hostPath?: string;
+    readonly hostRepoPath?: string;
+    readonly url?: string;
+  };
+  return source.hostPath ?? source.hostRepoPath ?? source.url;
+}

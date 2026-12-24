@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/workspace-catalogue/2026-08-13",
+  "title": "WorkspaceCatalogueV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "activeSelection",
+    "contractVersion",
+    "principal",
+    "revision",
+    "workspaces"
+  ],
+  "properties": {
+    "activeSelection": { "$ref": "#/$defs/selection" },
+    "contractVersion": { "const": "2026-08-13" },
+    "principal": { "$ref": "#/$defs/principal" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "workspaces": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/workspace" }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "principal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/identifier" },
+        "userId": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selectedAt", "workspaceEpoch", "workspaceId"],
+      "properties": {
+        "selectedAt": { "type": "string", "format": "date-time" },
+        "workspaceEpoch": { "type": "integer", "minimum": 1 },
+        "workspaceId": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "createdAt",
+        "id",
+        "name",
+        "owner",
+        "revision",
+        "status",
+        "updatedAt"
+      ],
+      "properties": {
+        "createdAt": { "type": "string", "format": "date-time" },
+        "id": { "$ref": "#/$defs/identifier" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "owner": { "$ref": "#/$defs/principal" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "status": { "enum": ["active", "archived"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

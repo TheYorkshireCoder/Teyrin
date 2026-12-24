@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/task-event/2026-08-12",
+  "title": "TaskEventV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "eventHash",
+    "id",
+    "idempotencyKey",
+    "occurredAt",
+    "payload",
+    "requestHash",
+    "scope",
+    "sequence",
+    "taskId",
+    "type"
+  ],
+  "properties": {
+    "contractVersion": { "const": "2026-08-12" },
+    "eventHash": { "$ref": "#/$defs/hash" },
+    "id": { "$ref": "#/$defs/id" },
+    "idempotencyKey": { "$ref": "#/$defs/id" },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "payload": { "$ref": "#/$defs/payload" },
+    "previousHash": { "$ref": "#/$defs/hash" },
+    "requestHash": { "$ref": "#/$defs/hash" },
+    "scope": { "$ref": "#/$defs/scope" },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "taskId": { "$ref": "#/$defs/id" },
+    "type": {
+      "enum": [
+        "task.cancelled",
+        "task.completed",
+        "task.created",
+        "task.failed",
+        "task.progressed",
+        "tool.completed",
+        "tool.failed",
+        "tool.started"
+      ]
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+    "hash": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/id" },
+        "userId": { "$ref": "#/$defs/id" },
+        "workspaceId": { "$ref": "#/$defs/id" }
+      }
+    },
+    "payload": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "requestFingerprint"],
+          "properties": {
+            "kind": { "const": "task.created" },
+            "requestFingerprint": { "$ref": "#/$defs/hash" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "message"],
+          "properties": {
+            "kind": { "const": "task.progressed" },
+            "message": { "type": "string", "minLength": 1, "maxLength": 4096 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "resultHash"],
+          "properties": {
+            "kind": { "const": "task.completed" },
+            "resultHash": { "$ref": "#/$defs/hash" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["errorCode", "kind"],
+          "properties": {
+            "errorCode": { "$ref": "#/$defs/id" },
+            "kind": { "const": "task.failed" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "reason"],
+          "properties": {
+            "kind": { "const": "task.cancelled" },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 1024 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "requestHash", "toolCallId", "toolName"],
+          "properties": {
+            "kind": { "const": "tool.started" },
+            "requestHash": { "$ref": "#/$defs/hash" },
+            "toolCallId": { "$ref": "#/$defs/id" },
+            "toolName": { "$ref": "#/$defs/id" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "resultHash", "toolCallId"],
+          "properties": {
+            "kind": { "const": "tool.completed" },
+            "resultHash": { "$ref": "#/$defs/hash" },
+            "toolCallId": { "$ref": "#/$defs/id" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["errorCode", "kind", "toolCallId"],
+          "properties": {
+            "errorCode": { "$ref": "#/$defs/id" },
+            "kind": { "const": "tool.failed" },
+            "toolCallId": { "$ref": "#/$defs/id" }
+          }
+        }
+      ]
+    }
+  }
+}

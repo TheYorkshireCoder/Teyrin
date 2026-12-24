@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/artifact/2026-08-13",
+  "title": "ArtifactRecordV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "artifactId",
+    "contractVersion",
+    "createdAt",
+    "scope",
+    "status",
+    "taskId",
+    "title"
+  ],
+  "properties": {
+    "artifactId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "contractVersion": { "const": "2026-08-13" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "currentVersionId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "workspaceId": { "type": "string", "minLength": 1 }
+      }
+    },
+    "status": { "enum": ["failed", "pending", "ready"] },
+    "taskId": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 240 }
+  }
+}

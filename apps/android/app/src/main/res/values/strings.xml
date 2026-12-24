@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Teyrin</string>
+    <string name="tile_ask_teyrin">Ask Teyrin</string>
+    <string name="widget_description">Quick-ask Teyrin, view pending approvals, and read your latest briefing.</string>
+</resources>

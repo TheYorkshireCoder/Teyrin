@@ -1,0 +1,39 @@
+# Generated and installed output
+.teyrin-worktrees/
+apps/android/
+node_modules/
+node_modules.*/
+dist/
+test-dist/
+release/
+release*/
+release-artifacts/
+artifacts/
+build/
+coverage/
+test-results/
+tmp/
+.turbo/
+pnpm-lock.yaml
+
+# Binary planning artifacts
+*.docx
+*.pdf
+*.xlsx
+*.png
+*.zip
+
+# Verified source planning pack: preserve supplied content and checksums.
+00_READ_ME_FIRST.md
+01_PRODUCT_STRATEGY.md
+02_COMPETITOR_AND_OSS_RESEARCH.md
+03_PRODUCT_REQUIREMENTS.md
+04_TECHNICAL_ARCHITECTURE.md
+05_MEMORY_SYSTEM.md
+06_SECURITY_THREAT_MODEL.md
+07_ROADMAP_AND_BACKLOG.md
+08_CODEX_MASTER_PROMPT.md
+09_SOURCE_REGISTER.md
+Model_Independent_AI_Workspace_Build_Guide.md
+build-pack-manifest.json
+SHA256SUMS.txt

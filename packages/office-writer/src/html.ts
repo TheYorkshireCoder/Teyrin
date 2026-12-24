@@ -1,0 +1,445 @@
+import { renderChartSvg } from "./charts-svg.js";
+import {
+  normalizeDocumentBlocks,
+  resolveDocumentPalette,
+  type DocumentPaletteTokensV1,
+} from "./document-normalize.js";
+import { DOCUMENT_THEME, inlineMarks } from "./docx.js";
+import type {
+  DocumentBlockV1,
+  DocumentBrandProfileV1,
+  DocumentCoverPageV1,
+  DocumentDiagramStepV1,
+  DocumentPaletteNameV1,
+  DocumentTemplateV1,
+} from "./plan.js";
+
+/*
+ * A print-ready HTML page for a document plan, in the shared template design system.
+ * Rendered to PDF by a sandboxed browser with scripts off, so it carries no script
+ * and loads nothing from the network.
+ */
+
+const NUMERIC_CELL = /^[-+(]?[£$€¥]?\s?\d[\d,.]*\s?%?[)]?$/u;
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/gu, "&amp;")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;")
+    .replace(/"/gu, "&quot;")
+    .replace(/'/gu, "&#39;");
+}
+
+function inline(text: string): string {
+  return inlineMarks(text)
+    .map((piece) => {
+      const safe = escapeHtml(piece.text).replace(/\n/gu, "<br>");
+      if (piece.bold) return `<strong>${safe}</strong>`;
+      if (piece.italic) return `<em>${safe}</em>`;
+      return safe;
+    })
+    .join("");
+}
+
+function tableHtml(
+  columns: readonly string[],
+  rows: readonly (readonly string[])[],
+): string {
+  const numeric = columns.map(
+    (_, index) =>
+      rows.length > 0 &&
+      rows.every((row) => {
+        const value = (row[index] ?? "").trim();
+        return value === "" || NUMERIC_CELL.test(value);
+      }),
+  );
+  const cls = (index: number) => (numeric[index] ? ' class="num"' : "");
+  return [
+    "<table><thead><tr>",
+    ...columns.map(
+      (column, index) => `<th${cls(index)}>${inline(column)}</th>`,
+    ),
+    "</tr></thead><tbody>",
+    ...rows.map(
+      (row) =>
+        `<tr>${row.map((cell, index) => `<td${cls(index)}>${inline(cell)}</td>`).join("")}</tr>`,
+    ),
+    "</tbody></table>",
+  ].join("");
+}
+
+function renderDiagramSvg(
+  diagramType: "flowchart" | "process" | "timeline",
+  steps: readonly DocumentDiagramStepV1[],
+  palette: DocumentPaletteTokensV1,
+): string {
+  const cols = Math.min(4, Math.max(1, steps.length));
+  const boxW = 148;
+  const gapX = 24;
+  const boxH = diagramType === "timeline" ? 76 : 64;
+  const gapY = 26;
+  const rows = Math.ceil(steps.length / cols);
+  const width = Math.max(360, cols * boxW + (cols - 1) * gapX + 24);
+  const height = rows * boxH + (rows - 1) * gapY + 24;
+
+  const nodes: string[] = [];
+  steps.forEach((step, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const x = 12 + col * (boxW + gapX);
+    const y = 12 + row * (boxH + gapY);
+    nodes.push(
+      `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="#${palette.accentSoft}" stroke="#${palette.accent}" stroke-width="1.4"/>`,
+      `<text x="${x + 10}" y="${y + 20}" font-size="10.5" font-weight="700" fill="#${palette.navy}">${escapeHtml(step.label.slice(0, 22))}</text>`,
+    );
+    if (step.date) {
+      nodes.push(
+        `<text x="${x + 10}" y="${y + 34}" font-size="8.5" font-weight="600" fill="#${palette.accent}">${escapeHtml(step.date.slice(0, 24))}</text>`,
+      );
+    }
+    if (step.detail) {
+      const detailY = step.date ? y + 50 : y + 38;
+      nodes.push(
+        `<text x="${x + 10}" y="${detailY}" font-size="9" fill="#${palette.body}">${escapeHtml(step.detail.slice(0, 26))}</text>`,
+      );
+    }
+    // Connector arrow to next step in the same row
+    if (idx < steps.length - 1 && col < cols - 1) {
+      const ax1 = x + boxW + 2;
+      const ax2 = x + boxW + gapX - 2;
+      const ay = y + boxH / 2;
+      nodes.push(
+        `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="#${palette.accent}" stroke-width="1.5"/>`,
+        `<polygon points="${ax2 - 5},${ay - 3.5} ${ax2},${ay} ${ax2 - 5},${ay + 3.5}" fill="#${palette.accent}"/>`,
+      );
+    }
+  });
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(diagramType)} diagram">${nodes.join("")}</svg>`;
+}
+
+function blockHtml(
+  block: DocumentBlockV1,
+  palette: DocumentPaletteTokensV1,
+): string {
+  switch (block.type) {
+    case "heading":
+      return `<h${block.level + 1}>${inline(block.text)}</h${block.level + 1}>`;
+    case "paragraph":
+      return block.text
+        .split(/\n{2,}/u)
+        .map((text) => `<p>${inline(text)}</p>`)
+        .join("");
+    case "quote":
+      return `<blockquote>${inline(block.text)}</blockquote>`;
+    case "bullets":
+      return `<ul>${block.items.map((item) => `<li>${inline(item)}</li>`).join("")}</ul>`;
+    case "numbered":
+      return `<ol>${block.items.map((item) => `<li>${inline(item)}</li>`).join("")}</ol>`;
+    case "table":
+      return tableHtml(block.columns, block.rows);
+    case "metrics":
+      return `<div class="metric-strip">${block.items
+        .map(
+          (item) =>
+            `<div class="metric-card"><div class="metric-label">${inline(item.label)}</div><div class="metric-value">${inline(item.value)}${item.unit ? ` <span class="metric-unit">${inline(item.unit)}</span>` : ""}</div>${item.delta ? `<div class="metric-delta">${inline(item.delta)}</div>` : ""}${item.sourceRef ? `<div class="metric-source">${inline(item.sourceRef)}</div>` : ""}</div>`,
+        )
+        .join("")}</div>`;
+    case "figure": {
+      const chartSvg = block.chart
+        ? `<div class="figure-chart">${renderChartSvg(block.chart, {
+            mutedColor: `#${palette.muted}`,
+            palette: [
+              `#${palette.accent}`,
+              "#E07A5F",
+              "#1B7A4A",
+              "#D97706",
+              "#6366F1",
+              "#0EA5E9",
+            ],
+            titleColor: `#${palette.navy}`,
+          })}</div>`
+        : "";
+      const fallbackTable =
+        block.chart && block.chart.series.length > 0
+          ? tableHtml(
+              ["Category", ...block.chart.series.map((s) => s.name)],
+              block.chart.categories.map((cat, idx) => [
+                cat,
+                ...block.chart!.series.map((s) => String(s.values[idx] ?? "")),
+              ]),
+            )
+          : "";
+      return [
+        '<figure class="doc-figure">',
+        `<figcaption><strong>${inline(block.title)}</strong></figcaption>`,
+        block.summaryText ? `<p>${inline(block.summaryText)}</p>` : "",
+        chartSvg,
+        fallbackTable,
+        block.caption || block.sourceRef
+          ? `<p class="figure-meta">${escapeHtml([block.caption, block.sourceRef ? `Source: ${block.sourceRef}` : undefined].filter(Boolean).join(" • "))}</p>`
+          : "",
+        "</figure>",
+      ].join("");
+    }
+    case "section_break":
+      return block.label
+        ? `<div class="section-break"><span>${inline(block.label)}</span></div>`
+        : '<hr class="section-break-rule">';
+    case "sources":
+      return `<section class="doc-sources"><h3>${inline(block.title ?? "Sources")}</h3><ul>${block.items
+        .map(
+          (item) =>
+            `<li><strong>${inline(item.label)}:</strong> ${inline(item.reference)}${item.revision ? ` (${escapeHtml(item.revision)})` : ""}${item.url ? ` — ${escapeHtml(item.url)}` : ""}</li>`,
+        )
+        .join("")}</ul></section>`;
+    case "callout":
+      return `<aside class="doc-callout doc-callout--${block.tone ?? "info"}">${block.title ? `<div class="doc-callout__title">${inline(block.title)}</div>` : ""}<p>${inline(block.text)}</p></aside>`;
+    case "diagram":
+      return [
+        '<figure class="doc-figure doc-diagram">',
+        block.title
+          ? `<figcaption><strong>${inline(block.title)}</strong></figcaption>`
+          : "",
+        renderDiagramSvg(block.diagramType, block.steps, palette),
+        block.caption || block.sourceRef
+          ? `<p class="figure-meta">${escapeHtml([block.caption, block.sourceRef ? `Source: ${block.sourceRef}` : undefined].filter(Boolean).join(" • "))}</p>`
+          : "",
+        "</figure>",
+      ].join("");
+    case "image":
+      return [
+        '<figure class="doc-figure doc-image">',
+        block.dataUrl
+          ? `<img src="${escapeHtml(block.dataUrl)}" alt="${escapeHtml(block.altText ?? block.caption ?? "Embedded visual")}" />`
+          : "",
+        block.caption || block.sourceRef
+          ? `<p class="figure-meta">${escapeHtml([block.caption, block.sourceRef ? `Source: ${block.sourceRef}` : undefined].filter(Boolean).join(" • "))}</p>`
+          : "",
+        "</figure>",
+      ].join("");
+    case "appendix":
+      return `<section class="doc-appendix"><h2>${inline(block.title)}</h2>${block.blocks.map((inner) => blockHtml(inner, palette)).join("")}</section>`;
+  }
+}
+
+export function documentStylesheet(
+  palette: DocumentPaletteTokensV1 = DOCUMENT_THEME,
+  brandProfile?: DocumentBrandProfileV1,
+): string {
+  const t = palette;
+  const margins = brandProfile?.marginsMm;
+  const topMm = margins?.top ?? 22;
+  const rightMm = margins?.right ?? 20;
+  const bottomMm = margins?.bottom ?? 24;
+  const leftMm = margins?.left ?? 20;
+  const bodyFontCss = brandProfile?.bodyFont
+    ? `"${brandProfile.bodyFont.replace(/"/gu, "")}", "Segoe UI", -apple-system, BlinkMacSystemFont, Calibri, Arial, sans-serif`
+    : `"Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Calibri, Arial, sans-serif`;
+  const headingFontCss = brandProfile?.headingFont
+    ? `"${brandProfile.headingFont.replace(/"/gu, "")}", ${bodyFontCss}`
+    : bodyFontCss;
+  return `
+@page { size: A4; margin: ${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm; }
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body {
+  margin: 0;
+  color: #${t.body};
+  font-family: ${bodyFontCss};
+  font-size: 10.5pt;
+  line-height: 1.55;
+  font-kerning: normal;
+  font-variant-numeric: tabular-nums;
+}
+h1, h2, h3, h4 { font-family: ${headingFontCss}; }
+.doc-brand-bar { display: flex; align-items: center; justify-content: space-between; gap: 10pt; margin-bottom: 10pt; }
+.doc-brand-logo { max-height: 28pt; max-width: 140pt; object-fit: contain; }
+.doc-brand-name { font-size: 9pt; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #${t.muted}; }
+.doc-cover { min-height: 220mm; display: flex; flex-direction: column; justify-content: center; padding: 24pt 0; page-break-after: always; break-after: page; border-bottom: 3pt solid #${t.accent}; }
+.doc-cover__badge { display: inline-block; width: fit-content; padding: 3pt 9pt; margin-bottom: 12pt; border-radius: 4pt; background: #${t.accentSoft}; color: #${t.accent}; font-size: 8.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
+.doc-cover h1 { margin: 0 0 10pt; color: #${t.navy}; font-size: 30pt; line-height: 1.12; }
+.doc-cover .subtitle { margin: 0 0 18pt; color: #${t.muted}; font-size: 14pt; }
+.doc-cover__meta { margin-top: 24pt; padding-top: 12pt; border-top: 0.75pt solid #${t.rule}; display: grid; gap: 4pt; font-size: 9.5pt; color: #${t.muted}; }
+.doc-toc { margin: 0 0 18pt; padding: 10pt 12pt; background: #${t.tableStripe}; border: 0.75pt solid #${t.rule}; border-radius: 5pt; break-inside: avoid; }
+.doc-toc h2 { margin: 0 0 6pt; border: 0; font-size: 12pt; }
+.doc-toc ul { margin: 0; padding-left: 14pt; }
+.doc-title { margin: 0 0 18pt; padding-bottom: 12pt; border-bottom: 2.5pt solid #${t.accent}; }
+.doc-title h1 { margin: 0; color: #${t.navy}; font-size: 26pt; line-height: 1.15; letter-spacing: -0.01em; font-weight: 700; }
+.doc-title .subtitle { margin: 6pt 0 0; color: #${t.muted}; font-size: 13pt; line-height: 1.35; }
+h2 { margin: 20pt 0 6pt; padding-bottom: 4pt; border-bottom: 0.75pt solid #${t.rule}; color: #${t.navy}; font-size: 15pt; line-height: 1.25; break-after: avoid; }
+h3 { margin: 14pt 0 4pt; color: #${t.accent}; font-size: 12.5pt; line-height: 1.3; break-after: avoid; }
+h4 { margin: 12pt 0 3pt; color: #${t.navy}; font-size: 11pt; break-after: avoid; }
+p { margin: 0 0 7pt; orphans: 3; widows: 3; }
+strong { color: #${t.navy}; }
+ul, ol { margin: 0 0 9pt; padding-left: 18pt; }
+li { margin: 0 0 3pt; padding-left: 2pt; }
+ul li::marker { color: #${t.accent}; }
+ol li::marker { color: #${t.accent}; font-weight: 700; }
+blockquote {
+  margin: 10pt 0 12pt; padding: 9pt 12pt;
+  border-left: 3pt solid #${t.accent}; border-radius: 0 4pt 4pt 0;
+  background: #${t.accentSoft}; color: #${t.navy};
+  break-inside: avoid;
+}
+.doc-callout { margin: 10pt 0 12pt; padding: 9pt 12pt; border-left: 3.5pt solid #${t.accent}; border-radius: 0 5pt 5pt 0; background: #${t.accentSoft}; break-inside: avoid; }
+.doc-callout--warning { border-left-color: #B45309; background: #FEF3C7; }
+.doc-callout--success { border-left-color: #15803D; background: #ECFDF5; }
+.doc-callout__title { font-weight: 700; font-size: 10pt; color: #${t.navy}; margin-bottom: 3pt; }
+table { width: 100%; margin: 6pt 0 14pt; border-collapse: collapse; font-size: 9.5pt; }
+thead { display: table-header-group; }
+th { padding: 6pt 8pt; background: #${t.tableHeader}; color: #fff; font-weight: 600; text-align: left; }
+th:first-child { border-top-left-radius: 3pt; }
+th:last-child { border-top-right-radius: 3pt; }
+td { padding: 5.5pt 8pt; border-bottom: 0.75pt solid #${t.rule}; vertical-align: top; }
+tbody tr:nth-child(even) td { background: #${t.tableStripe}; }
+tr { break-inside: avoid; }
+.num { text-align: right; }
+.metric-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(110pt, 1fr)); gap: 8pt; margin: 10pt 0 14pt; break-inside: avoid; }
+.metric-card { padding: 8pt 10pt; border-radius: 5pt; background: #${t.accentSoft}; border: 0.75pt solid #${t.rule}; }
+.metric-label { font-size: 8pt; text-transform: uppercase; letter-spacing: 0.04em; color: #${t.muted}; }
+.metric-value { margin-top: 2pt; font-size: 16pt; font-weight: 700; color: #${t.navy}; }
+.metric-unit, .metric-delta { font-size: 8.5pt; color: #${t.accent}; font-weight: 600; }
+.metric-source, .figure-meta { font-size: 8pt; color: #${t.muted}; margin-top: 3pt; }
+.doc-figure { margin: 12pt 0 16pt; padding: 10pt 12pt; border: 0.75pt solid #${t.rule}; border-radius: 5pt; break-inside: avoid; }
+.figure-chart { margin: 8pt 0; }
+.doc-image img { max-width: 100%; height: auto; border-radius: 4pt; display: block; margin: 4pt 0; }
+.section-break { margin: 16pt 0 10pt; padding-top: 8pt; border-top: 0.75pt solid #${t.rule}; font-size: 8.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #${t.muted}; }
+.section-break-rule { border: 0; border-top: 0.75pt solid #${t.rule}; margin: 16pt 0; }
+.doc-sources { margin-top: 16pt; padding-top: 8pt; border-top: 0.75pt solid #${t.rule}; font-size: 9pt; color: #${t.muted}; }
+@media print {
+  .doc-figure { padding: 6pt 9pt; margin: 7pt 0 9pt; }
+  .figure-chart { margin: 4pt 0; }
+  .figure-chart svg { display: block; max-height: 62mm; margin: auto; }
+  .metric-strip, table { margin: 5pt 0 8pt; }
+  .metric-card { padding: 5pt 8pt; }
+  th, td { padding: 3.5pt 6pt; }
+  table:has(tbody tr:last-child:nth-child(-n+5)) { break-inside: avoid; }
+}
+.doc-appendix { break-before: page; page-break-before: always; padding-top: 6pt; }
+`;
+}
+
+function renderBrandBarHtml(brandProfile?: DocumentBrandProfileV1): string {
+  if (!brandProfile) return "";
+  const showLogo =
+    brandProfile.logoDataUrl && brandProfile.logoPlacement !== "none";
+  if (!showLogo && !brandProfile.brandName) return "";
+  const logoImg = showLogo
+    ? `<img class="doc-brand-logo" src="${escapeHtml(brandProfile.logoDataUrl!)}" alt="${escapeHtml(brandProfile.brandName ?? "Brand logo")}">`
+    : "";
+  const nameSpan = brandProfile.brandName
+    ? `<span class="doc-brand-name">${escapeHtml(brandProfile.brandName)}</span>`
+    : "";
+  const logoRight =
+    brandProfile.logoPlacement === "cover_top_right" ||
+    brandProfile.logoPlacement === "header_right";
+  return `<div class="doc-brand-bar">${logoRight ? `${nameSpan}${logoImg}` : `${logoImg}${nameSpan}`}</div>`;
+}
+
+function renderCoverHtml(input: {
+  readonly brandProfile?: DocumentBrandProfileV1;
+  readonly coverPage: DocumentCoverPageV1;
+  readonly subtitle?: string;
+  readonly title: string;
+}): string {
+  const c = input.coverPage;
+  const meta = [
+    c.organization
+      ? `<div><strong>Organisation:</strong> ${inline(c.organization)}</div>`
+      : "",
+    c.author
+      ? `<div><strong>Prepared by:</strong> ${inline(c.author)}</div>`
+      : "",
+    c.date ? `<div><strong>Date:</strong> ${inline(c.date)}</div>` : "",
+    c.version
+      ? `<div><strong>Version:</strong> ${inline(c.version)}</div>`
+      : "",
+    c.classification
+      ? `<div><strong>Classification:</strong> ${inline(c.classification)}</div>`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("");
+  return [
+    '<section class="doc-cover">',
+    renderBrandBarHtml(input.brandProfile),
+    c.badge ? `<span class="doc-cover__badge">${inline(c.badge)}</span>` : "",
+    `<h1>${inline(input.title)}</h1>`,
+    input.subtitle ? `<p class="subtitle">${inline(input.subtitle)}</p>` : "",
+    meta ? `<div class="doc-cover__meta">${meta}</div>` : "",
+    "</section>",
+  ].join("");
+}
+
+/** A complete HTML page for a document plan, ready to print to PDF. */
+export function buildDocumentHtml(input: {
+  readonly blocks: readonly DocumentBlockV1[];
+  readonly brandProfile?: DocumentBrandProfileV1;
+  readonly coverPage?: DocumentCoverPageV1;
+  readonly includeTableOfContents?: boolean;
+  readonly palette?: DocumentPaletteNameV1;
+  readonly subtitle?: string;
+  readonly template?: DocumentTemplateV1;
+  readonly title: string;
+}): string {
+  const palette = resolveDocumentPalette(
+    input.template,
+    input.palette,
+    input.brandProfile,
+  );
+  const blocks = normalizeDocumentBlocks(input.title, input.blocks);
+  const headings = blocks.filter(
+    (b): b is Extract<DocumentBlockV1, { readonly type: "heading" }> =>
+      b.type === "heading" && b.level <= 2,
+  );
+  const tocHtml =
+    input.includeTableOfContents && headings.length > 0
+      ? `<nav class="doc-toc" aria-label="Contents"><h2>Contents</h2><ul>${headings
+          .map((h) => `<li>${inline(h.text)}</li>`)
+          .join("")}</ul></nav>`
+      : "";
+  const headerHtml = input.coverPage
+    ? renderCoverHtml({
+        ...(input.brandProfile ? { brandProfile: input.brandProfile } : {}),
+        coverPage: input.coverPage,
+        ...(input.subtitle ? { subtitle: input.subtitle } : {}),
+        title: input.title,
+      })
+    : [
+        '<header class="doc-title">',
+        renderBrandBarHtml(input.brandProfile),
+        `<h1>${inline(input.title)}</h1>`,
+        input.subtitle
+          ? `<p class="subtitle">${inline(input.subtitle)}</p>`
+          : "",
+        "</header>",
+      ].join("");
+
+  return [
+    "<!DOCTYPE html>",
+    '<html lang="en"><head><meta charset="utf-8">',
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`,
+    `<title>${escapeHtml(input.title)}</title>`,
+    `<style>${documentStylesheet(palette, input.brandProfile)}</style>`,
+    "</head><body>",
+    headerHtml,
+    tocHtml,
+    ...blocks.map((block) => blockHtml(block, palette)),
+    "</body></html>",
+  ].join("");
+}
+
+/** Header and footer for the printed pages: title, and page X of Y. */
+export function documentPrintChrome(title: string): {
+  readonly footerTemplate: string;
+  readonly headerTemplate: string;
+} {
+  const t = DOCUMENT_THEME;
+  const base = `font-family: 'Segoe UI', -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 7.5pt; color: #${t.muted}; width: 100%; padding: 0 20mm;`;
+  return {
+    footerTemplate: `<div style="${base} text-align: right;">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>`,
+    headerTemplate: `<div style="${base} text-align: right;">${escapeHtml(title)}</div>`,
+  };
+}

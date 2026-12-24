@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/schemas/confidential-repository-egress-consent-v1.schema.json",
+  "title": "ConfidentialRepositoryEgressConsentV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "classification",
+    "contractVersion",
+    "createdAt",
+    "destinationModel",
+    "destinationProfileDigest",
+    "destinationProfileId",
+    "destinationProviderId",
+    "id",
+    "policyVersion",
+    "purpose",
+    "resourceGrantId",
+    "scope",
+    "sourceConnectionId",
+    "sourceProvider",
+    "sourceProviderPrincipalId",
+    "status"
+  ],
+  "properties": {
+    "classification": { "const": "confidential" },
+    "contractVersion": { "const": "2026-08-22.1" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "destinationModel": { "$ref": "#/$defs/modelSlug" },
+    "destinationProfileDigest": { "$ref": "#/$defs/sha256" },
+    "destinationProfileId": { "$ref": "#/$defs/identifier" },
+    "destinationProviderId": { "$ref": "#/$defs/identifier" },
+    "id": { "$ref": "#/$defs/identifier" },
+    "policyVersion": {
+      "const": "github-private-review-confidential-egress/2026-08-22"
+    },
+    "purpose": { "const": "github_repository_review" },
+    "resourceGrantId": { "$ref": "#/$defs/identifier" },
+    "revokedAt": { "type": "string", "format": "date-time" },
+    "scope": { "$ref": "#/$defs/canonicalScope" },
+    "sourceConnectionId": { "$ref": "#/$defs/identifier" },
+    "sourceProvider": { "const": "github" },
+    "sourceProviderPrincipalId": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$"
+    },
+    "status": { "enum": ["active", "revoked"] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "revoked" } } },
+      "then": { "required": ["revokedAt"] },
+      "else": { "not": { "required": ["revokedAt"] } }
+    }
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "modelSlug": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}|~[A-Za-z0-9][A-Za-z0-9._:/-]{0,158})$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "canonicalScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/identifier" },
+        "userId": { "$ref": "#/$defs/identifier" },
+        "workspaceId": { "$ref": "#/$defs/identifier" }
+      }
+    }
+  }
+}

@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.teyrin.local/memory-write/2026-08-11",
+  "title": "Teyrin Memory Write Request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contractVersion", "mode", "access", "candidate"],
+  "properties": {
+    "contractVersion": { "const": "2026-08-11" },
+    "mode": { "enum": ["automatic_candidate", "explicit_remember"] },
+    "access": { "$ref": "#/$defs/access" },
+    "candidate": { "$ref": "#/$defs/candidate" }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "access": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "teamIds"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/identifier" },
+        "userId": { "$ref": "#/$defs/identifier" },
+        "workspaceId": { "$ref": "#/$defs/identifier" },
+        "sessionId": { "$ref": "#/$defs/identifier" },
+        "teamIds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/identifier" },
+          "uniqueItems": true
+        },
+        "isAdmin": { "type": "boolean" }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scopeId", "type"],
+      "properties": {
+        "scopeId": { "$ref": "#/$defs/identifier" },
+        "ownerUserId": { "$ref": "#/$defs/identifier" },
+        "type": {
+          "enum": [
+            "private_session",
+            "user_private",
+            "workspace_private",
+            "workspace_shared",
+            "team",
+            "organisation",
+            "system"
+          ]
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidenceId", "observedAt", "sourceType", "trust"],
+      "properties": {
+        "evidenceId": { "$ref": "#/$defs/identifier" },
+        "observedAt": { "$ref": "#/$defs/timestamp" },
+        "permissionStatus": { "enum": ["active", "revoked"] },
+        "sourceId": { "$ref": "#/$defs/identifier" },
+        "sourceType": {
+          "enum": [
+            "user_statement",
+            "admin_policy",
+            "system_record",
+            "task_outcome",
+            "document",
+            "message",
+            "assistant_inference"
+          ]
+        },
+        "trust": {
+          "enum": [
+            "explicit_user",
+            "admin_approved",
+            "authoritative_system",
+            "user_confirmed",
+            "approved_task",
+            "trusted_document",
+            "message",
+            "assistant_inference",
+            "untrusted_content"
+          ]
+        }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": { "$ref": "#/$defs/identifier" },
+        "type": { "$ref": "#/$defs/identifier" },
+        "label": { "type": "string", "maxLength": 512 }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "confidence",
+        "createdBy",
+        "naturalLanguage",
+        "object",
+        "observedAt",
+        "predicate",
+        "provenance",
+        "scope",
+        "sensitivity"
+      ],
+      "properties": {
+        "category": {
+          "enum": [
+            "preference",
+            "fact",
+            "relationship",
+            "decision",
+            "procedure",
+            "open_item"
+          ]
+        },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "createdBy": { "enum": ["user", "assistant", "connector", "admin"] },
+        "expiresAt": { "$ref": "#/$defs/timestamp" },
+        "naturalLanguage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "object": true,
+        "observedAt": { "$ref": "#/$defs/timestamp" },
+        "predicate": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "provenance": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/evidence" }
+        },
+        "scope": { "$ref": "#/$defs/scope" },
+        "sensitivity": {
+          "enum": ["public", "internal", "confidential", "restricted"]
+        },
+        "subject": { "$ref": "#/$defs/subject" },
+        "validFrom": { "$ref": "#/$defs/timestamp" },
+        "validTo": { "$ref": "#/$defs/timestamp" }
+      }
+    }
+  }
+}

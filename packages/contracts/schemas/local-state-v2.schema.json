@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/local-state/2026-08-12",
+  "title": "LocalEncryptedStateEnvelopeV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "algorithm",
+    "ciphertext",
+    "contractVersion",
+    "createdAt",
+    "keyId",
+    "nonce",
+    "payloadHash",
+    "recordId",
+    "scope",
+    "stateKind",
+    "updatedAt"
+  ],
+  "properties": {
+    "algorithm": { "const": "aes-256-gcm" },
+    "ciphertext": { "type": "string", "minLength": 16 },
+    "contractVersion": { "const": "2026-08-12" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "keyId": { "$ref": "#/$defs/id" },
+    "nonce": { "type": "string", "minLength": 16 },
+    "payloadHash": { "$ref": "#/$defs/hash" },
+    "recordId": { "$ref": "#/$defs/id" },
+    "scope": { "$ref": "#/$defs/scope" },
+    "stateKind": {
+      "enum": [
+        "cache_metadata",
+        "conversation",
+        "memory",
+        "microsoft_evidence",
+        "task_events"
+      ]
+    },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+    "hash": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/id" },
+        "userId": { "$ref": "#/$defs/id" },
+        "workspaceId": { "$ref": "#/$defs/id" }
+      }
+    }
+  }
+}

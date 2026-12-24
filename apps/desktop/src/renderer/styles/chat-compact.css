@@ -1,0 +1,365 @@
+/* Compact Chat Layout (U5), Incognito Distinction (U9), Weather Units (W5), ApprovalCard Hierarchy (W6)
+ * Uses strictly design-system CSS tokens (zero raw hex/rgb/hsl color literals).
+ */
+
+/* ============================================================================
+   U5 — Compact viewport Sources + SplitPane + Single-Row Composer Overflow
+   ============================================================================ */
+
+@media (max-width: 1040px) {
+  .chat-workspace {
+    position: relative;
+  }
+
+  .split-pane[data-kind="sources"],
+  .split-pane[data-kind="decisions"] {
+    width: min(312px, 37%);
+    max-width: 37%;
+  }
+
+  .chat-scroll {
+    padding: 18px 14px 24px;
+  }
+
+  .composer-dock {
+    padding: 6px 14px 12px;
+  }
+}
+
+@media (max-width: 760px) {
+  .split-pane[data-kind="sources"],
+  .split-pane[data-kind="decisions"] {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 25;
+    width: min(340px, 88%);
+    max-width: 88%;
+    box-shadow: var(--teyrin-shadow-overlay);
+  }
+}
+
+.composer-box--compact .composer-toolbar {
+  flex-wrap: nowrap;
+  gap: 5px;
+  padding: 5px 8px 7px;
+}
+
+.composer-box--compact .composer-toolbar__left {
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+  overflow: visible;
+}
+
+.composer-box--compact .composer-toolbar__right {
+  flex: none;
+  align-self: center;
+  gap: 4px;
+}
+
+.composer-box--compact .composer-select {
+  flex: 0 1 auto;
+  min-width: 72px;
+  max-width: 148px;
+  padding: 0 6px;
+}
+
+.composer-box--compact .composer-tools-popover {
+  width: min(296px, calc(100vw - 24px));
+}
+
+.composer-more-wrap {
+  position: relative;
+  flex: none;
+}
+
+.composer-more-btn[aria-expanded="true"] {
+  background: var(--teyrin-fill-active);
+  color: var(--teyrin-ink);
+}
+
+.composer-more-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 35;
+  min-width: 196px;
+  padding: 5px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border-strong);
+  border-radius: var(--teyrin-radius-md);
+  background: var(--teyrin-overlay);
+  box-shadow: var(--teyrin-shadow-overlay);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.composer-more-menu__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--teyrin-radius-xs);
+  background: transparent;
+  color: var(--teyrin-ink);
+  font-size: var(--teyrin-text-xs);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.composer-more-menu__item:hover:not(:disabled) {
+  background: var(--teyrin-fill-hover);
+}
+
+.composer-more-menu__lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.composer-more-menu__state {
+  color: var(--teyrin-accent);
+  font-size: var(--teyrin-text-xs);
+  font-weight: 600;
+}
+
+/* ============================================================================
+   U9 — Incognito Banner: Distinct Session Retention vs Local-Only Routing
+   ============================================================================ */
+
+.incognito-banner__concepts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.incognito-banner__concept {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--teyrin-text-xs);
+  line-height: var(--teyrin-leading-snug);
+  color: var(--teyrin-ink);
+}
+
+.incognito-banner__concept-label {
+  color: var(--teyrin-muted);
+  font-weight: 600;
+}
+
+.incognito-banner__bring-draft {
+  height: var(--teyrin-control-sm);
+  padding: 0 9px;
+  font-size: var(--teyrin-text-xs);
+}
+
+/* ============================================================================
+   W6 — ApprovalCard: Lower prominence for persistent "Always allow"
+   ============================================================================ */
+
+.approval-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.approval-card__primary-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.approval-card__secondary-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-left: auto;
+}
+
+.approval-card__always-allow {
+  color: var(--teyrin-subtle);
+  font-size: var(--teyrin-text-xs);
+  font-weight: 500;
+  padding: 0 7px;
+}
+
+.approval-card__always-allow:hover:not(:disabled) {
+  color: var(--teyrin-ink);
+  background: var(--teyrin-fill-hover);
+}
+
+/* ============================================================================
+   W5 — WeatherCard explicit hourly metric units polish
+   ============================================================================ */
+
+.weather-card__slot-temp,
+.weather-card__slot-rain,
+.weather-card__slot-wind {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.weather-card__slot-wind {
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-muted);
+}
+.composer-work-context {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 0 10px 4px;
+}
+
+.composer-work-context .text-button {
+  max-width: 100%;
+}
+
+.composer-work-context .text-button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ============================================================================
+   P1 Composer Simplification: Project Chip, Bypass Indicator, Model Receipt
+   Strictly --teyrin-* semantic tokens (zero raw color literals).
+   ============================================================================ */
+
+.composer-project-chip {
+  font-weight: 600;
+  color: var(--teyrin-ink);
+}
+
+.composer-bypass-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 0;
+  border: var(--teyrin-border-width) solid var(--teyrin-warning-border);
+  border-radius: var(--teyrin-radius-pill);
+  background: var(--teyrin-warning-soft);
+  color: var(--teyrin-warning);
+  overflow: hidden;
+}
+
+.composer-bypass-indicator__status {
+  color: var(--teyrin-warning);
+  font-weight: 600;
+  padding: 2px 6px 2px 8px;
+}
+
+.composer-bypass-indicator__scope {
+  padding: 2px 6px;
+  border-left: var(--teyrin-border-width) solid var(--teyrin-warning-border);
+  color: var(--teyrin-warning);
+  font-size: var(--teyrin-text-xs);
+  white-space: nowrap;
+}
+
+.composer-bypass-indicator__revoke {
+  padding: 2px 8px;
+  border: 0;
+  border-left: var(--teyrin-border-width) solid var(--teyrin-warning-border);
+  background: transparent;
+  color: var(--teyrin-danger);
+  font-size: var(--teyrin-text-xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.composer-bypass-indicator__revoke:hover:not(:disabled) {
+  background: var(--teyrin-danger-soft);
+}
+
+.composer-bypass-indicator__revoke:focus-visible {
+  outline: var(--teyrin-focus-width) solid var(--teyrin-focus);
+  outline-offset: -2px;
+}
+
+.route-trust-popover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.route-trust-popover__head .route-trust-popover__heading {
+  margin-bottom: 0;
+}
+
+.route-trust-receipt {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+  padding: 8px 10px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
+  border-radius: var(--teyrin-radius-sm);
+  background: var(--teyrin-surface-sunken);
+}
+
+.route-trust-receipt__row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.route-trust-receipt__row--reason {
+  grid-column: 1 / -1;
+  padding-top: 6px;
+  border-top: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
+}
+
+.route-trust-receipt dt {
+  color: var(--teyrin-muted);
+  font-size: var(--teyrin-text-xs);
+  font-weight: 600;
+}
+
+.route-trust-receipt dd {
+  margin: 0;
+  color: var(--teyrin-ink);
+  font-size: var(--teyrin-text-xs);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.route-trust-popover__limit-note {
+  margin: 0;
+  color: var(--teyrin-subtle);
+  font-size: var(--teyrin-text-xs);
+  line-height: var(--teyrin-leading-snug);
+}
+
+.composer-tools-popover .composer-tools-quick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.composer-tools-popover .composer-tools-quick > .composer-tools-action {
+  justify-content: flex-start;
+  white-space: nowrap;
+  padding: 6px 8px;
+}
+
+@media (max-width: 640px) {
+  .route-trust-receipt {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

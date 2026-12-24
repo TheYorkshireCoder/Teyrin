@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.dev/contracts/model-event/2026-08-30",
+  "title": "ModelEvent",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["type", "requestId", "provider", "model", "occurredAt"],
+      "properties": {
+        "type": { "const": "response.started" },
+        "requestId": { "$ref": "#/$defs/id" },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "occurredAt": { "$ref": "#/$defs/timestamp" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "index", "delta"],
+      "properties": {
+        "type": { "const": "response.delta" },
+        "requestId": { "$ref": "#/$defs/id" },
+        "index": { "type": "integer", "minimum": 0 },
+        "delta": { "$ref": "#/$defs/textBlock" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "delta"],
+      "properties": {
+        "type": { "const": "thinking_delta" },
+        "requestId": { "$ref": "#/$defs/id" },
+        "index": { "type": "integer", "minimum": 0 },
+        "delta": { "type": "string", "minLength": 0, "maxLength": 1000000 },
+        "signature": { "type": "string", "minLength": 1, "maxLength": 1000000 }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "index", "toolCallId", "name"],
+      "properties": {
+        "type": { "const": "response.tool_call.started" },
+        "requestId": { "$ref": "#/$defs/id" },
+        "index": { "type": "integer", "minimum": 0 },
+        "toolCallId": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/toolName" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "index", "toolCallId", "delta"],
+      "properties": {
+        "type": { "const": "response.tool_call.arguments.delta" },
+        "requestId": { "$ref": "#/$defs/id" },
+        "index": { "type": "integer", "minimum": 0 },
+        "toolCallId": { "$ref": "#/$defs/id" },
+        "delta": { "type": "string", "minLength": 1, "maxLength": 131072 }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "index", "toolCall"],
+      "properties": {
+        "type": { "const": "response.tool_call.completed" },
+        "requestId": { "$ref": "#/$defs/id" },
+        "index": { "type": "integer", "minimum": 0 },
+        "toolCall": { "$ref": "#/$defs/toolCallBlock" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "requestId",
+        "provider",
+        "model",
+        "usage",
+        "finishReason",
+        "content",
+        "occurredAt"
+      ],
+      "properties": {
+        "type": { "const": "response.completed" },
+        "requestId": { "$ref": "#/$defs/id" },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "usage": { "$ref": "#/$defs/usage" },
+        "finishReason": { "enum": ["length", "stop", "tool_call", "unknown"] },
+        "content": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/textBlock" },
+              { "$ref": "#/$defs/thinkingBlock" },
+              { "$ref": "#/$defs/toolCallBlock" }
+            ]
+          }
+        },
+        "occurredAt": { "$ref": "#/$defs/timestamp" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "requestId", "error", "occurredAt"],
+      "properties": {
+        "type": { "const": "response.failed" },
+        "requestId": { "$ref": "#/$defs/id" },
+        "error": { "$ref": "#/$defs/error" },
+        "occurredAt": { "$ref": "#/$defs/timestamp" }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "toolName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "textBlock": {
+      "type": "object",
+      "required": ["text", "type"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000000 },
+        "type": { "const": "text" }
+      },
+      "additionalProperties": false
+    },
+    "thinkingBlock": {
+      "type": "object",
+      "required": ["thinking", "type"],
+      "properties": {
+        "redacted": { "type": "boolean" },
+        "signature": { "type": "string", "minLength": 1, "maxLength": 1000000 },
+        "thinking": { "type": "string", "minLength": 0, "maxLength": 1000000 },
+        "type": { "const": "thinking" }
+      },
+      "additionalProperties": false
+    },
+    "toolCallBlock": {
+      "type": "object",
+      "required": ["argumentsJson", "id", "name", "type"],
+      "properties": {
+        "argumentsJson": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 131072
+        },
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/toolName" },
+        "type": { "const": "tool_call" }
+      },
+      "additionalProperties": false
+    },
+    "usage": {
+      "type": "object",
+      "required": ["completionTokens", "promptTokens", "totalTokens"],
+      "properties": {
+        "cacheCreationTokens": { "type": "integer", "minimum": 0 },
+        "cacheReadTokens": { "type": "integer", "minimum": 0 },
+        "completionTokens": { "type": "integer", "minimum": 0 },
+        "promptTokens": { "type": "integer", "minimum": 0 },
+        "totalTokens": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "message", "retryable"],
+      "properties": {
+        "code": {
+          "enum": [
+            "network",
+            "provider",
+            "rate_limited",
+            "unavailable",
+            "unknown"
+          ]
+        },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "retryable": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

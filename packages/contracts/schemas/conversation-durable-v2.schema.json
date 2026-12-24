@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/conversation-durable/2026-08-12",
+  "title": "DurableConversationEventV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "conversationId",
+    "eventHash",
+    "id",
+    "occurredAt",
+    "scope",
+    "sequence",
+    "type"
+  ],
+  "properties": {
+    "contractVersion": { "const": "2026-08-12" },
+    "conversationId": { "type": "string", "minLength": 1 },
+    "eventHash": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "id": { "type": "string", "minLength": 1 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "scope": { "type": "object" },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "type": {
+      "enum": ["conversation.message_added", "conversation.message_deleted"]
+    }
+  }
+}

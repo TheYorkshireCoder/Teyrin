@@ -1,0 +1,502 @@
+:root,
+[data-theme] {
+  --teyrin-workspace-browser-gradient: linear-gradient(
+    120deg,
+    var(--teyrin-accent-soft),
+    var(--teyrin-surface) 78%
+  );
+  --teyrin-connections-header-gradient: linear-gradient(
+    110deg,
+    var(--teyrin-accent-soft),
+    var(--teyrin-surface) 74%
+  );
+  --teyrin-working-shimmer-gradient: linear-gradient(
+    90deg,
+    var(--teyrin-muted) 0%,
+    var(--teyrin-muted) 35%,
+    var(--teyrin-ink) 50%,
+    var(--teyrin-muted) 65%,
+    var(--teyrin-muted) 100%
+  );
+  --teyrin-select-chevron:
+    linear-gradient(45deg, transparent 50%, var(--teyrin-muted) 50%),
+    linear-gradient(135deg, var(--teyrin-muted) 50%, transparent 50%);
+  --teyrin-markdown-fade-mask: linear-gradient(
+    to bottom,
+    #000 70%,
+    transparent
+  );
+  --teyrin-important-callout: #8b5cf6;
+  --teyrin-neutral-translucent: rgba(127, 127, 127, 0.08);
+  /* Project tiles and the on/off switch, the same in light and dark. */
+  --teyrin-project-tone-0: #0e8fb8;
+  --teyrin-project-tone-1: #7c5cd6;
+  --teyrin-project-tone-2: #2f9e6b;
+  --teyrin-project-tone-3: #d9822b;
+  --teyrin-project-tone-4: #d2517a;
+  --teyrin-project-tone-5: #4a72d8;
+  --teyrin-switch-thumb: #ffffff;
+  --teyrin-switch-thumb-shadow: 0 1px 2px rgb(17 19 24 / 24%);
+
+  --teyrin-brand-monogram-default: #475569;
+  --teyrin-brand-monogram-ink: #ffffff;
+  --teyrin-brand-monogram-ahrefs: #ff8800;
+  --teyrin-brand-monogram-amplitude: #1e61f0;
+  --teyrin-brand-monogram-apify: #246dff;
+  --teyrin-brand-monogram-attio: #1f2937;
+  --teyrin-brand-monogram-canva: #00c4cc;
+  --teyrin-brand-monogram-clickup: #7b68ee;
+  --teyrin-brand-monogram-close: #1463ff;
+  --teyrin-brand-monogram-dropbox: #0061ff;
+  --teyrin-brand-monogram-fireflies: #9b51e0;
+  --teyrin-brand-monogram-gamma: #7c3aed;
+  --teyrin-brand-monogram-granola: #5b7a3a;
+  --teyrin-brand-monogram-huggingface: #ffb000;
+  --teyrin-brand-monogram-miro: #f2b500;
+  --teyrin-brand-monogram-mixpanel: #7856ff;
+  --teyrin-brand-monogram-monday: #f62b54;
+  --teyrin-brand-monogram-neon: #00b37e;
+  --teyrin-brand-monogram-posthog: #f54e00;
+  --teyrin-brand-monogram-prisma: #2d3748;
+  --teyrin-brand-monogram-webflow: #146ef5;
+  --teyrin-brand-monogram-wix: #111111;
+  --teyrin-brand-monogram-zapier: #ff4f00;
+}
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surface elevation hierarchy (crisp neutral white & cool grey) */
+  --teyrin-canvas: #ffffff;
+  --teyrin-sidebar: #f7f7f8;
+  --teyrin-surface: #ffffff;
+  --teyrin-surface-sunken: #f4f4f6;
+  --teyrin-surface-raised: #ffffff;
+  --teyrin-surface-hover: #f2f3f5;
+  --teyrin-overlay: #ffffff;
+  --teyrin-glass: rgb(255 255 255 / 88%);
+  --teyrin-scrim: rgb(17 19 24 / 32%);
+  --teyrin-glass-border: rgb(17 19 24 / 8%);
+  --teyrin-mark-canvas: #09131c;
+
+  /* Interactive fills */
+  --teyrin-fill-hover: #f1f2f4;
+  --teyrin-fill-active: #e8eaed;
+  --teyrin-fill-pressed: #dcdfe4;
+
+  /* Borders */
+  --teyrin-border: #e5e7eb;
+  --teyrin-border-strong: #d1d5db;
+  --teyrin-border-subtle: #eef0f2;
+
+  /* Ink & hierarchy (WCAG AA >= 4.5:1 on canvas & surface) */
+  --teyrin-ink: #111318;
+  --teyrin-muted: #4b5563;
+  --teyrin-subtle: #6b7280;
+
+  /* Accent & primary */
+  --teyrin-accent: #0e6180;
+  --teyrin-accent-hover: #0a4961;
+  --teyrin-on-accent: #ffffff;
+  --teyrin-accent-soft: #edf5f8;
+  --teyrin-accent-border: #c3dce6;
+  --teyrin-primary: var(--teyrin-accent);
+  --teyrin-primary-hover: var(--teyrin-accent-hover);
+  --teyrin-on-primary: var(--teyrin-on-accent);
+
+  /* Semantic statuses & soft surfaces */
+  --teyrin-success: #1d6b42;
+  --teyrin-success-dot: #298453;
+  --teyrin-success-soft: #e7f5ed;
+  --teyrin-success-border: #b8e0ca;
+  --teyrin-warning: #8a5a08;
+  --teyrin-warning-soft: #fdf4e3;
+  --teyrin-warning-border: #ecd3a1;
+  --teyrin-danger: #a83232;
+  --teyrin-danger-soft: #fbecec;
+  --teyrin-danger-border: #ebbdbd;
+
+  /* Assistant semantic surfaces */
+  --teyrin-thinking-bg: #f6f7f9;
+  --teyrin-thinking-border: #e5e7eb;
+  --teyrin-approval-bg: #fffbeb;
+  --teyrin-approval-border: #e8cfa0;
+  --teyrin-code-bg: #f6f7f9;
+  --teyrin-code-header: #edeff2;
+  --teyrin-code-inline-bg: #f0f2f5;
+  --teyrin-table-stripe: #f9fafb;
+  --teyrin-table-header: #f3f4f6;
+  --teyrin-badge-bg: #f1f3f5;
+  --teyrin-badge-ink: #374151;
+
+  /* Syntax highlighting tokens (light) */
+  --teyrin-syn-keyword: #8230a8;
+  --teyrin-syn-string: #186b43;
+  --teyrin-syn-number: #b34d14;
+  --teyrin-syn-comment: #6b7280;
+  --teyrin-syn-fn: #12548a;
+  --teyrin-syn-type: #0f6873;
+  --teyrin-syn-operator: #4b5563;
+  --teyrin-syn-tag: #9c2f3f;
+  --teyrin-syn-attr: #8a5612;
+  --teyrin-syn-variable: #1f2937;
+  --teyrin-syn-punctuation: #64748b;
+
+  /* Unified diff & terminal tokens (light) */
+  --teyrin-diff-add-bg: #e6f5ec;
+  --teyrin-diff-add-ink: #165c36;
+  --teyrin-diff-del-bg: #fbeaea;
+  --teyrin-diff-del-ink: #992b2b;
+  --teyrin-diff-hunk-bg: #eaf2f8;
+  --teyrin-diff-hunk-ink: #16527a;
+  --teyrin-diff-gutter-bg: #f3f4f6;
+  --teyrin-diff-gutter-ink: #5b6472;
+  --teyrin-terminal-bg: #14171f;
+  --teyrin-terminal-ink: #e8ecf2;
+  --teyrin-terminal-muted: #98a2b3;
+  --teyrin-terminal-border: #2a303d;
+
+  /* Brand & provider tokens (preserved for compatibility) */
+  --teyrin-brand-red: #f25022;
+  --teyrin-brand-green: #7fba00;
+  --teyrin-brand-blue: #00a4ef;
+  --teyrin-brand-yellow: #ffb900;
+  --teyrin-brand-drive-blue: #4285f4;
+  --teyrin-brand-drive-green: #0f9d58;
+  --teyrin-brand-drive-yellow: #fbbc04;
+  --teyrin-brand-slack-blue: #36c5f0;
+  --teyrin-brand-slack-green: #2eb67d;
+  --teyrin-brand-slack-yellow: #ecb22e;
+  --teyrin-brand-slack-red: #e01e5a;
+  --teyrin-provider-github-background: #171515;
+  --teyrin-provider-github-foreground: #ffffff;
+  --teyrin-provider-supabase-background: #1c513c;
+  --teyrin-provider-supabase-foreground: #62e6a7;
+  --teyrin-provider-cloudflare-background: #fff3e8;
+  --teyrin-provider-cloudflare-foreground: #c24d00;
+  --teyrin-provider-microsoft-background: #0067b8;
+  --teyrin-provider-microsoft-foreground: #ffffff;
+  --teyrin-provider-google-background: #ffffff;
+  --teyrin-provider-google-foreground: #202124;
+  --teyrin-provider-sentry-background: #eeeafd;
+  --teyrin-provider-sentry-foreground: #5946b2;
+
+  /* Connections directory brand tile & SVG tokens (light) */
+  --teyrin-brand-google-blue: #4285f4;
+  --teyrin-brand-google-green: #34a853;
+  --teyrin-brand-google-yellow: #fbbc05;
+  --teyrin-brand-google-red: #ea4335;
+  --teyrin-brand-figma-red: #f24e1e;
+  --teyrin-brand-figma-coral: #ff7262;
+  --teyrin-brand-figma-purple: #a259ff;
+  --teyrin-brand-figma-blue: #1abcfe;
+  --teyrin-brand-figma-green: #0acf83;
+  --teyrin-brand-google-bg: #ffffff;
+  --teyrin-brand-google-fg: #202124;
+  --teyrin-brand-microsoft-bg: #f3f6fb;
+  --teyrin-brand-microsoft-fg: #1b1b1b;
+  --teyrin-brand-github-bg: #181a1f;
+  --teyrin-brand-github-fg: #ffffff;
+  --teyrin-brand-notion-bg: #f7f6f3;
+  --teyrin-brand-notion-fg: #191919;
+  --teyrin-brand-sentry-bg: #f2edfe;
+  --teyrin-brand-sentry-fg: #4a2e8b;
+  --teyrin-brand-slack-bg: #f8f2f7;
+  --teyrin-brand-slack-fg: #4a154b;
+  --teyrin-brand-linear-bg: #eef0fc;
+  --teyrin-brand-linear-fg: #4b55c7;
+  --teyrin-brand-jira-bg: #eaf2ff;
+  --teyrin-brand-jira-fg: #0052cc;
+  --teyrin-brand-confluence-bg: #e9f2ff;
+  --teyrin-brand-confluence-fg: #0c56c8;
+  --teyrin-brand-asana-bg: #fff0f2;
+  --teyrin-brand-asana-fg: #d93f56;
+  --teyrin-brand-figma-bg: #f6f4fa;
+  --teyrin-brand-figma-fg: #1e1e1e;
+  --teyrin-brand-stripe-bg: #efeffe;
+  --teyrin-brand-stripe-fg: #4c46d6;
+  --teyrin-brand-hubspot-bg: #fff2ed;
+  --teyrin-brand-hubspot-fg: #d94e28;
+  --teyrin-brand-salesforce-bg: #eaf6fd;
+  --teyrin-brand-salesforce-fg: #0077b6;
+  --teyrin-brand-airtable-bg: #eef7fd;
+  --teyrin-brand-airtable-fg: #1370b5;
+  --teyrin-brand-todoist-bg: #fdeeee;
+  --teyrin-brand-todoist-fg: #c93326;
+  --teyrin-brand-intercom-bg: #edf4ff;
+  --teyrin-brand-intercom-fg: #1e57c8;
+  --teyrin-brand-discord-bg: #eef0fe;
+  --teyrin-brand-discord-fg: #4c56d1;
+  --teyrin-brand-cloudflare-bg: #fff3e8;
+  --teyrin-brand-cloudflare-fg: #c24d00;
+  --teyrin-brand-supabase-bg: #e8f7f0;
+  --teyrin-brand-supabase-fg: #1a7a52;
+  --teyrin-brand-vercel-bg: #181818;
+  --teyrin-brand-vercel-fg: #ffffff;
+  --teyrin-brand-netlify-bg: #e7f6f6;
+  --teyrin-brand-netlify-fg: #0b6d70;
+  --teyrin-brand-postgres-bg: #ecf2f9;
+  --teyrin-brand-postgres-fg: #2b5783;
+  --teyrin-brand-context7-bg: #141a22;
+  --teyrin-brand-context7-fg: #f0f2f5;
+  --teyrin-brand-context7-accent: #2dd4bf;
+  --teyrin-brand-stripe-mark: #635bff;
+  --teyrin-brand-stripe-ink: #ffffff;
+  --teyrin-brand-postgres-mark: #336791;
+  --teyrin-brand-postgres-detail: #ffffff;
+  --teyrin-brand-salesforce-mark: #00a1e0;
+  --teyrin-brand-salesforce-detail: #ffffff;
+  --teyrin-brand-todoist-mark: #e44332;
+  --teyrin-brand-todoist-ink: #ffffff;
+  --teyrin-brand-paypal-bg: #ebf2fb;
+  --teyrin-brand-paypal-fg: #003087;
+  --teyrin-brand-mcp-bg: #f1f3f5;
+  --teyrin-brand-mcp-fg: #374151;
+
+  /* Focus ring & scrollbars */
+  --teyrin-focus: #0e6180;
+  --teyrin-focus-width: 2px;
+  --teyrin-composer-focus-border: #9ca3af;
+  --teyrin-composer-focus-ring: rgb(17 19 24 / 7%);
+  --teyrin-scrollbar-thumb: rgb(17 19 24 / 16%);
+  --teyrin-scrollbar-thumb-hover: rgb(17 19 24 / 30%);
+
+  /* Typography */
+  --teyrin-font-ui:
+    "Instrument Sans", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --teyrin-font-mono:
+    "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
+  --teyrin-text-xs: 0.75rem;
+  --teyrin-text-sm: 0.8125rem;
+  --teyrin-text-base: 0.875rem;
+  --teyrin-text-md: 0.9375rem;
+  --teyrin-text-lg: 1.0625rem;
+  --teyrin-text-xl: 1.375rem;
+  --teyrin-text-2xl: 1.625rem;
+  --teyrin-leading-tight: 1.25;
+  --teyrin-leading-snug: 1.4;
+  --teyrin-leading-normal: 1.6;
+  --teyrin-leading-relaxed: 1.7;
+  --teyrin-leading-code: 1.55;
+  --teyrin-tracking-tight: -0.015em;
+  --teyrin-tracking-title: -0.02em;
+  --teyrin-tracking-hero: -0.025em;
+  --teyrin-tracking-wide: 0.08em;
+
+  /* Spacing scale */
+  --teyrin-space-1: 0.25rem;
+  --teyrin-space-2: 0.5rem;
+  --teyrin-space-3: 0.75rem;
+  --teyrin-space-4: 1rem;
+  --teyrin-space-5: 1.5rem;
+  --teyrin-space-6: 2rem;
+  --teyrin-space-7: 3rem;
+
+  /* Radii */
+  --teyrin-radius-xs: 6px;
+  --teyrin-radius-sm: 8px;
+  --teyrin-radius-md: 12px;
+  --teyrin-radius-lg: 16px;
+  --teyrin-radius-xl: 20px;
+  --teyrin-radius-pill: 999px;
+
+  /* Controls & layout measure */
+  --teyrin-control-sm: 30px;
+  --teyrin-control-md: 36px;
+  --teyrin-control-icon: 32px;
+  --teyrin-measure-page: 1080px;
+  --teyrin-measure-read: 760px;
+
+  /* Motion & elevation */
+  --teyrin-border-width: 1px;
+  --teyrin-motion-short: 120ms;
+  --teyrin-motion-normal: 180ms;
+  --teyrin-ease: cubic-bezier(0.2, 0, 0, 1);
+  --teyrin-shadow-xs: 0 1px 1px rgb(17 19 24 / 4%);
+  --teyrin-shadow-sm:
+    0 1px 2px rgb(17 19 24 / 5%), 0 1px 3px rgb(17 19 24 / 3%);
+  --teyrin-shadow-md:
+    0 4px 12px rgb(17 19 24 / 7%), 0 1px 3px rgb(17 19 24 / 4%);
+  --teyrin-shadow-card:
+    0 1px 2px rgb(17 19 24 / 4%), 0 0 0 1px rgb(17 19 24 / 5%);
+  --teyrin-shadow-raised:
+    0 2px 6px rgb(17 19 24 / 6%), 0 1px 2px rgb(17 19 24 / 3%);
+  --teyrin-shadow-overlay:
+    0 18px 44px rgb(17 19 24 / 12%), 0 4px 12px rgb(17 19 24 / 5%);
+}
+
+:root[data-theme="dark"],
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surface elevation hierarchy (deep obsidian-slate) */
+  --teyrin-canvas: #0e1014;
+  --teyrin-sidebar: #11141a;
+  --teyrin-surface: #15181f;
+  --teyrin-surface-sunken: #0b0d11;
+  --teyrin-surface-raised: #1c2029;
+  --teyrin-surface-hover: #191d26;
+  --teyrin-overlay: #202530;
+  --teyrin-glass: rgb(21 24 31 / 84%);
+  --teyrin-scrim: rgb(0 0 0 / 56%);
+  --teyrin-glass-border: rgb(240 242 245 / 9%);
+
+  /* Interactive fills */
+  --teyrin-fill-hover: #1c202a;
+  --teyrin-fill-active: #242936;
+  --teyrin-fill-pressed: #2c3242;
+
+  /* Borders */
+  --teyrin-border: #252a36;
+  --teyrin-border-strong: #3a4152;
+  --teyrin-border-subtle: #1b1f29;
+
+  /* Ink & hierarchy (WCAG AA >= 4.5:1 on canvas & surface) */
+  --teyrin-ink: #f0f2f5;
+  --teyrin-muted: #a6adbb;
+  --teyrin-subtle: #828a99;
+
+  /* Accent & primary */
+  --teyrin-accent: #6bc4e8;
+  --teyrin-accent-hover: #93d6f2;
+  --teyrin-on-accent: #061821;
+  --teyrin-accent-soft: #132936;
+  --teyrin-accent-border: #234d63;
+  --teyrin-primary: var(--teyrin-accent);
+  --teyrin-primary-hover: var(--teyrin-accent-hover);
+  --teyrin-on-primary: var(--teyrin-on-accent);
+
+  /* Semantic statuses & soft surfaces */
+  --teyrin-success: #6fd49a;
+  --teyrin-success-dot: #6fd49a;
+  --teyrin-success-soft: #13291e;
+  --teyrin-success-border: #235038;
+  --teyrin-warning: #ecc06d;
+  --teyrin-warning-soft: #2b2313;
+  --teyrin-warning-border: #55421e;
+  --teyrin-danger: #f08a8a;
+  --teyrin-danger-soft: #2e1719;
+  --teyrin-danger-border: #5c2a2e;
+
+  /* Assistant semantic surfaces */
+  --teyrin-thinking-bg: #131720;
+  --teyrin-thinking-border: #252b38;
+  --teyrin-approval-bg: #241e12;
+  --teyrin-approval-border: #544321;
+  --teyrin-code-bg: #12151c;
+  --teyrin-code-header: #191d27;
+  --teyrin-code-inline-bg: #1e2330;
+  --teyrin-table-stripe: #13171f;
+  --teyrin-table-header: #1a1f2a;
+  --teyrin-badge-bg: #1e232e;
+  --teyrin-badge-ink: #c8cedb;
+
+  /* Syntax highlighting tokens (dark) */
+  --teyrin-syn-keyword: #c792ea;
+  --teyrin-syn-string: #8ad69c;
+  --teyrin-syn-number: #f0a875;
+  --teyrin-syn-comment: #7c8598;
+  --teyrin-syn-fn: #7dc4f7;
+  --teyrin-syn-type: #6ed6d1;
+  --teyrin-syn-operator: #9aa5bc;
+  --teyrin-syn-tag: #f08c99;
+  --teyrin-syn-attr: #e6c07b;
+  --teyrin-syn-variable: #dfe4ed;
+  --teyrin-syn-punctuation: #8e97ab;
+
+  /* Unified diff & terminal tokens (dark) */
+  --teyrin-diff-add-bg: #132b1f;
+  --teyrin-diff-add-ink: #7ee0a6;
+  --teyrin-diff-del-bg: #31171a;
+  --teyrin-diff-del-ink: #f49398;
+  --teyrin-diff-hunk-bg: #142536;
+  --teyrin-diff-hunk-ink: #7bc4f2;
+  --teyrin-diff-gutter-bg: #171b24;
+  --teyrin-diff-gutter-ink: #8a93a6;
+  --teyrin-terminal-bg: #0a0c10;
+  --teyrin-terminal-ink: #e8ecf2;
+  --teyrin-terminal-muted: #98a2b3;
+  --teyrin-terminal-border: #252a36;
+
+  /* Focus ring & scrollbars */
+  --teyrin-focus: #5a8da8;
+  --teyrin-composer-focus-border: #3d5d72;
+  --teyrin-composer-focus-ring: rgb(107 196 232 / 13%);
+  --teyrin-scrollbar-thumb: rgb(240 242 245 / 16%);
+  --teyrin-scrollbar-thumb-hover: rgb(240 242 245 / 30%);
+
+  /* Connections directory brand tile tokens (dark) */
+  --teyrin-brand-google-bg: #1e232e;
+  --teyrin-brand-google-fg: #f0f2f5;
+  --teyrin-brand-microsoft-bg: #1c222e;
+  --teyrin-brand-microsoft-fg: #f0f2f5;
+  --teyrin-brand-github-bg: #232833;
+  --teyrin-brand-github-fg: #f5f7fa;
+  --teyrin-brand-notion-bg: #23262e;
+  --teyrin-brand-notion-fg: #f4f5f7;
+  --teyrin-brand-sentry-bg: #231c36;
+  --teyrin-brand-sentry-fg: #c2b3f7;
+  --teyrin-brand-slack-bg: #271c29;
+  --teyrin-brand-slack-fg: #f3e4f5;
+  --teyrin-brand-linear-bg: #1d2038;
+  --teyrin-brand-linear-fg: #a2aaff;
+  --teyrin-brand-jira-bg: #16253b;
+  --teyrin-brand-jira-fg: #6eb0ff;
+  --teyrin-brand-confluence-bg: #16253b;
+  --teyrin-brand-confluence-fg: #75b4ff;
+  --teyrin-brand-asana-bg: #311c23;
+  --teyrin-brand-asana-fg: #ff8c9b;
+  --teyrin-brand-figma-bg: #221f2e;
+  --teyrin-brand-figma-fg: #f0f2f5;
+  --teyrin-brand-stripe-bg: #1e1e38;
+  --teyrin-brand-stripe-fg: #a4a1ff;
+  --teyrin-brand-hubspot-bg: #301f19;
+  --teyrin-brand-hubspot-fg: #ff9a7a;
+  --teyrin-brand-salesforce-bg: #152836;
+  --teyrin-brand-salesforce-fg: #69c5f5;
+  --teyrin-brand-airtable-bg: #172736;
+  --teyrin-brand-airtable-fg: #6cbef5;
+  --teyrin-brand-todoist-bg: #311b1b;
+  --teyrin-brand-todoist-fg: #ff8b80;
+  --teyrin-brand-intercom-bg: #17243b;
+  --teyrin-brand-intercom-fg: #7cb0ff;
+  --teyrin-brand-discord-bg: #1e2138;
+  --teyrin-brand-discord-fg: #9ca5ff;
+  --teyrin-brand-cloudflare-bg: #2e2014;
+  --teyrin-brand-cloudflare-fg: #ffad66;
+  --teyrin-brand-supabase-bg: #142a21;
+  --teyrin-brand-supabase-fg: #5ce0a0;
+  --teyrin-brand-vercel-bg: #23262e;
+  --teyrin-brand-vercel-fg: #ffffff;
+  --teyrin-brand-netlify-bg: #13292b;
+  --teyrin-brand-netlify-fg: #5ed4d6;
+  --teyrin-brand-postgres-bg: #182534;
+  --teyrin-brand-postgres-fg: #7fb3e8;
+  --teyrin-brand-context7-bg: #121821;
+  --teyrin-brand-context7-fg: #f0f2f5;
+  --teyrin-brand-context7-accent: #45e0cb;
+  --teyrin-brand-stripe-mark: #635bff;
+  --teyrin-brand-stripe-ink: #ffffff;
+  --teyrin-brand-postgres-mark: #336791;
+  --teyrin-brand-postgres-detail: #eef5fc;
+  --teyrin-brand-salesforce-mark: #00a1e0;
+  --teyrin-brand-salesforce-detail: #ffffff;
+  --teyrin-brand-todoist-mark: #e44332;
+  --teyrin-brand-todoist-ink: #ffffff;
+  --teyrin-brand-paypal-bg: #17243a;
+  --teyrin-brand-paypal-fg: #7eb6ff;
+  --teyrin-brand-mcp-bg: #1f2430;
+  --teyrin-brand-mcp-fg: #c8cedb;
+
+  /* Elevation shadows */
+  --teyrin-shadow-xs: 0 1px 1px rgb(0 0 0 / 26%);
+  --teyrin-shadow-sm: 0 1px 2px rgb(0 0 0 / 34%), 0 1px 3px rgb(0 0 0 / 22%);
+  --teyrin-shadow-md: 0 6px 16px rgb(0 0 0 / 42%), 0 2px 4px rgb(0 0 0 / 26%);
+  --teyrin-shadow-card:
+    0 1px 2px rgb(0 0 0 / 32%), 0 0 0 1px rgb(255 255 255 / 4%);
+  --teyrin-shadow-raised:
+    0 2px 8px rgb(0 0 0 / 40%), 0 1px 2px rgb(0 0 0 / 28%);
+  --teyrin-shadow-overlay:
+    0 18px 44px rgb(0 0 0 / 56%), 0 4px 12px rgb(0 0 0 / 32%);
+}

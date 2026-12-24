@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/microsoft-evidence/2026-08-12",
+  "title": "MicrosoftEvidenceStateV3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["baselines", "contractVersion", "records", "roots"],
+  "properties": {
+    "contractVersion": { "const": "2026-08-12" },
+    "roots": { "type": "array" },
+    "records": { "type": "array" },
+    "baselines": { "type": "array" }
+  }
+}

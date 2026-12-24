@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_surface">#FF17191E</color>
+    <color name="widget_surface_border">#FF2A2E37</color>
+    <color name="widget_pill_bg">#FF22262F</color>
+    <color name="widget_ink_primary">#FFF3F4F6</color>
+    <color name="widget_ink_secondary">#FFA1A7B5</color>
+    <color name="widget_badge_bg">#FFD97706</color>
+    <color name="widget_badge_ink">#FFFFFFFF</color>
+    <color name="window_bg">#FF0E0F10</color>
+    <color name="teyrin_mark_canvas">#FF09131C</color>
+    <color name="teyrin_brand_cyan">#FF38BDF8</color>
+</resources>

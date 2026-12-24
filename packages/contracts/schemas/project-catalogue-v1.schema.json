@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.teyrin.local/project-catalogue-v1.schema.json",
+  "title": "ProjectCatalogueV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "events",
+    "projects",
+    "revision",
+    "workspaceId"
+  ],
+  "properties": {
+    "contractVersion": { "const": "2026-08-14" },
+    "events": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/event" }
+    },
+    "projects": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/project" }
+    },
+    "revision": { "type": "integer", "minimum": 1 },
+    "selectedProjectId": { "$ref": "#/$defs/identifier" },
+    "workspaceId": { "$ref": "#/$defs/identifier" }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "createdAt",
+        "id",
+        "name",
+        "revision",
+        "status",
+        "updatedAt",
+        "workspaceId"
+      ],
+      "properties": {
+        "createdAt": { "type": "string", "format": "date-time" },
+        "id": { "$ref": "#/$defs/identifier" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "revision": { "type": "integer", "minimum": 1 },
+        "status": { "enum": ["active", "archived"] },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "workspaceId": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "eventHash",
+        "id",
+        "idempotencyKey",
+        "occurredAt",
+        "projectId",
+        "requestHash",
+        "revision",
+        "type",
+        "workspaceId"
+      ],
+      "properties": {
+        "eventHash": { "$ref": "#/$defs/sha256" },
+        "id": { "$ref": "#/$defs/identifier" },
+        "idempotencyKey": { "$ref": "#/$defs/identifier" },
+        "occurredAt": { "type": "string", "format": "date-time" },
+        "previousHash": { "$ref": "#/$defs/sha256" },
+        "projectId": { "$ref": "#/$defs/identifier" },
+        "requestHash": { "$ref": "#/$defs/sha256" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "type": {
+          "enum": [
+            "project.archived",
+            "project.created",
+            "project.cleared",
+            "project.renamed",
+            "project.restored",
+            "project.selected"
+          ]
+        },
+        "workspaceId": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

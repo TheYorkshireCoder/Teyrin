@@ -1,0 +1,101 @@
+import { app, safeStorage, shell } from "electron";
+import { join } from "node:path";
+
+import type { MainIpcContext } from "./main-context.js";
+import { readBillingChannel, SubscriptionRuntime } from "./subscription.js";
+
+const DAY_MS = 24 * 60 * 60_000;
+
+let opened: Promise<SubscriptionRuntime> | undefined;
+
+/** The one plan on this computer, shared by the plan card and chats. */
+export function openSubscription(): Promise<SubscriptionRuntime> {
+  opened ??= SubscriptionRuntime.create({
+    channel: readBillingChannel(app.getAppPath()),
+    encryption: safeStorage,
+    file: join(app.getPath("userData"), "secure", "subscription.enc"),
+    openExternal: (url) => shell.openExternal(url),
+  });
+  return opened;
+}
+
+export function registerSubscriptionIpc(ctx: MainIpcContext): void {
+  const { getFounderRuntime, requireNativeConfirmation, secureHandle } = ctx;
+  const loading = openSubscription();
+  // Used-up models are rested for hours; a payment or plan change ends that.
+  const wakeModels = async <T>(view: T): Promise<T> => {
+    await getFounderRuntime()
+      ?.refreshProviderModels("teyrin")
+      .catch(() => undefined);
+    return view;
+  };
+  if (readBillingChannel(app.getAppPath())) {
+    // Contacts the billing service only if this computer has a plan.
+    const renew = () =>
+      void loading.then((runtime) => runtime.refresh()).catch(() => undefined);
+    setTimeout(renew, 60_000).unref();
+    setInterval(renew, DAY_MS).unref();
+  }
+
+  secureHandle("teyrin:subscription:status", "workspace.read", async () =>
+    (await loading).status(),
+  );
+  secureHandle("teyrin:subscription:plans", "workspace.read", async () =>
+    (await loading).plans(),
+  );
+  secureHandle("teyrin:subscription:refresh", "workspace.configure", async () =>
+    wakeModels(await (await loading).refresh(true)),
+  );
+  secureHandle("teyrin:subscription:usage", "workspace.read", async () =>
+    (await loading).usage(),
+  );
+  secureHandle(
+    "teyrin:subscription:set-free-models",
+    "workspace.configure",
+    async (enabled) =>
+      wakeModels(await (await loading).setFreeModelsEnabled(enabled === true)),
+  );
+  secureHandle(
+    "teyrin:subscription:subscribe",
+    "workspace.configure",
+    async (raw) => {
+      const input = (raw ?? {}) as {
+        interval?: unknown;
+        plan?: unknown;
+        seats?: unknown;
+      };
+      return (await loading).subscribe({
+        interval: input.interval,
+        plan: input.plan,
+        seats: input.seats,
+      });
+    },
+  );
+  secureHandle("teyrin:subscription:top-up", "workspace.configure", async () =>
+    (await loading).topUp(),
+  );
+  secureHandle(
+    "teyrin:subscription:activate",
+    "workspace.configure",
+    async (code) => wakeModels(await (await loading).activateWithCode(code)),
+  );
+  secureHandle(
+    "teyrin:subscription:add-computer",
+    "workspace.configure",
+    async () => (await loading).addComputer(),
+  );
+  secureHandle("teyrin:subscription:billing", "workspace.configure", async () =>
+    (await loading).openBilling(),
+  );
+  secureHandle(
+    "teyrin:subscription:remove-computer",
+    "workspace.configure",
+    async () => {
+      await requireNativeConfirmation(
+        "Remove this computer from the plan",
+        "Teyrin keeps working here on the Personal plan and nothing is deleted. This does not cancel the subscription; use Manage billing for that.",
+      );
+      return wakeModels(await (await loading).removeComputer());
+    },
+  );
+}

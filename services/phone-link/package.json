@@ -1,0 +1,29 @@
+{
+  "name": "@teyrin/phone-link",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./room": "./dist/room.js"
+  },
+  "types": "./dist/room.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "wrangler dev",
+    "deploy": "corepack pnpm run build && wrangler deploy --domain link.teyrin.app",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "test": "tsc -p tsconfig.json && node --test --test-timeout=30000 test/*.test.mjs",
+    "test:run": "node --test --test-timeout=30000 test/*.test.mjs"
+  },
+  "dependencies": {
+    "@teyrin/companion-protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261216.1",
+    "typescript": "6.0.3",
+    "wrangler": "4.176.1"
+  }
+}

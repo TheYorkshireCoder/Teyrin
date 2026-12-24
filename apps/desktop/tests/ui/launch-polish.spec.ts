@@ -1,0 +1,221 @@
+import { expect, test, type Page } from "@playwright/test";
+
+async function stubTeyrin(page: Page) {
+  await page.addInitScript(() => {
+    const opened: string[] = [];
+    let selected = "p1";
+    const profile = (
+      id: string,
+      provider: string,
+      local: boolean,
+      entry: Record<string, unknown>,
+    ) => ({
+      configured: true,
+      endpoint: "",
+      guidance: { capabilities: ["chat"], description: "", recommendedFor: "" },
+      id,
+      local,
+      model: entry["id"],
+      modelEntries: [entry],
+      models: [entry["id"]],
+      provider,
+      requiresCredential: !local,
+    });
+    const project = (id: string, name: string, parentProjectId?: string) => ({
+      createdAt: "2026-12-01T10:00:00.000Z",
+      id,
+      name,
+      revision: 1,
+      status: "active",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      ...(parentProjectId ? { parentProjectId } : {}),
+    });
+    Object.assign(window, {
+      __opened: opened,
+      teyrin: {
+        about: {
+          get: async () => ({ crashes: 2, version: "0.9.0" }),
+          showCrashes: async () => opened.push("crashes"),
+        },
+        proactive: {
+          getState: async () => ({
+            activeItems: [],
+            config: {
+              enabled: true,
+              intervalMinutes: 30,
+              monitors: {
+                calendar: true,
+                email: true,
+                github: false,
+                watchedUrls: [],
+              },
+              paused: false,
+              quietHoursEnabled: false,
+              quietHoursEnd: "07:00",
+              quietHoursStart: "22:00",
+            },
+            items: [],
+            recentRuns: [],
+            unreadCount: 0,
+          }),
+          onChanged: () => () => undefined,
+        },
+        project: {
+          getCatalogue: async () => ({
+            projects: [
+              project("p1", "Booking site"),
+              project("p2", "Payments", "p1"),
+              project("p3", "House move"),
+            ],
+            revision: 1,
+            selectedProjectId: selected,
+          }),
+          onChanged: () => () => undefined,
+          select: async (input: { projectId: string }) => {
+            opened.push(input.projectId);
+            selected = input.projectId;
+            return {};
+          },
+        },
+        provider: {
+          getState: async () => ({
+            configured: true,
+            profiles: [
+              profile("anthropic", "Anthropic", false, {
+                id: "claude-sonnet",
+                label: "claude-sonnet",
+                price: { input: 3, output: 15 },
+                tier: "strong",
+              }),
+              profile("ollama", "Ollama", true, {
+                id: "qwen3:8b",
+                label: "qwen3:8b",
+                tier: "fast",
+              }),
+            ],
+            provider: "Anthropic",
+            researchConfigured: false,
+          }),
+        },
+      },
+    });
+  });
+  await page.goto("/");
+}
+
+const opened = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __opened: readonly string[] }).__opened,
+  );
+
+test("the model picker shows speed, cost and where each model runs", async ({
+  page,
+}) => {
+  await stubTeyrin(page);
+  const route = page.getByLabel("Model route");
+  await route.click();
+  const list = page.getByRole("listbox", { name: "Models" });
+  const paid = list.getByRole("option", { name: /claude-sonnet/ });
+  await expect(paid).toContainText("$3 in, $15 out per 1M tokens");
+  await expect(paid).toContainText("Sent to Anthropic");
+  const local = list.getByRole("option", { name: /qwen3/ });
+  await expect(local).toContainText("Free");
+  await expect(local).toContainText("Stays on this computer");
+
+  await page.keyboard.press("Escape");
+  await expect(list).toBeHidden();
+  await route.click();
+  // Clicking elsewhere closes it too.
+  await expect(list).toBeVisible();
+  await page.mouse.click(1_200, 760);
+  await expect(list).toBeHidden();
+
+  await route.click();
+  await page.getByLabel("Search models").fill("qwen");
+  await page.keyboard.press("Enter");
+  await expect(list).toBeHidden();
+  await expect(route).toContainText("qwen3:8b");
+});
+
+test("a project opens by its name, wherever on the row you click", async ({
+  page,
+}) => {
+  await stubTeyrin(page);
+  await page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("button", { name: "Projects" })
+    .click();
+  const rows = page.locator(".project-card");
+  // A project inside another is counted there, and listed on opening it.
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("1 project");
+  await expect(page.locator("main").getByText("Payments")).toHaveCount(0);
+  // Anywhere on the row will do.
+  const box = (await rows.nth(1).boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect.poll(() => opened(page)).toContain("p3");
+});
+
+test("Automations keeps what it watches folded away until it is wanted", async ({
+  page,
+}) => {
+  await stubTeyrin(page);
+  await page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("button", { name: "Automations" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Automations", level: 1 }),
+  ).toBeVisible();
+  const watch = page.getByTestId("watch-settings");
+  await expect(watch.getByRole("switch").first()).toBeHidden();
+  await watch.locator("summary").first().click();
+  await expect(watch.getByRole("switch").first()).toBeVisible();
+});
+
+test("About shows the version and any crash records", async ({ page }) => {
+  await stubTeyrin(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "About" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Teyrin 0.9.0" }),
+  ).toBeVisible();
+  await expect(page.getByText("sends no crash reports")).toBeVisible();
+  await page.getByRole("button", { name: "Show crash records (2)" }).click();
+  await expect.poll(() => opened(page)).toContain("crashes");
+});
+
+test("a released copy says when a new version is ready, and leads to it", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    (window as unknown as { teyrin: unknown }).teyrin = {
+      appUpdate: {
+        chooseFolder: async () => ({ cancelled: true }),
+        install: async () => ({ installing: true }),
+        ready: async () => ({ version: "1.0.1" }),
+        status: async () => ({
+          candidate: { commit: "abcdef123456", version: "1.0.1" },
+          folderChosen: false,
+          message: "Teyrin 1.0.1 is ready to install.",
+          schemaVersion: 1,
+          source: "release",
+          state: "available",
+        }),
+      },
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Update to Teyrin 1.0.1" }).click();
+  await expect(page.getByRole("tab", { name: "About" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(
+    page.getByText("Teyrin 1.0.1 is ready to install."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Install update & restart" }),
+  ).toBeEnabled();
+  await expect(page.getByText(/builds folder/u)).toHaveCount(0);
+});

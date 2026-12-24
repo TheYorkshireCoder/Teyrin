@@ -1,0 +1,156 @@
+/* The OpenRouter list inside Settings, Models */
+.or-catalogue > summary ~ * {
+  margin-top: 10px;
+}
+
+.or-catalogue__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--teyrin-space-2);
+}
+
+.or-catalogue__search {
+  display: flex;
+  align-items: center;
+  gap: var(--teyrin-space-2);
+  flex: 1 1 220px;
+  min-width: 0;
+  height: var(--teyrin-control-md);
+  padding: 0 10px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border);
+  border-radius: var(--teyrin-radius-sm);
+  background: var(--teyrin-canvas);
+  color: var(--teyrin-muted);
+}
+
+.or-catalogue__search:focus-within {
+  border-color: var(--teyrin-focus);
+  outline: var(--teyrin-focus-width) solid var(--teyrin-focus);
+  outline-offset: -1px;
+}
+
+.or-catalogue__search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--teyrin-ink);
+  font-size: var(--teyrin-text-sm);
+  outline: none;
+}
+
+.or-catalogue__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--teyrin-space-1);
+}
+
+.or-catalogue__filter-pill {
+  height: var(--teyrin-control-sm);
+  padding: 0 10px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border);
+  border-radius: var(--teyrin-radius-pill);
+  background: var(--teyrin-canvas);
+  color: var(--teyrin-muted);
+  font-size: var(--teyrin-text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background var(--teyrin-motion-short) var(--teyrin-ease),
+    border-color var(--teyrin-motion-short) var(--teyrin-ease),
+    color var(--teyrin-motion-short) var(--teyrin-ease);
+}
+
+.or-catalogue__filter-pill:hover {
+  background: var(--teyrin-fill-hover);
+  color: var(--teyrin-ink);
+}
+
+.or-catalogue__filter-pill[aria-pressed="true"] {
+  background: var(--teyrin-accent-soft);
+  border-color: var(--teyrin-accent-border);
+  color: var(--teyrin-accent);
+  font-weight: 600;
+}
+
+.or-catalogue__scroll {
+  height: 320px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
+  border-radius: var(--teyrin-radius-sm);
+  background: var(--teyrin-canvas);
+}
+
+.or-catalogue__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* The height is part of how the list draws only the rows in view. */
+.or-catalogue__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  box-sizing: border-box;
+  height: 56px;
+  padding: 0 12px;
+  border-bottom: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
+}
+
+.or-catalogue__row:last-child {
+  border-bottom: 0;
+}
+
+.or-catalogue__row[data-off] .or-catalogue__row-text {
+  opacity: 0.6;
+}
+
+.or-catalogue__row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.or-catalogue__row-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--teyrin-ink);
+  font-size: var(--teyrin-text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.or-catalogue__row-text small {
+  overflow: hidden;
+  color: var(--teyrin-muted);
+  font-size: var(--teyrin-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.or-catalogue__empty {
+  margin: 0;
+  padding: var(--teyrin-space-4);
+  color: var(--teyrin-muted);
+  font-size: var(--teyrin-text-sm);
+  text-align: center;
+}
+
+.or-catalogue__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 0;
+  color: var(--teyrin-subtle);
+  font-size: var(--teyrin-text-xs);
+}

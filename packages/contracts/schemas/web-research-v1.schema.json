@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://teyrin.local/schemas/web-research-v1.schema.json",
+  "title": "Teyrin native iterative public web contract",
+  "type": "object",
+  "oneOf": [
+    {
+      "title": "web.search arguments",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "maxResults": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "domains": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$",
+            "not": { "pattern": "\\.\\." }
+          }
+        },
+        "recencyDays": { "type": "integer", "minimum": 1, "maximum": 365 }
+      }
+    },
+    {
+      "title": "web.fetch arguments",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resultId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "pageUrl": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2048,
+          "pattern": "^https://"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2048,
+          "pattern": "^https://"
+        },
+        "maxContentCharacters": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24000
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["resultId"],
+          "not": {
+            "anyOf": [{ "required": ["pageUrl"] }, { "required": ["url"] }]
+          }
+        },
+        {
+          "required": ["pageUrl"],
+          "not": {
+            "anyOf": [{ "required": ["resultId"] }, { "required": ["url"] }]
+          }
+        },
+        {
+          "required": ["url"],
+          "not": {
+            "anyOf": [{ "required": ["resultId"] }, { "required": ["pageUrl"] }]
+          }
+        }
+      ]
+    }
+  ]
+}

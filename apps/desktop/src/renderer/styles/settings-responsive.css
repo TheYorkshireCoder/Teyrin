@@ -1,0 +1,389 @@
+/* Responsive Settings layout, WAI-ARIA tab strip, and section hierarchy (tokens only) */
+
+.settings-page-scroll {
+  container-type: inline-size;
+  container-name: settings-shell;
+}
+
+.settings-content {
+  container-type: inline-size;
+  container-name: settings-panel;
+}
+
+.settings-content:focus-visible {
+  outline: var(--teyrin-focus-width) solid var(--teyrin-focus);
+  outline-offset: 4px;
+  border-radius: var(--teyrin-radius-sm);
+}
+
+/* Collapse the vertical Settings rail to a compact horizontal scrollable tab strip
+   whenever available container width or window width is compact (e.g. 944x615 with sidebar open). */
+.settings-layout--compact {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--teyrin-space-4);
+}
+
+.settings-layout--compact .settings-rail {
+  position: static;
+  flex-direction: row;
+  flex-wrap: wrap;
+  overflow-x: visible;
+  gap: var(--teyrin-space-1);
+  padding: 0 0 var(--teyrin-space-3) 0;
+  border-right: 0;
+  border-bottom: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
+  max-width: 100%;
+  border-radius: 0;
+  background: transparent;
+}
+
+.settings-layout--compact .settings-rail__item {
+  width: auto;
+  flex: 0 0 auto;
+  height: 34px;
+  padding: 0 11px;
+}
+
+.settings-layout--compact .settings-content {
+  max-width: 100%;
+}
+
+@container settings-shell (max-width: 820px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--teyrin-space-4);
+  }
+
+  .settings-rail {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    overflow-x: visible;
+    gap: var(--teyrin-space-1);
+    padding: 0 0 var(--teyrin-space-3) 0;
+    border-right: 0;
+    border-bottom: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
+    max-width: 100%;
+  }
+
+  .settings-rail__item {
+    width: auto;
+    flex: 0 0 auto;
+    height: 34px;
+    padding: 0 11px;
+  }
+
+  .settings-content {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 1040px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--teyrin-space-4);
+  }
+
+  .settings-rail {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    overflow-x: visible;
+    gap: var(--teyrin-space-1);
+    padding: 0 0 var(--teyrin-space-3) 0;
+    border-right: 0;
+    border-bottom: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
+    max-width: 100%;
+  }
+
+  .settings-rail__item {
+    width: auto;
+    flex: 0 0 auto;
+    height: 34px;
+    padding: 0 11px;
+  }
+
+  .settings-content {
+    max-width: 100%;
+  }
+}
+
+/* Connections header: prevent badge/action overlap at every panel width */
+.conn-directory {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@container settings-panel (max-width: 680px) {
+  .conn-directory .conn-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .conn-directory .conn-search {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .conn-directory .conn-segmented {
+    width: 100%;
+  }
+}
+
+@container settings-panel (max-width: 480px) {
+  .conn-directory .conn-row__main {
+    flex-wrap: wrap;
+  }
+
+  .conn-directory .conn-row__actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+/* Autonomous Builder Mode: Local vs External GitHub permission groups + inline preview */
+.autonomy-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--teyrin-space-2);
+}
+
+.autonomy-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--teyrin-space-3);
+}
+
+@container settings-panel (max-width: 640px) {
+  .autonomy-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.autonomy-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--teyrin-space-3);
+  padding: 14px 16px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border);
+  border-radius: var(--teyrin-radius-sm);
+  background: var(--teyrin-canvas);
+}
+
+.autonomy-group--external {
+  border-color: var(--teyrin-warning-border);
+  background: var(--teyrin-surface);
+}
+
+.autonomy-group__head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.autonomy-group__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.autonomy-group__title-row h3 {
+  margin: 0;
+  font-size: var(--teyrin-text-sm);
+  font-weight: 600;
+  color: var(--teyrin-ink);
+}
+
+.autonomy-group__policy {
+  margin: 0;
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-muted);
+}
+
+.autonomy-group__tools {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.autonomy-group__tool {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
+  border-radius: var(--teyrin-radius-xs);
+  background: var(--teyrin-surface);
+}
+
+.autonomy-group__tool-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.autonomy-group__tool-copy span {
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-ink);
+}
+
+.autonomy-group__tool-copy code {
+  font-family: var(--teyrin-font-mono);
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-subtle);
+}
+
+.autonomy-group__tool-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.autonomy-group__foot {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
+}
+
+.autonomy-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--teyrin-space-3);
+  padding: 14px 16px;
+  border: var(--teyrin-border-width) solid var(--teyrin-warning-border);
+  border-radius: var(--teyrin-radius-sm);
+  background: var(--teyrin-warning-soft);
+  color: var(--teyrin-ink);
+}
+
+.autonomy-preview__head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.autonomy-preview__head h3 {
+  margin: 0;
+  font-size: var(--teyrin-text-sm);
+  font-weight: 600;
+  color: var(--teyrin-ink);
+}
+
+.autonomy-preview__columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--teyrin-space-3);
+}
+
+@container settings-panel (max-width: 600px) {
+  .autonomy-preview__columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.autonomy-preview__col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border);
+  border-radius: var(--teyrin-radius-xs);
+  background: var(--teyrin-surface);
+}
+
+.autonomy-preview__col strong {
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-ink);
+}
+
+.autonomy-preview__list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-ink);
+}
+
+.autonomy-preview__list code {
+  font-family: var(--teyrin-font-mono);
+  font-size: var(--teyrin-text-xs);
+}
+
+.autonomy-always-asks {
+  padding: 10px 12px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
+  border-radius: var(--teyrin-radius-sm);
+  background: var(--teyrin-surface-sunken);
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-muted);
+}
+
+.autonomy-always-asks strong {
+  color: var(--teyrin-ink);
+}
+
+/* Model routing visual hierarchy: Everyday mode card vs Per-task overrides card */
+
+/* Backup Included / Excluded scope summary */
+
+/* Mobile Companion accessible primary toggle */
+
+@container settings-panel (max-width: 600px) {
+  .conn-account-chip {
+    display: none;
+  }
+
+  .conn-tool-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+.browser-place {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+.browser-place legend {
+  margin-bottom: 4px;
+  padding: 0;
+  font-weight: 600;
+}
+.browser-place__option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 0;
+  cursor: pointer;
+}
+.browser-place__setup {
+  padding: 4px 0 4px 26px;
+}
+.browser-place__setup ol {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+}
+.browser-place__option span > span {
+  display: block;
+}

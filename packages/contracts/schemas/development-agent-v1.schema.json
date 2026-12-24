@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.teyrin.local/development-agent-v1.schema.json",
+  "title": "Teyrin Development Agent V1",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/repositoryGrant" },
+    { "$ref": "#/$defs/worktree" },
+    { "$ref": "#/$defs/operation" },
+    { "$ref": "#/$defs/egressConsent" },
+    { "$ref": "#/$defs/publication" }
+  ],
+  "$defs": {
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/id" },
+        "userId": { "$ref": "#/$defs/id" },
+        "workspaceId": { "$ref": "#/$defs/id" }
+      }
+    },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+    "hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "relativePath": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "repositoryGrant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "expiresAt",
+        "grantId",
+        "repositoryFingerprint",
+        "repositoryId",
+        "scope"
+      ],
+      "properties": {
+        "contractVersion": { "const": "2026-08-23" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "grantId": { "$ref": "#/$defs/id" },
+        "repositoryFingerprint": { "$ref": "#/$defs/hash" },
+        "repositoryId": { "$ref": "#/$defs/id" },
+        "scope": { "$ref": "#/$defs/scope" }
+      }
+    },
+    "worktree": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baseCommit",
+        "branchName",
+        "contractVersion",
+        "createdAt",
+        "grantId",
+        "repositoryId",
+        "taskId",
+        "worktreeId"
+      ],
+      "properties": {
+        "baseCommit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+        "branchName": { "type": "string", "pattern": "^codex/" },
+        "contractVersion": { "const": "2026-08-23" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "grantId": { "$ref": "#/$defs/id" },
+        "repositoryId": { "$ref": "#/$defs/id" },
+        "taskId": { "$ref": "#/$defs/id" },
+        "worktreeId": { "$ref": "#/$defs/id" }
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractVersion",
+        "idempotencyKey",
+        "operation",
+        "relativePath",
+        "requestHash",
+        "taskId",
+        "worktreeId"
+      ],
+      "properties": {
+        "contractVersion": { "const": "2026-08-23" },
+        "idempotencyKey": { "$ref": "#/$defs/id" },
+        "operation": {
+          "enum": [
+            "create_file",
+            "delete_file",
+            "read_file",
+            "replace_file",
+            "write_file"
+          ]
+        },
+        "relativePath": { "$ref": "#/$defs/relativePath" },
+        "requestHash": { "$ref": "#/$defs/hash" },
+        "taskId": { "$ref": "#/$defs/id" },
+        "worktreeId": { "$ref": "#/$defs/id" },
+        "mutation": { "type": "object" }
+      }
+    },
+    "egressConsent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "classification",
+        "consentId",
+        "contractVersion",
+        "endpointOrigin",
+        "endpointPolicyDigest",
+        "expiresAt",
+        "grantId",
+        "modelFamily",
+        "policyVersion",
+        "profileId",
+        "purpose",
+        "retentionPolicy",
+        "scope",
+        "sourceSnapshotHash"
+      ],
+      "properties": {
+        "classification": { "enum": ["internal", "confidential"] },
+        "consentId": { "$ref": "#/$defs/id" },
+        "contractVersion": { "const": "2026-08-23" },
+        "endpointOrigin": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^/]+$"
+        },
+        "endpointPolicyDigest": { "$ref": "#/$defs/hash" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "grantId": { "$ref": "#/$defs/id" },
+        "modelFamily": { "type": "string" },
+        "policyVersion": { "const": "development-agent-founder-alpha-v1" },
+        "profileId": { "$ref": "#/$defs/id" },
+        "purpose": { "const": "development_source" },
+        "retentionPolicy": { "const": "zero_retention" },
+        "revokedAt": { "type": "string", "format": "date-time" },
+        "scope": { "$ref": "#/$defs/scope" },
+        "sourceSnapshotHash": { "$ref": "#/$defs/hash" }
+      }
+    },
+    "publication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "branchName",
+        "contractVersion",
+        "diffHash",
+        "handoffHash",
+        "repositoryId",
+        "taskId",
+        "worktreeId"
+      ],
+      "properties": {
+        "branchName": { "type": "string", "pattern": "^codex/" },
+        "contractVersion": { "const": "2026-08-23" },
+        "diffHash": { "$ref": "#/$defs/hash" },
+        "handoffHash": { "$ref": "#/$defs/hash" },
+        "repositoryId": { "$ref": "#/$defs/id" },
+        "taskId": { "$ref": "#/$defs/id" },
+        "worktreeId": { "$ref": "#/$defs/id" }
+      }
+    }
+  }
+}

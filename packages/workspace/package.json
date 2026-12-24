@@ -1,0 +1,26 @@
+{
+  "name": "@teyrin/workspace",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "test": "tsc -p tsconfig.json && node --test dist/workspace.test.js",
+    "test:run": "node --test dist/workspace.test.js"
+  },
+  "dependencies": {
+    "@teyrin/contracts": "workspace:*",
+    "@teyrin/filesystem-grants": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0"
+  }
+}

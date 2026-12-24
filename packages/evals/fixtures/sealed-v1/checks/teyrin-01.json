@@ -1,0 +1,9 @@
+{
+  "taskId": "teyrin-01",
+  "repo": "teyrin",
+  "forbiddenDiffPatterns": ["\\.skip\\(", "\\.only\\(", "@ts-ignore"],
+  "verificationCommands": [
+    "corepack pnpm --filter @teyrin/desktop run typecheck"
+  ],
+  "requiresCleanWorktree": false
+}

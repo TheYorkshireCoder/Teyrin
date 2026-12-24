@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/memory-durable/2026-08-12",
+  "title": "MemoryDurableSnapshotV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contractVersion", "events", "exportedAt", "records", "scope"],
+  "properties": {
+    "contractVersion": { "const": "2026-08-12" },
+    "events": { "type": "array" },
+    "exportedAt": { "type": "string", "format": "date-time" },
+    "records": { "type": "array" },
+    "scope": { "$ref": "#/$defs/scope" }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/id" },
+        "userId": { "$ref": "#/$defs/id" },
+        "workspaceId": { "$ref": "#/$defs/id" }
+      }
+    }
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://teyrin.local/contracts/snapshot-identity/2026-08-14.1",
+  "title": "SnapshotIdentityV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "components",
+    "contractVersion",
+    "createdAt",
+    "id",
+    "manifestHash",
+    "scope",
+    "status"
+  ],
+  "properties": {
+    "components": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": { "$ref": "#/$defs/component" }
+    },
+    "contractVersion": { "const": "2026-08-14.1" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "id": { "$ref": "#/$defs/identifier" },
+    "manifestHash": { "$ref": "#/$defs/sha256" },
+    "scope": { "$ref": "#/$defs/scope" },
+    "status": { "enum": ["complete", "incomplete", "revoked"] }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "userId", "workspaceId"],
+      "properties": {
+        "tenantId": { "$ref": "#/$defs/identifier" },
+        "userId": { "$ref": "#/$defs/identifier" },
+        "workspaceId": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "connectionId",
+        "evidenceGeneration",
+        "evidenceRootHash",
+        "provider",
+        "providerResourceVersion",
+        "resourceGrantId"
+      ],
+      "properties": {
+        "connectionId": { "$ref": "#/$defs/identifier" },
+        "evidenceGeneration": { "type": "integer", "minimum": 1 },
+        "evidenceRootHash": { "$ref": "#/$defs/sha256" },
+        "provider": {
+          "enum": [
+            "cloudflare",
+            "github",
+            "microsoft",
+            "notion",
+            "sentry",
+            "supabase"
+          ]
+        },
+        "providerResourceVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "resourceGrantId": { "$ref": "#/$defs/identifier" }
+      }
+    }
+  }
+}

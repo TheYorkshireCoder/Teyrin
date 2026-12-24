@@ -1,0 +1,31 @@
+{
+  "name": "@teyrin/evals",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "test": "tsc -p tsconfig.json && node --test dist/evals.test.js dist/coding-benchmark-suite.test.js dist/engine-benchmark-suite.test.js dist/everyday-quality-eval.test.js dist/matched-track-benchmark.test.js dist/orchestration-benchmark.test.js dist/self-dev-suite.test.js dist/sealed-competitive-benchmark.test.js dist/memory-continuity-eval.test.js dist/research-citation-eval.test.js dist/go0-cost-replay.test.js dist/competitive-fairness.test.js",
+    "core": "tsc -p tsconfig.json && node dist/cli.js",
+    "test:run": "node --test dist/evals.test.js dist/coding-benchmark-suite.test.js dist/engine-benchmark-suite.test.js dist/everyday-quality-eval.test.js dist/matched-track-benchmark.test.js dist/orchestration-benchmark.test.js dist/self-dev-suite.test.js dist/sealed-competitive-benchmark.test.js dist/memory-continuity-eval.test.js dist/research-citation-eval.test.js dist/go0-cost-replay.test.js dist/competitive-fairness.test.js"
+  },
+  "dependencies": {
+    "@teyrin/chat-runtime": "workspace:*",
+    "@teyrin/contracts": "workspace:*",
+    "@teyrin/founder-state": "workspace:*",
+    "@teyrin/local-state": "workspace:*",
+    "@teyrin/task-runtime": "workspace:*",
+    "@teyrin/workspace": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0"
+  }
+}
