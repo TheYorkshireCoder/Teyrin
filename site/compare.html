@@ -189,7 +189,7 @@
                   <td>Apache-2.0</td>
                   <td>MIT</td>
                   <td>MIT core</td>
-                  <td>Open source</td>
+                  <td>MIT</td>
                   <td>MIT</td>
                   <td>Apache-2.0</td>
                 </tr>
@@ -207,12 +207,12 @@
                 <tr>
                   <th scope="row">Native Office (.docx/.xlsx/.pptx)</th>
                   <td class="cell-yes">Yes, zero setup + checks</td>
+                  <td class="cell-part">Previews only</td>
+                  <td class="cell-part">Word, Excel &amp; PDF tools</td>
                   <td class="cell-no">No</td>
-                  <td class="cell-part">Via MCP / scripts</td>
-                  <td class="cell-no">No</td>
-                  <td class="cell-part">Via SKILL.md playbooks</td>
+                  <td class="cell-yes">Yes, built in</td>
                   <td class="cell-part">Via skills / scripts</td>
-                  <td class="cell-no">Reads/chats docs</td>
+                  <td class="cell-part">Yes, through agents</td>
                   <td class="cell-no">No</td>
                 </tr>
                 <tr>
@@ -238,12 +238,14 @@
                   <td class="cell-part">Model picker</td>
                 </tr>
                 <tr>
-                  <th scope="row">Browser &amp; Mac app control</th>
-                  <td class="cell-yes">Built-in + background Mac + Stop bar</td>
-                  <td class="cell-no">Web fetch</td>
-                  <td class="cell-part">Via MCP extensions</td>
-                  <td class="cell-part">Scoped browser preview</td>
-                  <td class="cell-part">Browser agent</td>
+                  <th scope="row">Browser &amp; computer control</th>
+                  <td class="cell-yes">
+                    Browser + Mac, Windows &amp; Linux apps
+                  </td>
+                  <td class="cell-part">Built-in browser</td>
+                  <td class="cell-part">Via extensions</td>
+                  <td class="cell-yes">Browser + desktop apps</td>
+                  <td class="cell-yes">Browser + Mac &amp; Windows apps</td>
                   <td class="cell-part">Varies by build</td>
                   <td class="cell-part">Web scraper</td>
                   <td class="cell-part">Browser tool (IDE)</td>
@@ -273,10 +275,10 @@
                 <tr>
                   <th scope="row">Paired phone companion</th>
                   <td class="cell-yes">Android &amp; iPhone (in review)</td>
-                  <td class="cell-part">Web / community</td>
+                  <td class="cell-part">Web app on phones</td>
                   <td class="cell-no">No official app</td>
                   <td class="cell-yes">iOS &amp; Android</td>
-                  <td class="cell-no">Desktop / cloud</td>
+                  <td class="cell-part">iOS app in its source</td>
                   <td class="cell-no">No</td>
                   <td class="cell-no">Desktop / server</td>
                   <td class="cell-no">IDE / CLI</td>
@@ -285,8 +287,10 @@
             </table>
           </div>
           <p class="meta-note">
-            Last reviewed: 24 December 2026. Every project listed above is
-            independent and not affiliated with Teyrin.
+            Last reviewed: 25 December 2026, against OpenCode 2.6.7, Goose
+            1.64.0, Orca 1.4.322, OpenWork 0.18.83, OpenCowork 3.3.1,
+            AnythingLLM 1.21.0, Cline 4.1.30 and Kilo Code 7.11.3. Every project
+            listed above is independent and not affiliated with Teyrin.
           </p>
         </div>
       </section>
@@ -314,7 +318,7 @@
                 <h3>Teyrin vs Goose</h3>
                 <p>
                   Linux Foundation’s Rust MCP agent vs Teyrin’s zero-setup Work
-                  Studio, visual approvals, background Mac control, Auto routing
+                  Studio, visual approvals, control of other apps, Auto routing
                   and phone link.
                 </p>
                 <span class="section-link">Read comparison</span>

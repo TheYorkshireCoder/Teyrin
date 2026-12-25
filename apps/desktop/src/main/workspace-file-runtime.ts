@@ -140,8 +140,18 @@ export type ScanReaderV1 = (
   pages: readonly number[],
 ) => Promise<ReadonlyMap<number, string>>;
 
-const defaultScanReader: ScanReaderV1 = async (pdf, pages) =>
-  process.platform === "darwin" ? readPagesOnMac(pdf, pages) : new Map();
+const defaultScanReader: ScanReaderV1 = async (pdf, pages) => {
+  if (process.platform === "darwin") return readPagesOnMac(pdf, pages);
+  const words = new Map<number, string>();
+  if (process.platform !== "linux") return words;
+  // The package brings poppler and tesseract; without them this stops at once.
+  for (const page of pages) {
+    const read = await ocrScannedPdfPage(pdf, page);
+    if (!read.available) break;
+    if (read.text?.trim()) words.set(page, read.text);
+  }
+  return words;
+};
 
 export interface ScannedPdfCommandRunnerV1 {
   readonly run: (
@@ -1861,7 +1871,7 @@ export async function renderScannedPdfPages(
             guidance:
               platform === "darwin"
                 ? "Scanned PDF pages could not be rendered locally because pdftoppm (poppler) is not installed on macOS or inside Lima. Install poppler (`brew install poppler`) or attach screenshots of the scanned pages for vision analysis."
-                : "Scanned PDF pages could not be rendered locally because pdftoppm (poppler-utils) is not available in WSL or on PATH. Install poppler-utils in WSL (sudo apt install poppler-utils) or attach screenshots of the scanned pages for vision analysis.",
+                : `Scanned PDF pages could not be rendered locally because pdftoppm (poppler-utils) is not available ${platform === "linux" ? "on this computer" : "in WSL or on PATH"}. Install poppler-utils${platform === "linux" ? "" : " in WSL"} (sudo apt install poppler-utils) or attach screenshots of the scanned pages for vision analysis.`,
             pages: [],
           };
         }
@@ -1909,7 +1919,7 @@ export async function renderScannedPdfPages(
       guidance:
         platform === "darwin"
           ? "Scanned PDF page rendering failed unexpectedly. Install poppler (`brew install poppler`) or attach screenshots of the scanned pages for vision analysis."
-          : "Scanned PDF page rendering failed unexpectedly. Install poppler-utils in WSL or attach screenshots of the scanned pages for vision analysis.",
+          : `Scanned PDF page rendering failed unexpectedly. Install poppler-utils${platform === "linux" ? "" : " in WSL"} or attach screenshots of the scanned pages for vision analysis.`,
       pages: [],
     };
   } finally {
@@ -1946,7 +1956,7 @@ export async function ocrScannedPdfPage(
         (options.platform === "darwin" ||
         (!options.platform && process.platform === "darwin")
           ? `Page ${page} could not be rendered for OCR. Install poppler and tesseract (\`brew install poppler tesseract\`), or attach an image of page ${page}.`
-          : `Page ${page} could not be rendered for OCR. Install poppler-utils and tesseract-ocr in WSL, or attach an image of page ${page}.`),
+          : `Page ${page} could not be rendered for OCR. Install poppler-utils and tesseract-ocr${(options.platform ?? process.platform) === "linux" ? "" : " in WSL"}, or attach an image of page ${page}.`),
       page,
     };
   }
@@ -2009,7 +2019,7 @@ export async function ocrScannedPdfPage(
         guidance:
           platform === "darwin"
             ? `Page ${page} was rendered as an image for vision analysis, but local OCR (tesseract) is not available. Install tesseract (\`brew install tesseract\`) or inspect the rendered page image with a vision model.`
-            : `Page ${page} was rendered as an image for vision analysis, but local OCR (tesseract) is not available. Install tesseract-ocr in WSL (sudo apt install tesseract-ocr) or inspect the rendered page image with a vision model.`,
+            : `Page ${page} was rendered as an image for vision analysis, but local OCR (tesseract) is not available. Install tesseract-ocr${platform === "linux" ? "" : " in WSL"} (sudo apt install tesseract-ocr) or inspect the rendered page image with a vision model.`,
         page,
         renderedImage,
       };

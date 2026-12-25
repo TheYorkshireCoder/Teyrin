@@ -23,6 +23,21 @@ describe("chatName", () => {
     );
   });
 
+  it("keeps the marks inside file names and sums", () => {
+    assert.equal(
+      chatName("Run test_price.py and fix it"),
+      "Run test_price.py and fix it",
+    );
+    assert.equal(
+      chatName("Work out 7*6 for me now"),
+      "Work out 7*6 for me now",
+    );
+    assert.equal(
+      chatName("Make `code_a` **bold** and _soft_, then stop"),
+      "Make code_a bold and soft, then stop",
+    );
+  });
+
   it("ends long names at a word", () => {
     const name = chatName(
       "Investigate why the nightly import keeps failing whenever the supplier file has blank rows",

@@ -26,15 +26,24 @@ export interface AppUpdateStatusView {
   readonly candidate?: AppUpdateBuildView;
   readonly folder?: string;
   readonly folderChosen: boolean;
+  /** Teyrin opens the download page; the owner installs it. */
+  readonly byHand?: true;
   readonly source?: "release";
+}
+
+export interface UpdateReadyView {
+  readonly byHand?: true;
+  readonly version: string;
 }
 
 interface AppUpdateBridge {
   readonly chooseFolder: () => Promise<
     AppUpdateStatusView | { readonly cancelled: true }
   >;
-  readonly install: () => Promise<{ readonly installing: true }>;
-  readonly ready?: () => Promise<{ readonly version: string } | null>;
+  readonly install: () => Promise<
+    { readonly installing: true } | { readonly opened: true }
+  >;
+  readonly ready?: () => Promise<UpdateReadyView | null>;
   readonly status: () => Promise<AppUpdateStatusView>;
 }
 
@@ -51,8 +60,8 @@ const UPDATE_CHECK_MS = 60 * 60 * 1_000;
  * days, so it looks every hour and when the window is used again after one.
  * A look that finds nothing, or no internet, leaves a known version showing.
  */
-export function useUpdateReady(): string | null {
-  const [version, setVersion] = useState<string | null>(null);
+export function useUpdateReady(): UpdateReadyView | null {
+  const [ready, setReady] = useState<UpdateReadyView | null>(null);
   useEffect(() => {
     let lookedAt = 0;
     const look = () => {
@@ -60,7 +69,7 @@ export function useUpdateReady(): string | null {
       void getAppUpdateBridge()
         ?.ready?.()
         .then((next) => {
-          if (next?.version) setVersion(next.version);
+          if (next?.version) setReady(next);
         })
         .catch(() => undefined);
     };
@@ -78,15 +87,17 @@ export function useUpdateReady(): string | null {
       window.removeEventListener("online", look);
     };
   }, []);
-  return version;
+  return ready;
 }
 
 /** Says a new version is waiting, in the sidebar, with one button to take it. */
 export function UpdateNotice({
+  byHand = false,
   collapsed,
   onOpenSettings,
   version,
 }: {
+  readonly byHand?: boolean;
   readonly collapsed: boolean;
   readonly onOpenSettings: () => void;
   readonly version: string;
@@ -99,7 +110,8 @@ export function UpdateNotice({
     setBusy(true);
     setError(null);
     try {
-      await getAppUpdateBridge()?.install();
+      const done = await getAppUpdateBridge()?.install();
+      if (done && "opened" in done) setBusy(false);
     } catch (cause) {
       const message = errorMessage(cause, "The update couldn't be installed.");
       if (!/cancelled/i.test(message)) setError(message);
@@ -135,7 +147,7 @@ export function UpdateNotice({
           onClick={() => void install()}
           type="button"
         >
-          {busy ? "Updating…" : "Update now"}
+          {byHand ? "Download" : busy ? "Updating…" : "Update now"}
         </button>
         <button
           className="text-button"
@@ -212,8 +224,8 @@ export function AppUpdateCard() {
     setBusy("install");
     setError(null);
     try {
-      await bridge.install();
-      setInstalling(true);
+      const done = await bridge.install();
+      setInstalling("installing" in done);
     } catch (cause) {
       const message = errorMessage(cause, "The update couldn't be installed.");
       if (!/cancelled/i.test(message)) setError(message);
@@ -233,7 +245,9 @@ export function AppUpdateCard() {
           <h2 id="app-update-heading">Updates</h2>
           <p className="route-copy">
             {released
-              ? "Teyrin looks for a new version every hour, and installs one only when you say so."
+              ? status.byHand
+                ? "Teyrin looks for a new version every hour and tells you when there is one."
+                : "Teyrin looks for a new version every hour, and installs one only when you say so."
               : !status?.folder
                 ? "How this copy of Teyrin gets new versions."
                 : isMacPlatform()
@@ -292,7 +306,11 @@ export function AppUpdateCard() {
             onClick={() => void install()}
             type="button"
           >
-            {busy === "install" ? "Installing…" : "Install update & restart"}
+            {status.byHand
+              ? "Download update"
+              : busy === "install"
+                ? "Installing…"
+                : "Install update & restart"}
           </button>
         ) : null}
         <button

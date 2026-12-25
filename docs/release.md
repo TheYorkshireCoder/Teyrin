@@ -43,11 +43,30 @@ There is no AppImage on purpose. On Ubuntu 24.04 an AppImage only starts with
 Chromium's sandbox turned off, and Teyrin does not ship without it. The packages
 install the AppArmor profile that lets the sandbox run.
 
+Set `TEYRIN_UPDATE_FEED_URL=https://download.teyrin.app/teyrin-linux-{arch}.json`
+and `TEYRIN_UPDATE_PUBLIC_KEY_FILE` as for a Mac. One build serves both kinds of
+processor, so Teyrin fills in `{arch}`. After uploading the packages, sign the
+news of each with `release-feed.mjs announce` and upload the feeds last. Windows
+works the same way with `teyrin-windows-{arch}.json`. Teyrin then shows the new
+version and opens the download page; it installs nothing there itself.
+
 Teyrin needs a keyring (GNOME Keyring or KDE Wallet). Without one it explains
-that and closes, because it could not encrypt keys and chats. Not available on
-Linux yet: the coding sandbox, Claude Code, Codex or Gemini CLI as the coding
-engine, control of other applications, on-device speech recognition and
-automatic updates.
+that and closes, because it could not encrypt keys and chats.
+
+The rest uses what desktops already ship, listed as recommended packages:
+
+- Control of other apps: Python with GObject, AT-SPI and, on Wayland, the
+  desktop's remote control prompt and PipeWire (`assets/helpers`). Wayland does
+  not say where windows are, so controls are pressed through AT-SPI and a click by
+  position always asks. There is no global stop key on Wayland; the Stop button
+  runs through XWayland so that it can stay on top.
+- The coding sandbox and Claude Code, Codex, Gemini or OpenCode: bubblewrap. A
+  command allowed online is kept off Teyrin's own ports by the kernel, which needs
+  Linux 6.7 or later; on an older one it is refused. Ubuntu only lets named
+  programs use such a sandbox, so run its test as Teyrin:
+  `sudo aa-exec -p teyrin -- sudo -u $USER -H env PATH=$PATH node --test test-dist/tests-main/linux-sandbox.test.js`
+- Scanned pages: poppler and tesseract. Speech: whisper.cpp and a model, which the
+  owner installs.
 
 Look at it on a real desktop, not only under a virtual display. On Ubuntu's
 Wayland session a hidden window never reports that it is ready, so 0.10.0 first

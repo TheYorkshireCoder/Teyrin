@@ -3880,7 +3880,7 @@ export async function prepareGoalDependencies(
   const sandbox = rtCodeWorkspaces(ctx).sandbox;
   if (!(sandbox instanceof SeatbeltCodeSandbox)) {
     throw new Error(
-      "Installing dependencies from this card is currently available in the macOS workspace sandbox.",
+      "Installing dependencies from this card is available in the macOS and Linux workspace sandboxes.",
     );
   }
   const existing = await ctx.state.orchestratorRuntime.getGoalRun(goalRunId);

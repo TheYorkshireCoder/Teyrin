@@ -222,7 +222,19 @@ test("Windows fails closed across every external CLI engine and CLI route overri
     assert.equal(isCodingEngineSupportedOnPlatform(engine, "darwin"), true);
     if (engine !== "native") {
       assert.equal(isCodingEngineSupportedOnPlatform(engine, "win32"), false);
-      assert.equal(isCodingEngineSupportedOnPlatform(engine, "linux"), false);
+      assert.equal(
+        isCodingEngineSupportedOnPlatform(engine, "linux", false),
+        false,
+      );
+      assert.equal(
+        isCodingEngineSupportedOnPlatform(engine, "linux", true),
+        true,
+      );
+      // Being told of a Linux sandbox changes nothing on Windows.
+      assert.equal(
+        isCodingEngineSupportedOnPlatform(engine, "win32", true),
+        false,
+      );
     }
   }
 
@@ -342,12 +354,12 @@ test("Windows fails closed across every external CLI engine and CLI route overri
   }
 });
 
-test("Linux refuses outside coding engines up front; the native engine still takes their models", () => {
+test("Linux without bubblewrap refuses outside coding engines up front; the native engine still takes their models", () => {
   const providers = [CLAUDE, OPENCODE, CODEX, GEMINI, ANTIGRAVITY, OLLAMA];
   const refused = (error: unknown) =>
     error instanceof CodingEnginePolicyError &&
     error.code === "containment_unavailable" &&
-    /Linux/u.test(error.message) &&
+    /Linux.*sudo apt install bubblewrap/u.test(error.message) &&
     !/Windows|Seatbelt|WSL/u.test(error.message);
   for (const provider of providers.filter((entry) => entry !== OLLAMA)) {
     const route = {
@@ -361,11 +373,22 @@ test("Linux refuses outside coding engines up front; the native engine still tak
       () =>
         resolveCodingEngineAssignmentV1({
           engine,
+          linuxSandbox: false,
           platform: "linux",
           providers,
           route,
         }),
       refused,
+    );
+    assert.equal(
+      resolveCodingEngineAssignmentV1({
+        engine,
+        linuxSandbox: true,
+        platform: "linux",
+        providers,
+        route,
+      }).engine,
+      engine,
     );
     // Teyrin edits the files itself here and only asks the program for text.
     const native = resolveCodingEngineAssignmentV1({

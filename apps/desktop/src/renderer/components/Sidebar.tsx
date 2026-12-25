@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 
 import teyrinMark from "../assets/teyrin-mark-v2.png";
 import { Icon } from "../components";
-import { UpdateNotice } from "./settings/AppUpdateCard";
+import { UpdateNotice, type UpdateReadyView } from "./settings/AppUpdateCard";
 import type { IconName } from "../components";
 import {
   defaultQuickCaptureLabel,
@@ -117,7 +117,7 @@ export interface SidebarProps {
   readonly themePreference: AppearancePreference;
   readonly customTitles: Readonly<Record<string, string>>;
   /** A newer released version is waiting to be installed. */
-  readonly updateVersion?: string | null;
+  readonly updateReady?: UpdateReadyView | null;
   readonly onOpenUpdate?: () => void;
   readonly onSelectDestination: (destination: NavDestination) => void;
   readonly onToggleCollapse: () => void;
@@ -190,7 +190,7 @@ export function Sidebar({
   projects = [],
   themePreference,
   customTitles,
-  updateVersion = null,
+  updateReady = null,
   onOpenUpdate,
   onSelectDestination,
   onToggleCollapse,
@@ -1319,11 +1319,12 @@ export function Sidebar({
         </div>
       )}
 
-      {updateVersion !== null && (
+      {updateReady !== null && (
         <UpdateNotice
+          byHand={updateReady.byHand === true}
           collapsed={collapsed}
           onOpenSettings={() => onOpenUpdate?.()}
-          version={updateVersion}
+          version={updateReady.version}
         />
       )}
       <div className="sidebar__footer">

@@ -68,6 +68,8 @@ export interface AppUpdateStatusV1 {
   readonly candidate?: AppUpdateBuildViewV1;
   readonly folder?: string;
   readonly folderChosen: boolean;
+  /** The owner downloads and installs it: Linux packages and Windows. */
+  readonly byHand?: true;
   /** Where updates come from; the owner's builds folder unless stated. */
   readonly source?: "release";
 }

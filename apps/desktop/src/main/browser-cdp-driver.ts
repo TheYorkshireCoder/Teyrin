@@ -388,7 +388,17 @@ export function createCdpBrowserDriver(
         }
         try {
           if (initialFrames) {
-            await Promise.race([initialFrames, pause(5_000)]);
+            // A page on its way out never draws again, so it is not waited for.
+            const leaving = async () => {
+              while (
+                settling &&
+                state.loading === undefined &&
+                state.navigations === before
+              ) {
+                await pause(10);
+              }
+            };
+            await Promise.race([initialFrames, leaving(), pause(600)]);
           }
           await settlePage({
             busy: () => state.inFlight.size > 0,

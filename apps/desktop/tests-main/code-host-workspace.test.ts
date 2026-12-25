@@ -669,6 +669,41 @@ test("openWorktree opens directly in place (<500ms, zero WSL copy) and code.tool
     );
     assert.equal(approvals, 0, "no spurious approval dialog for direct folder");
 
+    // The full path from an error message is the same file; nothing outside is.
+    const read = (path: string) =>
+      tools
+        .find((t) => t.name === "code.read")!
+        .execute({ path, project: directWs.id }, undefined, {
+          toolCallId: "c_full",
+        });
+    const full = await read(join(repo, "app.ts"));
+    assert.equal(full.status, "success", full.content);
+    assert.match(full.content, /export const x = 1/u);
+    // So is the project folder's own name in front of it.
+    const folderFirst = repo.split("/").slice(-2).join("/");
+    for (const path of [
+      `${folderFirst}/app.ts`,
+      `${repo.split("/").at(-1)}/app.ts`,
+    ]) {
+      const same = await read(path);
+      assert.equal(same.status, "success", same.content);
+      assert.match(same.content, /export const x = 1/u);
+    }
+    writeFileSync(join(dir, "secret.txt"), "private", "utf8");
+    for (const outside of [
+      join(dir, "secret.txt"),
+      join(repo, "..", "secret.txt"),
+      `${repo}/../secret.txt`,
+      `${repo}-other/app.ts`,
+      `${folderFirst}/../secret.txt`,
+    ]) {
+      const refused = await read(outside);
+      assert.equal(refused.status, "error", outside);
+      assert.doesNotMatch(refused.content, /private/u);
+    }
+    const above = await read(`${dir.split("/").at(-1)}/secret.txt`);
+    assert.match(above.content, /No such file/u);
+
     await workspaces.remove(wt.id);
     assert.equal(
       existsSync(wt.source.kind === "worktree" ? wt.source.worktreePath : ""),

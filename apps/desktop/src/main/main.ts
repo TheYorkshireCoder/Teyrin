@@ -52,6 +52,11 @@ import { connectorSignIn } from "./connector-auth.js";
 import { ChromeBridge } from "./browser-chrome-bridge.js";
 import { BrowserPane } from "./browser-pane.js";
 import { buildSafeContextMenuTemplate } from "./context-menu.js";
+import { guardPageFromControlInput } from "./control-input-guard.js";
+import {
+  createControlStopPill,
+  usesControlStopPill,
+} from "./control-stop-pill.js";
 import {
   ControlStopOverlayV1,
   defaultControlStopAccelerator,
@@ -1179,6 +1184,11 @@ if (ownsDesktopInstance) {
     console.error("Unhandled promise rejection", reason);
     recordAppCrash("promise", reason);
   });
+  if (process.platform === "linux") {
+    app.on("web-contents-created", (_event, contents) =>
+      guardPageFromControlInput(contents),
+    );
+  }
   app.on("child-process-gone", (_event, details) => {
     if (details.reason === "clean-exit" || details.reason === "killed") return;
     recordAppCrash(
@@ -1410,6 +1420,7 @@ if (ownsDesktopInstance) {
           await triggerEmergencyControlStop(reason);
         },
         shortcutRegistered: false,
+        ...(usesControlStopPill() ? { createPill: createControlStopPill } : {}),
       });
       const disableGlobalShortcut =
         process.env["TEYRIN_DISABLE_GLOBAL_SHORTCUT"] === "1" ||
@@ -1418,7 +1429,9 @@ if (ownsDesktopInstance) {
       if (!disableGlobalShortcut) {
         quickCaptureManager.start();
         try {
-          emergencyStopShortcutRegistered = globalShortcut.register(
+          // Wayland accepts the request and then never delivers the key.
+          emergencyStopShortcutRegistered = !usesControlStopPill();
+          const registered = globalShortcut.register(
             defaultControlStopAccelerator(),
             () => {
               const reason = "Emergency stop";
@@ -1431,6 +1444,7 @@ if (ownsDesktopInstance) {
               }
             },
           );
+          emergencyStopShortcutRegistered &&= registered;
         } catch {
           emergencyStopShortcutRegistered = false;
           // Non-fatal if OS rejects global shortcut.
@@ -1544,6 +1558,13 @@ if (ownsDesktopInstance) {
       googleRuntimeError = runtimeError;
       scheduledTaskRuntimeError = runtimeError;
       proactiveHeartbeatError = runtimeError;
+      // Otherwise the window opens and nothing in it works, with no reason.
+      dialog.showErrorBox(
+        "Teyrin can't open your saved work",
+        /decrypt/iu.test(runtimeError.message)
+          ? `This computer no longer has the key that locks your chats and settings. ${process.platform === "linux" ? "That happens when the keyring is reset, often after a password change." : "That happens when the saved passwords on this computer are reset or were not allowed to open."}\n\nNothing has been deleted. Unlock or restore them, then open Teyrin again, or write to hello@teyrin.app.`
+          : `Nothing has been deleted. Close Teyrin and open it again. If this comes back, write to hello@teyrin.app with these words:\n\n${runtimeError.message.slice(0, 300)}`,
+      );
     }
     registerMicrosoftIpc(mainIpcContext);
     registerDeveloperIpc(mainIpcContext);

@@ -12,6 +12,7 @@ import {
   LocalResourceDisposedError,
   LocalResourceManagerV1,
   parseHeavyBuildProcessList,
+  parseMacOsKernelPressureLevel,
   parseMacOsMemoryPressureOutput,
   parseMacOsSwapUsageOutput,
   validateExternalStorageRoot,
@@ -379,8 +380,10 @@ test("macOS memory_pressure and sysctl vm.swapusage parsers handle M/G units and
   let swapOutput =
     "vm.swapusage: total = 8.00G  used = 5.25G  free = 2.75G  (encrypted)\n";
 
+  let clockMs = Date.parse("2026-12-25T11:00:00.000Z");
   const manager = new LocalResourceManagerV1({
     memoryInfo: fixedMemoryInfo(6, 16),
+    now: () => new Date(clockMs),
     pauseIdleLimaVm: async (reason) => {
       limaPauseReasons.push(reason);
       return { paused: true, reason };
@@ -411,6 +414,7 @@ test("macOS memory_pressure and sysctl vm.swapusage parsers handle M/G units and
   });
   await lease.release();
   assert.equal(manager.getSnapshot().loadedModel?.modelId, "qwen3:8b");
+  clockMs += 3 * 60_000;
 
   // High swap (5,376 MB > 4,096 MB threshold) escalates to critical and triggers
   // automatic idle model unload + pauseIdleLimaVm("memory_pressure").
@@ -873,4 +877,70 @@ test("snapshot, subscribe isolation, periodic monitoring, safe env, and dispose 
   );
   assert.equal(manager.getSnapshot().disposed, true);
   await lease1.release();
+});
+
+test("old swap on a Mac whose kernel says memory is fine does not shrink or unload the model in use", async () => {
+  // The state of a 16 GB Mac that ran a 9B model slowly: 5 GB of leftover swap.
+  let kernelLevel = 1;
+  let nowMs = Date.parse("2026-12-25T11:00:00.000Z");
+  const unloads: UnloadLocalModelInputV1[] = [];
+  const manager = new LocalResourceManagerV1({
+    memoryInfo: fixedMemoryInfo(2, 16),
+    now: () => new Date(nowMs),
+    platform: "darwin",
+    runCommand: async (command) => ({
+      exitCode: 0,
+      stderr: "",
+      stdout:
+        command === "memory_pressure"
+          ? "System-wide memory free percentage: 25%\n"
+          : `vm.swapusage: total = 6144.00M  used = 4973.12M  free = 1170.88M  (encrypted)\nkern.memorystatus_vm_pressure_level: ${kernelLevel}\n`,
+    }),
+    unloadModel: async (input) => {
+      unloads.push(input);
+    },
+  });
+  const step = async () => {
+    const lease = await manager.acquireModelLease({
+      modelId: "qwen3.5:9b",
+      providerId: "ollama",
+    });
+    await lease.release();
+    return lease.allocatedContextTokens;
+  };
+
+  await step();
+  const sample = await manager.sampleMemoryPressure();
+  assert.equal(sample.level, "normal");
+  assert.equal(sample.highSwap, false);
+  assert.equal(sample.swapUsedMb, 4973.12);
+  assert.equal(await step(), 16_384);
+
+  // A real shortage still limits the chat, but a job's own model stays loaded
+  // between its steps and goes once the job has stopped using it.
+  kernelLevel = 4;
+  assert.equal((await manager.sampleMemoryPressure()).level, "critical");
+  assert.equal(await step(), 4_096);
+  nowMs += 60_000;
+  await manager.sampleMemoryPressure();
+  assert.equal(unloads.length, 0);
+  nowMs += 61_000;
+  await manager.sampleMemoryPressure();
+  assert.deepEqual(
+    unloads.map(({ modelId }) => modelId),
+    ["qwen3.5:9b"],
+  );
+  manager.dispose();
+});
+
+test("macOS kernel pressure level is read, and anything else is left to the older checks", () => {
+  const read = (value: string) =>
+    parseMacOsKernelPressureLevel(
+      `vm.swapusage: total = 0.00M\nkern.memorystatus_vm_pressure_level: ${value}\n`,
+    );
+  assert.equal(read("1"), "normal");
+  assert.equal(read("2"), "warn");
+  assert.equal(read("4"), "critical");
+  assert.equal(read("3"), null);
+  assert.equal(parseMacOsKernelPressureLevel("vm.swapusage: total = 1M"), null);
 });

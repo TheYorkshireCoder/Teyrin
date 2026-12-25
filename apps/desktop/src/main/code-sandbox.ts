@@ -2345,8 +2345,8 @@ export interface CreateCodeSandboxOptions {
 }
 
 /**
- * Platform factory selecting the WSL Ubuntu sandbox on Windows or the locked-down
- * native Seatbelt sandbox on macOS.
+ * Platform factory selecting the WSL Ubuntu sandbox on Windows or the system's
+ * own sandbox on macOS (Seatbelt) and Linux (bubblewrap).
  */
 export function createCodeSandbox(
   options: CreateCodeSandboxOptions = {},
@@ -2358,8 +2358,8 @@ export function createCodeSandbox(
       ...(options.wslPath ? { wslPath: options.wslPath } : {}),
     });
   }
-  if (platform === "darwin") {
-    return new SeatbeltCodeSandbox(options.workspaceRoot);
+  if (platform === "darwin" || platform === "linux") {
+    return new SeatbeltCodeSandbox(options.workspaceRoot, platform);
   }
   return new UnsupportedCodeSandbox();
 }

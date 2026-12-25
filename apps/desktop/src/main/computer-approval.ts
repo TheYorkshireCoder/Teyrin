@@ -31,7 +31,7 @@ export const DEFAULT_COMPUTER_CONTROL_SETTINGS: ComputerControlSettingsV1 = {
 
 /** Apps whose actions always need a card, matched against the app name. */
 const ALWAYS_ASK_APP_RE =
-  /\b(?:mail|outlook|thunderbird|spark|airmail|messages|imessage|slack|teams|discord|whatsapp|telegram|signal|facetime|zoom|skype|webex|wechat|messenger|safari|chrome|chromium|firefox|edge|msedge|brave|arc|opera|vivaldi|orion|duckduckgo|tor browser|system settings|system preferences|settings|control panel|systempreferences|keychain|passwords?|1password|bitwarden|lastpass|dashlane|keeper|enpass|app store|wallet|finder|file explorer|explorer|terminal|iterm2?|warp|powershell|pwsh|cmd|windows terminal|conhost|wt|console|activity monitor|task manager|disk utility|installer|migration assistant|script editor|automator|shortcuts|teyrin|electron)\b/iu;
+  /\b(?:mail|outlook|thunderbird|spark|airmail|messages|imessage|slack|teams|discord|whatsapp|telegram|signal|facetime|zoom|skype|webex|wechat|messenger|safari|chrome|chromium|firefox|edge|msedge|brave|arc|opera|vivaldi|orion|duckduckgo|tor browser|system settings|system preferences|settings|control panel|systempreferences|keychain|passwords?|1password|bitwarden|lastpass|dashlane|keeper|enpass|app store|wallet|finder|file explorer|explorer|terminal|iterm2?|warp|powershell|pwsh|cmd|windows terminal|conhost|wt|console|activity monitor|task manager|disk utility|installer|migration assistant|script editor|automator|shortcuts|teyrin|electron|betterbird|evolution|geary|kmail|kontact|nheko|element|fractal|librewolf|epiphany|gnome web|falkon|konqueror|zen|gnome-control-center|systemsettings|software|discover|synaptic|pamac|seahorse|kwallet\w*|keepass\w*|secrets|files|nautilus|dolphin|nemo|thunar|caja|pcmanfm\w*|gparted|disks|diskutility|gnome-disks|gnome-tweaks|tweaks|extensions)\b/iu;
 
 /** Keys that send, submit, quit, close or delete. */
 const ALWAYS_ASK_KEY_RE =
@@ -77,6 +77,7 @@ export function isRoutineComputerAction(payload: unknown): boolean {
       return combo.length > 0 && !ALWAYS_ASK_KEY_RE.test(combo);
     }
     case "computer.click": {
+      if (record["unknownControl"] === true) return false;
       const element =
         typeof record["elementName"] === "string" ? record["elementName"] : "";
       return !ALWAYS_ASK_CONTROL_RE.test(element);

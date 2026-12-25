@@ -97,6 +97,11 @@ export interface ComputerUiaElementV1 {
   readonly index: number;
   readonly isPassword?: boolean;
   readonly name: string;
+  /**
+   * False when the desktop doesn't say where the control is (Wayland). It can
+   * then only be pressed as the control it is, never by position.
+   */
+  readonly placed?: boolean;
 }
 
 export interface ComputerUiInspectionV1 {
@@ -248,6 +253,11 @@ export interface ComputerControlSessionDriverV1 {
   /** Opens (or switches to) an app by its plain name. */
   openApp?(
     command: { readonly background?: boolean; readonly name: string },
+    signal?: AbortSignal,
+  ): Promise<ComputerActionResultV1>;
+  /** Presses a control from the last look that has no known position. */
+  pressElement?(
+    element: ComputerUiaElementV1,
     signal?: AbortSignal,
   ): Promise<ComputerActionResultV1>;
   pressKey(
@@ -875,7 +885,7 @@ export class EphemeralScreenshotStoreV1 {
 
 /** Terminals and script hosts: opening one would be a host shell (Rule 4). */
 const BLOCKED_APP_NAMES =
-  /^(?:cmd|command prompt|powershell|powershell ise|pwsh|windows terminal|wt|terminal|iterm2?|warp|ghostty|alacritty|kitty|hyper|wezterm|tabby|script editor|automator|shortcuts|wscript|cscript|mshta|rundll32|regsvr32|regedit|bash|zsh|sh|wsl|ubuntu|osascript|console|task scheduler|taskschd)$/iu;
+  /^(?:blackbox|console|foot|gnome[- ]terminal|gnome[- ]console|guake|kgx|konsole|(?:mate|xfce4?|lx|q|deepin)[- ]?terminal|ptyxis|sakura|terminator|terminology|tilda|tilix|u?xterm|urxvt|yakuake|cmd|command prompt|powershell|powershell ise|pwsh|windows terminal|wt|terminal|iterm2?|warp|ghostty|alacritty|kitty|hyper|wezterm|tabby|script editor|automator|shortcuts|wscript|cscript|mshta|rundll32|regsvr32|regedit|bash|zsh|sh|wsl|ubuntu|osascript|console|task scheduler|taskschd)$/iu;
 
 /**
  * Checks an app name from the model: a plain name such as "Notes" or
@@ -1048,7 +1058,8 @@ export class ComputerControlManagerV1 {
   public elementAt(point: PointV1): ComputerUiaElementV1 | undefined {
     return this.#lastInspection?.elements
       .filter(
-        ({ bounds }) =>
+        ({ bounds, placed }) =>
+          placed !== false &&
           point.x >= bounds.x &&
           point.y >= bounds.y &&
           point.x < bounds.x + bounds.width &&
@@ -1223,6 +1234,47 @@ export class ComputerControlManagerV1 {
           activeWindowTitle: result.window.title,
           ephemeralScreenshotCount: this.#screenshots.size,
           lastAction: `${clickCount === 2 ? "Double-clicked" : "Clicked"} (${resolved.physicalX}, ${resolved.physicalY})`,
+          uipiBlocked: result.uipiBlocked,
+        });
+        return result;
+      },
+    );
+  }
+
+  /** Clicks a control from the last look, by position where that is known. */
+  public async clickElement(
+    element: ComputerUiaElementV1,
+    options: Pick<ComputerClickInputV1, "button" | "clickCount"> = {},
+    signal?: AbortSignal,
+  ): Promise<ComputerActionResultV1> {
+    if (element.placed !== false) {
+      return this.click(
+        { ...options, coordinateSpace: "physical", ...element.center },
+        signal,
+      );
+    }
+    if ((options.button ?? "left") !== "left" || options.clickCount === 2) {
+      throw new Error(
+        "Only an ordinary click works by number here. Take a screenshot and give the position instead.",
+      );
+    }
+    return this.#runAction(
+      `Clicking ${element.name || element.controlType}…`,
+      signal,
+      async (s) => {
+        const session = await this.#ensureSession(s);
+        await this.#focusTarget(session, s);
+        if (!session.pressElement) {
+          throw new Error("That control has no known position.");
+        }
+        const result = await session.pressElement(element, s);
+        this.#noteWindow(result.window);
+        this.#updateState({
+          active: true,
+          activeProcessName: result.window.processName,
+          activeWindowTitle: result.window.title,
+          ephemeralScreenshotCount: this.#screenshots.size,
+          lastAction: `Clicked ${element.name || element.controlType}`,
           uipiBlocked: result.uipiBlocked,
         });
         return result;

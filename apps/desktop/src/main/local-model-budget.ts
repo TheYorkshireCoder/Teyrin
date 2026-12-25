@@ -129,7 +129,8 @@ export function isLocalModelTooLargeForAuto(
 
 /**
  * Estimates a safe interactive context token ceiling for a local model based
- * on available memory, GPU offload, and competing heavy processes.
+ * on the memory left beside its weights, and competing heavy processes. Live
+ * shortages are handled by the resource manager's pressure level.
  */
 export function estimateLocalContextBudgetV1(input: {
   readonly modelSizeBytes?: number;
@@ -137,19 +138,21 @@ export function estimateLocalContextBudgetV1(input: {
   readonly profile?: LocalHardwareProfileV1;
 }): number {
   const profile = input.profile ?? detectLocalHardwareProfile();
-  const baseBudget = localChatModelBudgetBytes(profile);
-  const effectiveAvailable =
-    profile.freeMemoryBytes !== undefined &&
-    Number.isFinite(profile.freeMemoryBytes) &&
-    profile.freeMemoryBytes > 0
-      ? Math.min(baseBudget, Math.floor(profile.freeMemoryBytes * 0.75))
-      : baseBudget;
   const weightBytes =
     input.modelSizeBytes ??
     (input.parameterBillions !== undefined
       ? Math.round(input.parameterBillions * 0.65 * GIB)
       : 4 * GIB);
-  const kvHeadroomBytes = Math.max(0, effectiveAvailable - weightBytes);
+  // What the weights and the conversation can take together. Apple lets the GPU
+  // use about 70% of memory; elsewhere what the GPU can't hold spills to RAM.
+  // This is not `localChatModelBudgetBytes`, which limits the weights alone.
+  const capacityBytes = Math.floor(
+    profile.totalMemoryBytes *
+      (profile.platform === "darwin" && profile.arch === "arm64" ? 0.7 : 0.6),
+  );
+  // The free figure is left out: before a model loads it counts file cache the
+  // system will give up, and afterwards the conversation's room is already taken.
+  const kvHeadroomBytes = Math.max(0, capacityBytes - weightBytes);
   const pressurePenalty =
     (profile.competingHeavyProcessCount ?? 0) >= 2 ? 0.5 : 1;
   // Conservative ~128 MiB KV-cache allowance per 1k tokens for typical 14B-32B local weights.

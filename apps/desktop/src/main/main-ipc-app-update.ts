@@ -87,6 +87,8 @@ async function checkRelease(): Promise<ReleaseCheckV1 | undefined> {
     : undefined;
 }
 
+const DOWNLOAD_PAGE = "https://teyrin.app/download";
+
 const REPLACES =
   "Teyrin will quit, swap in the new copy and reopen. Anything still running stops; chats and settings are kept. The previous copy is kept so you can go back.";
 
@@ -107,7 +109,10 @@ export function registerAppUpdateIpc(ctx: MainIpcContext): void {
   secureHandle("teyrin:app-update:ready", "workspace.read", async () => {
     const status = (await checkRelease())?.status;
     return status?.state === "available"
-      ? { version: status.candidate?.version ?? "" }
+      ? {
+          ...(status.byHand ? { byHand: true } : {}),
+          version: status.candidate?.version ?? "",
+        }
       : null;
   });
 
@@ -160,7 +165,11 @@ export function registerAppUpdateIpc(ctx: MainIpcContext): void {
       // Check again here: the renderer's earlier view is never trusted.
       const release = await checkRelease();
       if (release) {
-        const { offer } = release;
+        const { offer, status } = release;
+        if (status.byHand && status.state === "available") {
+          await shell.openExternal(DOWNLOAD_PAGE);
+          return { opened: true } as const;
+        }
         if (!offer) throw new Error(release.status.message);
         await requireNativeConfirmation(
           "Install Teyrin update",

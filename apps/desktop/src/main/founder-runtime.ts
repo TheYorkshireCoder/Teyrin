@@ -196,7 +196,10 @@ import {
   rtLoadPersistedExternalStorageRoot,
 } from "./founder-runtime-integrations.js";
 import { localEmbeddingModel } from "./founder-runtime-routing-helpers.js";
-import { completeInBackground } from "./founder-runtime-routing.js";
+import {
+  completeInBackground,
+  rtResolveSafeLocalWindowTokens,
+} from "./founder-runtime-routing.js";
 import type {
   FounderActionView,
   FounderAppearanceState,
@@ -239,6 +242,7 @@ import type { SweepIdleOrchestrationWorktreesResultV1 } from "./orchestration-wo
 import * as providerOps from "./founder-runtime-providers.js";
 import * as routingOps from "./founder-runtime-routing.js";
 import * as workspaceOps from "./founder-runtime-workspaces.js";
+import { teyrinLoopbackPorts } from "./teyrin-loopback-ports.js";
 import { ensurePrivateDirectory } from "./private-files.js";
 import {
   PersistentAgentsServiceV1,
@@ -496,8 +500,14 @@ export class FounderDesktopRuntime {
       dependencies.verifiedPublicChatLoopSourcesForParentV1;
     ctx.state.TransactionalTaskEventStoreV2 =
       dependencies.TransactionalTaskEventStoreV2;
-    ctx.state.createBoundedProviderAdapter =
-      dependencies.createBoundedProviderAdapter;
+    // One size for every local request: a change of size makes Ollama load the
+    // model again.
+    ctx.state.createBoundedProviderAdapter = (adapterOptions) =>
+      dependencies.createBoundedProviderAdapter({
+        ...adapterOptions,
+        ollamaContextTokensFor: (model) =>
+          rtResolveSafeLocalWindowTokens(ctx, model),
+      });
     ctx.state.createCodeSandbox = dependencies.createCodeSandbox;
     ctx.state.createLocalCliAdapter = dependencies.createLocalCliAdapter;
     ctx.state.createNativeCliProviderAdapter =
@@ -1076,6 +1086,7 @@ export class FounderDesktopRuntime {
         nativeCliSessionPool:
           options?.nativeCliSessionPool ??
           new NativeCliSessionPoolV1({
+            blockedLoopbackPorts: teyrinLoopbackPorts,
             ...(options?.now ? { now: options.now } : {}),
           }),
         nativeCliSessionsEnabled: options?.nativeCliSessionsEnabled === true,

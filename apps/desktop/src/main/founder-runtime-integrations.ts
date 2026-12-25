@@ -42,6 +42,7 @@ import {
   type BrowserControlStateV1,
   type BrowserDriverV1,
   createPlaywrightBrowserDriver,
+  snapBrowserDirectory,
 } from "./browser-control.js";
 import {
   parseChatHistoryForImport,
@@ -64,7 +65,9 @@ import type {
   HeavyBuildKindV1,
   LocalResourceStatusV1,
 } from "./local-resource-manager.js";
+import { createLinuxComputerDriver } from "./computer-control-linux.js";
 import { createMacComputerDriver } from "./computer-control-macos.js";
+import { controlInputGuard } from "./control-input-guard.js";
 import { connectMcpServer } from "./mcp-connect.js";
 import {
   McpHub,
@@ -1246,11 +1249,13 @@ export async function clearBrowserProfile(
     "Clearing the browser's saved sign-ins",
   );
   await ctx.state.browserPane?.clear();
-  rmSync(browserProfileDirectory(ctx), {
-    force: true,
-    maxRetries: 3,
-    recursive: true,
-  });
+  const snap = snapBrowserDirectory("/snap/bin/chromium");
+  for (const folder of [
+    browserProfileDirectory(ctx),
+    ...(snap ? [snap] : []),
+  ]) {
+    rmSync(folder, { force: true, maxRetries: 3, recursive: true });
+  }
 }
 
 const testCopyProcesses = new WeakMap<
@@ -1334,7 +1339,13 @@ export function rtComputerControlManager(
   ctx.state.computerControlManagerInstance ??= new ComputerControlManagerV1({
     ...(process.platform === "darwin"
       ? { driver: createMacComputerDriver() }
-      : {}),
+      : process.platform === "linux"
+        ? {
+            driver: createLinuxComputerDriver({
+              onInput: (active) => controlInputGuard.sending(active),
+            }),
+          }
+        : {}),
     onStateChange: (state) => {
       for (const listener of ctx.state.computerControlListeners) {
         try {

@@ -209,5 +209,5 @@ export function conversationWantsComputerControl(
 export function computerControlSupported(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  return platform === "darwin" || platform === "win32";
+  return platform === "darwin" || platform === "win32" || platform === "linux";
 }

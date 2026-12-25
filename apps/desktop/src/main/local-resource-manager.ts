@@ -56,6 +56,13 @@ export const DEFAULT_CLANG_BURST_THRESHOLD = 2;
 export const DEFAULT_EXTERNAL_MODELS_SUBDIR = "models";
 export const DEFAULT_EXTERNAL_REPOSITORIES_SUBDIR = "repositories";
 
+/**
+ * How long a model stays loaded after its last use while memory is tight. The
+ * gaps between the steps of one job are shorter than this, and unloading in
+ * one of them only makes the next step wait for the same model to load again.
+ */
+export const DEFAULT_MODEL_HOLD_MS = 120_000;
+
 const BYTES_PER_MB = 1024 * 1024;
 const SAFE_RESOURCE_ENV_KEYS = new Set([
   "HOME",
@@ -511,9 +518,16 @@ function defaultCommandRunner(
   });
 }
 
+/**
+ * On a Mac `freemem()` leaves out memory the system hands back at once, so a
+ * healthy computer looks nearly full. `availableMemory()` counts it.
+ */
 function defaultMemoryInfoProvider(): LocalMemoryInfoV1 {
   return {
-    freeBytes: freemem(),
+    freeBytes:
+      process.platform === "darwin"
+        ? Math.max(freemem(), process.availableMemory())
+        : freemem(),
     totalBytes: totalmem(),
   };
 }
@@ -570,8 +584,10 @@ export function computeSafeLocalContextTokens(
     const largeModel =
       options.estimatedMemoryMb !== undefined &&
       options.estimatedMemoryMb >= DEFAULT_LARGE_MODEL_MEMORY_MB;
+    // One limit before and after a model loads: Ollama loads it again whenever
+    // the size changes, so the size must not follow the free figure.
     const tightFreeMemory =
-      options.freeMemoryMb !== undefined && options.freeMemoryMb < 4_096;
+      options.freeMemoryMb !== undefined && options.freeMemoryMb < 1_536;
     if (largeModel || tightFreeMemory) {
       maxAllowed = DEFAULT_16GB_LARGE_MODEL_CONTEXT_TOKENS;
       defaultTokens = DEFAULT_16GB_LARGE_MODEL_CONTEXT_TOKENS;
@@ -601,6 +617,22 @@ export function computeSafeLocalContextTokens(
     return maxAllowed;
   }
   return Math.max(MIN_SAFE_LOCAL_CONTEXT_TOKENS, clamped);
+}
+
+/**
+ * Reads the macOS kernel's own verdict on memory (1 normal, 2 warn, 4
+ * critical), the figure behind Activity Monitor's pressure graph.
+ */
+export function parseMacOsKernelPressureLevel(
+  output: string,
+): MemoryPressureLevelV1 | null {
+  const match = /kern\.memorystatus_vm_pressure_level\s*[:=]\s*(\d+)/u.exec(
+    output,
+  );
+  if (match?.[1] === "1") return "normal";
+  if (match?.[1] === "2") return "warn";
+  if (match?.[1] === "4") return "critical";
+  return null;
 }
 
 /**
@@ -1639,9 +1671,10 @@ export class LocalResourceManagerV1 {
   /**
    * Samples live memory pressure and swap usage.
    *
-   * On `darwin`, probes `memory_pressure -Q` and `sysctl vm.swapusage` via the
-   * injectable command runner (falling back cleanly to OS memory info if a tool
-   * is unavailable). On `win32`/`linux`, evaluates `memoryInfo()`.
+   * On `darwin`, asks the kernel for its pressure level and trusts it: macOS
+   * leaves old pages in swap long after a busy spell, and a loaded model takes
+   * most of the free memory, so neither figure alone means memory is short.
+   * Without that level it falls back to `memory_pressure -Q` and swap usage. On `win32`/`linux`, evaluates `memoryInfo()`.
    *
    * When pressure reaches `"critical"` or swap exceeds the high-swap threshold,
    * automatically unloads any idle local model and pauses the idle Lima VM.
@@ -1661,6 +1694,7 @@ export class LocalResourceManagerV1 {
     let swapTotalMb: number | undefined;
     let source: "darwin_memory_pressure" | "os_memory_ratio" =
       "os_memory_ratio";
+    let kernelLevel: MemoryPressureLevelV1 | null = null;
 
     if (this.#platform === "darwin") {
       const env = buildSafeLocalResourceEnv();
@@ -1669,11 +1703,16 @@ export class LocalResourceManagerV1 {
           env,
           timeoutMs: 5_000,
         }),
-        this.#safeRunCommand("sysctl", ["vm.swapusage"], {
-          env,
-          timeoutMs: 5_000,
-        }),
+        this.#safeRunCommand(
+          "sysctl",
+          ["vm.swapusage", "kern.memorystatus_vm_pressure_level"],
+          { env, timeoutMs: 5_000 },
+        ),
       ]);
+      kernelLevel =
+        swapResult && swapResult.exitCode === 0
+          ? parseMacOsKernelPressureLevel(swapResult.stdout)
+          : null;
 
       const parsedPressure =
         pressureResult && pressureResult.exitCode === 0
@@ -1685,7 +1724,7 @@ export class LocalResourceManagerV1 {
 
       if (parsedPressure) {
         source = "darwin_memory_pressure";
-        level = parsedPressure.level;
+        level = kernelLevel ?? parsedPressure.level;
         if (parsedPressure.freePercent !== null) {
           freePercent = parsedPressure.freePercent;
         }
@@ -1695,11 +1734,13 @@ export class LocalResourceManagerV1 {
           );
         }
       } else {
-        level = this.#classifyOsMemoryRatio(
-          mem.freePercent,
-          mem.freeMemoryMb,
-          mem.totalMemoryMb,
-        );
+        level =
+          kernelLevel ??
+          this.#classifyOsMemoryRatio(
+            mem.freePercent,
+            mem.freeMemoryMb,
+            mem.totalMemoryMb,
+          );
         if (level !== "normal") {
           reasons.push(
             `OS memory ratio reported ${level} (${mem.freePercent}% free)`,
@@ -1728,13 +1769,15 @@ export class LocalResourceManagerV1 {
       }
     }
 
-    const highSwap = swapUsedMb >= swapCriticalMb;
+    // Swap only matters while the kernel also reports a shortage.
+    const swapCounts = kernelLevel !== "normal";
+    const highSwap = swapCounts && swapUsedMb >= swapCriticalMb;
     if (highSwap) {
       level = "critical";
       reasons.push(
         `Swap usage ${swapUsedMb} MB exceeded critical threshold (${swapCriticalMb} MB)`,
       );
-    } else if (swapUsedMb >= swapWarnMb) {
+    } else if (swapCounts && swapUsedMb >= swapWarnMb) {
       level = maxPressureLevel(level, "warn");
       reasons.push(
         `Swap usage ${swapUsedMb} MB exceeded warning threshold (${swapWarnMb} MB)`,
@@ -2497,12 +2540,19 @@ export class LocalResourceManagerV1 {
     }
   }
 
+  #usedRecently(lastUsedAt: string): boolean {
+    const idleMs = this.#now().getTime() - Date.parse(lastUsedAt);
+    return idleMs >= 0 && idleMs < DEFAULT_MODEL_HOLD_MS;
+  }
+
   async #handleCriticalPressure(reason: string): Promise<void> {
-    // 1. Automatically unload any IDLE local model (never interrupt active lease).
+    // 1. Automatically unload any IDLE local model: never one in use, nor one
+    //    a job used moments ago and is about to use again.
     if (
       this.#activeLease === null &&
       !this.#transitioning &&
-      this.#loadedModel !== null
+      this.#loadedModel !== null &&
+      !this.#usedRecently(this.#loadedModel.lastUsedAt)
     ) {
       const target = this.#loadedModel;
       this.#transitioning = true;

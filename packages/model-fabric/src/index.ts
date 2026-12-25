@@ -145,6 +145,14 @@ export {
   type LocalInferencePassMetricsV1,
 } from "./local-inference-benchmark.js";
 export {
+  LINUX_SANDBOX_COMMAND,
+  LINUX_SANDBOX_MISSING,
+  linuxContainmentInvocation,
+  linuxSandboxInstalled,
+  linuxSystemFolders,
+  type LinuxContainmentV1,
+} from "./linux-containment.js";
+export {
   LOCAL_CLI_MODELS,
   LOCAL_CLI_PROVIDER_IDS,
   NATIVE_CLI_SESSION_PROTOCOLS,

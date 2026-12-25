@@ -1901,7 +1901,12 @@ contextBridge.exposeInMainWorld("teyrin", {
       readonly localOnly?: boolean;
       readonly mimeType?: string;
       readonly preferredEngine?:
-        "auto" | "gemini" | "local-macos" | "local-windows" | "openai";
+        | "auto"
+        | "gemini"
+        | "local-linux"
+        | "local-macos"
+        | "local-windows"
+        | "openai";
       readonly sensitivity?:
         "confidential" | "internal" | "public" | "restricted";
     }) => ipcRenderer.invoke("teyrin:voice:transcribe", request),
@@ -1911,7 +1916,12 @@ contextBridge.exposeInMainWorld("teyrin", {
       readonly silenceTimeoutMs?: number;
       readonly speechRate?: number;
       readonly sttEngine?:
-        "auto" | "gemini" | "local-macos" | "local-windows" | "openai";
+        | "auto"
+        | "gemini"
+        | "local-linux"
+        | "local-macos"
+        | "local-windows"
+        | "openai";
       readonly ttsEngine?: "openai" | "system";
       readonly ttsVoice?: string;
     }) => ipcRenderer.invoke("teyrin:voice:update-config", patch),

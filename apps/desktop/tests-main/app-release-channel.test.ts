@@ -143,7 +143,39 @@ test("released copies are offered newer signed versions only", async () => {
     await state(feed(), { readSignature: async () => ({ valid: false }) }),
     "blocked",
   );
-  assert.equal(await state(feed(), { platform: "win32" }), "unsupported");
+  assert.equal(await state(feed(), { isPackaged: false }), "unsupported");
+});
+
+test("Linux and Windows are told of a signed new version and nothing is installed", async () => {
+  for (const platform of ["linux", "win32"] as const) {
+    const asked: string[] = [];
+    const answer = answering(feed({ arch: "x64", platform }));
+    const check = await checkReleaseChannel(
+      {
+        ...channel,
+        feedUrl: `https://updates.example.com/teyrin-${platform}-{arch}.json`,
+      },
+      env(
+        (async (url: string, init: RequestInit) => {
+          asked.push(url);
+          return answer(url, init);
+        }) as typeof fetch,
+        { arch: "x64", execPath: "/opt/Teyrin/teyrin", platform },
+      ),
+    );
+    assert.deepEqual(asked, [
+      `https://updates.example.com/teyrin-${platform}-x64.json`,
+    ]);
+    assert.equal(check.status.state, "available");
+    assert.equal(check.status.byHand, true);
+    assert.equal(check.offer, undefined);
+    // A Mac announcement is not news here.
+    assert.equal(
+      (await checkReleaseChannel(channel, env(answering(feed()), { platform })))
+        .status.state,
+      "blocked",
+    );
+  }
 });
 
 test("a download is installed only if it is exactly the announced app", async () => {

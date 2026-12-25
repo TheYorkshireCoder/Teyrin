@@ -1,8 +1,16 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 
 import type * as ChatRuntimeModule from "@teyrin/chat-runtime" with {
   "resolution-mode": "import",
@@ -509,6 +517,7 @@ export const CODING_RULES = `# Tools
 - Send independent tool calls together. Calls run in the order you send them, so send code.test in the same turn as your last edits.
 - Prefer these tools over shell commands: code.lookup or code.grep to find things, code.read to read files, code.replace for targeted changes, code.edit for new files.
 - code.test runs the project's tests and code.verify its other checks. Run commands as they are, without pipes or log files.
+- Work out totals and other sums over a file's data with a short script in code.run, never in your head.
 
 # Working in the project
 - Keep changes consistent with the structure, naming, style and patterns of the surrounding code.
@@ -1327,6 +1336,41 @@ export function codeTools(context: CodeToolContextV1): TrustedChatToolV1[] {
     return outcome.status === "done" ? message : writeResult(outcome);
   }
 
+  /**
+   * Error messages name files by their full path, and models repeat it, or put
+   * the project folder's own name in front. Inside the workspace that is the
+   * same file; anywhere else it is refused as before.
+   */
+  const withWorkspacePaths = (
+    list: readonly TrustedChatToolV1[],
+  ): TrustedChatToolV1[] =>
+    list.map((entry) => ({
+      ...entry,
+      execute: (args, ...rest) => {
+        const named = WORKSPACE_PATH_FIELDS.filter((field) => {
+          const value = args[field];
+          return typeof value === "string" && value !== "";
+        });
+        if (named.length === 0) return entry.execute(args, ...rest);
+        let root: string | undefined;
+        try {
+          root = workspaceFingerprintRoot(pick(args));
+        } catch {
+          root = undefined;
+        }
+        if (!root) return entry.execute(args, ...rest);
+        const next: Record<string, JsonObject[string]> = { ...args };
+        for (const field of named) {
+          const value = String(args[field]);
+          const inside = isAbsolute(value)
+            ? pathInside(root, value)
+            : withoutFolderName(root, value);
+          if (inside === "") delete next[field];
+          else if (inside) next[field] = inside.replaceAll(sep, "/");
+        }
+        return entry.execute(next, ...rest);
+      },
+    }));
   const local = tool(maxResultBytes);
   const approved = gatedTool(gate, maxResultBytes);
   const tools: TrustedChatToolV1[] = [
@@ -3640,10 +3684,10 @@ export function codeTools(context: CodeToolContextV1): TrustedChatToolV1[] {
     if (cloneIndex >= 0) tools.splice(cloneIndex, 1);
   }
   if (context.activeOnly && !active && !context.resolveActiveWorkspaceId) {
-    return tools.slice(0, 2);
+    return withWorkspacePaths(tools.slice(0, 2));
   }
 
-  if (!github) return tools;
+  if (!github) return withWorkspacePaths(tools);
   tools.push(
     approved({
       description:
@@ -4288,7 +4332,7 @@ export function codeTools(context: CodeToolContextV1): TrustedChatToolV1[] {
         },
       }),
     );
-  return tools;
+  return withWorkspacePaths(tools);
 
   /** The repository a GitHub tool acts on: named, else the workspace remote. */
   async function repositoryFor(args: JsonObject): Promise<string> {
@@ -4840,6 +4884,50 @@ export function worktreeTools(
     }),
   ];
 }
+
+/** Where a full path sits below a folder, or undefined when it does not. */
+function pathInside(root: string, path: string): string | undefined {
+  const below = (at: string) => {
+    const inside = relative(root, at);
+    return inside === ".." ||
+      inside.startsWith(`..${sep}`) ||
+      isAbsolute(inside)
+      ? undefined
+      : inside;
+  };
+  const direct = below(path);
+  if (direct !== undefined) return direct;
+  // The same folder by another name, such as /tmp for /private/tmp.
+  try {
+    return below(join(realpathSync(dirname(path)), basename(path)));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * "work/shop/app.ts" inside the folder ".../work/shop" means "app.ts". Left
+ * alone when the folder really holds something by that first name, or when only
+ * the folder's own name matches and the shorter path leads nowhere.
+ */
+function withoutFolderName(root: string, path: string): string | undefined {
+  const parts = path.replaceAll("\\", "/").split("/");
+  if (parts.includes("..") || existsSync(join(root, parts[0]!))) {
+    return undefined;
+  }
+  const folders = root.split(sep).filter(Boolean);
+  for (let count = Math.min(folders.length, parts.length); count > 0; count--) {
+    const same = folders
+      .slice(-count)
+      .every((folder, index) => folder === parts[index]);
+    if (!same) continue;
+    const rest = parts.slice(count).join("/");
+    return count > 1 || existsSync(join(root, rest)) ? rest : undefined;
+  }
+  return undefined;
+}
+
+const WORKSPACE_PATH_FIELDS = ["path", "from", "to", "pattern"] as const;
 
 function tool(maxResultBytes: number) {
   return (spec: {

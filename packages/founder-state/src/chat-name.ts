@@ -24,7 +24,12 @@ function gist(message: string): string {
         candidate
           .replace(/^\s*(?:#{1,6}|[-*>]|\d+[.)])\s+/u, "")
           .replace(/https?:\/\/(?:www\.)?([^\s/)]+)\S*/gu, "$1")
-          .replace(/[*_`]{1,3}(?=\S)|(?<=\S)[*_`]{1,3}(?=\s|$)/gu, "")
+          .replace(/`+/gu, "")
+          // Emphasis only: test_price.py and 7*6 keep their marks.
+          .replace(
+            /(?<![\p{L}\p{N}])[*_]{1,3}(?=\S)|(?<=\S)[*_]{1,3}(?![\p{L}\p{N}*_])/gu,
+            "",
+          )
           .replace(/\s+/gu, " ")
           .trim(),
       )

@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+
 import type { DataClassification } from "@teyrin/contracts" with {
   "resolution-mode": "import",
 };
@@ -143,6 +145,8 @@ export interface CodingEngineRouteInputV1 {
 }
 
 export interface CodingEngineAssignmentInputV1 {
+  /** Whether bubblewrap is there; looked for unless given. */
+  readonly linuxSandbox?: boolean;
   /** Raw engine id from settings or a planned step. Empty means native. */
   readonly engine?: string | null;
   readonly route?: CodingEngineRouteInputV1 | undefined;
@@ -208,19 +212,23 @@ function isExternalCliProviderId(value: unknown): boolean {
  * Reports whether an execution engine is permitted on the given OS platform.
  * Native (Teyrin) is supported everywhere, including fresh Windows installs
  * without WSL or developer tools; external host CLI engines run only where
- * Teyrin can contain them, which today is macOS.
+ * Teyrin can contain them, which today is macOS, and Linux with bubblewrap.
  */
 export function isCodingEngineSupportedOnPlatform(
   engine: CodingEngineIdV1,
   platform: NodeJS.Platform = process.platform,
+  linuxSandbox?: boolean,
 ): boolean {
   if (!DESCRIPTORS[engine].providerId) return true;
-  return canContainExternalEngines(platform);
+  return canContainExternalEngines(platform, linuxSandbox);
 }
 
-/** Seatbelt is the only sandbox Teyrin can put an outside program in. */
-function canContainExternalEngines(platform: NodeJS.Platform): boolean {
-  return platform === "darwin";
+/** Seatbelt comes with every Mac; Linux needs bubblewrap installed. */
+function canContainExternalEngines(
+  platform: NodeJS.Platform,
+  linuxSandbox = platform === "linux" && existsSync("/usr/bin/bwrap"),
+): boolean {
+  return platform === "darwin" || (platform === "linux" && linuxSandbox);
 }
 
 function platformLabel(platform: NodeJS.Platform): string {
@@ -273,10 +281,10 @@ export function resolveCodingEngineAssignmentV1(
     };
   }
 
-  if (!canContainExternalEngines(platform)) {
+  if (!canContainExternalEngines(platform, input.linuxSandbox)) {
     throw new CodingEnginePolicyError(
       "containment_unavailable",
-      `${descriptor.label} (${descriptor.providerId}) is disabled on ${platformLabel(platform)} because Teyrin cannot contain it there yet. Choose the Native (Teyrin) engine instead — it works on ${platformLabel(platform)} without extra developer tools.`,
+      `${descriptor.label} (${descriptor.providerId}) is disabled on ${platformLabel(platform)} because ${platform === "linux" ? "its sandbox, bubblewrap, is not installed (sudo apt install bubblewrap, or sudo dnf install bubblewrap)" : "Teyrin cannot contain it there yet"}. Choose the Native (Teyrin) engine instead — it works on ${platformLabel(platform)} without extra developer tools.`,
     );
   }
 

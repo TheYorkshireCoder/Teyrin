@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
@@ -2508,6 +2509,7 @@ test("native CLI Seatbelt profiles grant only the selected engine's configuratio
     workspaceRoot: "/Users/owner/work",
   });
   assert.match(claude, /custom\/claude/u);
+  assert.match(claude, /"\/Users\/owner\/\.claude"/u);
   assert.match(claude, /\.claude\.json/u);
   assert.doesNotMatch(claude, /custom\/codex/u);
   assert.doesNotMatch(claude, /custom\/opencode/u);
@@ -2602,6 +2604,46 @@ test("native CLI containment scopes macOS engines to the workspace and config di
       error.code === "containment_unavailable" &&
       /Seatbelt containment/u.test(error.message),
   );
+});
+
+test("Linux engines see their own settings and the workspace, and no other engine's", () => {
+  const { args, command } = nativeCliContainmentInvocation({
+    args: ["--print"],
+    binaryPath: "/home/owner/.npm-global/lib/node_modules/@openai/codex/bin/x",
+    blockedLoopbackPorts: [4711, 0, 70_000],
+    env: { CODEX_HOME: "/home/owner/custom/codex", HOME: "/home/owner" },
+    platform: "linux",
+    providerId: "codex-cli",
+    workspaceRoot: "/home/owner/work",
+  });
+  assert.equal(command, "/usr/bin/bwrap");
+  const mounts = (flag: string) =>
+    args.flatMap((arg, index) => (arg === flag ? [args[index + 1]] : []));
+  assert.deepEqual(mounts("--bind-try"), [
+    "/home/owner/.codex",
+    "/home/owner/custom/codex",
+    "/home/owner/.cache/codex",
+    "/home/owner/work",
+  ]);
+  assert.ok(
+    mounts("--ro-bind-try").includes(
+      "/home/owner/.npm-global/lib/node_modules",
+    ),
+  );
+  assert.ok(mounts("--tmpfs").includes("/home/owner"));
+  assert.ok(mounts("--tmpfs").includes("/run"));
+  assert.ok(!mounts("--ro-bind-try").includes("/home/owner/.cache"));
+  // Hiding the home folder must come first, or it would hide these too.
+  assert.ok(args.lastIndexOf("--tmpfs") < args.indexOf("/home/owner/.codex"));
+  assert.ok(args.includes("--die-with-parent"));
+  assert.ok(args.includes("--unshare-pid"));
+  const guard = args.indexOf("/usr/bin/python3");
+  assert.deepEqual(args.slice(guard + 4), [
+    "4711",
+    "--",
+    "/home/owner/.npm-global/lib/node_modules/@openai/codex/bin/x",
+    "--print",
+  ]);
 });
 
 test("Windows fail-closed containment blocks every external CLI engine across adapters, pool, resume, plan mode, and one-shot fallback", async () => {
@@ -2786,7 +2828,7 @@ test("Windows fail-closed containment blocks every external CLI engine across ad
   }
 });
 
-test("M1: nativeCliSeatbeltProfile blocks specified Teyrin loopback ports on localhost and 0.0.0.0", () => {
+test("M1: nativeCliSeatbeltProfile blocks specified Teyrin loopback ports on localhost", () => {
   const profile = nativeCliSeatbeltProfile({
     binaryPath: "/usr/local/bin/claude",
     blockedLoopbackPorts: [4711, 8443, 0, 70_000],
@@ -2800,17 +2842,13 @@ test("M1: nativeCliSeatbeltProfile blocks specified Teyrin loopback ports on loc
   );
   assert.match(
     profile,
-    /\(deny network-outbound \(remote ip "0\.0\.0\.0:4711"\)\)/u,
-  );
-  assert.match(
-    profile,
     /\(deny network-outbound \(remote ip "localhost:8443"\)\)/u,
   );
-  assert.match(
-    profile,
-    /\(deny network-outbound \(remote ip "0\.0\.0\.0:8443"\)\)/u,
-  );
-  assert.doesNotMatch(profile, /localhost:0\)|0\.0\.0\.0:0\)|70000/u);
+  // Seatbelt refuses a whole profile that names any other host.
+  assert.doesNotMatch(profile, /localhost:0\)|0\.0\.0\.0|70000/u);
+  if (process.platform === "darwin") {
+    execFileSync("/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/true"]);
+  }
 
   const invocation = nativeCliContainmentInvocation({
     args: ["acp"],
@@ -2823,6 +2861,6 @@ test("M1: nativeCliSeatbeltProfile blocks specified Teyrin loopback ports on loc
   });
   assert.match(
     invocation.args[1] ?? "",
-    /\(deny network-outbound \(remote ip "0\.0\.0\.0:5123"\)\)/u,
+    /\(deny network-outbound \(remote ip "localhost:5123"\)\)/u,
   );
 });

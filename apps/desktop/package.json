@@ -1,6 +1,6 @@
 {
   "name": "@teyrin/desktop",
-  "version": "0.10.4",
+  "version": "0.10.6",
   "private": true,
   "description": "Teyrin desktop application",
   "desktopName": "teyrin.desktop",
@@ -103,6 +103,7 @@
       "!dist/main/**/*.test.*",
       "dist/renderer/**/*",
       "package.json",
+      "assets/helpers/*.py",
       "assets/teyrin.ico",
       "assets/teyrin-logo-v1.png",
       "assets/teyrin-trayTemplate.png",
@@ -196,12 +197,31 @@
         "xdg-utils"
       ],
       "recommends": [
+        "bubblewrap",
+        "gir1.2-atspi-2.0",
+        "gir1.2-gstreamer-1.0",
+        "gir1.2-gtk-3.0",
         "gnome-keyring | kwalletmanager",
-        "libappindicator3-1"
+        "gstreamer1.0-pipewire",
+        "gstreamer1.0-plugins-base",
+        "gstreamer1.0-plugins-good",
+        "libappindicator3-1",
+        "poppler-utils",
+        "python3-gi",
+        "tesseract-ocr"
       ]
     },
     "rpm": {
       "afterRemove": "packaging/rpm-after-remove.sh",
+      "fpm": [
+        "--rpm-tag=Recommends: bubblewrap",
+        "--rpm-tag=Recommends: gstreamer1-plugins-base",
+        "--rpm-tag=Recommends: gstreamer1-plugins-good",
+        "--rpm-tag=Recommends: pipewire-gstreamer",
+        "--rpm-tag=Recommends: poppler-utils",
+        "--rpm-tag=Recommends: python3-gobject",
+        "--rpm-tag=Recommends: tesseract"
+      ],
       "depends": [
         "(alsa-lib or libasound2)",
         "(libXtst or libXtst6)",

@@ -325,6 +325,7 @@ async function seedSandboxCorepackHome(
 }
 
 export class SeatbeltCodeSandbox implements CodeSandboxV1 {
+  readonly #linux: boolean;
   readonly #root: string;
   readonly #running = new Map<string, number>();
   readonly #maintenance = new Set<string>();
@@ -334,14 +335,17 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
   constructor(
     root = join(
       homedir(),
-      "Library",
-      "Application Support",
+      ...(process.platform === "linux"
+        ? [".config"]
+        : ["Library", "Application Support"]),
       "@teyrin",
       "desktop",
       "code-workspaces",
     ),
+    platform: NodeJS.Platform = process.platform,
   ) {
     this.#root = resolve(root);
+    this.#linux = platform === "linux";
   }
 
   workspacePath(id: string): string {
@@ -402,6 +406,9 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
     network: boolean,
     dependencyPath?: string,
   ) {
+    const linux = this.#linux
+      ? await import("@teyrin/model-fabric")
+      : undefined;
     // Never import the owner's shell configuration, agent sockets, proxy
     // credentials, or arbitrary host environment values into the sandbox.
     const ownerHome = await realpath(homedir());
@@ -414,9 +421,12 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
         }),
       )
     ).filter((path): path is string => path !== undefined);
+    const homebrew = this.#linux
+      ? "/home/linuxbrew/.linuxbrew"
+      : "/opt/homebrew";
     const path = [
-      "/opt/homebrew/bin",
-      "/opt/homebrew/sbin",
+      `${homebrew}/bin`,
+      `${homebrew}/sbin`,
       "/usr/local/bin",
       ...tools.filter((path) => path.endsWith("/bin")),
       "/usr/bin",
@@ -426,7 +436,7 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
     ];
     // Resolve PATH entries (Homebrew/nvm commonly use symlinks). Do not
     // grant an environment-selected path or the owner's general home tree.
-    const approvedTools = [...tools];
+    const approvedTools = [...tools, ...(this.#linux ? [homebrew] : [])];
     if (dependencyPath) approvedTools.push(dependencyPath);
     if (locations.pythonEnvironment) {
       const managedPython = join(ownerHome, ".local", "share", "uv", "python");
@@ -437,7 +447,7 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
           .filter(
             (entry) =>
               entry.isDirectory() &&
-              /^cpython-\d+\.\d+\.\d+-macos-(?:aarch64|x86_64)-none$/u.test(
+              /^cpython-\d+\.\d+\.\d+-(?:macos-(?:aarch64|x86_64)-none|linux-(?:aarch64|x86_64)-gnu)$/u.test(
                 entry.name,
               ),
           )
@@ -472,11 +482,13 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
       sandboxCorepackHome,
     );
     let developerDirectory: string | undefined;
-    for (const candidate of [
-      "/usr/local/bin",
-      "/Applications/Xcode.app/Contents/Developer",
-      "/Library/Developer/CommandLineTools",
-    ]) {
+    for (const candidate of this.#linux
+      ? []
+      : [
+          "/usr/local/bin",
+          "/Applications/Xcode.app/Contents/Developer",
+          "/Library/Developer/CommandLineTools",
+        ]) {
       const resolved = await realpath(candidate).catch(() => undefined);
       if (
         resolved?.startsWith("/usr/local/") ||
@@ -517,9 +529,11 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
         HOME: locations.home,
         TMPDIR: locations.temporary,
         PATH: path.join(":"),
-        LANG: "en_US.UTF-8",
+        LANG: this.#linux ? "C.UTF-8" : "en_US.UTF-8",
         TERM: "dumb",
         GIT_CONFIG_NOSYSTEM: "1",
+        // Running a test should not leave files behind in the project.
+        PYTHONDONTWRITEBYTECODE: "1",
         ...(developerDirectory ? { DEVELOPER_DIR: developerDirectory } : {}),
         ...(!network
           ? {
@@ -543,7 +557,6 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
                 "python",
               ),
               UV_NO_CONFIG: "1",
-              PYTHONDONTWRITEBYTECODE: "1",
               ...(network
                 ? {
                     UV_CACHE_DIR: join(locations.pythonEnvironment, "cache"),
@@ -553,13 +566,57 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
             }
           : {}),
       }),
-      profile: seatbeltProfile(
-        locations,
-        approvedTools,
-        network,
-        teyrinLoopbackPorts(),
-      ),
+      missing:
+        linux?.LINUX_SANDBOX_MISSING ??
+        "The macOS Seatbelt sandbox is unavailable.",
+      /** The program and arguments that run a shell inside the limits. */
+      shell: (args: readonly string[]) =>
+        linux
+          ? linux.linuxContainmentInvocation({
+              args,
+              blockedLoopbackPorts: teyrinLoopbackPorts(),
+              command: "/bin/bash",
+              cwd: locations.data,
+              network,
+              readOnly: [
+                ...approvedTools,
+                ...(locations.pythonEnvironment && !network
+                  ? [locations.pythonEnvironment]
+                  : []),
+              ],
+              writable: [
+                ...(locations.pythonEnvironment && network
+                  ? [locations.pythonEnvironment]
+                  : []),
+                locations.home,
+                locations.temporary,
+                locations.data,
+              ],
+            })
+          : {
+              args: [
+                "-p",
+                seatbeltProfile(
+                  locations,
+                  approvedTools,
+                  network,
+                  teyrinLoopbackPorts(),
+                ),
+                "/bin/bash",
+                ...args,
+              ],
+              command: SEATBELT,
+            },
     };
+  }
+
+  #script(script: string): readonly string[] {
+    return [
+      "--noprofile",
+      "--norc",
+      "-c",
+      this.#linux ? script : `${COMPATIBILITY_COMMANDS}\n${script}`,
+    ];
   }
 
   async run(id: string, script: string, options: SandboxRunOptionsV1 = {}) {
@@ -573,8 +630,7 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
     if (options.asRoot) {
       return {
         exitCode: 1,
-        output:
-          "Install missing developer tools on the Mac with your preferred package manager, then refresh the toolchain list.",
+        output: `Install missing developer tools on ${this.#linux ? "this computer" : "the Mac"} with your preferred package manager, then refresh the toolchain list.`,
         timedOut: false,
         truncated: false,
       };
@@ -715,29 +771,18 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
     );
     const timeout = Math.min(900_000, options.timeoutMs ?? 120_000);
     signal.throwIfAborted();
-    return spawnBoundedSandboxCommand(
-      SEATBELT,
-      [
-        "-p",
-        launch.profile,
-        "/bin/bash",
-        "--noprofile",
-        "--norc",
-        "-c",
-        `${COMPATIBILITY_COMMANDS}\n${script}`,
-      ],
-      {
-        cwd: launch.cwd,
-        env: launch.env,
-        hardTimeoutMs: timeout,
-        input: options.input ?? Buffer.alloc(0),
-        maxOutputBytes: options.maxOutputBytes ?? 64 * 1024,
-        missingBinaryError: "The macOS Seatbelt sandbox is unavailable.",
-        ...(options.onOutput ? { onOutput: options.onOutput } : {}),
-        processGroup: true,
-        signal,
-      },
-    );
+    const shell = launch.shell(this.#script(script));
+    return spawnBoundedSandboxCommand(shell.command, shell.args, {
+      cwd: launch.cwd,
+      env: launch.env,
+      hardTimeoutMs: timeout,
+      input: options.input ?? Buffer.alloc(0),
+      maxOutputBytes: options.maxOutputBytes ?? 64 * 1024,
+      missingBinaryError: launch.missing,
+      ...(options.onOutput ? { onOutput: options.onOutput } : {}),
+      processGroup: true,
+      signal,
+    });
   }
 
   async importFolder(
@@ -816,7 +861,7 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
   ): Promise<SandboxProcessHandleV1> {
     return this.#spawn(
       workspaceId(id),
-      ["--noprofile", "--norc", "-c", `${COMPATIBILITY_COMMANDS}\n${script}`],
+      this.#script(script),
       options.network === true,
     );
   }
@@ -837,16 +882,13 @@ export class SeatbeltCodeSandbox implements CodeSandboxV1 {
         network,
       );
       this.#lifetime.signal.throwIfAborted();
-      const child = spawn(
-        SEATBELT,
-        ["-p", launch.profile, "/bin/bash", ...args],
-        {
-          cwd: launch.cwd,
-          env: launch.env,
-          detached: true,
-          stdio: "pipe",
-        },
-      );
+      const shell = launch.shell(args);
+      const child = spawn(shell.command, shell.args, {
+        cwd: launch.cwd,
+        env: launch.env,
+        detached: true,
+        stdio: "pipe",
+      });
       const pid = child.pid;
       if (pid !== undefined) this.#processes.add(pid);
       let result: readonly [number | null, NodeJS.Signals | null] | undefined;

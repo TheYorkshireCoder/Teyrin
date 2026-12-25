@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://download.teyrin.app/Teyrin-0.10.4-mac-arm64.dmg"><strong>Download for Mac</strong></a>
+  <a href="https://download.teyrin.app/Teyrin-0.10.6-mac-arm64.dmg"><strong>Download for Mac</strong></a>
   &nbsp;·&nbsp;
   <a href="https://teyrin.app/download">Linux preview</a>
   &nbsp;·&nbsp;

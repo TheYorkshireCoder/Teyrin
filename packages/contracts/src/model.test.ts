@@ -1326,4 +1326,17 @@ test("harmless type slips in tool arguments are repaired without guessing", () =
     assert.equal(repair(refused), undefined, JSON.stringify(refused));
   }
   assert.equal(repairModelToolArguments("{", schema), undefined);
+  // A price in a table cell is the same price as text, but a number too long
+  // to have kept its digits is not.
+  assert.deepEqual(repair({ path: "a", tags: ["Door", 320, 12.5] }), {
+    path: "a",
+    tags: ["Door", "320", "12.5"],
+  });
+  assert.equal(
+    repairModelToolArguments(
+      '{"path":"a","tags":[12345678901234567890]}',
+      schema,
+    ),
+    undefined,
+  );
 });

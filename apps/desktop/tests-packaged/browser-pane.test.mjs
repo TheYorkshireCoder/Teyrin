@@ -18,7 +18,12 @@ test("the browser pane is shared, walled off, and handed back", async () => {
   delete env.ELECTRON_RUN_AS_NODE;
   const { stdout, stderr } = await promisify(execFile)(
     electron,
-    [join(import.meta.dirname, "browser-pane-harness.cjs")],
+    [
+      join(import.meta.dirname, "browser-pane-harness.cjs"),
+      // After a crash macOS would ask about reopening windows, and wait.
+      "-ApplePersistenceIgnoreState",
+      "YES",
+    ],
     {
       env,
       killSignal: "SIGKILL",
@@ -30,6 +35,14 @@ test("the browser pane is shared, walled off, and handed back", async () => {
   const result = JSON.parse(line);
   console.log("open", result.openMs, "shot", result.offstageShotMs);
   console.log("covered", result.coveredMs);
+
+  console.log("first", result.firstMs);
+  assert.equal(result.first.title, "Home", "a new tab opens for Teyrin");
+  assert.deepEqual(result.firstShot, result.hiddenShot);
+  assert.equal(result.firstBack, false, "the empty page is not in the way");
+  console.log("followed a link", result.followMs);
+  assert.match(result.followed, /second/u);
+  assert.ok(result.followMs < 2_000, "a link is not held up by drawing");
 
   assert.equal(result.owner.tabs[0].title, "Home");
   assert.equal(result.owner.controlled, false);

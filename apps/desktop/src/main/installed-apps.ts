@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -54,6 +54,35 @@ function listed(folder: string, ending: string, recursive: boolean): string[] {
   }
 }
 
+/** The plain name in each of Linux's desktop entries that is meant to be seen. */
+export function desktopEntryName(entry: string): string | undefined {
+  const main = entry.split(/^\[(?!Desktop Entry\])/mu)[0] ?? "";
+  if (/^(?:NoDisplay|Hidden)\s*=\s*true/mu.test(main)) return undefined;
+  if (/^Categories\s*=.*\bTerminalEmulator\b/mu.test(main)) return undefined;
+  return /^Name\s*=\s*(.{1,80}?)\s*$/mu.exec(main)?.[1];
+}
+
+function desktopEntryNames(folder: string): string[] {
+  try {
+    return readdirSync(folder)
+      .filter((name) => name.endsWith(".desktop"))
+      .slice(0, 2_000)
+      .flatMap((name) => {
+        try {
+          return (
+            desktopEntryName(
+              readFileSync(join(folder, name), "utf8").slice(0, 65_536),
+            ) ?? []
+          );
+        } catch {
+          return [];
+        }
+      });
+  } catch {
+    return [];
+  }
+}
+
 export function appHints(names: readonly string[]): readonly string[] {
   return [...new Set(names)].filter(
     (name) => name.length > 2 && !NOT_A_HINT.has(name.toLowerCase()),
@@ -87,7 +116,14 @@ export function installedAppNames(now = Date.now()): readonly string[] {
                   )
                 : [],
           )
-        : [];
+        : [
+            "/usr/share/applications",
+            "/usr/local/share/applications",
+            "/var/lib/snapd/desktop/applications",
+            "/var/lib/flatpak/exports/share/applications",
+            join(homedir(), ".local/share/applications"),
+            join(homedir(), ".local/share/flatpak/exports/share/applications"),
+          ].flatMap(desktopEntryNames);
   cached = { at: now, names: appHints(names) };
   return cached.names;
 }

@@ -483,6 +483,13 @@ const DEPLOY_INTENT_RE = /\b(deploy|vercel|netlify|cloudflare|pages|worker)\b/i;
 const IMPLEMENT_SIGNAL_RE =
   /\b(fix|edit|implement|refactor|rewrite|add|create|update|modify|change|remove|delete|rename|move|migrate|patch|test|tests|unit\s+test|debug|solve|build|compile|typecheck|lint|wire|integrate|scaffold)\b/i;
 
+/**
+ * The job ends in something made or saved, even if it starts with "read" or
+ * "check": "Read notes.txt and put the actions in actions.md".
+ */
+const PRODUCE_SIGNAL_RE =
+  /\b(?:save|write|put|export|store|output|record|append|insert|convert|turn|combine|merge|split|generate|make|produce|draft|prepare|fill|replace|correct|clean|tidy|sort|format|translate|copy|extract|install|apply|mark|finish|complete|carry\s+on|go\s+ahead)\b|\b(?:to|into|as|called|named)\s+[`"']?[\w./-]*\w\.[a-z][a-z0-9]{0,4}\b/i;
+
 const INSPECT_SIGNAL_RE =
   /\b(read|review|explain|inspect|audit|analyze|analyse|understand|summarize|summarise|trace|find|search|where\s+is|how\s+does|what\s+does|walk\s+through|check|list|show|describe)\b/i;
 
@@ -514,6 +521,9 @@ const PROGRAMME_WORLD_RE =
 /** Documents made of prices and sums. */
 const PRICES_RE =
   /\b(?:invoices?|invoicing|quote\s+(?:for|to|them|him|her|template)|(?:an?|the|my|our|this|that|new|sales|price|client|customer|formal|written|detailed)\s+quotes?|quotations?|estimates?|credit\s+notes?|purchase\s+orders?|pro[\s-]?forma|(?:applications?|requests?)\s+for\s+payment|payment\s+(?:applications?|claims?|certificates?)|progress\s+(?:claims?|billing)|interim\s+(?:applications?|valuations?|payments?)|final\s+account|(?:priced?|pricing|unpriced)\s+(?:schedules?|bills?|lists?|up|this|the)|(?:schedule|bill)s?\s+of\s+(?:quantit(?:y|ies)|rates|values)|boqs?|bqs?|cost\s+(?:plan|estimate|breakdown)s?|tender\s+(?:price|sum)s?|retention|valuations?|bill\s+(?:the|my|a|our)\s+(?:client|customer))\b/iu;
+/** "A professional one-page quote... VAT at 20%", but not "a famous quote". */
+const PRICED_QUOTE_RE =
+  /\bquotes?\b(?=[\s\S]{0,400}?(?:[£$€]\s?\d|\b(?:vat|gst|sales\s+tax|subtotals?|unit\s+prices?|line\s+totals?)\b))/iu;
 const PRICES_WORLD_RE =
   /(?:rechnung|angebot|kostenvoranschlag|leistungsverzeichnis|gutschrift|bestellung|abschlagsrechnung|(?<!manu)factur|presupuesto|cotizaci[oó]n|mediciones|certificaci[oó]n\s+de\s+obra|orden\s+de\s+compra|\bdevis\b|bon\s+de\s+commande|situation\s+de\s+travaux|métré|bordereau\s+(?:de|des)\s+prix|preventivo|fattura|computo\s+metrico|ordine\s+(?:di\s+)?acquisto|or[cç]amento|fatura|mapa\s+de\s+quantidades|planilha\s+(?:de\s+)?quantitativos|pedido\s+de\s+compra|offerte|factuur|meetstaat|hoeveelhedenstaat|faktur|faktúr|faktura|offert|tilbud|tarjous|lasku|przedmiar|kosztorys|rozpočet|cenová\s+nabídka|nabídk|számla|árajánlat|ofert[aăe]|deviz|teklif|keşif|metraj|hóa\s+đơn|báo\s+giá|dự\s+toán|penawaran|tagihan|sebut\s*harga|invois|ankara\s+ya\s+malipo|makadirio|счет|счёт|накладн|смет|коммерческ\S*\s+предложени|рахунок|кошторис|оферта|τιμολ[οό]γιο|προσφορ[αά]|προμ[εέ]τρηση|فاتورة|فواتير|عرض\s+(?:سعر|أسعار)|جدول\s+الكميات|مستخلص|أمر\s+شراء|חשבונית|הצעת\s+מחיר|כתב\s+כמויות|فاکتور|پیش‌?فاکتور|بل\s+آف|इनवॉइस|चालान|कोटेशन|बिल|দরপত্র|চালান|விலைப்பட்டியல்|ใบแจ้งหนี้|ใบเสนอราคา|发票|發票|报价|報價|工程量|采购单|請求書|见积|見積|発注書|納品書|数量表|견적|청구서|세금계산서|내역서|발주서)/iu;
 
@@ -537,7 +547,9 @@ function recentlyOrNow(
 const aboutProgramme = (text: string) =>
   PROGRAMME_RE.test(text) || PROGRAMME_WORLD_RE.test(text);
 const aboutPrices = (text: string) =>
-  PRICES_RE.test(text) || PRICES_WORLD_RE.test(text);
+  PRICES_RE.test(text) ||
+  PRICED_QUOTE_RE.test(text) ||
+  PRICES_WORLD_RE.test(text);
 
 /** Whether the conversation is about building or changing a programme. */
 export function concernsProgramme(
@@ -924,6 +936,8 @@ export function selectAdaptiveToolProfile(
   const hasCodeContext = CODE_CONTEXT_RE.test(prompt);
   const hasInspectSignal = INSPECT_SIGNAL_RE.test(prompt);
   const hasImplementSignal = IMPLEMENT_SIGNAL_RE.test(prompt);
+  const onlyLooks =
+    hasInspectSignal && !hasImplementSignal && !PRODUCE_SIGNAL_RE.test(prompt);
   const hasNonCodingSignal = NON_CODING_GENERAL_RE.test(prompt);
   const turnIntent = analyzeConversationTurnIntent({
     codingSessionActive: input.codingSessionActive,
@@ -1082,7 +1096,7 @@ export function selectAdaptiveToolProfile(
         intentExtras,
       );
     }
-    if (hasInspectSignal && !hasImplementSignal) {
+    if (onlyLooks) {
       return buildDecision(
         "inspect",
         input,
@@ -1107,7 +1121,7 @@ export function selectAdaptiveToolProfile(
     );
   }
 
-  if (hasCodeContext && hasInspectSignal) {
+  if (hasCodeContext && onlyLooks) {
     return buildDecision(
       "inspect",
       input,

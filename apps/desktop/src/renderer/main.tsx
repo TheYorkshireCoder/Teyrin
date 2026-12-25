@@ -93,7 +93,7 @@ function App() {
   );
 
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("models");
-  const updateVersion = useUpdateReady();
+  const updateReady = useUpdateReady();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [themePreference, setThemePreference] =
     useState<AppearancePreference>("system");
@@ -734,7 +734,7 @@ function App() {
           setSettingsTab("about");
           setDestination("settings");
         }}
-        updateVersion={updateVersion}
+        updateReady={updateReady}
         onSelectConversation={(id) => void openConversation(id)}
         onSelectDestination={(next) => {
           setProjectPageId(null);

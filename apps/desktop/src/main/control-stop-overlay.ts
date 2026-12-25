@@ -1,6 +1,11 @@
 import * as electronRuntime from "electron";
 import type { BrowserWindowConstructorOptions } from "electron";
 
+import type {
+  ControlStopPillEventsV1,
+  ControlStopPillV1,
+} from "./control-stop-pill.js";
+
 /**
  * Shared Capture-Excluded Always-On-Top Stop Overlay (M9 + M10).
  *
@@ -73,6 +78,8 @@ export interface ControlStopOverlayStateV1 {
 }
 
 export interface ControlStopOverlayOptionsV1 {
+  /** Used in place of the window where a window cannot stay on top. */
+  readonly createPill?: (events: ControlStopPillEventsV1) => ControlStopPillV1;
   readonly getWorkArea?: () => ControlOverlayWorkAreaV1;
   readonly hotkeyLabel?: string;
   readonly onStop: (reason: string) => Promise<void> | void;
@@ -352,6 +359,7 @@ export class ControlStopOverlayV1 {
   readonly #windowFactory: (
     options: BrowserWindowConstructorOptions,
   ) => ControlStopOverlayWindowLikeV1;
+  readonly #pill: ControlStopPillV1 | undefined;
   #externalShortcutRegistered: boolean;
   #registeredAccelerator: string | undefined;
   #visible = false;
@@ -359,6 +367,14 @@ export class ControlStopOverlayV1 {
 
   public constructor(options: ControlStopOverlayOptionsV1) {
     this.#onStop = options.onStop;
+    this.#pill = options.createPill?.({
+      onGone: () => {
+        if (this.#visible) this.#renderAndShow();
+      },
+      onStop: () => {
+        void this.triggerStop("Stop button clicked on control overlay");
+      },
+    });
     this.#windowFactory = options.windowFactory ?? createDefaultWindowFactory();
     this.#getWorkArea = options.getWorkArea ?? createDefaultWorkAreaProvider();
     this.#hotkeyLabel =
@@ -428,6 +444,7 @@ export class ControlStopOverlayV1 {
   public hide(): void {
     this.#visible = false;
     this.#unregisterHotkey();
+    this.#pill?.hide();
     if (this.#window && !this.#window.isDestroyed()) {
       this.#window.hide();
     }
@@ -445,6 +462,7 @@ export class ControlStopOverlayV1 {
     this.#activeControllers.clear();
     this.#visible = false;
     this.#unregisterHotkey();
+    this.#pill?.dispose();
     const win = this.#window;
     this.#window = undefined;
     if (win && !win.isDestroyed()) {
@@ -506,6 +524,16 @@ export class ControlStopOverlayV1 {
   #renderAndShow(): void {
     this.#registerHotkey();
     const shortcutRegistered = this.#isShortcutRegistered();
+    const label = formatControlOverlayLabel(this.#orderedControllers());
+    if (
+      this.#pill?.show(
+        label,
+        shortcutRegistered ? this.#hotkeyLabel : "or press Esc in Teyrin",
+      )
+    ) {
+      this.#visible = true;
+      return;
+    }
     const win = this.#ensureWindow();
     const bounds = computeControlStopOverlayBounds(
       this.#getWorkArea(),
@@ -520,7 +548,6 @@ export class ControlStopOverlayV1 {
     win.setContentProtection(true);
     win.setAlwaysOnTop(true, "screen-saver");
 
-    const label = formatControlOverlayLabel(this.#orderedControllers());
     const markup = createControlStopOverlayMarkup({
       hotkeyLabel: this.#hotkeyLabel,
       label,

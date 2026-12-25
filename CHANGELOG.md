@@ -12,6 +12,67 @@ All notable changes are recorded here using the Keep a Changelog structure.
   it or put words around it. On Android, one button pastes the link and pairs, and
   the boxes asking for details the computer never showed are gone.
 
+## 0.10.6 (25 December 2026)
+
+### Fixed
+
+- Models that run on your own computer are much quicker on longer jobs. Teyrin no
+  longer mistakes old data macOS left on disk for a shortage of memory, keeps the
+  model loaded between the steps of a job, and gives it more room to work in.
+- Ollama no longer drops the start of a long chat without saying so. Teyrin now
+  asks it for the room the chat needs, and keeps a larger size you have set.
+- A request that starts by reading, such as "read these notes and put the actions
+  in a new file", can now make the file. Before, Teyrin could treat it as looking
+  only.
+- A model on your own computer that can see pictures is now allowed to. Before,
+  attaching one, or making a document and checking its layout, ended in an error.
+- A model on your own computer is offered only the tools a job needs, and side
+  questions use the model already loaded instead of swapping it for another.
+- Making a document no longer needs a second try because the AI wrote a price as a
+  number in a table.
+- Qwen 3.5 no longer ends some jobs with an empty reply.
+- "A professional one-page quote" with prices in it uses the exact pricing tool,
+  whatever words come before "quote".
+- In a project folder, Teyrin adds up a file's figures with a script, not by eye,
+  and finds a file when the AI puts the folder's own name in front of it.
+
+## 0.10.5 (25 December 2026)
+
+### Added
+
+- Linux: Teyrin can work in your other apps. It opens them, reads their controls,
+  clicks, types, scrolls and takes pictures, asking first as it does on a Mac or
+  Windows. Your desktop asks you once each time Teyrin is started, and a Stop
+  button stays on top. It works on GNOME, KDE Plasma and desktops that use X11.
+- Linux: coding commands run in a sandbox that needs no setting up, away from your
+  other files, your desktop and, unless you allow it, the internet.
+- Linux: Claude Code, Codex, Gemini and OpenCode can do the coding, inside the same
+  kind of sandbox.
+- Linux: scanned pages are read on your computer, and speech is turned into text
+  there if you have whisper.cpp.
+- Linux and Windows: Teyrin says when a new version is out and opens the download
+  page.
+
+### Security
+
+- The browser Teyrin controls now runs with the browser's own page sandbox on. It
+  had been left off on every system.
+- An outside coding engine can't reach Teyrin's own local services.
+
+### Fixed
+
+- Teyrin no longer closes when it is the first to use the built-in browser, before
+  you have opened a page there yourself.
+- Links in the built-in browser no longer take five seconds each, and Teyrin can
+  use the browser at a normal pace while its window is closed or minimised.
+- A model that names a file by its full path, as error messages do, is no longer
+  refused when the file is inside the folder you chose.
+- Python tests no longer leave cache files among your changes, and chat names keep
+  the underscores in file names.
+- If your saved work can't be opened at start-up, Teyrin now says so and what to do.
+- Claude Code, used as the coding engine on a Mac, can read its own settings folder.
+- Speech on a Mac with whisper.cpp now finds and uses its voice model.
+
 ## 0.10.4 (25 December 2026)
 
 ### Added

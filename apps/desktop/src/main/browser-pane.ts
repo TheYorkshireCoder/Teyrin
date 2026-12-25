@@ -11,6 +11,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { stat, unlink } from "node:fs/promises";
 import { parse } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { CdpHostV1, CdpParams, CdpTabV1 } from "./browser-cdp-driver.js";
 import {
@@ -124,12 +125,20 @@ export function typedAddress(typed: string): string {
 }
 
 interface PaneTab {
+  /** A picture that was asked for and has not come yet. */
+  drawing?: Promise<void> | undefined;
+  /** False until something has loaded; see `#attach`. */
+  hasPage: boolean;
   readonly id: string;
   readonly listeners: Set<(method: string, params: CdpParams) => void>;
   /** Origin the tab is on or heading to, for judging where it may go next. */
   origin: string | undefined;
   readonly view: WebContentsView;
 }
+
+/** Longer than any page takes to draw, short enough not to be felt. */
+const DRAW_LIMIT_MS = 250;
+const PICTURE_LIMIT_MS = 6_000;
 
 interface PendingDownload {
   readonly directory: string;
@@ -359,10 +368,28 @@ export class BrowserPane {
         // A page in view draws by itself unless the screen is asleep, which it
         // can't be if somebody has just used the computer.
         if (this.#isSeen(tab) && powerMonitor.getSystemIdleTime() < 60) return;
-        await webContents.debugger.sendCommand("Page.captureScreenshot", {
-          format: "jpeg",
-          quality: 1,
-        });
+        if (!this.#canDraw()) throw new Error("Nothing is being drawn.");
+        // A picture asked for as the page changes, or in a closed window, may
+        // never come. It is not waited for, nor asked for again meanwhile.
+        if (tab.drawing) throw new Error("Nothing is being drawn.");
+        const drawing = webContents.debugger
+          .sendCommand("Page.captureScreenshot", { format: "jpeg", quality: 1 })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
+        tab.drawing = drawing;
+        const drawn = await Promise.race([
+          drawing.then(() => true),
+          delay(DRAW_LIMIT_MS, false),
+        ]);
+        if (drawn) tab.drawing = undefined;
+        else {
+          void drawing.then(() => {
+            if (tab.drawing === drawing) tab.drawing = undefined;
+          });
+          throw new Error("Nothing is being drawn.");
+        }
       },
       expectNavigation: (url) => {
         tab.origin = originOf(url);
@@ -379,6 +406,18 @@ export class BrowserPane {
         if (!this.#controlled || webContents.isDestroyed()) {
           throw new Error("The browser is no longer under Teyrin's control.");
         }
+        if (method === "Page.captureScreenshot") {
+          const picture = this.#canDraw()
+            ? await Promise.race([
+                webContents.debugger.sendCommand(method, params),
+                delay(PICTURE_LIMIT_MS, undefined),
+              ])
+            : undefined;
+          if (picture) return picture as CdpParams;
+          throw new Error(
+            "A picture of this page needs Teyrin's window to be open. The page can still be read and used without one.",
+          );
+        }
         const typing = method === "Input.dispatchKeyEvent";
         if (typing) this.#typing += 1;
         try {
@@ -394,9 +433,21 @@ export class BrowserPane {
   }
 
   #attach(tab: PaneTab): void {
-    const { debugger: protocol } = tab.view.webContents;
+    const { webContents } = tab.view;
+    const { debugger: protocol } = webContents;
     if (!protocol.isAttached()) protocol.attach("1.3");
+    // A new tab answers nothing until it has a page, so it gets an empty one.
+    if (!tab.hasPage && !webContents.isLoading()) {
+      void webContents.loadURL("about:blank").catch(() => undefined);
+    }
     this.#fixSize(tab);
+  }
+
+  /** On Linux nothing in a window that is closed to the tray is ever drawn. */
+  #canDraw(): boolean {
+    if (process.platform !== "linux") return true;
+    const window = this.#getWindow();
+    return window?.isVisible() === true || window?.isMinimized() === true;
   }
 
   #isSeen(tab: PaneTab): boolean {
@@ -416,6 +467,8 @@ export class BrowserPane {
   #fixSize(tab: PaneTab): void {
     const { webContents } = tab.view;
     if (webContents.isDestroyed() || !webContents.debugger.isAttached()) return;
+    // Giving a tab a size before its first page makes Electron itself crash.
+    if (!tab.hasPage) return;
     const seen = this.#isSeen(tab);
     void (
       seen
@@ -547,6 +600,8 @@ export class BrowserPane {
       },
     });
     const tab: PaneTab = {
+      // A tab a site opened comes with its page.
+      hasPage: contents !== undefined,
       id: randomUUID(),
       listeners: new Set(),
       origin: this.#current?.origin,
@@ -606,6 +661,20 @@ export class BrowserPane {
       };
     });
     webContents.on("will-attach-webview", (event) => event.preventDefault());
+    webContents.on("did-navigate", (_event, url) => {
+      const first = !tab.hasPage;
+      tab.hasPage = true;
+      if (first) this.#fixSize(tab);
+      if (url === "about:blank") return;
+      // The empty page a tab began with is nowhere to go back to.
+      const { navigationHistory } = webContents;
+      if (
+        navigationHistory.length() === 2 &&
+        navigationHistory.getEntryAtIndex(0)?.url === "about:blank"
+      ) {
+        navigationHistory.removeEntryAtIndex(0);
+      }
+    });
     webContents.on("before-input-event", (_event, input) => {
       if (input.key === "Escape" && this.#controlled && this.#typing === 0) {
         this.#onEscape();

@@ -70,6 +70,30 @@ test("local hardware context budget accounts for free memory and competing build
     },
   });
   assert.ok(relaxed > pressured);
+  // A 7.6 GB model on a 16 GB Mac has room for a real job, whatever is free.
+  const mac16 = {
+    arch: "arm64",
+    freeMemoryBytes: 3 * 1024 ** 3,
+    hasDiscreteGpu: false,
+    platform: "darwin" as const,
+    totalMemoryBytes: 16 * 1024 ** 3,
+  };
+  for (const freeMemoryBytes of [250 * 1024 ** 2, 9 * 1024 ** 3]) {
+    assert.ok(
+      estimateLocalContextBudgetV1({
+        modelSizeBytes: 7_600_000_000,
+        profile: { ...mac16, freeMemoryBytes },
+      }) >= 16_384,
+    );
+  }
+  // One that fills the memory still gets only the minimum.
+  assert.equal(
+    estimateLocalContextBudgetV1({
+      modelSizeBytes: 12 * 1024 ** 3,
+      profile: mac16,
+    }),
+    4_096,
+  );
   assert.equal(
     isLocalModelEligibleForComplexCodingV1({
       parameterBillions: 7,

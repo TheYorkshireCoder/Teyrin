@@ -443,10 +443,33 @@ export function getSystemBrowserExecutableCandidates(
   // Linux / other POSIX fallback
   add("chrome", "/usr/bin/google-chrome");
   add("chrome", "/usr/bin/google-chrome-stable");
+  add("chrome", "/opt/google/chrome/chrome");
   add("chromium", "/usr/bin/chromium");
   add("chromium", "/usr/bin/chromium-browser");
   add("edge", "/usr/bin/microsoft-edge");
+  add("edge", "/opt/microsoft/msedge/msedge");
+  add("chromium", "/snap/bin/chromium");
   return candidates;
+}
+
+/**
+ * Ubuntu's Chromium is a snap, which sees neither hidden folders nor the
+ * system's temporary one. It gets a folder it can use, for sign-ins and files.
+ */
+export function snapBrowserDirectory(
+  executablePath: string | undefined,
+  options: BrowserExecutableDiscoveryOptionsV1 = {},
+): string | undefined {
+  const snap = "/snap/bin/chromium";
+  const home = (options.env ?? process.env)["HOME"]?.trim();
+  const isSnap =
+    executablePath === snap ||
+    // Ubuntu's own command for it only starts the snap.
+    (executablePath === "/usr/bin/chromium-browser" &&
+      (options.existsSync ?? defaultExistsSync)(snap));
+  return (options.platform ?? process.platform) === "linux" && home && isSnap
+    ? posixPath.join(home, "snap", "chromium", "common", "teyrin")
+    : undefined;
 }
 
 export function resolveBrowserExecutable(
@@ -1695,19 +1718,35 @@ export function createPlaywrightBrowserDriver(
 
       for (const candidate of attempts) {
         if (signal?.aborted) throw toAbortError(signal.reason);
+        const snapDirectory = snapBrowserDirectory(candidate?.executablePath, {
+          env,
+          existsSync,
+          platform,
+        });
         const launchArgs: Record<string, unknown> = {
+          // Playwright leaves this off unless asked, and these are pages from
+          // anywhere: a page must stay inside the browser's own sandbox.
+          chromiumSandbox: true,
           headless: options.headless ?? true,
           timeout: 20_000,
           ...(candidate && candidate.source !== "playwright"
             ? { executablePath: candidate.executablePath }
             : {}),
+          ...(snapDirectory
+            ? { downloadsPath: posixPath.join(snapDirectory, "downloads") }
+            : {}),
         };
         if (launchPersistent && options.userDataDir) {
           try {
-            persistentContext = await launchPersistent(options.userDataDir, {
-              ...launchArgs,
-              ...contextOptions,
-            });
+            persistentContext = await launchPersistent(
+              snapDirectory
+                ? posixPath.join(snapDirectory, "browser-profile")
+                : options.userDataDir,
+              {
+                ...launchArgs,
+                ...contextOptions,
+              },
+            );
             break;
           } catch (error) {
             // The profile may be locked by a stuck Chrome; fall back to a

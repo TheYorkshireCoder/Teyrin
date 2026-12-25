@@ -42,6 +42,7 @@ import {
   type ProviderRoute,
   type WireToolNameCodec,
 } from "./adapter-shared.js";
+import { createOllamaChatFetch } from "./ollama-native-chat.js";
 import { createDirectAnthropicAdapter } from "./anthropic.js";
 import { createDirectGeminiAdapter } from "./gemini.js";
 import {
@@ -117,6 +118,8 @@ export interface OpenAiCompatibleBoundedAdapterOptions extends BoundedProviderAd
    * Defaults to 75,000 ms and is always bounded by `effectiveLimits.timeoutMs`.
    */
   readonly cloudIdleTimeoutMs?: number;
+  /** For a local Ollama: how many tokens a model should hold for a chat. */
+  readonly ollamaContextTokensFor?: (model: string) => number;
 }
 
 const GENERIC_LIMITS: ModelExecutionPolicyV2["limits"] = {
@@ -487,10 +490,11 @@ function providerRequestBody(
       : {};
   // The Qwen3 tool loop needs output tokens for tool calls and the final
   // answer. With thinking enabled, a small local context can spend them all
-  // producing reasoning and end without either.
+  // producing reasoning and end without either, and Qwen3.5 can write its whole
+  // answer as reasoning and leave the reply empty.
   const isQwen3OllamaToolTurn =
     Boolean(request.tools?.length) &&
-    /^qwen3(?::|$)/iu.test(request.model) &&
+    /^qwen3(?:\.\d+)?(?::|$)/iu.test(request.model) &&
     isOllamaOpenAiCompatibleRoute(endpoint, routeId);
 
   return {
@@ -1882,7 +1886,16 @@ function createBoundedProviderAdapterInternal(
     options.cloudIdleTimeoutMs ?? DEFAULT_CLOUD_STREAM_IDLE_TIMEOUT_MS;
   const { endpointProfile, limits } = policy;
   const endpoint = ensureEndpoint(endpointProfile.endpoint);
-  const fetchImplementation = options.fetchImplementation ?? fetch;
+  const fetchImplementation =
+    options.ollamaContextTokensFor &&
+    isOllamaOpenAiCompatibleRoute(endpoint, endpointProfile.id)
+      ? createOllamaChatFetch({
+          contextTokensFor: options.ollamaContextTokensFor,
+          ...(options.fetchImplementation
+            ? { fetchImplementation: options.fetchImplementation }
+            : {}),
+        })
+      : (options.fetchImplementation ?? fetch);
   const route: ProviderRoute = {
     endpoint: endpoint.toString(),
     id: endpointProfile.id,

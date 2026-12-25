@@ -73,7 +73,7 @@ function parseRegion(value: unknown): RectV1 | undefined {
 }
 
 /**
- * Approval-gated Computer Control tools for Windows and macOS (M10).
+ * Approval-gated Computer Control tools for Windows, macOS and Linux (M10).
  *
  * Security invariants (AGENTS.md Rules 1–6):
  * - Rule 1 (No secrets): Never expose secrets in tool inputs/outputs; refuse
@@ -116,7 +116,7 @@ export interface ComputerToolContextV1 {
    * read by the approval rule, added to only by an approved open_app.
    */
   readonly taskApps?: Set<string>;
-  /** Close-ups, dragging and working from behind; so far only on a Mac. */
+  /** Close-ups and dragging (Mac and Linux) and working from behind (Mac). */
   readonly platform?: NodeJS.Platform;
   /** Lets Teyrin start a test copy of itself to look at and click through. */
   readonly testCopy?: ComputerTestCopyContextV1;
@@ -154,7 +154,9 @@ export function buildComputerTools(
     outcome.status === "done"
       ? reporter.report(`Done. ${outcome.message}`, signal)
       : writeResult(outcome);
-  const onMac = (context.platform ?? process.platform) === "darwin";
+  const platform = context.platform ?? process.platform;
+  const onMac = platform === "darwin";
+  const offersMore = onMac || platform === "linux";
   const testCopy = context.testCopy;
   const testCopyTools: TrustedChatToolV1[] = testCopy
     ? [
@@ -515,7 +517,7 @@ export function buildComputerTools(
           "Capture a bounded ephemeral PNG screenshot of the desktop or active window for visual inspection. Stored strictly in memory with short TTL and auto-wiped immediately when Stop is triggered. Content is untrusted desktop data.",
         name: "computer.screenshot",
         properties: {
-          ...(onMac
+          ...(offersMore
             ? {
                 region: {
                   additionalProperties: false,
@@ -749,9 +751,13 @@ export function buildComputerTools(
             );
             const actionName =
               clickCount === 2 ? `double-${button}-click` : `${button}-click`;
-            const targetDescription = resolvedElement
-              ? `[${resolvedElement.index}] ${resolvedElement.controlType} "${sanitizeInline(resolvedElement.name)}" at (${targetX}, ${targetY}) [physical]`
-              : `(${targetX}, ${targetY}) [${coordinateSpace}]`;
+            const pressed =
+              resolvedElement?.placed === false ? resolvedElement : undefined;
+            const targetDescription = pressed
+              ? `[${pressed.index}] ${pressed.controlType} "${sanitizeInline(pressed.name)}"`
+              : resolvedElement
+                ? `[${resolvedElement.index}] ${resolvedElement.controlType} "${sanitizeInline(resolvedElement.name)}" at (${targetX}, ${targetY}) [physical]`
+                : `(${targetX}, ${targetY}) [${coordinateSpace}]`;
 
             const request: ToolWriteRequestV1 = {
               destination: `Computer · ${winContext.title}`,
@@ -786,6 +792,10 @@ export function buildComputerTools(
                       elementName: resolvedElement.name,
                     }
                   : {}),
+                // Linux may not say what is there, so the owner is asked.
+                ...(platform === "linux" && !resolvedElement?.name.trim()
+                  ? { unknownControl: true }
+                  : {}),
                 windowTitle: winContext.title,
                 x: targetX,
                 y: targetY,
@@ -802,16 +812,22 @@ export function buildComputerTools(
             const outcome = await gate.run(
               request,
               async () => {
-                const res = await manager.click(
-                  {
-                    button,
-                    clickCount,
-                    coordinateSpace,
-                    x: targetX,
-                    y: targetY,
-                  },
-                  linkedSignal,
-                );
+                const res = pressed
+                  ? await manager.clickElement(
+                      pressed,
+                      { button, clickCount },
+                      linkedSignal,
+                    )
+                  : await manager.click(
+                      {
+                        button,
+                        clickCount,
+                        coordinateSpace,
+                        x: targetX,
+                        y: targetY,
+                      },
+                      linkedSignal,
+                    );
                 if (res.uipiBlocked) {
                   return {
                     message: `Click blocked by Windows UIPI in "${res.window.title || winContext.title}": ${res.uipiWarning ?? "Target window is elevated."}`,
@@ -1248,7 +1264,7 @@ export function buildComputerTools(
       manager,
       maxResultBytes,
       missingPermission: () => missingPermission("input"),
-      offerDrag: onMac,
+      offerDrag: offersMore,
       stepResult,
     }),
   ];

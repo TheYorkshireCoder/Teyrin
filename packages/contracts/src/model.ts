@@ -786,7 +786,7 @@ const JSON_NUMBER_TEXT = /^-?(?:0|[1-9]\d{0,15})(?:\.\d{1,15})?$/u;
 
 /**
  * Repairs the harmless type slips models make in tool arguments: a number or
- * true/false written as text, a list or object sent as a JSON string, one
+ * true/false written as text, a number in a list of text, a list or object sent as a JSON string, one
  * value where a list of them is expected, and null for a field that may be
  * left out. Every repair keeps the meaning, so nothing is guessed: unknown
  * fields, missing fields and out-of-range values are still refused.
@@ -847,7 +847,9 @@ function repairValue(
       const list = Array.isArray(value) ? value : parseJsonText(value, "[");
       if (Array.isArray(list)) {
         return list.map((item) =>
-          repairValue(item as JsonValue, items, depth + 1),
+          items.type === "string"
+            ? numberAsText(item as JsonValue)
+            : repairValue(item as JsonValue, items, depth + 1),
         );
       }
       // One value where a list is expected. Text that looks like a broken
@@ -874,6 +876,18 @@ function repairValue(
     default:
       return value;
   }
+}
+
+/**
+ * A price in a table cell is the same price as text. Past the safe range a
+ * number has already lost digits, so it is reported, not guessed.
+ */
+function numberAsText(value: JsonValue): JsonValue {
+  return typeof value === "number" &&
+    Math.abs(value) <= Number.MAX_SAFE_INTEGER &&
+    JSON_NUMBER_TEXT.test(String(value))
+    ? String(value)
+    : value;
 }
 
 function parseJsonText(value: JsonValue, opening: "[" | "{"): unknown {

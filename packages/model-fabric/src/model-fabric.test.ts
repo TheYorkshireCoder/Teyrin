@@ -3611,6 +3611,18 @@ test("Ollama OpenAI-compatible streaming handles omitted index and omitted id on
   assert.equal(Array.isArray(capturedBody?.tools), true);
   assert.equal(capturedBody?.tool_choice, "auto");
   assert.equal(capturedBody?.reasoning_effort, "none");
+  // Qwen 3.5 can write its whole answer as reasoning; other models are asked
+  // for nothing special.
+  for (const [model, effort] of [
+    ["qwen3.5:9b", "none"],
+    ["qwen3-coder:30b", undefined],
+    ["gemma3:4b", undefined],
+  ] as const) {
+    await collect(
+      ollamaGeneric.stream({ ...multiToolReq, model }, { apiKey: "local" }),
+    );
+    assert.equal(capturedBody?.reasoning_effort, effort, model);
+  }
 
   const completed = events.find((ev) => ev.type === "response.completed");
   assert.ok(completed && completed.type === "response.completed");

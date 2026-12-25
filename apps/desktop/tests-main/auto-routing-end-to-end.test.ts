@@ -33,6 +33,7 @@ import {
   preflightChat,
   rtAvailableModels,
   rtContextBudget,
+  rtHasBoundedCapability,
   rtOrderedAutoCandidates,
   rtResolveProvider,
   rtPeekToolProfileRouteHint,
@@ -956,4 +957,36 @@ test("local_only is a hard scope across ordering, resolution, preflight, context
     db.close();
     rmSync(dir, { force: true, recursive: true });
   }
+});
+
+test("a local model that reads images can be sent one, and one that can't is refused", async () => {
+  const ollama = makeProvider("ollama", "Ollama", ["qwen3.5:9b"], {
+    accepted: ["public", "internal", "confidential", "restricted"],
+    allowed: ["public", "internal", "confidential", "restricted"],
+    local: true,
+  });
+  const eligible = async (capabilities: readonly string[]) => {
+    const ctx = {
+      state: {
+        modelCatalogue: { isModelsDevFresh: async () => false },
+        now: () => Date.parse("2026-12-25T12:00:00.000Z"),
+        probeOllamaModelCapabilities: async () => ({
+          capabilities,
+          hasToolsTemplate: true,
+          supportsNativeTools: true,
+        }),
+        usesCustomOllamaProbe: true,
+      },
+    } as unknown as FounderRuntimeContext;
+    return await rtHasBoundedCapability(ctx, ollama, "qwen3.5:9b", {
+      dataClassifications: ["internal"],
+      effectiveDataClassification: "internal",
+      jsonSchema: true,
+      minContextTokens: 5_000,
+      toolCalling: true,
+      vision: true,
+    });
+  };
+  assert.equal(await eligible(["completion", "tools", "vision"]), true);
+  assert.equal(await eligible(["completion", "tools"]), false);
 });

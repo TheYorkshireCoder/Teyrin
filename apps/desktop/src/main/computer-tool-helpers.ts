@@ -360,6 +360,9 @@ export function elementLines(inspection: ComputerUiInspectionV1): string[] {
     const safeName = el.isPassword
       ? "[password field]"
       : sanitizeInline(el.name);
+    if (el.placed === false) {
+      return `[${el.index}] ${el.controlType} "${safeName}"${autoId} (click by elementIndex)${disabledTag}${pwdTag}`;
+    }
     return `[${el.index}] ${el.controlType} "${safeName}"${autoId} center=(${el.center.x},${el.center.y}) bounds=(${el.bounds.x},${el.bounds.y} ${el.bounds.width}x${el.bounds.height})${disabledTag}${pwdTag}`;
   });
 }

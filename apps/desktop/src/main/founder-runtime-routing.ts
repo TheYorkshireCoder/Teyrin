@@ -492,8 +492,35 @@ export async function completeInBackground(
         ]
       : backgroundOrder;
 
+  // Among local models, use the one that is already loaded, listed or not:
+  // swapping models for a side question would make the person's own reply wait
+  // for both loads.
+  const loadedLocal = ctx.state.localResources.getSnapshot().loadedModel;
+  const firstLocal = orderedCandidates.findIndex(
+    ({ providerId }) => providerId === "ollama",
+  );
+  const sideCandidates =
+    needsVision ||
+    firstLocal < 0 ||
+    roleCandidate?.providerId === "ollama" ||
+    loadedLocal?.providerId !== "ollama"
+      ? orderedCandidates
+      : [
+          ...orderedCandidates.slice(0, firstLocal),
+          orderedCandidates.find(
+            ({ model, providerId }) =>
+              providerId === "ollama" && model === loadedLocal.modelId,
+          ) ?? { model: loadedLocal.modelId, providerId: "ollama" as const },
+          ...orderedCandidates
+            .slice(firstLocal)
+            .filter(
+              ({ model, providerId }) =>
+                providerId !== "ollama" || model !== loadedLocal.modelId,
+            ),
+        ];
+
   let definition: RuntimeProviderDefinition | undefined;
-  for (const candidate of orderedCandidates) {
+  for (const candidate of sideCandidates) {
     if (
       candidate.contextTokens !== undefined &&
       candidate.contextTokens < requirements.minContextTokens
@@ -3824,6 +3851,16 @@ export async function rtHasBoundedCapability(
     }
   }
   if (!capability) return false;
+  // A local model says for itself whether it reads images. The turn asks the
+  // same question before sending one, so the two must agree.
+  if (
+    requirements.vision === true &&
+    capability.supportsVision !== true &&
+    definition.policy.endpointProfile.dataHandling.local === true &&
+    (await rtSupportsVisionFor(ctx, definition, model))
+  ) {
+    capability = { ...capability, supportsVision: true };
+  }
   const registry = new fabric.CapabilityRegistry();
   registry.register(capability);
   const request: ModelRequest = {

@@ -14,7 +14,12 @@ import { errorMessage, type InputSensitivity } from "../types/app";
 import { OS_NAME, THIS_COMPUTER } from "../utils/platform-copy";
 
 export type VoiceSttEngine =
-  "auto" | "gemini" | "local-macos" | "local-windows" | "openai";
+  | "auto"
+  | "gemini"
+  | "local-linux"
+  | "local-macos"
+  | "local-windows"
+  | "openai";
 export type VoiceTtsEngine = "openai" | "system";
 export type VoicePhase =
   "idle" | "listening" | "speaking" | "thinking" | "transcribing";
@@ -874,18 +879,22 @@ export function VoiceModeOverlay({
                   forceLocalVoice
                     ? isMacPlatform()
                       ? "local-macos"
-                      : "local-windows"
+                      : OS_NAME === "Linux"
+                        ? "local-linux"
+                        : "local-windows"
                     : config.sttEngine
                 }
               >
                 <option value="auto">Auto (best available)</option>
                 {isMacPlatform() ? (
                   <option value="local-macos">Local macOS (On-device)</option>
+                ) : OS_NAME === "Linux" ? (
+                  <option value="local-linux">
+                    On this computer (whisper.cpp)
+                  </option>
                 ) : (
                   <option value="local-windows">
-                    {OS_NAME === "Linux"
-                      ? "On this computer (not on Linux yet)"
-                      : "Local Windows (On-device)"}
+                    Local Windows (On-device)
                   </option>
                 )}
                 <option value="openai">

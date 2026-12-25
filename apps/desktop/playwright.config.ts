@@ -19,6 +19,8 @@ export default defineConfig({
           },
         }
       : {}),
+    // Dates are checked as they read here, wherever the tests run.
+    locale: "en-GB",
     viewport: { width: 1280, height: 800 },
   },
 });

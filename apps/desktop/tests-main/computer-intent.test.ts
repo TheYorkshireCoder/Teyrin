@@ -54,10 +54,11 @@ test("ordinary chat and coding requests do not", () => {
   }
 });
 
-test("computer control is offered on macOS and Windows only", () => {
+test("computer control is offered on macOS, Windows and Linux", () => {
   assert.equal(computerControlSupported("darwin"), true);
   assert.equal(computerControlSupported("win32"), true);
-  assert.equal(computerControlSupported("linux"), false);
+  assert.equal(computerControlSupported("linux"), true);
+  assert.equal(computerControlSupported("freebsd"), false);
 });
 
 const NOTES_TURN = [

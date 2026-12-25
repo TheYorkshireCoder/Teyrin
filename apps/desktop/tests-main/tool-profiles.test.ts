@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   ARTIFACT_CREATION_SAFE_TOOL_NAMES_V1,
   TOOL_PROFILE_DEFINITIONS_V1,
+  concernsPrices,
   filterToolsForProfile,
   isArtifactCreationSafeTool,
   isChatModeApprovedActionTool,
@@ -922,4 +923,57 @@ test("a web address does not hide a request for the browser", () => {
   ]) {
     assert.equal(requestsBrowserInspection(prompt), false, prompt);
   }
+});
+
+test("a job that reads first and then makes a file keeps the tools to make it", () => {
+  const profileFor = (prompt: string, codingSessionActive = true) =>
+    selectAdaptiveToolProfile({
+      chatMode: "build",
+      codingSessionActive,
+      isLocalModel: true,
+      prompt,
+    });
+  for (const prompt of [
+    "Read sales.csv. Work out the total revenue for each region and save it as totals.json",
+    "Read notes.txt and put the action points in actions.md",
+    "Check the CSV files and combine them into one called all.csv",
+    "Find the misspelt names in names.txt and correct them",
+  ]) {
+    const decision = profileFor(prompt);
+    assert.equal(decision.readOnly, false, prompt);
+    const names = filterToolsForProfile(FULL_SAMPLE_CATALOG, decision, {
+      prompt,
+    }).map(({ name }) => name);
+    assert.ok(names.includes("code.edit"), prompt);
+    assert.ok(names.includes("code.run"), prompt);
+  }
+  for (const prompt of [
+    "Read sales.csv and tell me which region did best",
+    "Explain how prices are worked out in price.py",
+    "What does the code in src/tax.ts do? Describe it",
+  ]) {
+    assert.equal(profileFor(prompt).readOnly, true, prompt);
+  }
+  // Ask and Plan stay read-only whatever is asked for.
+  assert.equal(
+    selectAdaptiveToolProfile({
+      chatMode: "plan",
+      codingSessionActive: true,
+      prompt: "Read notes.txt and put the action points in actions.md",
+    }).readOnly,
+    true,
+  );
+});
+
+test("a described quote with money in it counts as a priced document", () => {
+  assert.equal(
+    concernsPrices(
+      "Create a professional one-page quote in Word for Mrs Patel: 2 doors at £320.00 each, VAT at 20%",
+    ),
+    true,
+  );
+  assert.equal(
+    concernsPrices("Put a famous Churchill quote on the slide"),
+    false,
+  );
 });

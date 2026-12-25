@@ -18,6 +18,7 @@ import {
   BrowserControlManager,
   BrowserStoppedError,
   createPlaywrightBrowserDriver,
+  snapBrowserDirectory,
   formatMissingBrowserError,
   getSystemBrowserExecutableCandidates,
   resolveBrowserExecutable,
@@ -1810,6 +1811,23 @@ test("Browser driver opens a visible window on Teyrin's own saved profile and fa
   assert.equal(plainLaunches.length, 1);
   assert.equal(plainLaunches[0]?.["headless"], false);
   await fallback.close();
+
+  // Ubuntu's Chromium keeps its sign-ins where it is allowed to.
+  assert.equal(
+    snapBrowserDirectory("/usr/bin/chromium-browser", {
+      env: { HOME: "/home/me" },
+      existsSync: () => true,
+      platform: "linux",
+    }),
+    "/home/me/snap/chromium/common/teyrin",
+  );
+  assert.equal(
+    snapBrowserDirectory("/usr/bin/chromium", {
+      env: { HOME: "/home/me" },
+      platform: "linux",
+    }),
+    undefined,
+  );
 
   // Without a profile folder every session is a throwaway one.
   const throwaway = await driver.launch({ headless: true });

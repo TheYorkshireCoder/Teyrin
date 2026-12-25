@@ -7,6 +7,11 @@
 //   node scripts/release-feed.mjs pack --app <Teyrin.app> --key <private.pem>
 //     --url <https address the zip will have> --out <folder>
 //     Zips the signed, notarised app and writes the signed feed beside it.
+//   node scripts/release-feed.mjs announce --platform linux --arch x64
+//     --file <Teyrin-….deb> --build <build-info.json> --version <x.y.z>
+//     --key <private.pem> --url <https address of the file> --out <folder>
+//     Signs the news of a Linux or Windows version. Teyrin then shows it and
+//     opens the download page; it installs nothing there.
 import { Buffer } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import {
@@ -96,6 +101,60 @@ export function insideApp(app, file) {
   }
 }
 
+export async function announce(values) {
+  for (const name of [
+    "build",
+    "file",
+    "key",
+    "out",
+    "platform",
+    "url",
+    "version",
+  ]) {
+    if (!values[name]) throw new Error(`--${name} is needed.`);
+  }
+  if (values.platform !== "linux" && values.platform !== "win32") {
+    throw new Error("--platform is linux or win32; use pack for a Mac.");
+  }
+  if (new URL(values.url).protocol !== "https:") {
+    throw new Error("--url must use HTTPS.");
+  }
+  if (!values.file.includes(values.version)) {
+    throw new Error("The file's name does not have that version in it.");
+  }
+  const build = JSON.parse(readFileSync(values.build, "utf8"));
+  if (build.dirty) {
+    throw new Error("This build has uncommitted changes. Build from a commit.");
+  }
+  const out = resolve(values.out);
+  mkdirSync(out, { recursive: true });
+  const feed = join(
+    out,
+    `teyrin-${values.platform === "linux" ? "linux" : "windows"}-${values.arch}.json`,
+  );
+  const manifest = {
+    schemaVersion: 1,
+    channel: values.channel,
+    version: values.version,
+    builtAt: build.builtAt,
+    commit: build.commit,
+    platform: values.platform,
+    arch: values.arch,
+    artifactUrl: values.url,
+    artifactSha256: await sha256(values.file),
+    artifactSizeBytes: statSync(values.file).size,
+  };
+  writeFileSync(
+    feed,
+    JSON.stringify(
+      signFeed(manifest, readFileSync(values.key, "utf8")),
+      null,
+      2,
+    ) + "\n",
+  );
+  return { feed };
+}
+
 async function pack(values) {
   for (const name of ["app", "key", "out", "url"]) {
     if (!values[name]) throw new Error(`--${name} is needed.`);
@@ -147,6 +206,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     allowPositionals: true,
     options: {
       app: { type: "string" },
+      build: { type: "string" },
+      file: { type: "string" },
+      platform: { type: "string" },
+      version: { type: "string" },
       arch: { default: "arm64", type: "string" },
       channel: { default: "stable", type: "string" },
       key: { type: "string" },
@@ -160,9 +223,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     else if (command === "licence-keys" && folder)
       console.log(makeKeys(folder, "licence"));
     else if (command === "pack") console.log(await pack(values));
+    else if (command === "announce") console.log(await announce(values));
     else
       throw new Error(
-        "Use: release-feed.mjs keys|licence-keys <folder> | pack --app …",
+        "Use: release-feed.mjs keys|licence-keys <folder> | pack --app … | announce --platform …",
       );
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);

@@ -105,10 +105,11 @@ async function findAgain(
   const controls = all.filter((el) => el.controlType !== "StaticText");
   const matches = controls.length > 0 ? controls : all;
   const unmoved = seen
-    ? matches.find(
-        (el) =>
-          Math.abs(el.center.x - seen.center.x) <= 4 &&
-          Math.abs(el.center.y - seen.center.y) <= 4,
+    ? matches.find((el) =>
+        seen.placed === false
+          ? el.index === seen.index
+          : Math.abs(el.center.x - seen.center.x) <= 4 &&
+            Math.abs(el.center.y - seen.center.y) <= 4,
       )
     : undefined;
   const found = unmoved ?? (matches.length === 1 ? matches[0] : undefined);
@@ -155,15 +156,12 @@ export function buildComputerStepTools(
           label: `Click ${seen ? `${seen.controlType} ` : ""}"${sanitizeInline(name)}"`,
           payload: { action: "computer.click", elementName: name },
           run: async (signal) => {
-            const { center } = await findAgain(
+            const found = await findAgain(
               manager,
               { name, ...(seen ? { seen } : {}) },
               signal,
             );
-            return manager.click(
-              { coordinateSpace: "physical", x: center.x, y: center.y },
-              signal,
-            );
+            return manager.clickElement(found, {}, signal);
           },
         };
       }

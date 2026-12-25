@@ -1902,7 +1902,10 @@ export async function assembleChatTurnToolsAndContext(
           ? 12
           : undefined
       : undefined;
+  // Online models get every tool. For a local one the descriptions alone would
+  // fill its chat before the second step, so it gets the ones the job needs.
   const isUnifiedToolLoop =
+    !routeHint.isLocalModel &&
     !reviewOnly &&
     !options?.scheduledReadOnly &&
     effectiveChatMode !== "plan" &&
@@ -2121,7 +2124,9 @@ export async function assembleChatTurnToolsAndContext(
     signal,
     transcript,
   }) => {
-    if (signal.aborted) return undefined;
+    // A local model can't write a summary in the time allowed, and the reply
+    // would wait for it. Older steps are shortened without a model instead.
+    if (signal.aborted || routeHint.isLocalModel) return undefined;
     const classification = highestDataClassification([
       turnState.observedClassification,
       "internal",

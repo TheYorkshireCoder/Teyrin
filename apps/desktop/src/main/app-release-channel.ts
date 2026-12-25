@@ -120,11 +120,15 @@ export async function checkReleaseChannel(
     message: string,
   ): ReleaseCheckV1 => ({ status: { ...base, message, state } });
 
+  // Only a Mac copy can check a replacement against its own signature. On the
+  // others the news is signed and the system's installer does the rest.
+  const byHand =
+    env.isPackaged && (env.platform === "linux" || env.platform === "win32");
   const currentApp =
     env.platform === "darwin" && env.isPackaged
       ? appBundleFromExecPath(env.execPath)
       : undefined;
-  if (!currentApp || !stamp) {
+  if ((!currentApp && !byHand) || !stamp) {
     return answer(
       "unsupported",
       "This copy of Teyrin can't update itself. Download the new version and install it over this one.",
@@ -136,7 +140,8 @@ export async function checkReleaseChannel(
     currentVersion: env.currentVersion,
     expectedArch: env.arch,
     expectedPlatform: env.platform,
-    feedUrl: channel.feedUrl,
+    // One Linux build makes packages for both kinds of processor.
+    feedUrl: channel.feedUrl.replace("{arch}", env.arch),
     fetcher: (url, init) =>
       runFetch(url, {
         ...init,
@@ -158,6 +163,22 @@ export async function checkReleaseChannel(
       : answer("blocked", `The update was refused: ${reason}`);
   }
   const { manifest } = checked;
+  const candidate = {
+    builtAt: manifest.builtAt,
+    commit: manifest.commit,
+    version: manifest.version,
+  };
+  if (!currentApp) {
+    return {
+      status: {
+        ...base,
+        byHand: true,
+        candidate,
+        message: `Teyrin ${manifest.version} is out. Download it and install it over this copy; your chats and settings are kept.`,
+        state: "available",
+      },
+    };
+  }
   if (manifest.artifactSizeBytes > MAX_DOWNLOAD_BYTES) {
     return answer("blocked", "The update was refused: it is too large.");
   }
@@ -172,11 +193,7 @@ export async function checkReleaseChannel(
     offer: { currentApp, manifest, teamId: installed.teamId },
     status: {
       ...base,
-      candidate: {
-        builtAt: manifest.builtAt,
-        commit: manifest.commit,
-        version: manifest.version,
-      },
+      candidate,
       message: `Teyrin ${manifest.version} is ready to install.`,
       state: "available",
     },

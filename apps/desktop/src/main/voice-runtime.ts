@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { buildHostCommandEnv } from "./host-command-runner.js";
@@ -29,6 +29,7 @@ export const VOICE_STT_ENGINES = [
   "auto",
   "local-windows",
   "local-macos",
+  "local-linux",
   "openai",
   "gemini",
 ] as const;
@@ -179,6 +180,8 @@ export interface DesktopVoiceRuntimeOptionsV1 {
   readonly fileExists?: (filePath: string) => boolean;
   /** Optional macOS command runner override (for testing `/usr/bin/say` & whisper). */
   readonly runMacCommand?: VoiceMacCommandRunnerV1;
+  /** Optional whisper.cpp model finder override (for testing). */
+  readonly findWhisperModel?: (binary: string) => string | undefined;
   /** Optional PowerShell runner override (for testing). */
   readonly runPowerShell?: VoicePowerShellRunnerV1;
   /** Optional temp directory override for local Windows WAV transcription. */
@@ -489,6 +492,7 @@ export class DesktopVoiceRuntime {
   readonly #readProviderCredential: VoiceCredentialReaderV1;
   readonly #requestTimeoutMs: number;
   readonly #runMacCommand: VoiceMacCommandRunnerV1;
+  readonly #findWhisperModel: (binary: string) => string | undefined;
   readonly #runPowerShell: VoicePowerShellRunnerV1;
   readonly #tempDir: string;
 
@@ -512,6 +516,7 @@ export class DesktopVoiceRuntime {
     this.#fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.#fileExists = options.fileExists ?? existsSync;
     this.#runMacCommand = options.runMacCommand ?? defaultRunMacCommand;
+    this.#findWhisperModel = options.findWhisperModel ?? findWhisperModel;
     this.#runPowerShell = options.runPowerShell ?? defaultRunPowerShell;
     this.#tempDir = options.tempDir ?? tmpdir();
     this.#platform = options.platform ?? process.platform;
@@ -664,18 +669,21 @@ export class DesktopVoiceRuntime {
 
     if (
       requestedEngine === "local-windows" ||
-      requestedEngine === "local-macos"
+      requestedEngine === "local-macos" ||
+      requestedEngine === "local-linux"
     ) {
       const localResult =
-        requestedEngine === "local-windows"
-          ? {
-              engine: "local-windows" as const,
-              text: await this.#transcribeWithLocalWindows(wavBuffer),
-            }
-          : {
-              engine: "local-macos" as const,
-              text: await this.#transcribeWithLocalMacOs(wavBuffer),
-            };
+        this.#platform === "linux" || requestedEngine === "local-linux"
+          ? await this.#transcribeLocally(wavBuffer)
+          : requestedEngine === "local-windows"
+            ? {
+                engine: "local-windows" as const,
+                text: await this.#transcribeWithLocalWindows(wavBuffer),
+              }
+            : {
+                engine: "local-macos" as const,
+                text: await this.#transcribeWithWhisper(wavBuffer),
+              };
       return {
         text: localResult.text,
         engine: localResult.engine,
@@ -925,10 +933,24 @@ export class DesktopVoiceRuntime {
       }
       const whisperBin = this.#resolveMacOsWhisperBinary();
       return {
-        localMacOsSttAvailable: whisperBin !== undefined,
+        localMacOsSttAvailable:
+          whisperBin !== undefined &&
+          this.#findWhisperModel(whisperBin) !== undefined,
         localWindowsSttAvailable: false,
         probedAtMs: nowMs,
         systemTtsVoices: voices,
+      };
+    }
+    if (this.#platform === "linux") {
+      const whisperBin = this.#resolveMacOsWhisperBinary();
+      return {
+        localMacOsSttAvailable: false,
+        // The overlay reads this as "speech works on this computer".
+        localWindowsSttAvailable:
+          whisperBin !== undefined &&
+          this.#findWhisperModel(whisperBin) !== undefined,
+        systemTtsVoices: [],
+        probedAtMs: this.#now(),
       };
     }
     if (this.#platform !== "win32") {
@@ -984,7 +1006,7 @@ export class DesktopVoiceRuntime {
   }
 
   #resolveMacOsWhisperBinary(): string | undefined {
-    for (const candidate of ["whisper-cli", "whisper-cpp", "whisper"]) {
+    for (const candidate of ["whisper-cli", "whisper-cpp"]) {
       const resolved = resolveMacOsBinary(candidate, {
         fileExists: this.#fileExists,
         platform: "darwin",
@@ -995,18 +1017,13 @@ export class DesktopVoiceRuntime {
   }
 
   async #transcribeLocally(wavBuffer: Buffer): Promise<{
-    readonly engine: "local-macos" | "local-windows";
+    readonly engine: "local-linux" | "local-macos" | "local-windows";
     readonly text: string;
   }> {
-    if (this.#platform === "linux") {
-      throw new Error(
-        "On-device speech recognition is not available on Linux yet. Nothing was sent. Choose OpenAI or Gemini in voice settings to use an online service.",
-      );
-    }
-    if (this.#platform === "darwin") {
+    if (this.#platform === "darwin" || this.#platform === "linux") {
       return {
-        engine: "local-macos",
-        text: await this.#transcribeWithLocalMacOs(wavBuffer),
+        engine: this.#platform === "darwin" ? "local-macos" : "local-linux",
+        text: await this.#transcribeWithWhisper(wavBuffer),
       };
     }
     return {
@@ -1015,16 +1032,27 @@ export class DesktopVoiceRuntime {
     };
   }
 
-  async #transcribeWithLocalMacOs(wavBuffer: Buffer): Promise<string> {
-    if (this.#platform !== "darwin") {
+  /** whisper.cpp, which the owner installs, on a Mac or Linux. */
+  async #transcribeWithWhisper(wavBuffer: Buffer): Promise<string> {
+    if (this.#platform !== "darwin" && this.#platform !== "linux") {
       throw new Error(
         "On-device macOS speech recognition is only available on macOS.",
       );
     }
+    const online =
+      "or configure an OpenAI or Gemini API key in Settings → Models & Keys. Nothing was sent.";
     const whisperBin = this.#resolveMacOsWhisperBinary();
     if (!whisperBin) {
       throw new Error(
-        "On-device macOS voice transcription requires whisper-cpp (install with: brew install whisper-cpp), or configure an OpenAI or Gemini API key in Settings → Models & Keys.",
+        this.#platform === "darwin"
+          ? `On-device macOS voice transcription requires whisper-cpp (install with: brew install whisper-cpp), ${online}`
+          : `On-device speech needs whisper.cpp with its whisper-cli command on this computer, ${online}`,
+      );
+    }
+    const model = this.#findWhisperModel(whisperBin);
+    if (!model) {
+      throw new Error(
+        `On-device speech needs a whisper.cpp voice model. Put one, such as ggml-base.bin, in ~/.local/share/whisper.cpp, ${online}`,
       );
     }
     const tempPath = join(this.#tempDir, `teyrin-voice-${randomUUID()}.wav`);
@@ -1033,13 +1061,22 @@ export class DesktopVoiceRuntime {
     try {
       const { stdout } = await this.#runMacCommand(
         whisperBin,
-        ["-nt", "-f", tempPath],
+        [
+          "-m",
+          model,
+          // English-only models refuse any other setting.
+          ...(model.includes(".en.") ? [] : ["-l", "auto"]),
+          "-nt",
+          "-np",
+          "-f",
+          tempPath,
+        ],
         { timeoutMs: this.#localSttTimeoutMs },
       );
       return stdout.trim();
     } catch (error) {
       throw new Error(
-        `Local macOS speech recognition failed: ${sanitizeErrorMessage(error)}. Configure an OpenAI or Gemini API key in Settings → Models & Keys if offline recognition is unavailable.`,
+        `On-device speech recognition failed: ${sanitizeErrorMessage(error)}. Configure an OpenAI or Gemini API key in Settings → Models & Keys if offline recognition is unavailable.`,
         { cause: error },
       );
     } finally {
@@ -1512,6 +1549,40 @@ function normalizeSensitivity(value: unknown): VoiceSensitivityV1 {
   return "internal";
 }
 
+const WHISPER_MODEL_ORDER = ["small", "base", "turbo", "medium", "tiny"];
+
+/** The most suitable whisper.cpp model in the places people keep them. */
+export function findWhisperModel(
+  binary: string,
+  home: string = homedir(),
+  list: (folder: string) => readonly string[] = (folder) => readdirSync(folder),
+): string | undefined {
+  const rank = (name: string) => {
+    const at = WHISPER_MODEL_ORDER.findIndex((size) => name.includes(size));
+    return at < 0 ? WHISPER_MODEL_ORDER.length : at;
+  };
+  for (const folder of [
+    join(home, ".local/share/whisper.cpp"),
+    join(home, ".cache/whisper.cpp"),
+    join(home, "whisper.cpp/models"),
+    join(dirname(binary), "../share/whisper-cpp"),
+    join(dirname(binary), "../share/whisper.cpp"),
+    "/usr/share/whisper.cpp/models",
+  ]) {
+    try {
+      const [best] = list(folder)
+        // Homebrew ships a "for-tests" model that hears nothing.
+        .filter((name) => /^ggml-[\w.-]+\.bin$/u.test(name))
+        .filter((name) => !name.includes("silero"))
+        .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "en"));
+      if (best) return join(folder, best);
+    } catch {
+      // That folder isn't there.
+    }
+  }
+  return undefined;
+}
+
 function resolveOpenAiVoice(preferredVoice: string): VoiceOpenAiTtsVoiceV1 {
   const normalized = preferredVoice.trim().toLowerCase();
   if ((OPENAI_TTS_VOICES as readonly string[]).includes(normalized)) {
@@ -1527,9 +1598,18 @@ function resolveEffectiveDefaultSttEngine(
   platform: NodeJS.Platform = process.platform,
 ): ResolvedVoiceSttEngineV1 {
   const localDefault: ResolvedVoiceSttEngineV1 =
-    platform === "darwin" ? "local-macos" : "local-windows";
-  if (configured === "local-windows") return "local-windows";
-  if (configured === "local-macos") return "local-macos";
+    platform === "darwin"
+      ? "local-macos"
+      : platform === "linux"
+        ? "local-linux"
+        : "local-windows";
+  if (
+    configured === "local-linux" ||
+    configured === "local-macos" ||
+    configured === "local-windows"
+  ) {
+    return platform === "linux" ? "local-linux" : configured;
+  }
   if (configured === "openai") {
     return openAiConfigured ? "openai" : localDefault;
   }

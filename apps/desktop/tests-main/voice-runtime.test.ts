@@ -9,6 +9,7 @@ import {
   DesktopVoiceRuntime,
   MAX_VOICE_WAV_BYTES,
   VOICE_CONFIG_FILENAME,
+  findWhisperModel,
   stripMarkdownForSpeech,
   validateWavBuffer,
   type VoicePowerShellRunnerV1,
@@ -539,4 +540,74 @@ test("auto STT resolves OpenAI then Gemini, confidential opt-in allows confident
       return true;
     },
   );
+});
+
+test("Linux and Mac hear with whisper.cpp and its model, and say what is missing", async () => {
+  const wav = createTestWavBuffer().toString("base64");
+  for (const platform of ["linux", "darwin"] as const) {
+    const ran: (readonly string[])[] = [];
+    const runtime = (model: string | undefined, installed = true) =>
+      new DesktopVoiceRuntime({
+        fetchImpl: () => assert.fail("nothing is sent"),
+        fileExists: (path: string) =>
+          installed && path.endsWith("/whisper-cli"),
+        findWhisperModel: () => model,
+        platform,
+        readCredential: async () => null,
+        runMacCommand: async (_command: string, args: readonly string[]) => {
+          ran.push(args);
+          return { stderr: "", stdout: " Hello there. \n" };
+        },
+        userDataPath: tmpdir(),
+      } as never);
+    const heard = await runtime("/models/ggml-base.bin").transcribeAudio({
+      audioBase64: wav,
+      localOnly: true,
+    });
+    assert.equal(heard.text, "Hello there.");
+    assert.equal(
+      heard.engine,
+      platform === "linux" ? "local-linux" : "local-macos",
+    );
+    assert.deepEqual(ran.at(-1)!.slice(0, 4), [
+      "-m",
+      "/models/ggml-base.bin",
+      "-l",
+      "auto",
+    ]);
+    await runtime("/models/ggml-base.en.bin").transcribeAudio({
+      audioBase64: wav,
+      localOnly: true,
+    });
+    assert.ok(!ran.at(-1)!.includes("-l"));
+    for (const [missing, words] of [
+      [runtime(undefined), /ggml-base\.bin/u],
+      [runtime(undefined, false), /whisper/u],
+    ] as const) {
+      await assert.rejects(
+        missing.transcribeAudio({ audioBase64: wav, localOnly: true }),
+        words,
+      );
+    }
+  }
+});
+
+test("the best whisper.cpp model is found, never Homebrew's test one", () => {
+  const folders: Record<string, readonly string[]> = {
+    "/home/me/.cache/whisper.cpp": ["ggml-tiny.bin", "ggml-base.en.bin"],
+    "/opt/homebrew/share/whisper-cpp": [
+      "for-tests-ggml-tiny.bin",
+      "ggml-silero-v5.1.2.bin",
+    ],
+  };
+  const list = (folder: string) => {
+    if (!folders[folder]) throw new Error("ENOENT");
+    return folders[folder];
+  };
+  const bin = "/opt/homebrew/bin/whisper-cli";
+  assert.equal(
+    findWhisperModel(bin, "/home/me", list),
+    "/home/me/.cache/whisper.cpp/ggml-base.en.bin",
+  );
+  assert.equal(findWhisperModel(bin, "/home/other", list), undefined);
 });

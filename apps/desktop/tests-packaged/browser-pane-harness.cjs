@@ -71,6 +71,22 @@ async function run() {
   });
   const result = {};
 
+  // Teyrin is the first to use the browser: no tab, and no page in it yet.
+  const early = new BrowserControlManager({
+    driver: createCdpBrowserDriver(async () => pane.connect()),
+  });
+  const earlyStart = Date.now();
+  result.first = await early.open(`${origin}/`);
+  result.firstMs = Date.now() - earlyStart;
+  const firstShot = await early.screenshot();
+  result.firstShot = { height: firstShot.height, width: firstShot.width };
+  result.firstBack = pane.getState().canGoBack;
+  const following = Date.now();
+  result.followed = (await early.click("a")).url;
+  result.followMs = Date.now() - following;
+  await early.close();
+  await pane.clear();
+
   // The owner browses first.
   await pane.act({
     kind: "navigate",

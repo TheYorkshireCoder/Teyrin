@@ -27,6 +27,7 @@ import {
   type ProviderAdapter,
   type ProviderRoute,
 } from "./adapter-shared.js";
+import { linuxContainmentInvocation } from "./linux-containment.js";
 import {
   LOCAL_CLI_PROVIDER_IDS,
   NATIVE_CLI_SESSION_PROTOCOLS,
@@ -1695,7 +1696,7 @@ const PROVIDER_CONFIG_DIRECTORIES: Readonly<
     [".antigravity"],
     ["Library", "Application Support", "Antigravity"],
   ],
-  "claude-cli": [["claude"], ["Library", "Application Support", "Claude"]],
+  "claude-cli": [[".claude"], ["Library", "Application Support", "Claude"]],
   "codex-cli": [[".codex"], ["Library", "Application Support", "Codex"]],
   "gemini-cli": [[".gemini"], [".config", "gemini"]],
   "opencode-cli": [
@@ -1806,10 +1807,9 @@ export function nativeCliSeatbeltProfile(input: {
   const readOnlyPaths = [posixPath.dirname(realBinary), ...readOnlyToolchains];
   const loopbackBlocks = (input.blockedLoopbackPorts ?? [])
     .filter((port) => Number.isInteger(port) && port > 0 && port < 65_536)
-    .flatMap((port) => [
-      `(deny network-outbound (remote ip "localhost:${port}"))`,
-      `(deny network-outbound (remote ip "0.0.0.0:${port}"))`,
-    ]);
+    // Seatbelt takes only `*` or `localhost` as the host and refuses the whole
+    // profile otherwise; localhost covers 127.0.0.1, ::1 and 0.0.0.0.
+    .map((port) => `(deny network-outbound (remote ip "localhost:${port}"))`);
   return [
     "(version 1)",
     "(allow default)",
@@ -1822,9 +1822,95 @@ export function nativeCliSeatbeltProfile(input: {
   ].join("\n");
 }
 
+/** Linux's own places for toolchains and engine caches. */
+const LINUX_READ_ONLY_TOOLCHAINS: readonly (readonly string[])[] = [
+  [".npm"],
+  [".bun"],
+  [".nvm"],
+  [".fnm"],
+  [".volta"],
+  [".cache", "node"],
+  [".local", "share", "fnm"],
+  [".local", "share", "pnpm"],
+];
+const LINUX_CACHE_DIRECTORIES: Readonly<
+  Record<NativeCliSessionProviderIdV1, readonly (readonly string[])[]>
+> = {
+  "antigravity-cli": [[".cache", "agy"]],
+  "claude-cli": [
+    [".cache", "claude"],
+    [".cache", "claude-cli-nodejs"],
+    [".local", "state", "claude"],
+  ],
+  "codex-cli": [[".cache", "codex"]],
+  "gemini-cli": [[".cache", "gemini"]],
+  "opencode-cli": [[".cache", "opencode"]],
+};
+
+/** The package a script belongs to, whose neighbours it loads when it runs. */
+function installFolder(realBinary: string): string {
+  const packages = realBinary.indexOf("/node_modules/");
+  return packages > 0
+    ? realBinary.slice(0, packages + "/node_modules".length)
+    : posixPath.dirname(realBinary);
+}
+
 /**
- * Wraps a native coding CLI in the operating system's macOS Seatbelt profile.
- * Other platforms fail closed until an equivalent process sandbox exists.
+ * The same limits as the Mac profile: the engine reads the system, its own
+ * install, settings and caches, and the workspace. The rest of the home
+ * folder, other drives and the desktop's sockets are not there for it.
+ */
+function nativeCliBubblewrapInvocation(input: {
+  readonly args: readonly string[];
+  readonly binaryPath: string;
+  readonly blockedLoopbackPorts?: readonly number[];
+  readonly env?: NodeJS.ProcessEnv;
+  readonly providerId: NativeCliSessionProviderIdV1;
+  readonly workspaceRoot: string;
+}): { readonly args: readonly string[]; readonly command: string } {
+  const env = input.env ?? process.env;
+  const home = env["HOME"] ?? homedir();
+  const inHome = (segments: readonly string[]) =>
+    posixPath.join(home, ...segments);
+  let realBinary = input.binaryPath;
+  try {
+    realBinary = realpathSync(input.binaryPath);
+  } catch {
+    // Reported as a missing program when it is started.
+  }
+  const custom = PROVIDER_ENV_DIRECTORIES[input.providerId]
+    .map((key) => env[key])
+    .filter((value): value is string => Boolean(value));
+  return linuxContainmentInvocation({
+    args: input.args,
+    blockedLoopbackPorts: input.blockedLoopbackPorts ?? [],
+    command: realBinary,
+    cwd: input.workspaceRoot,
+    hidden: ["/home", "/root", "/media", "/mnt", home].filter(
+      (path) => path === home || existsSync(path),
+    ),
+    network: true,
+    readOnly: [
+      "/opt",
+      "/home/linuxbrew/.linuxbrew",
+      ...LINUX_READ_ONLY_TOOLCHAINS.map(inHome),
+      installFolder(realBinary),
+    ],
+    writable: [
+      ...PROVIDER_CONFIG_DIRECTORIES[input.providerId]
+        .filter(([first]) => first !== "Library")
+        .map(inHome),
+      ...custom,
+      ...LINUX_CACHE_DIRECTORIES[input.providerId].map(inHome),
+      ...(input.providerId === "claude-cli" ? [inHome([".claude.json"])] : []),
+      input.workspaceRoot,
+    ],
+  });
+}
+
+/**
+ * Wraps a native coding CLI in the operating system's own sandbox: Seatbelt
+ * on macOS and bubblewrap on Linux. Other platforms fail closed.
  */
 export function nativeCliContainmentInvocation(input: {
   readonly args: readonly string[];
@@ -1836,6 +1922,7 @@ export function nativeCliContainmentInvocation(input: {
   readonly workspaceRoot: string;
 }): { readonly args: readonly string[]; readonly command: string } {
   assertNativeCliPlatformContainment(input.platform, input.providerId);
+  if (input.platform === "linux") return nativeCliBubblewrapInvocation(input);
   if (input.platform !== "darwin") {
     throw new NativeCliPolicyError(
       "containment_unavailable",
