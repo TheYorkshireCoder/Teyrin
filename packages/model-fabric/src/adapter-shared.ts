@@ -26,7 +26,18 @@ export interface ProviderCredentials {
  * Trusted per-invocation ceilings. Callers may tighten the approved policy,
  * never widen it. The signal is request-scoped and is not persisted.
  */
+/** A tool call the model is still writing. */
+export interface ToolDraftV1 {
+  readonly characters: number;
+  readonly name?: string;
+}
+
 export interface ProviderInvocationOptionsV1 {
+  /**
+   * Told how much of a tool call has been written so far, by routes that
+   * cannot stream the call itself. Only for showing progress.
+   */
+  readonly onToolDraft?: (draft: ToolDraftV1) => void;
   readonly maxCompletionTokens?: number;
   readonly maxPromptTokens?: number;
   readonly maxWallClockMs?: number;

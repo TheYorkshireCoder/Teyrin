@@ -17,6 +17,7 @@ export type WorkspaceFileExtractionStatusV1 =
   "extracted" | "failed" | "not_requested" | "unsupported";
 export type WorkspaceFileStatusV1 = "deleted" | "ready";
 export type WorkspaceFileMediaTypeV1 =
+  | "application/dxf"
   | "application/epub+zip"
   | "application/pdf"
   | "application/rtf"
@@ -26,6 +27,7 @@ export type WorkspaceFileMediaTypeV1 =
   | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
   | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  | "application/x-xer"
   | "application/xml"
   | "image/gif"
   | "image/jpeg"
@@ -311,6 +313,7 @@ function assertMediaType(
 ): asserts value is WorkspaceFileMediaTypeV1 {
   if (
     ![
+      "application/dxf",
       "application/epub+zip",
       "application/pdf",
       "application/rtf",
@@ -320,6 +323,7 @@ function assertMediaType(
       "application/vnd.openxmlformats-officedocument.presentationml.presentation",
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/x-xer",
       "application/xml",
       "image/gif",
       "image/jpeg",

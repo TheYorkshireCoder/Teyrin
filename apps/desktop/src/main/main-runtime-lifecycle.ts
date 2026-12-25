@@ -20,6 +20,7 @@ import { connectedServices } from "./connected-services.js";
 import { withMainConversationId } from "./conversation-id.js";
 import type { DesktopSessionAuthority } from "./desktop-session.js";
 import type { DeveloperDesktopRuntime } from "./developer-runtime.js";
+import { mailAttention } from "./mail-attention.js";
 import type {
   FounderChatExecutionV1,
   FounderDesktopRuntime,
@@ -57,45 +58,65 @@ export function buildProactiveCollectors(deps: {
           ...(microsoftRuntime ? { microsoft: microsoftRuntime } : {}),
         });
         const items: ProactiveCandidateItemV1[] = [];
-        if (services.google) {
-          const hits = await services.google
-            .searchMail("is:unread newer_than:1d", 5, signal)
-            .catch(() => []);
-          for (const hit of hits.slice(0, 5)) {
+        // More is read than shown: most unread mail turns out not to matter.
+        const add = (
+          service: "google" | "microsoft",
+          hits: readonly {
+            readonly from: string;
+            readonly id: string;
+            readonly snippet: string;
+            readonly subject: string;
+          }[],
+        ) => {
+          const name = service === "google" ? "Gmail" : "Outlook";
+          let added = 0;
+          for (const hit of hits) {
+            const attention = mailAttention(hit);
+            if (attention === "skip" || added >= 5) continue;
+            added += 1;
+            const details = `From: ${hit.from}\nSubject: ${hit.subject}\nPreview: ${hit.snippet}`;
             items.push({
-              draftedAction: {
-                kind: "reply_email",
-                label: "Draft reply in Chat",
-                prompt: `Help me review and draft a reply to this Gmail message:\n\nFrom: ${hit.from}\nSubject: ${hit.subject}\nPreview: ${hit.snippet}`,
-                requiresApproval: true,
-              },
-              fingerprint: `email:google:${hit.id}`,
+              draftedAction:
+                attention === "reply"
+                  ? {
+                      kind: "reply_email",
+                      label: "Draft a reply",
+                      prompt: `Help me review and draft a reply to this ${name} message:\n\n${details}`,
+                      requiresApproval: true,
+                    }
+                  : {
+                      kind: "open_chat",
+                      label: "Explain what it needs",
+                      prompt: `This automatic ${name} message may need something from me. Tell me what it is about, whether it looks genuine, and what to do next. Do not open its links.\n\n${details}`,
+                      requiresApproval: true,
+                    },
+              fingerprint: `email:${service}:${hit.id}`,
               severity: "important",
               source: "email",
               summary: hit.snippet || `Unread message from ${hit.from}.`,
-              title: hit.subject || "Unread Gmail message",
+              title: hit.subject || `Unread ${name} message`,
             });
           }
+        };
+        if (services.google) {
+          add(
+            "google",
+            await services.google
+              .searchMail(
+                "is:unread newer_than:1d -category:promotions -category:social -category:forums",
+                20,
+                signal,
+              )
+              .catch(() => []),
+          );
         }
         if (services.microsoft) {
-          const hits = await services.microsoft
-            .searchMail("isRead:false", 5, signal)
-            .catch(() => []);
-          for (const hit of hits.slice(0, 5)) {
-            items.push({
-              draftedAction: {
-                kind: "reply_email",
-                label: "Draft reply in Chat",
-                prompt: `Help me review and draft a reply to this Outlook email:\n\nFrom: ${hit.from}\nSubject: ${hit.subject}\nPreview: ${hit.snippet}`,
-                requiresApproval: true,
-              },
-              fingerprint: `email:microsoft:${hit.id}`,
-              severity: "important",
-              source: "email",
-              summary: hit.snippet || `Unread message from ${hit.from}.`,
-              title: hit.subject || "Unread Outlook message",
-            });
-          }
+          add(
+            "microsoft",
+            await services.microsoft
+              .searchMail("isRead:false", 20, signal)
+              .catch(() => []),
+          );
         }
         return items;
       } catch {
@@ -706,14 +727,23 @@ export function createCompanionLifecycleController(deps: {
     ];
   }
 
-  async function createCompanionPairingSession(): Promise<CompanionPairingViewV1> {
+  async function createCompanionPairingSession(
+    asLink = false,
+  ): Promise<CompanionPairingViewV1> {
     const config = deps.requireFounderRuntime().getCompanionConfig();
     if (!config.enabled || !companionServer?.isRunning) {
       throw new Error("Turn on Mobile Companion before pairing a device.");
     }
     const auth = await requireCompanionAuthStore();
+    const [serverUrl, hostName, fingerprint] = await pairingAddress(
+      config,
+      companionServer,
+    );
     const session = auth.issuePairingSession(
-      ...(await pairingAddress(config, companionServer)),
+      serverUrl,
+      hostName,
+      fingerprint,
+      asLink,
     );
     return {
       expiresAt: session.expiresAt,

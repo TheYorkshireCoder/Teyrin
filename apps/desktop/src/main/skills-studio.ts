@@ -1,3 +1,4 @@
+import { TRADE_SKILLS_V1 } from "./trade-skills.js";
 import {
   lstat,
   mkdir,
@@ -14,7 +15,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
  * Visual Skills & Portable Recipes Studio backend service.
  *
  * Manages portable `SKILL.md` files (YAML frontmatter + Markdown prompt body):
- * - Built-in starter skills (6 idempotent recipes, customizable & resettable).
+ * - Built-in starter skills (7 idempotent recipes, customizable & resettable).
  * - Owner-created / customized skills persisted under `<userData>/skills/<slug>/SKILL.md`.
  * - Read-only repository skills discovered from `<workspaceRoot>/.teyrin/skills/<slug>/SKILL.md`.
  *
@@ -390,6 +391,52 @@ export const BUILT_IN_SKILLS_V1: readonly SkillRecordV1[] = [
     title: "Competitor Research Brief",
     trust: "built_in",
   },
+  {
+    body: [
+      "Produce {{document}} for {{project}}.",
+      "",
+      "Before writing, read every relevant file in this chat: view the drawings, and read the specification, contract particulars and schedules. Quote the drawing number and revision, or the clause, for each fact. Never invent a name, date, reference, quantity or test result: leave it as [to be confirmed] and list those gaps in your reply.",
+      "",
+      "Work to the country the project is in: its contract form, standards, units, paper size, public holidays and language. Never carry one country's rules into another.",
+      "",
+      "Give every document its project, reference number, revision, date, author and status. Put those details in a two-column table at the top. Use Word or PDF for letters, notices, RFIs and statements, and Excel for registers and schedules. What each needs:",
+      "- **RFI or technical query**: one question per RFI; the drawing or clause it concerns; what is unclear or conflicts; a proposed answer; who must reply and by when, worked back from the programme; cost and time effect if known. End with a table to fill in: Reply, Name, Signature, Date.",
+      "- **WBS**: numbered levels (1, 1.1, 1.1.1) down to packages someone can own and measure, covering all of the scope once; for each, its deliverable, scope reference, owner and measure. With dates, use documents.programme and ask for Excel.",
+      "- **Method statement and risk assessment (RAMS)**: scope, location, sequence, people and training, plant, materials, permits, controls in order from removing the hazard to protective equipment, emergency and rescue plan, environment; each risk scored before and after controls. Mark it draft: a competent person must check and sign it before work starts.",
+      "- **Variation, change, early warning or delay notice**: check the contract form and its clause and time limit first; the event, its cause, the date it was known, its effect on time and cost, the records relied on, and what is asked for. Say it needs a check by whoever administers the contract.",
+      "- **Registers** (RFI, drawing, submittal, risk, snag, change): one row each, with reference, description, owner, dates raised and due, status and link to the source. Count days overdue with formulas.",
+      "- **Inspection and test plan**: activity, standard or clause, acceptance criteria, check, frequency, hold and witness points, who signs, record kept.",
+      "- **Procurement schedule**: package, lead time, approval time, date needed on site, and the latest order date worked back from it.",
+      "- **Bill of quantities, valuation or payment application**: take sizes from the drawing with files.measure, saying the scale and what was measured, then use documents.priced, which works out the totals, retention and tax. Rates come from the owner or a named source; leave them blank otherwise.",
+      "- **Progress report, site diary, meeting minutes, toolbox talk, site instruction, handover file**: only what the records show, with photos where given, and each action with an owner and date.",
+    ].join("\n"),
+    canModifyPermissions: false,
+    category: "Construction",
+    description:
+      "Write an RFI, WBS, RAMS, method statement, variation, delay notice, register, snag list, inspection plan, procurement schedule, site diary or progress report for a construction project.",
+    inputs: [
+      {
+        defaultValue: "the construction document asked for",
+        key: "document",
+        label: "Which document",
+        placeholder: "e.g. an RFI about the steel column bases",
+      },
+      {
+        defaultValue: "the project in the attached files",
+        key: "project",
+        label: "Project",
+        placeholder: "e.g. Mill Lane Primary School extension",
+      },
+    ],
+    mode: "ask",
+    name: "construction-documents",
+    readOnly: false,
+    slashCommand: "/construction-documents",
+    source: "built_in",
+    title: "Construction Documents",
+    trust: "built_in",
+  },
+  ...TRADE_SKILLS_V1,
 ];
 
 const BUILT_IN_BY_SLUG = new Map<string, SkillRecordV1>(

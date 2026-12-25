@@ -93,6 +93,20 @@ export function registryEntries(
   return dependencies.policy.registry.entries({ classification, round });
 }
 
+/**
+ * Names smaller models often give the document tools. The real tool still has
+ * to be offered, and its own argument checks and approvals apply as always.
+ */
+const TOOL_NAME_SLIPS: Readonly<Record<string, string>> = {
+  "document.create": "documents.create",
+  "document.edit": "documents.edit",
+  "documents.fill": "documents.edit",
+  "documents.write": "documents.create",
+  "files.create": "documents.create",
+  "files.edit": "documents.edit",
+  "files.fill": "documents.edit",
+};
+
 export function toolForCall(
   dependencies: BoundedChatLoopDependenciesV1,
   context: LoopRunContext,
@@ -101,7 +115,14 @@ export function toolForCall(
   call: ModelToolCallContentBlock,
 ): TrustedChatToolV1 | undefined {
   void context;
-  return dependencies.policy.registry.get({ classification, round }, call.name);
+  const { registry } = dependencies.policy;
+  const meant = Object.hasOwn(TOOL_NAME_SLIPS, call.name)
+    ? TOOL_NAME_SLIPS[call.name]
+    : undefined;
+  return (
+    registry.get({ classification, round }, call.name) ??
+    (meant ? registry.get({ classification, round }, meant) : undefined)
+  );
 }
 
 export function assertNewCallIds(
@@ -173,16 +194,27 @@ export async function* executeToolBatch(
       proposedCall,
     );
     const call = tool
-      ? withRepairedArguments(proposedCall, tool)
+      ? withRepairedArguments(
+          tool.name === proposedCall.name
+            ? proposedCall
+            : { ...proposedCall, name: tool.name },
+          tool,
+        )
       : proposedCall;
     if (!tool) {
+      const names = registryEntries(
+        dependencies,
+        round,
+        context.classification,
+      ).map((entry) => entry.name);
       return {
         call,
         errorCode: "tool_unavailable",
         result: {
           classification: "internal",
-          content:
-            "The requested capability is not available for this chat round.",
+          // A model that only misread a name can then call the right one,
+          // rather than tell the person it was done.
+          content: `That tool is not available here, so nothing was done.${names.length ? ` The tools are: ${names.slice(0, 80).join(", ")}. Call the right one, or say plainly that it could not be done.` : ""}`,
           status: "error",
         },
       };

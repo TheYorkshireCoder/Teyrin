@@ -16,6 +16,7 @@ import {
   type McpOAuthDnsLookupV1,
 } from "./mcp-oauth.js";
 import { writePrivateFile } from "./private-files.js";
+import { savedMailAttention } from "./mail-attention.js";
 
 export const PROACTIVE_HEARTBEAT_TABLE = "proactive_heartbeat_v1" as const;
 export const PROACTIVE_HEARTBEAT_RESOURCE_ID = "state" as const;
@@ -298,6 +299,26 @@ export function hashWatchedPageContent(rawContent: string): string {
   return createHash("sha256").update(normalized, "utf8").digest("hex");
 }
 
+const DAY_MS = 24 * 60 * 60_000;
+
+/**
+ * Drops waiting items that no longer need anyone: meetings that have passed,
+ * week-old mail, and bulk mail an earlier version listed. The mail itself is
+ * untouched, and a dropped item is not raised again.
+ */
+function withoutStaleItems(
+  items: readonly ProactiveInboxItemV1[],
+  nowMs: number,
+): readonly ProactiveInboxItemV1[] {
+  return items.filter((item) => {
+    if (item.status !== "unread") return true;
+    const age = nowMs - Date.parse(item.createdAt);
+    if (item.source === "calendar") return !(age > DAY_MS);
+    if (item.source !== "email") return true;
+    return !(age > 7 * DAY_MS) && savedMailAttention(item) !== "skip";
+  });
+}
+
 export function sortProactiveInboxItems(
   items: readonly ProactiveInboxItemV1[],
 ): ProactiveInboxItemV1[] {
@@ -342,7 +363,6 @@ export class ProactiveHeartbeatService {
     options: ProactiveHeartbeatServiceOptionsV1,
   ) {
     this.#store = store;
-    this.#state = initialState;
     this.#scope = options.scope;
     this.#collectors = options.collectors ?? {};
     this.#dnsLookup = options.dnsLookup;
@@ -351,6 +371,10 @@ export class ProactiveHeartbeatService {
       options.fetchImplementation !== undefined ||
       options.collectors?.fetchWatchedUrl !== undefined;
     this.#now = options.now ?? (() => new Date());
+    this.#state = {
+      ...initialState,
+      items: withoutStaleItems(initialState.items, this.#now().getTime()),
+    };
     this.#onInboxChanged = options.onInboxChanged;
     this.#notify = options.notify ?? defaultDesktopNotify;
   }
@@ -924,10 +948,10 @@ export class ProactiveHeartbeatService {
       ...this.#state.knownFingerprints,
     ].slice(0, PROACTIVE_MAX_KNOWN_FINGERPRINTS);
 
-    const mergedItems = [...newItems, ...this.#state.items].slice(
-      0,
-      PROACTIVE_MAX_INBOX_ITEMS,
-    );
+    const mergedItems = [
+      ...newItems,
+      ...withoutStaleItems(this.#state.items, now.getTime()),
+    ].slice(0, PROACTIVE_MAX_INBOX_ITEMS);
 
     this.#state = {
       ...this.#state,

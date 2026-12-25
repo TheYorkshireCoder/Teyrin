@@ -193,7 +193,7 @@ function normalizeTextForDup(text: string): string {
   return text
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9\s]+/gu, "")
+    .replace(/[^\p{L}\p{M}\p{N}\s]+/gu, "")
     .replace(/\s+/gu, " ");
 }
 

@@ -174,6 +174,11 @@ export function relativeTime(value: string): string {
   });
 }
 
+/** For the middle of a sentence: "just now", but still "1 Dec". */
+export function relativeTimeInline(value: string): string {
+  return relativeTime(value).replace("Just", "just");
+}
+
 export function errorMessage(value: unknown, fallback: string): string {
   if (!(value instanceof Error) || !value.message) return fallback;
   return (

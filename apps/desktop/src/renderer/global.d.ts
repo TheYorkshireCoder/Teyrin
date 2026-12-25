@@ -519,6 +519,7 @@ declare global {
       | "toml"
       | "tsv"
       | "txt"
+      | "xer"
       | "xlsx"
       | "xml"
       | "xsd"
@@ -529,6 +530,62 @@ declare global {
     readonly title: string;
     readonly verification: "passed";
     readonly versionId: string;
+  }
+
+  /** Mirrors `WorkbookViewV1` in @teyrin/office-writer. */
+  interface WorkbookPreviewView {
+    readonly contractVersion: 1;
+    readonly sheets: readonly {
+      readonly charts: readonly {
+        readonly background?: string;
+        readonly column: number;
+        readonly height: number;
+        readonly row: number;
+        readonly svg: string;
+        readonly title: string;
+        readonly width: number;
+      }[];
+      readonly columns: readonly number[];
+      readonly frozenColumns: number;
+      readonly frozenRows: number;
+      readonly gridLines: boolean;
+      readonly moreColumns: number;
+      readonly moreRows: number;
+      readonly name: string;
+      readonly rows: readonly {
+        readonly cells: readonly {
+          readonly color?: string;
+          readonly column: number;
+          readonly columnSpan?: number;
+          readonly formula?: string;
+          readonly kind: "number" | "other" | "text";
+          readonly rowSpan?: number;
+          readonly style: number;
+          readonly text: string;
+          readonly value?: number;
+        }[];
+        readonly height: number;
+        readonly row: number;
+      }[];
+      readonly styles: readonly {
+        readonly align?: "center" | "left" | "right";
+        readonly bold?: true;
+        readonly borderBottom?: string;
+        readonly borderLeft?: string;
+        readonly borderRight?: string;
+        readonly borderTop?: string;
+        readonly color?: string;
+        readonly fill?: string;
+        readonly font?: string;
+        readonly indent?: number;
+        readonly italic?: true;
+        readonly size?: number;
+        readonly strike?: true;
+        readonly underline?: true;
+        readonly valign?: "bottom" | "middle" | "top";
+        readonly wrap?: true;
+      }[];
+    }[];
   }
 
   interface ArtifactPreviewPageView {
@@ -1322,6 +1379,7 @@ declare global {
     readonly extractionSummary?: string;
     readonly fileId: string;
     readonly mediaType:
+      | "application/dxf"
       | "application/epub+zip"
       | "application/pdf"
       | "application/rtf"
@@ -1331,6 +1389,7 @@ declare global {
       | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
       | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
       | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      | "application/x-xer"
       | "application/xml"
       | "image/jpeg"
       | "image/png"
@@ -2406,7 +2465,8 @@ declare global {
           readonly serverUrl: string | null;
           readonly status: CompanionStatusView;
         }>;
-        readonly createPairing: () => Promise<{
+        /** "link" is for pasting: it lasts ten minutes, not two. */
+        readonly createPairing: (purpose?: "link") => Promise<{
           readonly expiresAt: string;
           readonly qrPath: string;
           readonly qrViewBoxSize: number;
@@ -2804,6 +2864,9 @@ declare global {
           readonly artifactId: string;
           readonly versionId: string;
         }) => Promise<{ readonly status: "cancelled" | "saved" }>;
+        readonly workbook?: (
+          artifactId: string,
+        ) => Promise<WorkbookPreviewView | null>;
       };
       readonly artifacts?: {
         readonly listPreviewPages: (

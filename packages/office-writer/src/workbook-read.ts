@@ -1,3 +1,4 @@
+import { isCurrency } from "./locale.js";
 import { DOMParser, type Element as XmlElement } from "@xmldom/xmldom";
 import { strFromU8, unzipSync } from "fflate";
 
@@ -10,6 +11,8 @@ import {
   type CellValueV1,
   type FormulaValueV1,
 } from "./cells.js";
+import { fromStoredFormula } from "./functions.js";
+import { BUILT_IN_NUMBER_FORMATS } from "./number-format.js";
 
 const MAX_ZIP_ENTRIES = 2_048;
 const MAX_EXPANDED_BYTES = 128 * 1024 * 1024;
@@ -105,13 +108,12 @@ function allByLocalName(
 }
 
 const BUILTIN_NUM_FMTS: Readonly<Record<number, string>> = {
-  9: "0%",
-  10: "0.00%",
-  14: "mm-dd-yy",
-  15: "d-mmm-yy",
-  16: "d-mmm",
-  17: "mmm-yy",
-  22: "m/d/yy h:mm",
+  ...BUILT_IN_NUMBER_FORMATS,
+  // These follow each reader's own currency, so they name none here.
+  5: "#,##0",
+  6: "#,##0",
+  7: "#,##0.00",
+  8: "#,##0.00",
   44: "$#,##0.00",
   164: "#,##0.00",
 };
@@ -123,9 +125,13 @@ function inferCurrencyAndKindFromFmt(fmt?: string): {
 } {
   if (!fmt) return {};
   if (fmt.includes("%")) return { isPercent: true };
-  if (fmt.includes("£")) return { currency: "£" };
-  if (fmt.includes("$")) return { currency: "$" };
-  if (fmt.includes("€")) return { currency: "€" };
+  // [$₹-4009] and [$CHF] name a currency; [$-809] only names a language.
+  const named = /\[\$([^\]-]+)/u.exec(fmt)?.[1]?.trim();
+  if (named) return { currency: named };
+  const sign = /\p{Sc}/u.exec(fmt.replace(/\[\$-[^\]]*\]/gu, ""))?.[0];
+  if (sign) return { currency: sign };
+  const code = /"\s*([A-Z]{3})\s*"/u.exec(fmt)?.[1];
+  if (code && isCurrency(code)) return { currency: code };
   const stripped = fmt.replace(/"[^"]*"/gu, "").toLowerCase();
   if (/[ydm]{2,4}/u.test(stripped) && !stripped.includes("#")) {
     return { isDate: true };
@@ -151,7 +157,7 @@ function extractInlineOrNumericText(rawText: string): {
   if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/u.test(trimmed)) {
     return { isDate: true, missing: false };
   }
-  const currencyMatch = /^(-?)\s*([£$€])\s*(-?[\d,]+(?:\.\d+)?)$/u.exec(
+  const currencyMatch = /^(-?)\s*(\p{Sc})\s*(-?[\d,]+(?:\.\d+)?)$/u.exec(
     trimmed,
   );
   if (currencyMatch) {
@@ -211,9 +217,13 @@ function inferUnitFromHeader(header: string): {
   readonly unit?: string;
 } {
   const lower = header.toLowerCase();
-  if (/(\(£\)|gbp|£)/u.test(lower)) return { currency: "£" };
-  if (/(\(\$\)|usd|\$)/u.test(lower)) return { currency: "$" };
-  if (/(\(€\)|eur|€)/u.test(lower)) return { currency: "€" };
+  const sign = /\p{Sc}/u.exec(header)?.[0];
+  if (sign) return { currency: sign };
+  if (/gbp/u.test(lower)) return { currency: "£" };
+  if (/usd/u.test(lower)) return { currency: "$" };
+  if (/eur/u.test(lower)) return { currency: "€" };
+  const code = (header.match(/\b[A-Z]{3}\b/gu) ?? []).find(isCurrency);
+  if (code) return { currency: code };
   if (
     /(%|\bpct\b|percent|margin|rate)/u.test(lower) &&
     !/hourly/u.test(lower)
@@ -617,7 +627,8 @@ export function parseWorkbookDataV1(bytes: Uint8Array): ParsedWorkbookDataV1 {
         const vEl = directChildrenByLocalName(cEl, "v")[0];
         const isEl = directChildrenByLocalName(cEl, "is")[0];
 
-        const formula = fEl?.textContent?.trim() || undefined;
+        const formula =
+          fromStoredFormula(fEl?.textContent?.trim() ?? "") || undefined;
         let scalar: string | number | boolean | null = null;
         let missing = false;
 
@@ -721,12 +732,8 @@ function splitDelimitedLine(line: string, delimiter: string): string[] {
   return result;
 }
 
-/** Parses CSV/TSV text into the same structured workbook representation. */
-export function parseDelimitedTableV1(
-  text: string,
-  delimiter: "," | "\t" = ",",
-  sheetName = "Data",
-): ParsedWorkbookDataV1 {
+/** The cells of a CSV or TSV file exactly as written, blank lines left out. */
+export function delimitedRows(text: string, delimiter: "," | "\t"): string[][] {
   const lines: string[] = [];
   let current = "";
   let inQuotes = false;
@@ -744,10 +751,16 @@ export function parseDelimitedTableV1(
     }
   }
   if (current.trim() !== "") lines.push(current);
+  return lines.map((line) => splitDelimitedLine(line, delimiter));
+}
 
-  const parsedRows = lines
-    .slice(0, MAX_PARSE_ROWS)
-    .map((line) => splitDelimitedLine(line, delimiter));
+/** Parses CSV/TSV text into the same structured workbook representation. */
+export function parseDelimitedTableV1(
+  text: string,
+  delimiter: "," | "\t" = ",",
+  sheetName = "Data",
+): ParsedWorkbookDataV1 {
+  const parsedRows = delimitedRows(text, delimiter).slice(0, MAX_PARSE_ROWS);
   const maxCols = Math.min(
     MAX_PARSE_COLS,
     Math.max(1, ...parsedRows.map((row) => row.length)),

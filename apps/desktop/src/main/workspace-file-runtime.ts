@@ -282,6 +282,8 @@ export class DesktopWorkspaceFileRuntime {
   readonly #search: WorkspaceFileSearch;
   /** Units read from files, keyed by file id, for this process's lifetime. */
   readonly #readable = new Map<string, ReadableFile>();
+  /** Pages drawn from CAD files, kept while they are being looked at. */
+  readonly #cadPages = new Map<string, Uint8Array>();
   /** Older files already tried and found to have no readable text. */
   readonly #unreadable = new Set<string>();
   #embeddings: Promise<void> = Promise.resolve();
@@ -500,6 +502,7 @@ export class DesktopWorkspaceFileRuntime {
       );
     this.#search.remove(fileId);
     this.#readable.delete(fileId);
+    this.#cadPages.delete(fileId);
     return this.#repository.deleteFile(this.session.scope, fileId);
   }
 
@@ -696,6 +699,61 @@ export class DesktopWorkspaceFileRuntime {
       : undefined;
   }
 
+  /** A PDF or picture, for the model to look at. */
+  viewableFile(
+    conversationId: string,
+    fileId: string,
+  ):
+    | {
+        readonly bytes: Uint8Array;
+        readonly classification: DataClassification;
+        readonly displayName: string;
+        readonly mediaType:
+          "application/pdf" | "image/jpeg" | "image/png" | "image/webp";
+      }
+    | undefined {
+    const summary = this.accessibleFiles(conversationId).find(
+      (file) => file.fileId === fileId,
+    );
+    if (!summary) return undefined;
+    const { mediaType } = summary;
+    const isCad = mediaType === "application/dxf";
+    if (
+      !isCad &&
+      mediaType !== "application/pdf" &&
+      !isImageMediaType(mediaType)
+    )
+      return undefined;
+    const bundle = this.#repository.loadFile(this.session.scope, fileId);
+    if (!bundle) return undefined;
+    if (isCad) {
+      // A CAD drawing is looked at and measured as a page at a true scale.
+      let page = this.#cadPages.get(fileId);
+      if (!page) {
+        page = this.#extraction.dxfToPdf(
+          new Uint8Array(Buffer.from(bundle.content.bytesBase64, "base64")),
+        );
+        if (!page) return undefined;
+        if (this.#cadPages.size >= 4)
+          this.#cadPages.delete([...this.#cadPages.keys()][0]!);
+        this.#cadPages.set(fileId, page);
+      }
+      return {
+        // The viewer may take the bytes with it.
+        bytes: page.slice(),
+        classification: bundle.file.classification,
+        displayName: bundle.file.displayName,
+        mediaType: "application/pdf",
+      };
+    }
+    return {
+      bytes: new Uint8Array(Buffer.from(bundle.content.bytesBase64, "base64")),
+      classification: bundle.file.classification,
+      displayName: bundle.file.displayName,
+      mediaType,
+    };
+  }
+
   /** An attached XML or structured text file, for validated editing into a new artifact. */
   structuredFile(
     conversationId: string,
@@ -705,7 +763,7 @@ export class DesktopWorkspaceFileRuntime {
         readonly bytes: Uint8Array;
         readonly classification: DataClassification;
         readonly displayName: string;
-        readonly format: "xml";
+        readonly format: "xer" | "xml";
         readonly mediaType: WorkspaceFileSummaryV1["mediaType"];
         readonly sha256: string;
       }
@@ -717,14 +775,15 @@ export class DesktopWorkspaceFileRuntime {
     const isXml =
       summary.mediaType === "application/xml" ||
       summary.displayName.toLowerCase().endsWith(".xml");
-    if (!isXml) return undefined;
+    const isXer = summary.mediaType === "application/x-xer";
+    if (!isXml && !isXer) return undefined;
     const bundle = this.#repository.loadFile(this.session.scope, fileId);
     if (!bundle) return undefined;
     return {
       bytes: new Uint8Array(Buffer.from(bundle.content.bytesBase64, "base64")),
       classification: bundle.file.classification,
       displayName: bundle.file.displayName,
-      format: "xml",
+      format: isXer ? "xer" : "xml",
       mediaType: summary.mediaType,
       sha256: bundle.file.sha256,
     };

@@ -1,0 +1,384 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import type { JsonObject } from "@teyrin/contracts";
+import { pdfWithPages } from "@teyrin/file-extraction/fixtures";
+import { PROGRAMME_LABELS } from "@teyrin/office-writer";
+
+import {
+  documentTools,
+  fileTools,
+  PROGRAMME_LABEL_LIST,
+} from "../src/main/chat-tools.js";
+import {
+  readFileView,
+  type FilePageViewerV1,
+} from "../src/main/file-page-view.js";
+import { createOwnerSkillsContext } from "../src/main/skill-tools.js";
+import {
+  BUILT_IN_SKILLS_V1,
+  rankSkillsForTask,
+  SkillsStudioService,
+} from "../src/main/skills-studio.js";
+import {
+  concernsProgramme,
+  CONSTRUCTION_DOCUMENT_RE,
+  TRADE_DOCUMENT_RE,
+  filterToolsForProfile,
+  selectAdaptiveToolProfile,
+} from "../src/main/tool-profiles.js";
+import { CHAT, pick, PNG, SIGNAL, withRuntime } from "./document-harness.js";
+
+const PLAN: JsonObject = {
+  assumptions: ["One gang for each trade"],
+  publicHolidays: "GB-ENG",
+  formats: ["project_xml", "pdf", "p6_xer"],
+  language: "en",
+  startDate: "2026-04-01",
+  tasks: [
+    { id: "S", name: "Substructure" },
+    { days: 4, id: "S10", name: "Excavate", parent: "S" },
+    {
+      after: ["S10"],
+      calendar: "every_day",
+      days: 7,
+      id: "S20",
+      name: "Cure",
+      parent: "S",
+    },
+    { after: ["S20"], days: 0, id: "Z", name: "Completion" },
+  ],
+  title: "Mill Lane",
+};
+
+test("the programme's words given to the model are the ones it prints", () => {
+  assert.equal(PROGRAMME_LABEL_LIST, PROGRAMME_LABELS.join(", "));
+});
+
+test("a programme is made, read back, changed and read from an attachment", async () => {
+  await withRuntime(async ({ authoring, directory, files, printed }) => {
+    const tool = pick(
+      documentTools(
+        {
+          create: (plan) => authoring.create(plan, "task_plan", "request_plan"),
+          edit: (request) =>
+            authoring.edit(request, CHAT, "task_plan", "request_plan"),
+          programme: (plan, signal) =>
+            authoring.programme(
+              plan,
+              CHAT,
+              "task_plan",
+              "request_plan",
+              signal,
+              "internal",
+            ),
+          read: (id, part) => authoring.read(id, part),
+        },
+        24_000,
+      ),
+      "documents.programme",
+    );
+    assert.equal(tool.effectClass, "write");
+    const made = await tool.execute(PLAN, SIGNAL);
+    assert.equal(made.status, "success", made.content);
+    // Good Friday and Easter Monday are not worked; concrete cures over both.
+    assert.match(made.content, /Starts 2026-04-01, finishes 2026-04-1[45]/u);
+    assert.match(made.content, /P6 XER; A3 Gantt chart PDF/u);
+    assert.equal(printed.length, 1);
+
+    const id = /artifactId: ([^)]+)\)/u.exec(made.content)![1]!;
+    assert.match(JSON.stringify(await authoring.read(id, 1)), /S10.*Excavate/u);
+
+    const longer = await tool.execute(
+      {
+        artifactId: id,
+        tasks: [{ days: 9, id: "S10" }],
+      },
+      SIGNAL,
+    );
+    assert.equal(longer.status, "success", longer.content);
+    assert.match(longer.content, /finishes 2026-04-2\d/u);
+
+    // Another copy, with nothing changed: only what was asked for.
+    assert.match(made.content, new RegExp(`artifactId ${id} and only`, "u"));
+    const excel = await tool.execute(
+      { artifactId: id, formats: ["xlsx"] },
+      SIGNAL,
+    );
+    assert.equal(excel.status, "success", excel.content);
+    assert.match(excel.content, /^Made "Mill Lane": Excel workbook[^;]*\.$/mu);
+    assert.equal(excel.artifactLocators?.length, 1);
+    assert.equal(printed.length, 2);
+    const sheet = /Gantt chart \(artifactId: ([^)]+)\)/u.exec(
+      excel.content,
+    )![1]!;
+    assert.match(JSON.stringify(await authoring.read(sheet, 1)), /Excavate/u);
+
+    const asText = await tool.execute(
+      { ...PLAN, tasks: JSON.stringify(PLAN["tasks"]) },
+      SIGNAL,
+    );
+    assert.equal(asText.status, "success", asText.content);
+
+    const wrong = await tool.execute(
+      {
+        ...PLAN,
+        tasks: [{ after: ["Q"], days: 1, id: "A", name: "A" }],
+      },
+      SIGNAL,
+    );
+    assert.equal(wrong.status, "error");
+    assert.match(wrong.content, /Q/u);
+
+    const outcome = await authoring.programme(PLAN, CHAT, "task_p", "req_p");
+    writeFileSync(join(directory, "mill.xml"), outcome.bytes!);
+    const attached = await files.importSelectedFile(
+      join(directory, "mill.xml"),
+      { conversationId: CHAT, destination: "chat_only" },
+    );
+    const text = await authoring.programmeText(CHAT, attached.fileId, 1);
+    assert.match(text ?? "", /Mill Lane: a programme of 4 lines/u);
+    assert.equal(
+      await authoring.programmeText("another", attached.fileId, 1),
+      undefined,
+    );
+  });
+});
+
+test("a drawing is shown to the model as a picture of the part it asks for", async () => {
+  await withRuntime(async ({ directory, files }) => {
+    writeFileSync(join(directory, "A-100.pdf"), pdfWithPages(["Plan"]));
+    const drawing = await files.importSelectedFile(
+      join(directory, "A-100.pdf"),
+      { conversationId: CHAT, destination: "chat_only" },
+    );
+    const asked: Parameters<FilePageViewerV1>[1][] = [];
+    const tools = (offered: boolean) =>
+      fileTools(
+        {
+          list: () => files.manifest(CHAT),
+          read: (id, part) => files.read(CHAT, id, part),
+          search: (query, options) => files.search(CHAT, query, options),
+          ...(offered
+            ? {
+                view: async (id, options) => {
+                  const file = files.viewableFile(CHAT, id);
+                  if (!file) return undefined;
+                  asked.push(options);
+                  return {
+                    classification: file.classification,
+                    displayName: file.displayName,
+                    view:
+                      options.page === 3
+                        ? undefined
+                        : {
+                            bytes: options.page > 1 ? new Uint8Array() : PNG,
+                            mediaType: "image/png" as const,
+                            pageCount: 1,
+                            pageMm: { height: 594, width: 841 },
+                          },
+                  };
+                },
+              }
+            : {}),
+        },
+        24_000,
+      );
+    assert.ok(!tools(false).some((one) => one.name === "files.view"));
+    const view = pick(tools(true), "files.view");
+    assert.equal(view.effectClass, "read");
+    const { fileId } = drawing;
+
+    const whole = await view.execute({ fileId }, SIGNAL);
+    assert.equal(whole.status, "success");
+    assert.match(whole.images![0]!.url, /^data:image\/png;base64,/u);
+    assert.match(whole.content, /A1 841 × 594 mm: the whole page/u);
+    assert.match(whole.content, /about 3 × 2 parts/u);
+
+    // Out-of-range areas are brought back on to the page.
+    await view.execute(
+      {
+        area: { height: 90, left: 60, top: 50, width: 90 },
+        fileId,
+      },
+      SIGNAL,
+    );
+    assert.deepEqual(asked.at(-1)!.area, {
+      height: 50,
+      left: 60,
+      top: 50,
+      width: 40,
+    });
+
+    assert.match(
+      (await view.execute({ fileId, page: 2 }, SIGNAL)).content,
+      /no page 2/u,
+    );
+    const blank = await view.execute(
+      { fileId, page: 3 },
+      new AbortController().signal,
+    );
+    assert.equal(blank.status, "error");
+    assert.match(blank.content, /don't describe/u);
+    assert.equal(
+      (
+        await view.execute(
+          { fileId: "file_other" },
+          new AbortController().signal,
+        )
+      ).status,
+      "error",
+    );
+    assert.equal(files.viewableFile("another", fileId), undefined);
+  });
+});
+
+test("only a real picture is accepted from the drawing window", () => {
+  const data = PNG.toString("base64");
+  assert.equal(
+    readFileView({ data, pages: 2, type: "image/png" })?.pageCount,
+    2,
+  );
+  assert.equal(readFileView({ pages: 2 })?.bytes.byteLength, 0);
+  for (const bad of [
+    undefined,
+    "x",
+    { data, pages: 0, type: "image/png" },
+    { data, pages: 1, type: "image/jpeg" },
+    { data, pages: 1, type: "text/html" },
+    {
+      data: Buffer.from("<svg/>").toString("base64"),
+      pages: 1,
+      type: "image/png",
+    },
+  ])
+    assert.equal(readFileView(bad), undefined);
+});
+
+test("the programme tool is offered for planners' words, not for television", () => {
+  for (const prompt of [
+    "Produce a detailed XML programme I can upload to MS Project",
+    "Do the same for Asta and P6",
+    "make me a gantt chart",
+    "What's on the critical path?",
+    "build a construction schedule from these drawings",
+  ])
+    assert.ok(concernsProgramme(prompt), prompt);
+  for (const prompt of [
+    "Write a Python program that sorts a list",
+    "What meetings are on my schedule today?",
+    "Summarise this project",
+  ])
+    assert.ok(!concernsProgramme(prompt), prompt);
+  assert.ok(
+    concernsProgramme("make the roof two weeks longer", [
+      { content: "Made the programme.", role: "assistant" },
+    ]),
+  );
+});
+
+test("asking for a construction document offers the tools and the skill", async () => {
+  const tools = ["documents.create", "documents.edit", "files.view"].map(
+    (name) => ({ name }),
+  );
+  for (const prompt of [
+    "Write an RFI about the steel column bases",
+    "Prepare RAMS for the roof works",
+    "Draft a delay notice for the late steel",
+    "Create a snag list for block A",
+    "Produce a WBS from these drawings",
+  ]) {
+    const decision = selectAdaptiveToolProfile({
+      chatMode: "ask",
+      codingSessionActive: false,
+      hasAttachedFiles: true,
+      isLocalModel: false,
+      prompt,
+    });
+    assert.deepEqual(
+      filterToolsForProfile(tools, decision, { prompt }).map((one) => one.name),
+      tools.map((one) => one.name),
+      prompt,
+    );
+    assert.equal(
+      rankSkillsForTask(BUILT_IN_SKILLS_V1, { task: prompt })[0]?.skill.name,
+      "construction-documents",
+      prompt,
+    );
+  }
+  for (const [prompt, skill] of [
+    ["Answer this supplier questionnaire", "tenders-forms-contracts"],
+    ["Mark up this contract with tracked changes", "tenders-forms-contracts"],
+    ["Write a schedule of condition", "property-reports"],
+    ["Draft an SOP for changing the die", "manufacturing-quality"],
+    ["Prepare a cash flow forecast", "accounts-and-cash-flow"],
+    ["Create an allergen matrix for the menu", "food-and-hospitality"],
+  ] as const) {
+    assert.equal(
+      rankSkillsForTask(BUILT_IN_SKILLS_V1, { task: prompt })[0]?.skill.name,
+      skill,
+      prompt,
+    );
+    assert.ok(TRADE_DOCUMENT_RE.test(prompt), prompt);
+  }
+  for (const prompt of ["Register a click handler", "What is a variation?"])
+    assert.ok(!CONSTRUCTION_DOCUMENT_RE.test(prompt), prompt);
+
+  const directory = mkdtempSync(join(tmpdir(), "teyrin-skill-"));
+  try {
+    const skills = await createOwnerSkillsContext(
+      new SkillsStudioService({ userDataDir: directory }),
+    );
+    // The list shown to the model is cut short, so the names must fit.
+    assert.match(skills!.index, /RFI, WBS, RAMS.*progress report/u);
+    const loaded = await skills!.tool.execute(
+      { name: "construction-documents" },
+      SIGNAL,
+    );
+    assert.equal(loaded.status, "success");
+    assert.match(loaded.content, /one question per RFI/u);
+    assert.match(loaded.content, /competent person must check/u);
+    // Whole descriptions reach the model, and none rests on one country.
+    for (const { body, description } of BUILT_IN_SKILLS_V1) {
+      assert.ok(description.length <= 200, description);
+      assert.doesNotMatch(body, /\b(?:UK|British|HMRC|£|JCT|NEC)\b/u);
+    }
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("a programme request reaches the programme and drawing tools", () => {
+  const tools = [
+    "files.list",
+    "files.read",
+    "files.search",
+    "files.view",
+    "documents.create",
+    "documents.edit",
+    "documents.programme",
+    "documents.read",
+    "web.search",
+    "mail.send",
+  ].map((name) => ({ name }));
+  for (const chatMode of ["ask", "build"] as const) {
+    const prompt =
+      "Review these drawings and the NBS and produce a detailed programme for MS Project";
+    const decision = selectAdaptiveToolProfile({
+      chatMode,
+      codingSessionActive: false,
+      hasAttachedFiles: true,
+      isLocalModel: false,
+      prompt,
+    });
+    const names = filterToolsForProfile(tools, decision, { prompt }).map(
+      (tool) => tool.name,
+    );
+    for (const name of ["files.view", "files.read", "documents.programme"])
+      assert.ok(names.includes(name), `${chatMode}: ${name}`);
+    if (chatMode === "ask") assert.ok(!names.includes("mail.send"));
+  }
+});

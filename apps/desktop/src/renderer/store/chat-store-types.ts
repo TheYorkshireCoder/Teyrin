@@ -233,12 +233,19 @@ export interface TaskRouteDecisionViewV1 {
   readonly walletHint?: "local" | "subscription" | "api";
 }
 
+export interface RichToolDraft {
+  readonly characters: number;
+  readonly toolName?: string;
+}
+
 export interface RichChatMessage {
   readonly id: string;
   readonly role: "user" | "assistant" | "system";
   readonly content: string;
   readonly chatMode?: ChatModeKind;
   readonly thinking?: string;
+  /** The next step while the model is still writing it out. */
+  readonly draft?: RichToolDraft;
   readonly toolSteps?: readonly RichToolStep[];
   readonly citations?: readonly RichCitation[];
   readonly artifacts?: readonly RichArtifactRef[];
@@ -290,6 +297,7 @@ export interface ActiveConversationStream {
   readonly lastSeq: number;
   readonly content: string;
   readonly thinking: string;
+  readonly draft?: RichToolDraft;
   readonly toolSteps: readonly RichToolStep[];
   readonly citations: readonly RichCitation[];
   readonly artifacts: readonly RichArtifactRef[];
@@ -358,6 +366,11 @@ export type ChatStreamEventInput =
   | {
       readonly type: "thinking_delta";
       readonly delta: string;
+      readonly seq?: number;
+    }
+  | {
+      readonly type: "tool_draft";
+      readonly draft: RichToolDraft;
       readonly seq?: number;
     }
   | {

@@ -260,7 +260,7 @@ test("Wave 4: renderChartSvg handles billion negative currencies, empty data, na
     },
     { grayscale: true, width: 320 },
   );
-  assert.match(stressedSvg, /-£1\.3B|-£1\.2B/u);
+  assert.match(stressedSvg, /-£1\.5B/u);
   assert.match(stressedSvg, /stroke-dasharray="6 3"/u);
   assert.equal(/NaN|Infinity/u.test(stressedSvg), false);
 

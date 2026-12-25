@@ -78,6 +78,7 @@ import {
   describePromptClassificationReason,
 } from "./prompt-classification.js";
 import type { FounderProviderId } from "./provider-profiles.js";
+import { conversationWantsComputerControl } from "./computer-intent.js";
 import {
   analyzeConversationTurnIntent,
   type ToolProfileModelTierV1,
@@ -3121,11 +3122,26 @@ export async function preflightChat(
   if (configured.length === 0) {
     warnings.push(NO_AI_CONNECTED_MESSAGE);
   } else {
+    // The run itself only considers models that can use Teyrin's tools when
+    // there is one, so a forecast without this could name a different model.
+    const usesTools =
+      routeId === "auto" &&
+      (await rtRouteExists(
+        ctx,
+        { prompt, routeId: hardLocalOnly ? "auto:local" : "auto" },
+        effectiveClassification,
+        {
+          jsonSchema: true,
+          toolCalling: true,
+          ...(pendingImageCount > 0 ? { vision: true } : {}),
+        },
+      ));
     const requirements: ModelRequirements = {
       dataClassifications: [effectiveClassification],
       effectiveDataClassification: effectiveClassification,
       ...(hardLocalOnly ? { localOnly: true } : {}),
       minContextTokens: Math.max(1, estimatedTokens),
+      ...(usesTools ? { jsonSchema: true, toolCalling: true } : {}),
       ...(pendingImageCount > 0 && routeId === "auto" ? { vision: true } : {}),
     };
     if (routeId !== "auto") {
@@ -3164,7 +3180,17 @@ export async function preflightChat(
         prompt: prompt || "chat",
         requirements,
       });
-      const heavyWorkflow = isHeavyAutoLane(taskKind, false);
+      const codingSessionActive = Boolean(ctx.state.activeCodeWorkspace);
+      const turnIntent = analyzeConversationTurnIntent({
+        codingSessionActive,
+        prompt,
+      });
+      const heavyWorkflow =
+        codingSessionActive ||
+        turnIntent.hasCodingIntent ||
+        turnIntent.hasDocumentIntent ||
+        turnIntent.hasFileWriteIntent ||
+        conversationWantsComputerControl(prompt, []);
       const { candidates, locked, pinned, preset, deterministicReason } =
         await rtOrderedAutoCandidates(
           ctx,

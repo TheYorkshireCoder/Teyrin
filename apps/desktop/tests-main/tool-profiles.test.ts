@@ -484,6 +484,9 @@ test("ask and plan modes strictly block host code, git, browser, connector, MCP,
   assert.deepEqual([...ARTIFACT_CREATION_SAFE_TOOL_NAMES_V1].sort(), [
     "documents.create",
     "documents.edit",
+    // These two also only ever make new files inside Teyrin.
+    "documents.priced",
+    "documents.programme",
     "documents.read",
   ]);
   assert.equal(isArtifactCreationSafeTool({ name: "documents.create" }), true);

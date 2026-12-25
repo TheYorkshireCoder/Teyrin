@@ -19,6 +19,17 @@ struct PairingTests {
         #expect(read.code == "abcdefghijkl")
     }
 
+    @Test func readsALinkThatAMessageWrappedOrPutWordsAround() throws {
+        let whole = link()
+        let half = whole.index(whole.startIndex, offsetBy: 60)
+        for pasted in [
+            "Pair my phone: \(whole) Sent from my Mac", "\(whole).\n\nThanks", "\"\(whole)\"",
+            "\(whole[..<half])\n\(whole[half...])",
+        ] {
+            #expect(try PairingLink(pasted, now: now).code == "abcdefghijkl")
+        }
+    }
+
     @Test func refusesAnythingElse() {
         for wrong in [
             "", "https://example.com", link(version: "2"), link(expires: "2026-12-24T09%3A59%3A59.000Z"),

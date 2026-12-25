@@ -713,3 +713,15 @@ Further transitive updates: `brace-expansion` 2.1.6 (MIT), `zod` 4.6.6 (MIT), an
 Transitive image-size update: `image-size` 2.3.0 (MIT, zero runtime dependencies), pinned in `pnpm-workspace.yaml` for `pptxgenjs` 4.0.1 to resolve `GHSA-5p2g-fcmc-qvqq` and `GHSA-w3rx-r6r6-pgpr`; `pptxgenjs` 4.0.1 does not call `image-size` at runtime (its `getSizeFromImage` helper is commented out in the built package).
 
 Phone link (`services/phone-link`): `wrangler` 4.176.1 (MIT OR Apache-2.0) runs, tests and deploys the service, and `@cloudflare/workers-types` 5.20261216.1 (MIT OR Apache-2.0) supplies its types. Both are development tools; neither is in the desktop or phone app.
+
+## Patched transitive packages (24 December 2026)
+
+Overrides in `pnpm-workspace.yaml` answering published advisories. None is
+imported by Teyrin directly.
+
+| Package                           | Version | Licence       | Reached through                                     |
+| --------------------------------- | ------- | ------------- | --------------------------------------------------- |
+| `glob`                            | 14.0.6  | BlueOak-1.0.0 | `@googleapis/*` > `gaxios` > `rimraf`               |
+| `minimatch`                       | 11.0.11 | BlueOak-1.0.0 | `glob`                                              |
+| `@isaacs/nonrecursive-glob-match` | 1.1.10  | BlueOak-1.0.0 | `minimatch`; pattern matching only, no dependencies |
+| `hono`                            | 4.13.27 | MIT           | `@modelcontextprotocol/sdk`; its server is not used |

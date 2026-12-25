@@ -2033,12 +2033,14 @@ test("provides Settings -> Phone with switches, QR pairing, and device revocatio
             }
             return snapshot();
           },
-          createPairing: async () => ({
-            expiresAt: new Date(Date.now() + 120_000).toISOString(),
+          createPairing: async (purpose?: "link") => ({
+            expiresAt: new Date(
+              Date.now() + (purpose === "link" ? 600_000 : 120_000),
+            ).toISOString(),
             qrPath: "M4,4h1v1h-1zM5,4h1v1h-1z",
             qrViewBoxSize: 29,
             serverUrl: "https://teyrin-host.example.ts.net",
-            uri: "teyrin-pair://v1?v=1&url=https%3A%2F%2Fteyrin-host.example.ts.net",
+            uri: `teyrin-pair://v1?v=1&for=${purpose ?? "scan"}`,
           }),
           revokeDevice: async (id: string) => {
             devices = devices.map((d) =>
@@ -2089,9 +2091,26 @@ test("provides Settings -> Phone with switches, QR pairing, and device revocatio
   await expect(
     page.getByRole("img", { name: "Teyrin mobile pairing QR code" }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Copy pairing link" }),
-  ).toBeVisible();
+  // Without a camera: a longer-lasting link, and an answer beside the button.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          document.documentElement.dataset["copied"] = text;
+        },
+      },
+    });
+  });
+  const card = page.locator(".companion-qr-card");
+  await expect(card).toContainText(/Expires in [12]:/u);
+  await card.getByRole("button", { name: "Copy pairing link" }).click();
+  await expect(card).toContainText("Copied. Send it to your phone");
+  await expect(card).toContainText(/Expires in (?:9|10):/u);
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-copied",
+    "teyrin-pair://v1?v=1&for=link",
+  );
 
   await paired.getByRole("button", { name: "Remove Pixel 8 Pro" }).click();
   await expect(

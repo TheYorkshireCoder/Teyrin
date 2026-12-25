@@ -17,6 +17,9 @@ import type {
   DocumentJobQueueStatsV1,
   GeneratedArtifactRepositoryV2,
 } from "@teyrin/document-engine" with { "resolution-mode": "import" };
+import type { WorkbookViewV1 } from "@teyrin/office-writer" with {
+  "resolution-mode": "import",
+};
 import type { LocalStateStore } from "@teyrin/local-state" with {
   "resolution-mode": "import",
 };
@@ -68,6 +71,7 @@ export type StructuredArtifactFormatV1 =
   | "toml"
   | "tsv"
   | "txt"
+  | "xer"
   | "xml"
   | "xsd"
   | "yaml";
@@ -547,10 +551,11 @@ export class DesktopDocumentRuntime {
     if (options.signal?.aborted) {
       throw new Error("PDF creation was cancelled.");
     }
-    const rendered = await renderScannedPdfPages(file.bytes, [1], {
-      dpi: 100,
-      timeoutMs: 5_000,
-    });
+    const rendered = await renderScannedPdfPages(
+      file.bytes,
+      Array.from({ length: MAX_PDF_PREVIEW_PAGES }, (_, index) => index + 1),
+      { dpi: 150, maxPages: MAX_PDF_PREVIEW_PAGES, timeoutMs: 15_000 },
+    );
     if (options.signal?.aborted) throw new Error("PDF creation was cancelled.");
     const artifactId = `artifact_${randomUUID()}`;
     const versionId = `version_${randomUUID()}`;
@@ -565,17 +570,26 @@ export class DesktopDocumentRuntime {
       sha256: hash,
       sizeBytes: file.bytes.byteLength,
     };
-    const page = rendered.pages[0];
-    const previewBytes =
-      page?.bytes ?? Buffer.from(ARTIFACT_PLACEHOLDER_PNG_BASE64, "base64");
-    const preview: DocumentJobOutputV1 = {
-      bytesBase64: Buffer.from(previewBytes).toString("base64"),
-      logicalName: page ? "page-1.png" : OFFICE_PREVIEW_UNAVAILABLE,
+    const pageFiles =
+      rendered.pages.length > 0
+        ? rendered.pages.map((page) => ({
+            bytes: page.bytes,
+            name: `page-${page.page}.png`,
+          }))
+        : [
+            {
+              bytes: Buffer.from(ARTIFACT_PLACEHOLDER_PNG_BASE64, "base64"),
+              name: OFFICE_PREVIEW_UNAVAILABLE,
+            },
+          ];
+    const previews = pageFiles.map(({ bytes, name }): DocumentJobOutputV1 => ({
+      bytesBase64: Buffer.from(bytes).toString("base64"),
+      logicalName: name,
       mediaType: "image/png",
       role: "preview",
-      sha256: sha256(previewBytes),
-      sizeBytes: previewBytes.byteLength,
-    };
+      sha256: sha256(bytes),
+      sizeBytes: bytes.byteLength,
+    }));
     const bundle = createBundle({
       artifactId,
       classification: options.classification,
@@ -583,7 +597,7 @@ export class DesktopDocumentRuntime {
       format: "pdf",
       mediaType: "application/pdf",
       output,
-      previews: [preview],
+      previews,
       scope: this.#session.scope,
       sources: [],
       taskId: options.lifecycle.taskId,
@@ -734,6 +748,30 @@ export class DesktopDocumentRuntime {
     };
   }
 
+  /** The cells, looks and formulas of a stored spreadsheet or table. */
+  async readArtifactWorkbook(
+    artifactId: string,
+  ): Promise<WorkbookViewV1 | undefined> {
+    const office = this.officeArtifact(artifactId);
+    const table = office ? undefined : this.readStructuredArtifact(artifactId);
+    try {
+      const writer = await import("@teyrin/office-writer");
+      if (office?.format === "xlsx")
+        return writer.readWorkbookView(office.bytes);
+      if (table?.format === "csv" || table?.format === "tsv")
+        return writer.readDelimitedView(
+          Buffer.from(table.bytes)
+            .toString("utf8")
+            .replace(/^\uFEFF/u, ""),
+          table.format === "csv" ? "," : "\t",
+          table.title,
+        );
+    } catch {
+      // The pictures and Open button still work without the live sheet.
+    }
+    return undefined;
+  }
+
   readArtifactPreview(
     artifactId: string,
   ): DesktopArtifactPreviewV1 | undefined {
@@ -819,8 +857,9 @@ export class DesktopDocumentRuntime {
             ? "xml"
             : "structured",
         mimeType: structured.mimeType,
+        // P6 reads and writes Windows text.
         previewText: Buffer.from(structured.bytesBase64, "base64").toString(
-          "utf8",
+          structured.format === "xer" ? "latin1" : "utf8",
         ),
       };
     }
@@ -1191,6 +1230,34 @@ export class DesktopDocumentRuntime {
     return generatedArtifactView(bundle);
   }
 
+  /** A stored PDF's bytes, for filling in as a form. */
+  pdfArtifact(artifactId: string):
+    | {
+        readonly bytes: Uint8Array;
+        readonly classification: DataClassification;
+        readonly title: string;
+      }
+    | undefined {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(artifactId))
+      return undefined;
+    const mapped = this.#repository.loadArtifact(
+      this.#session.scope,
+      artifactId,
+    );
+    return mapped?.artifact.status === "ready" &&
+      mapped.version.status === "ready" &&
+      mapped.verification.status === "passed" &&
+      mapped.version.format === "pdf"
+      ? {
+          bytes: new Uint8Array(
+            Buffer.from(mapped.bytes.bytesBase64, "base64"),
+          ),
+          classification: mapped.version.classification,
+          title: mapped.artifact.title,
+        }
+      : undefined;
+  }
+
   /** A stored Office artifact's bytes, for editing into a new version. */
   officeArtifact(artifactId: string):
     | {
@@ -1509,6 +1576,7 @@ export class DesktopDocumentRuntime {
       toml: "application/toml",
       tsv: "text/tab-separated-values",
       txt: "text/plain",
+      xer: "application/octet-stream",
       xlsx: OFFICE_MEDIA_TYPES.xlsx,
       xml: "application/xml",
       xsd: "application/xsd+xml",
@@ -1818,6 +1886,7 @@ export function createBundle(options: {
 const ARTIFACT_PLACEHOLDER_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=";
 const OFFICE_PREVIEW_UNAVAILABLE = "preview-unavailable.png";
+const MAX_PDF_PREVIEW_PAGES = 16;
 
 function artifactView(bundle: ArtifactBundleV1): DesktopArtifactViewV1 {
   const preview = bundle.previews[0];
@@ -1910,6 +1979,7 @@ function artifactFormatLabel(format: DesktopArtifactViewV1["format"]): string {
   if (format === "yaml") return "YAML configuration";
   if (format === "toml") return "TOML configuration";
   if (format === "xsd") return "XML Schema (XSD)";
+  if (format === "xer") return "Primavera P6 programme";
   if (format === "txt") return "Plain text document";
   return "SVG graphic";
 }

@@ -9,6 +9,8 @@ import {
   FORMAT_CAPABILITY_REGISTRY_V1,
   chunkUnits,
   detectMediaType,
+  dxfToPdf,
+  extractPdf,
   editXmlDocument,
   extractFile,
   extractPdfInWorker,
@@ -1010,4 +1012,267 @@ test("format capability matrix v2 declares tiers, preservation, reopen, and pre-
   );
   assert.equal(csvExtracted.status, "extracted");
   assert.match(csvExtracted.units.map((u) => u.text).join("\n"), /00123/);
+});
+
+/** A DXF from pairs: code, value, code, value. */
+const dxf = (...pairs: (number | string)[]) =>
+  new TextEncoder().encode(`${pairs.map(String).join("\r\n")}\r\n0\r\nEOF\r\n`);
+const line = (layer: string, ...at: number[]) => [
+  0,
+  "LINE",
+  8,
+  layer,
+  10,
+  at[0]!,
+  20,
+  at[1]!,
+  11,
+  at[2]!,
+  21,
+  at[3]!,
+];
+
+test("a CAD drawing gives its true sizes, blocks and words", async () => {
+  const bytes = dxf(
+    0,
+    "SECTION",
+    2,
+    "HEADER",
+    9,
+    "$INSUNITS",
+    70,
+    4,
+    0,
+    "ENDSEC",
+    0,
+    "SECTION",
+    2,
+    "TABLES",
+    0,
+    "TABLE",
+    2,
+    "LAYER",
+    0,
+    "LAYER",
+    2,
+    "OFF",
+    70,
+    0,
+    62,
+    -7,
+    0,
+    "ENDTAB",
+    0,
+    "ENDSEC",
+    0,
+    "SECTION",
+    2,
+    "BLOCKS",
+    0,
+    "BLOCK",
+    2,
+    "DOOR",
+    10,
+    0,
+    20,
+    0,
+    ...line("0", 0, 0, 900, 0),
+    0,
+    "ENDBLK",
+    0,
+    "ENDSEC",
+    0,
+    "SECTION",
+    2,
+    "ENTITIES",
+    // A 5 m by 4 m room with one half-round end 4 m across.
+    0,
+    "LWPOLYLINE",
+    8,
+    "ROOMS",
+    90,
+    4,
+    70,
+    1,
+    10,
+    0,
+    20,
+    0,
+    10,
+    5000,
+    20,
+    0,
+    42,
+    1,
+    10,
+    5000,
+    20,
+    4000,
+    10,
+    0,
+    20,
+    4000,
+    0,
+    "TEXT",
+    8,
+    "NAMES",
+    10,
+    2000,
+    20,
+    2000,
+    40,
+    250,
+    1,
+    "厨房 %%c100",
+    0,
+    "MTEXT",
+    8,
+    "NAMES",
+    10,
+    100,
+    20,
+    100,
+    40,
+    100,
+    1,
+    "{\\fArial|b0;Tiled\\Pfloor}",
+    0,
+    "INSERT",
+    8,
+    "DOORS",
+    2,
+    "DOOR",
+    10,
+    1000,
+    20,
+    0,
+    41,
+    2,
+    42,
+    2,
+    50,
+    90,
+    0,
+    "INSERT",
+    8,
+    "DOORS",
+    2,
+    "DOOR",
+    10,
+    3000,
+    20,
+    0,
+    ...line("OFF", 0, 0, 99999, 0),
+    0,
+    "DIMENSION",
+    8,
+    "DIMS",
+    70,
+    0,
+    42,
+    5000,
+    1,
+    "",
+    0,
+    "HATCH",
+    8,
+    "ROOMS",
+    0,
+    "ENDSEC",
+  );
+  assert.equal(detectMediaType("Plan.DXF", bytes), "application/dxf");
+  const read = await extractFile(bytes, "application/dxf");
+  const text = read.units.map((unit) => unit.text).join("\n");
+  // 20 m² and half of a circle 2 m in radius.
+  assert.match(text, /1\. ROOMS: 26\.2\d+ m², 20\.2\d* m round.*厨房 Ø100/u);
+  assert.match(text, /DOORS \| 2 \| 0 \| 2\.7 \|/u);
+  assert.match(text, /DOOR × 2/u);
+  assert.match(text, /^5 m$/mu);
+  assert.match(text, /Tiled\nfloor/u);
+  assert.match(text, /1 hatch/u);
+  assert.doesNotMatch(text, /OFF|99/u);
+  const page = await extractPdf(dxfToPdf(bytes)!);
+  assert.match(page.units[0]!.text, /Scale 1:10 on A1/u);
+});
+
+test("old, unmarked, binary and closed CAD files are handled plainly", async () => {
+  const old = Buffer.concat([
+    dxf(
+      0,
+      "SECTION",
+      2,
+      "HEADER",
+      9,
+      "$ACADVER",
+      1,
+      "AC1015",
+      9,
+      "$DWGCODEPAGE",
+      3,
+      "ANSI_1251",
+      0,
+      "ENDSEC",
+    ).subarray(0, -8),
+    dxf(
+      0,
+      "SECTION",
+      2,
+      "ENTITIES",
+      0,
+      "TEXT",
+      8,
+      "0",
+      10,
+      0,
+      20,
+      0,
+      40,
+      5,
+      1,
+    ).subarray(0, -8),
+    Buffer.from([0xcf, 0xeb, 0xe0, 0xed, 13, 10]),
+    dxf(0, "ENDSEC"),
+  ]);
+  const read = await extractFile(new Uint8Array(old), "application/dxf");
+  assert.match(read.units.map((unit) => unit.text).join("\n"), /План/u);
+  assert.match(read.warnings.join(" "), /does not say its units/u);
+  await assert.rejects(
+    extractFile(
+      new TextEncoder().encode("AutoCAD Binary DXF\r\n\u001a"),
+      "application/dxf",
+    ),
+    /binary DXF/u,
+  );
+  assert.throws(() => detectMediaType("a.dwg", new Uint8Array(9)), /DXF/u);
+  assert.throws(
+    () => detectMediaType("a.dxf", new Uint8Array(9)),
+    /look like/u,
+  );
+});
+
+test("a P6 file is read in the alphabet it was written in", async () => {
+  const file = (name: Uint8Array) =>
+    new Uint8Array(
+      Buffer.concat([
+        Buffer.from(
+          "ERMHDR\t19.12\r\n%T\tTASK\r\n%F\ttask_id\tguid\ttask_name\r\n%R\t7\tx\t",
+        ),
+        name,
+        Buffer.from("\r\n%E\r\n"),
+      ]),
+    );
+  for (const [bytes, expected] of [
+    [Buffer.from("Gründung"), "Gründung"],
+    [Buffer.from("Gründung à Nîmes", "latin1"), "Gründung à Nîmes"],
+    [
+      Uint8Array.from([0xf4, 0xf3, 0xed, 0xe4, 0xe0, 0xec, 0xe5, 0xed, 0xf2]),
+      "фундамент",
+    ],
+    [Uint8Array.from([0xbb, 0xf9, 0xb4, 0xa1]), "基础"],
+  ] as const) {
+    const read = file(bytes);
+    assert.equal(detectMediaType("plan.xer", read), "application/x-xer");
+    const result = await extractFile(read, "application/x-xer");
+    assert.equal(result.units[0]!.text, `task_id | task_name\n7 | ${expected}`);
+  }
 });

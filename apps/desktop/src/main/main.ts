@@ -8,6 +8,7 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  protocol,
   safeStorage,
   session,
   shell,
@@ -58,6 +59,7 @@ import {
 } from "./control-stop-overlay.js";
 import { DesktopSessionAuthority } from "./desktop-session.js";
 import { DeveloperDesktopRuntime } from "./developer-runtime.js";
+import { registerFileViewScheme } from "./file-page-view.js";
 import { FounderDesktopRuntime } from "./founder-runtime.js";
 import { GoogleDesktopRuntime } from "./google-runtime.js";
 import { approvedDevelopmentUrl, isTrustedIpcSender } from "./ipc-security.js";
@@ -599,6 +601,8 @@ if (process.platform === "linux") {
     app.commandLine.appendSwitch("password-store", store);
   }
 }
+
+registerFileViewScheme(protocol);
 
 const ownsDesktopInstance = establishSingleInstance({
   focusPrimaryWindow: () => {

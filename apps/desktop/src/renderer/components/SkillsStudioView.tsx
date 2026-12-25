@@ -103,6 +103,7 @@ const CATEGORY_PRESETS = [
   "Data",
   "Research",
   "Writing",
+  "Construction",
   "Custom",
 ] as const;
 

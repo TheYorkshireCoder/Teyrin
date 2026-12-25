@@ -19,17 +19,18 @@ data class PairingUriPayload(
 
 object PairingUriParser {
     private val codePattern = Regex("^[A-Za-z0-9_-]{12,128}$")
+    private val linkPattern = Regex("^teyrin-pair://v1\\?\\S*?exp=[0-9T.%A-Fa-f:-]+Z")
 
     fun parse(raw: String, nowMs: Long = System.currentTimeMillis()): PairingUriPayload {
-        val trimmed = raw.trim()
-        require(trimmed.isNotEmpty()) { "Pairing link cannot be empty." }
+        require(raw.isNotBlank()) { "Pairing link cannot be empty." }
+        val link = findLink(raw)
         val uri = try {
-            URI(trimmed)
+            URI(link)
         } catch (_: Exception) {
             throw IllegalArgumentException("Pairing link is malformed.")
         }
         require(uri.scheme == "teyrin-pair" && uri.host == "v1") {
-            "This is not a valid Teyrin pairing QR code."
+            "This isn't a Teyrin pairing link. On your computer, open Settings, then Phone."
         }
         val params = parseQueryParams(uri.rawQuery.orEmpty())
         require(params["v"] == "1") { "Unsupported pairing version." }
@@ -46,7 +47,7 @@ object PairingUriParser {
         } catch (_: Exception) {
             throw IllegalArgumentException("Pairing expiry timestamp is invalid.")
         }
-        require(nowMs <= expMs) { "This QR code has expired. Generate a new one on your computer." }
+        require(nowMs <= expMs) { "This code has expired. Show a new one on your computer." }
         return PairingUriPayload(
             serverUrl = serverUrl,
             pairingCode = code,
@@ -54,6 +55,17 @@ object PairingUriParser {
             fingerprint = fp,
             expiresAt = exp,
         )
+    }
+
+    /**
+     * A link sent through a message can pick up words around it, or be broken
+     * over lines. It has no spaces of its own, and ends with a time in UTC.
+     */
+    private fun findLink(raw: String): String {
+        val start = raw.indexOf("teyrin-pair://")
+        if (start < 0) return raw.trim()
+        val joined = raw.substring(start).filterNot { it.isWhitespace() || it == '\u200B' }
+        return linkPattern.find(joined)?.value ?: joined
     }
 
     fun normalizeServerUrl(raw: String, allowDebugLoopbackHttp: Boolean = BuildConfig.DEBUG): String {

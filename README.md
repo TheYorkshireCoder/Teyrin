@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://download.teyrin.app/Teyrin-0.10.1-mac-arm64.dmg"><strong>Download for Mac</strong></a>
+  <a href="https://download.teyrin.app/Teyrin-0.10.4-mac-arm64.dmg"><strong>Download for Mac</strong></a>
   &nbsp;·&nbsp;
   <a href="https://teyrin.app/download">Linux preview</a>
   &nbsp;·&nbsp;
@@ -40,10 +40,25 @@ It's free, there's no Teyrin account, and it doesn't collect analytics.
   what each one leaves out, and gives you a spreadsheet with working formulas.
 - **"Turn my notes into a proposal I can send."** You get a Word document you can
   edit, and it tells you where your notes disagree.
+- **"Read these drawings and the specification, and give me a programme for Microsoft
+  Project."** It builds linked activities with lead times, public holidays and the
+  critical path, saved as Project XML, Primavera P6 XER, a PDF Gantt chart or Excel.
+- **"Mark up this contract for the supplier."** Each edit is a Word tracked change you can
+  accept or reject, with a comment saying why.
+- **"Invoice the hotel for this week's deliveries."** Teyrin works out the lines, tax and
+  total itself, in the currency and language you need.
+- **"Fill in this supplier form from our files."** The layout stays the same, and
+  signatures and missing answers are left for you.
 - **"Every Monday, check these sites and tell me what changed."** It runs on a schedule
   while Teyrin is open, and lists its sources.
 - **"Fix this bug and show me the tests passing."** Bigger jobs can be split between
   several AI workers, with a separate one checking the result before you merge it.
+
+[See examples for construction, finance, property and other industries](https://teyrin.app/industries)
+
+<p align="center">
+  <img src="site/img/doc-programme.webp" width="860" alt="A Gantt chart Teyrin made for a sample school extension, with the critical path, float and milestones">
+</p>
 
 ## You stay in charge
 

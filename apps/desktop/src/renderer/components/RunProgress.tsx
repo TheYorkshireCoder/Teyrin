@@ -8,7 +8,11 @@ import {
   formatToolStepLabel,
   type LivePlanStep,
 } from "../services/tool-step-format";
-import type { RichChatMessage, RichToolStep } from "../store/chat-store";
+import type {
+  RichChatMessage,
+  RichToolDraft,
+  RichToolStep,
+} from "../store/chat-store";
 import { orchestrationStatusMeta } from "./OrchestrationCard";
 
 export function formatElapsed(ms: number): string {
@@ -34,6 +38,20 @@ export function latestThinkingHeading(
   return heading?.trim();
 }
 
+/** What the model is writing out before it can run, and how much so far. */
+export function describeDraft(draft: RichToolDraft): string {
+  const name = draft.toolName ?? "";
+  const writing = /^documents?\.create/u.test(name)
+    ? "Writing the document"
+    : /^documents?\.edit/u.test(name)
+      ? "Writing the changes"
+      : /^code\.(?:edit|replace)/u.test(name)
+        ? "Writing the code"
+        : "Preparing the next step";
+  const words = Math.round(draft.characters / 60) * 10;
+  return words >= 20 ? `${writing} · about ${words} words` : writing;
+}
+
 function describePhase(
   message: RichChatMessage,
   running: RichToolStep | undefined,
@@ -48,6 +66,7 @@ function describePhase(
       .replace(/(?:\.\.\.|…)$/u, "");
     return running.detail ? `${label} · ${running.detail}` : label;
   }
+  if (message.draft) return describeDraft(message.draft);
   if (message.content) return "Writing the reply";
   const heading = latestThinkingHeading(message.thinking);
   if (heading) return heading;
@@ -84,7 +103,7 @@ export function WorkingStatusLine({
   const phase = describePhase(message, running, modelLabel);
   // The clock belongs to the step, not to its wording: test counts change the
   // text every moment without starting anything new.
-  const phaseKey = running?.id ?? phase;
+  const phaseKey = running?.id ?? (message.draft ? "draft" : phase);
   const phaseStart = useRef({ at: Date.now(), key: phaseKey });
   if (phaseStart.current.key !== phaseKey) {
     phaseStart.current = {
@@ -119,7 +138,11 @@ export function WorkingStatusLine({
   // every second.
   const announcement = (
     <span className="sr-only" role="status">
-      {running ? formatToolStepLabel(running) : phase}
+      {running
+        ? formatToolStepLabel(running)
+        : message.draft
+          ? describeDraft({ ...message.draft, characters: 0 })
+          : phase}
     </span>
   );
   if (!children) {

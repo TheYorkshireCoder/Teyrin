@@ -162,7 +162,7 @@ private struct PasteView: View {
                         .autocorrectionDisabled()
                     PasteButton(payloadType: String.self) { link = $0.first ?? "" }
                 } footer: {
-                    Text("On your computer, press Copy pairing link. It works once, for two minutes.")
+                    Text("On your computer, press Copy pairing link. It works once, for ten minutes.")
                 }
             }
             .scrollContentBackground(.hidden)

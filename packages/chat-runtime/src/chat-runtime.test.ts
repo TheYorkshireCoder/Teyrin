@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { toolForCall } from "./chat-loop-tools.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -4725,4 +4726,28 @@ test("Checkpoint C: wrapped HTTP 402 hard-stops immediately with zero retries", 
   });
   assert.equal(dispatchCount, 2);
   state.close();
+});
+
+test("a near-miss on a document tool's name reaches the real tool, if offered", () => {
+  const offered = (names: readonly string[]) =>
+    ({
+      policy: {
+        registry: {
+          entries: () => [],
+          get: (_context: unknown, name: string) =>
+            names.includes(name) ? { name } : undefined,
+        },
+      },
+    }) as unknown as Parameters<typeof toolForCall>[0];
+  const find = (names: readonly string[], name: string) =>
+    toolForCall(offered(names), {} as never, 1, "internal", {
+      argumentsJson: "{}",
+      id: "call_1",
+      name,
+      type: "tool_call",
+    })?.name;
+  assert.equal(find(["documents.edit"], "files.edit"), "documents.edit");
+  assert.equal(find(["files.edit"], "files.edit"), "files.edit");
+  assert.equal(find(["files.read"], "files.edit"), undefined);
+  assert.equal(find(["documents.edit"], "constructor"), undefined);
 });

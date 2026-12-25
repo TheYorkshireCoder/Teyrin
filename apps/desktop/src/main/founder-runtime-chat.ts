@@ -183,6 +183,8 @@ import {
   type ConversationTurnIntentV1,
   type ToolProfileRecentMessageV1,
   analyzeConversationTurnIntent,
+  CONSTRUCTION_DOCUMENT_RE,
+  TRADE_DOCUMENT_RE,
 } from "./tool-profiles.js";
 import {
   getActiveCodeWorkspace,
@@ -200,7 +202,9 @@ const LOCAL_ASK_EXPLICIT_TOOL_CUE_PATTERNS: readonly RegExp[] = [
   /\b[\w-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|cs|cpp|c|h|json|yaml|yml|toml|md|txt|csv|pdf|docx|xlsx|pptx|html|css|sql|sh|ps1)\b/iu,
   /\b(?:file|files|folder|folders|directory|directories|workspace|attachment|attachments|upload|uploaded|list\s+files|read\s+(?:the|this|my|a)\s+file)\b/iu,
   // Documents & artifacts
-  /\b(?:document|documents|docx|pptx|xlsx|pdf|powerpoint|slide\s*deck|slides|spreadsheet|word\s+doc|workbook|artifact)\b/iu,
+  /\b(?:document|documents|docx|pptx|xlsx|pdf|powerpoint|slide\s*deck|slides|spreadsheet|word\s+doc|workbook|artifact|programme|gantt|drawings?)\b/iu,
+  CONSTRUCTION_DOCUMENT_RE,
+  TRADE_DOCUMENT_RE,
   // Code, repo, git, shell
   /\b(?:roadmap|codebase|repo|repository|git|github|commit|branch|diff|pull\s+request|stack\s*trace|compile|lint|typecheck|test\s*suite|run\s+tests|debug|refactor|terminal|shell|command)\b/iu,
   // Web search, URLs, weather, live info
@@ -594,6 +598,10 @@ export async function* streamChat(
       readonly maxCompletionTokens?: number;
       readonly maxPromptTokens?: number;
       readonly maxWallClockMs?: number;
+      readonly onToolDraft?: (draft: {
+        readonly characters: number;
+        readonly name?: string;
+      }) => void;
       readonly signal?: AbortSignal;
     },
   ): AsyncIterable<ModelEvent> => {
@@ -1205,6 +1213,10 @@ export async function* streamChat(
   const toolsAvailable = isLeanLocalAsk ? false : effectiveToolsAvailable;
   const declinedToolCallIds = new Set<string>();
   // Set once the reply stream exists; a step cannot run before then.
+  let reportToolDraft: (draft: {
+    readonly characters: number;
+    readonly name?: string;
+  }) => void = () => undefined;
   let reportStepDetail: (toolCallId: string, detail: string) => void = () =>
     undefined;
   const onWriteDeclined = (request: ToolWriteRequestV1) => {
@@ -1831,6 +1843,7 @@ export async function* streamChat(
             "Provider routing did not complete before dispatch.",
           );
         }
+        turnState.seenMessages = request.messages;
         const basePolicy =
           options?.maxCostUsdCentsPerRun === undefined
             ? turnState.resolvedProvider.policy
@@ -2055,13 +2068,26 @@ export async function* streamChat(
               ? ""
               : "ollama-local";
           roundDispatched = true;
+          let draftedTool: { characters: number; name?: string } = {
+            characters: 0,
+          };
           for await (const event of streamAdapterFor(
             turnState.resolvedProvider,
             policy,
             preparedRequest,
             apiKey,
-            effectiveStreamOptions,
+            { ...effectiveStreamOptions, onToolDraft: reportToolDraft },
           )) {
+            if (event.type === "response.tool_call.started") {
+              draftedTool = { characters: 0, name: event.name };
+              reportToolDraft(draftedTool);
+            } else if (event.type === "response.tool_call.arguments.delta") {
+              draftedTool = {
+                ...draftedTool,
+                characters: draftedTool.characters + event.delta.length,
+              };
+              reportToolDraft(draftedTool);
+            }
             if (event.type === "response.delta") {
               roundStreamedChars += event.delta.text.length;
             } else if (
@@ -2738,6 +2764,28 @@ export async function* streamChat(
 
   const queue = new AsyncEventQueue<FounderChatStreamEventV1>();
   const lastDetailAt = new Map<string, number>();
+  // Every event of one reply carries the run's own request id.
+  let observedLoopRequestId: string | undefined;
+  const eventRequestId = () => observedLoopRequestId ?? requestId;
+  let lastDraftAt = 0;
+  reportToolDraft = (draft) => {
+    const now = Date.now();
+    if (now - lastDraftAt < 500) return;
+    lastDraftAt = now;
+    queue.push({
+      contractVersion: "2026-08-30",
+      conversationId,
+      draft: {
+        characters: draft.characters,
+        ...(draft.name ? { toolName: draft.name } : {}),
+      },
+      occurredAt: new Date(now).toISOString(),
+      requestId: eventRequestId(),
+      sequence: nextSequence(),
+      taskId,
+      type: "chat.tool_draft",
+    });
+  };
   reportStepDetail = (toolCallId, detail) => {
     const step = emittedRunningSteps.find((entry) => entry.id === toolCallId);
     const now = Date.now();
@@ -2748,7 +2796,7 @@ export async function* streamChat(
       contractVersion: "2026-08-30",
       conversationId,
       occurredAt: new Date(now).toISOString(),
-      requestId,
+      requestId: eventRequestId(),
       sequence: nextSequence(),
       taskId,
       toolProgress: {
@@ -2793,7 +2841,7 @@ export async function* streamChat(
             contractVersion: "2026-08-30",
             conversationId,
             occurredAt: new Date().toISOString(),
-            requestId,
+            requestId: eventRequestId(),
             sequence: nextSequence(),
             taskId,
             type: "chat.thinking_delta",
@@ -2838,7 +2886,6 @@ export async function* streamChat(
     memoryEventSink.push(queuedMemory);
   }
   let streamedResponseText = "";
-  let observedLoopRequestId: string | undefined;
   const producer = (async () => {
     try {
       while (!consumerClosed) {

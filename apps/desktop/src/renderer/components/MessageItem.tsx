@@ -47,6 +47,7 @@ import {
 } from "./RunProgress";
 import {
   fetchArtifactPreviewPages,
+  fetchArtifactWorkbook,
   isSafeImagePreviewUrl,
   officeOpenAppLabel,
   type ArtifactPreviewPageV1,
@@ -590,6 +591,90 @@ export function groupVersionedArtifacts(
   return groups;
 }
 
+/** The first lines of a table or text file, shown in the chat itself. */
+function InlineFilePreview({
+  artifact,
+  fileName,
+  onOpen,
+}: {
+  readonly artifact: RichArtifactRef;
+  readonly fileName: string;
+  readonly onOpen: () => void;
+}) {
+  const [workbook, setWorkbook] = useState<WorkbookPreviewView>();
+  const [text, setText] = useState<string>();
+  const { artifactId, format } = artifact;
+  useEffect(() => {
+    let cancelled = false;
+    setWorkbook(undefined);
+    setText(undefined);
+    if (/^(?:docx|pptx|xlsx|pdf|png)$/u.test(format)) return undefined;
+    void (async () => {
+      if (format === "csv" || format === "tsv") {
+        const view = await fetchArtifactWorkbook(artifactId);
+        if (view) {
+          if (!cancelled) setWorkbook(view);
+          return;
+        }
+      }
+      const loaded = await window.teyrin?.artifact
+        ?.preview?.(artifactId)
+        .catch(() => null);
+      if (!cancelled && loaded?.previewText)
+        setText(loaded.previewText.slice(0, 1_600));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [artifactId, format]);
+
+  const sheet = workbook?.sheets[0];
+  if (!sheet && !text) return null;
+  return (
+    <div className="artifact-card__peek" data-testid="artifact-peek">
+      {sheet ? (
+        <table>
+          <tbody>
+            {sheet.rows.slice(0, 7).map((row) => (
+              <tr key={row.row}>
+                {row.cells.slice(0, 7).map((cell) =>
+                  row.row === 1 ? (
+                    <th
+                      data-number={sheet.styles[cell.style]?.align === "right"}
+                      key={cell.column}
+                    >
+                      {cell.text}
+                    </th>
+                  ) : (
+                    <td
+                      data-number={sheet.styles[cell.style]?.align === "right"}
+                      key={cell.column}
+                    >
+                      {cell.text}
+                    </td>
+                  ),
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : format === "md" ? (
+        <div aria-hidden="true" className="artifact-card__peek-words">
+          <MarkdownContent content={text ?? ""} />
+        </div>
+      ) : (
+        <pre>{text}</pre>
+      )}
+      <button
+        aria-label={`Open ${fileName}`}
+        className="artifact-card__peek-open"
+        onClick={onOpen}
+        type="button"
+      />
+    </div>
+  );
+}
+
 function VersionedArtifactCard({
   group,
   onArtifactAction,
@@ -654,7 +739,9 @@ function VersionedArtifactCard({
     activeArtifact.format === "pptx" ||
     displayFileName.toLowerCase().endsWith(".pptx")
       ? "Slide"
-      : "Page";
+      : activeArtifact.format === "xlsx"
+        ? "Sheet"
+        : "Page";
 
   return (
     <div
@@ -757,10 +844,21 @@ function VersionedArtifactCard({
         </div>
       </div>
 
+      {stripPages.length === 0 && onPreviewArtifact ? (
+        <InlineFilePreview
+          artifact={activeArtifact}
+          fileName={displayFileName}
+          onOpen={() => onPreviewArtifact(activeArtifact)}
+        />
+      ) : null}
       {stripPages.length > 0 && (
         <div
           aria-label={`${displayFileName} page previews`}
-          className="artifact-card__preview-strip"
+          className={
+            stripPages.length === 1
+              ? "artifact-card__preview-strip artifact-card__preview-strip--single"
+              : "artifact-card__preview-strip"
+          }
           data-testid="artifact-preview-strip"
         >
           {stripPages.map((entry) => (

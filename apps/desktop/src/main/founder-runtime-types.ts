@@ -9,6 +9,7 @@ import type * as ContextEngineModule from "@teyrin/context-engine" with {
 };
 import type {
   AuthenticatedControlPlaneSessionV2,
+  CanonicalMessage,
   ChatRunArtifactLocatorV1,
   DataClassification,
   DesktopChatStreamEventV2,
@@ -508,6 +509,20 @@ export type FounderChatStreamEventV1 =
       readonly sequence: number;
       readonly taskId: string;
       readonly type: "chat.thinking_delta";
+    }
+  | {
+      readonly contractVersion: DesktopChatStreamEventV2["contractVersion"];
+      readonly conversationId: string;
+      /** What the model is writing before it can run: progress only. */
+      readonly draft: {
+        readonly characters: number;
+        readonly toolName?: string;
+      };
+      readonly occurredAt: string;
+      readonly requestId: string;
+      readonly sequence: number;
+      readonly taskId: string;
+      readonly type: "chat.tool_draft";
     }
   | {
       readonly contractVersion: DesktopChatStreamEventV2["contractVersion"];
@@ -1123,6 +1138,8 @@ export interface ActiveOrchestrationSteerChannelV1 {
 }
 
 export interface ChatTurnMutableState {
+  /** Everything last sent to the model, to check details against. */
+  seenMessages?: readonly CanonicalMessage[];
   estimatedCostUsdCents: number;
   hasSeenUntrustedToolOutput: boolean;
   observedClassification: DataClassification;

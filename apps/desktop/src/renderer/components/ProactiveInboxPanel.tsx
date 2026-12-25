@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 
 import "../styles/pages.css";
 import { Icon, type IconName } from "../components";
-import { errorMessage, relativeTime } from "../types/app";
+import { errorMessage, relativeTime, relativeTimeInline } from "../types/app";
 import { Menu } from "./Menu";
 import { Switch } from "./Switch";
 import { describeGitHubAttention } from "./settings/connections-settings-helpers";
@@ -556,9 +556,12 @@ export function formatInboxSummary(raw: string): string {
   return `${cleaned}…`;
 }
 
+const NEEDS_YOU_SHOWN = 4;
+
 /** Things Teyrin found that need the owner. Nothing shows when it is quiet. */
 export function NeedsYou({ inbox }: { readonly inbox: ProactiveInbox }) {
   const { activeItems, busy } = inbox;
+  const [showAll, setShowAll] = useState(false);
   if (activeItems.length === 0) return null;
   return (
     <section aria-labelledby="needs-you-heading" className="block">
@@ -566,53 +569,64 @@ export function NeedsYou({ inbox }: { readonly inbox: ProactiveInbox }) {
         <h2 id="needs-you-heading">Needs you</h2>
       </header>
       <ul className="rows">
-        {activeItems.map((item) => (
-          <li className="row row--top" data-testid="needs-you" key={item.id}>
-            <Icon name={SOURCE_ICONS[item.source]} />
-            <div className="row__main">
-              <strong>
-                {item.title}
-                {item.severity === "urgent" && (
-                  <span className="tag tag--danger">Urgent</span>
-                )}
-              </strong>
-              <span>{formatInboxSummary(item.summary)}</span>
-              {item.detail && <small>{item.detail}</small>}
-              <small>
-                {sourceLabel(item.source)} ·{" "}
-                {relativeTime(item.createdAt).toLowerCase()}
-                {item.draftedAction &&
-                  ` · Teyrin can help: ${item.draftedAction.label}`}
-              </small>
-            </div>
-            <button
-              className="secondary-button"
-              disabled={busy}
-              onClick={() => void inbox.handleApprove(item)}
-              title={item.draftedAction?.prompt}
-              type="button"
-            >
-              Open in chat
-            </button>
-            <Menu
-              disabled={busy}
-              items={[
-                {
-                  icon: "clock",
-                  label: "Remind me in an hour",
-                  onSelect: () => void inbox.handleSnooze(item),
-                },
-                {
-                  icon: "close",
-                  label: "Dismiss",
-                  onSelect: () => void inbox.handleDismiss(item),
-                },
-              ]}
-              label={`More actions for ${item.title}`}
-            />
-          </li>
-        ))}
+        {(showAll ? activeItems : activeItems.slice(0, NEEDS_YOU_SHOWN)).map(
+          (item) => (
+            <li className="row row--top" data-testid="needs-you" key={item.id}>
+              <Icon name={SOURCE_ICONS[item.source]} />
+              <div className="row__main">
+                <strong>
+                  {item.title}
+                  {item.severity === "urgent" && (
+                    <span className="tag tag--danger">Urgent</span>
+                  )}
+                </strong>
+                <span>{formatInboxSummary(item.summary)}</span>
+                {item.detail && <small>{item.detail}</small>}
+                <small>
+                  {sourceLabel(item.source)} ·{" "}
+                  {relativeTimeInline(item.createdAt)}
+                  {item.draftedAction &&
+                    ` · Teyrin can help: ${item.draftedAction.label}`}
+                </small>
+              </div>
+              <button
+                className="secondary-button"
+                disabled={busy}
+                onClick={() => void inbox.handleApprove(item)}
+                title={item.draftedAction?.prompt}
+                type="button"
+              >
+                Open in chat
+              </button>
+              <Menu
+                disabled={busy}
+                items={[
+                  {
+                    icon: "clock",
+                    label: "Remind me in an hour",
+                    onSelect: () => void inbox.handleSnooze(item),
+                  },
+                  {
+                    icon: "close",
+                    label: "Dismiss",
+                    onSelect: () => void inbox.handleDismiss(item),
+                  },
+                ]}
+                label={`More actions for ${item.title}`}
+              />
+            </li>
+          ),
+        )}
       </ul>
+      {activeItems.length > NEEDS_YOU_SHOWN && !showAll && (
+        <button
+          className="text-button"
+          onClick={() => setShowAll(true)}
+          type="button"
+        >
+          Show {activeItems.length - NEEDS_YOU_SHOWN} more
+        </button>
+      )}
     </section>
   );
 }

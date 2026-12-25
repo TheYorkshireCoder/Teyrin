@@ -186,7 +186,7 @@ test("a slide with a picture is added to an existing deck, then swapped", async 
   assert.ok(Number(width) > 10_000_000 && Number(height) > 500_000);
   const background = /<p:bg>.*?<\/p:bg>/su;
   assert.equal(background.exec(slide)![0], background.exec(before)![0]);
-  assert.equal(slide.match(/cy="109728"/gu)?.length, 1);
+  assert.equal(slide.match(/cx="685800" cy="45720"/gu)?.length, 1);
   const swapped = editOfficeFile(added.bytes, "pptx", [
     {
       image: { dataUrl: wide.dataUrl },

@@ -91,6 +91,10 @@ interface IncomingChatPayload {
       readonly local?: boolean;
     };
     readonly routeDecision?: TaskRouteDecisionViewV1;
+    readonly draft?: {
+      readonly characters: number;
+      readonly toolName?: string;
+    };
     readonly toolProgress?: {
       readonly argsPreview?: string;
       readonly detail?: string;
@@ -1180,6 +1184,11 @@ export async function startChatTurn(
       chatStore.applyStreamEvent(resolvedConversationId, resolvedRunId, {
         type: "thinking_delta",
         delta: ev.content,
+      });
+    } else if (ev.type === "chat.tool_draft" && ev.draft) {
+      chatStore.applyStreamEvent(resolvedConversationId, resolvedRunId, {
+        draft: ev.draft,
+        type: "tool_draft",
       });
     } else if (ev.type === "chat.delta" && typeof ev.content === "string") {
       chatStore.applyStreamEvent(resolvedConversationId, resolvedRunId, {

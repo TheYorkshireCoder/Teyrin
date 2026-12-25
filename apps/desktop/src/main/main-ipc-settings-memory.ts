@@ -713,7 +713,8 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
   secureHandle(
     "teyrin:companion:create-pairing",
     "preferences.write",
-    async () => createCompanionPairingSession(),
+    async (purpose: unknown) =>
+      createCompanionPairingSession(purpose === "link"),
   );
   secureHandle(
     "teyrin:companion:revoke-device",

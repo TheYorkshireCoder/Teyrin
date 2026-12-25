@@ -2,6 +2,96 @@
 
 All notable changes are recorded here using the Keep a Changelog structure.
 
+## Unreleased
+
+### Fixed
+
+- Android Companion 1.5.2: pressing Scan code no longer closes the app. If the
+  scanner can't open, Teyrin says so and lets you paste the link instead.
+- Phone apps (next release): a pairing link still works when a message has wrapped
+  it or put words around it. On Android, one button pastes the link and pairs, and
+  the boxes asking for details the computer never showed are gone.
+
+## 0.10.4 (25 December 2026)
+
+### Added
+
+- Word tracked changes and comments. Ask for a contract, policy or tender to be
+  marked up and Teyrin records each change for you to accept or reject, with the
+  reason beside it. It can also answer, resolve, accept and reject.
+- Quotes, invoices, credit notes, purchase orders, applications for payment and
+  bills of quantities, as a PDF and an Excel workbook with live formulas, or Word.
+  Teyrin works out every line, tax, discount, retention and total itself, and says
+  what is missing. They are printed documents, not structured e-invoices.
+- Filling in other people's forms: PDF forms, PDFs with no form fields, and Word
+  templates and questionnaires. The original layout stays, and signatures and
+  answers you haven't given are left for you.
+- Measuring lengths, areas and counts from PDF drawings, once the scale is known.
+- Opening CAD drawings saved as DXF, with sizes by layer, and Primavera P6 XER
+  programmes, which can be changed and saved for P6 again.
+- Built-in skills for tenders and contracts, property reports, manufacturing
+  quality, accounts and cash flow, and food and hospitality.
+- Contact, tax and bank details are printed on priced documents and forms only if
+  you wrote them or they are in something Teyrin has read, so a model can't make
+  them up.
+- A clear "Update ready" card in the sidebar with an "Update now" button.
+
+### Changed
+
+- Programmes and documents follow the country they are for: public holidays,
+  working week, currency, taxes, paper size, dates and numbers, in any script and
+  from right to left where needed. The words Teyrin prints on priced documents and
+  programmes are built in for 15 languages.
+- Teyrin looks for updates about once an hour, not only when it opens.
+
+## 0.10.3 (25 December 2026)
+
+### Added
+
+- Construction and project programmes. Ask for one from your drawings,
+  specification and schedule of works and Teyrin makes a Project XML file for
+  Microsoft Project, Asta Powerproject and Primavera P6, a P6 XER if you want it,
+  an A3 Gantt chart PDF, and an Excel workbook with a Gantt chart if you want
+  one. Teyrin works out the dates, float and critical path
+  itself, allows for UK bank holidays and curing times, and says what it assumed
+  and which deadlines are missed. Ask for a change and it updates the programme.
+  It can also read and change a Project XML file you attach.
+- A built-in Construction Documents skill for RFIs, WBS, method statements and
+  risk assessments, variations, delay notices, registers, inspection plans,
+  procurement schedules and site reports. It quotes the drawing or clause for
+  each fact and marks anything it can't find as to be confirmed.
+- Spreadsheet previews show colouring that depends on a formula.
+- Models can look at PDF drawings, not only read their words: the whole sheet
+  first, then any part of it close up. This also works for attached pictures.
+
+## 0.10.2 (24 December 2026)
+
+### Added
+
+- Spreadsheets open as a live sheet beside the chat: sheet tabs, column letters,
+  and a cell's formula when you choose it. CSV files open the same way.
+- Word, PowerPoint and PDF pages are sharper, with page buttons and zoom from 50%
+  to 300%. Markdown and web pages show both the finished page and the source.
+- While a model writes out a document or code, the chat says so and how much is
+  written, instead of only "Waiting for".
+
+### Changed
+
+- New documents, slides and spreadsheets have better type, tables, charts and
+  number formats.
+- Automations puts your own schedule first. "Needs you" now leaves out receipts,
+  newsletters, codes and other bulk mail, and clears items that have passed.
+- Copy pairing link makes a link that lasts ten minutes, so there is time to send
+  it to a phone, and says what to do next beside the button. The QR code still
+  lasts two minutes, and each works once.
+
+### Fixed
+
+- The model named before sending could differ from the one that did the work.
+- Correct spreadsheets could be reported as having a formula mismatch, and some
+  formulas were missing from the file.
+- `glob`, `minimatch` and `hono` updated for published security advisories.
+
 ## 0.10.1 (24 December 2026)
 
 ### Added

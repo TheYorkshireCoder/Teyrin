@@ -155,7 +155,7 @@ test("documents.create attaches what it made and says when it cannot", async () 
   assert.equal(refused.status, "error");
   assert.match(
     refused.content,
-    /could not be built: slides\[0\]\.title must be text\. Fix the request/u,
+    /could not be built, so there is no file yet: slides\[0\]\.title must be text\. Fix the request/u,
   );
   assert.equal(refused.artifactLocators, undefined);
 

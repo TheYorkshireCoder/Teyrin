@@ -1,3 +1,4 @@
+import { chartNumberFormat } from "./xlsx.js";
 import { fitInside } from "./image-size.js";
 import PptxModule from "pptxgenjs";
 import type * as PptxTypes from "pptxgenjs";
@@ -28,11 +29,13 @@ import type {
  * image), embedded PNG/JPEG images, native charts, tables and speaker notes.
  */
 
+const NUMERIC_CELL = /^[-+(]?\p{Sc}?\s?\d[\d,.]*\s?[%kKmMbB]?[)]?$/u;
 const WIDTH = 13.333;
 const HEIGHT = 7.5;
 const MARGIN = 0.6;
-const CONTENT_TOP = 1.45;
-const CONTENT_HEIGHT = HEIGHT - CONTENT_TOP - 0.5;
+const CONTENT_TOP = 1.7;
+const CONTENT_BOTTOM = 6.85;
+const CONTENT_HEIGHT = CONTENT_BOTTOM - CONTENT_TOP;
 
 export interface PresentationPaletteV1 {
   readonly accent: string;
@@ -173,22 +176,63 @@ export interface SlideLayoutPlacementV1 {
 type Box = SlideBox;
 type ContentPart = "body" | "bullets" | "chart" | "image" | "table";
 
+/** Average width of a character, as a share of the font size. */
+const CHARACTER_WIDTH = 0.5;
+const LINE_HEIGHT = 1.2;
+
+/** The height, in inches, that paragraphs need at a font size. */
+function textHeight(
+  paragraphs: readonly string[],
+  width: number,
+  fontSize: number,
+  gapPoints: number,
+): number {
+  const perLine = Math.max(
+    6,
+    Math.floor(
+      (Math.max(0.5, width - 0.2) * 72) / (fontSize * CHARACTER_WIDTH),
+    ),
+  );
+  const lines = paragraphs
+    .flatMap((text) => text.split(/\r?\n/u))
+    .reduce(
+      (sum, line) =>
+        sum + Math.max(1, Math.ceil((line.trim().length * 1.04) / perLine)),
+      0,
+    );
+  return (
+    (lines * fontSize * LINE_HEIGHT +
+      Math.max(0, paragraphs.length - 1) * gapPoints) /
+      72 +
+    0.12
+  );
+}
+
+const FONT_STEPS = [28, 26, 24, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10];
+
+/** The largest font size at which the paragraphs fit the box. */
+function fittingFont(
+  paragraphs: readonly string[],
+  box: Pick<SlideBox, "h" | "w">,
+  largest: number,
+  gapPoints = 0,
+): number {
+  return (
+    FONT_STEPS.find(
+      (size) =>
+        size <= largest &&
+        textHeight(paragraphs, box.w, size, gapPoints) <= box.h,
+    ) ?? 10
+  );
+}
+
 function estimateBodyBandHeight(
   body: string,
   widthInches: number,
   maxH: number,
 ): number {
-  const charsPerLine = Math.max(24, Math.floor(widthInches * 9.5));
-  const lines = body
-    .split(/\r?\n/u)
-    .reduce(
-      (sum, line) =>
-        sum + Math.max(1, Math.ceil(line.trim().length / charsPerLine)),
-      0,
-    );
-  const needed = lines * 0.34 + 0.28;
-  const minH = Math.min(0.85, maxH * 0.48);
-  return Math.max(minH, Math.min(maxH, needed));
+  const needed = textHeight(body.split(/\r?\n/u), widthInches, 20, 0) + 0.12;
+  return Math.max(Math.min(0.75, maxH), Math.min(maxH, needed));
 }
 
 function stackColumnParts(
@@ -242,19 +286,94 @@ function stackColumnParts(
   }));
 }
 
-function twoColumnGeometry(): {
+/** Space around the text inside a card. */
+function inset(box: Box): Box {
+  return {
+    h: box.h - 0.56,
+    w: box.w - 0.6,
+    x: box.x + 0.3,
+    y: box.y + 0.28,
+  };
+}
+
+const COLUMN_FONT = 24;
+const BULLET_GAP = 12;
+
+function columnTextHeight(
+  body: string | undefined,
+  bullets: readonly string[] | undefined,
+  width: number,
+): number {
+  return (
+    (body ? textHeight([body], width, 20, 0) + 0.15 : 0) +
+    (bullets?.length
+      ? textHeight(bullets, width - 0.35, COLUMN_FONT, BULLET_GAP)
+      : 0)
+  );
+}
+
+/** Two columns of words sit on cards; charts, tables and pictures do not. */
+function columnsAreWords(plan: SlidePlanV1): boolean {
+  return !plan.table && !plan.chart && !plan.image;
+}
+
+function columnInset(plan: SlidePlanV1, box: Box): Box {
+  return columnsAreWords(plan) ? inset(box) : box;
+}
+
+function twoColumnGeometry(plan?: SlidePlanV1): {
   readonly leftBox: Box;
   readonly rightBox: Box;
 } {
-  const colW = (WIDTH - MARGIN * 3) / 2;
+  const gap = 0.4;
+  const colW = (WIDTH - MARGIN * 2 - gap) / 2;
+  let h = CONTENT_HEIGHT;
+  if (plan && columnsAreWords(plan)) {
+    const explicit = Boolean(plan.rightBody || plan.rightBullets?.length);
+    const half = Math.ceil((plan.bullets?.length ?? 0) / 2);
+    const left = explicit
+      ? columnTextHeight(plan.body, plan.bullets, colW - 0.6)
+      : columnTextHeight(plan.body, plan.bullets?.slice(0, half), colW - 0.6);
+    const right = explicit
+      ? columnTextHeight(plan.rightBody, plan.rightBullets, colW - 0.6)
+      : columnTextHeight(undefined, plan.bullets?.slice(half), colW - 0.6);
+    h = Math.min(CONTENT_HEIGHT, Math.max(1.9, Math.max(left, right) + 0.7));
+  }
   return {
-    leftBox: { h: CONTENT_HEIGHT, w: colW, x: MARGIN, y: CONTENT_TOP },
-    rightBox: {
-      h: CONTENT_HEIGHT,
-      w: colW,
-      x: MARGIN * 2 + colW,
-      y: CONTENT_TOP,
-    },
+    leftBox: { h, w: colW, x: MARGIN, y: CONTENT_TOP },
+    rightBox: { h, w: colW, x: MARGIN + colW + gap, y: CONTENT_TOP },
+  };
+}
+
+const COMPARISON_HEADER = 0.7;
+
+function comparisonGeometry(plan: SlidePlanV1): {
+  readonly leftBox: Box;
+  readonly rightBox: Box;
+} {
+  const gap = 0.4;
+  const colW = (WIDTH - MARGIN * 2 - gap) / 2;
+  const sides = plan.comparison
+    ? [plan.comparison.left, plan.comparison.right]
+    : [];
+  const h = sides.length
+    ? Math.min(
+        CONTENT_HEIGHT,
+        Math.max(
+          2.4,
+          COMPARISON_HEADER +
+            0.65 +
+            Math.max(
+              ...sides.map((side) =>
+                columnTextHeight(side.body, side.bullets, colW - 0.6),
+              ),
+            ),
+        ),
+      )
+    : CONTENT_HEIGHT;
+  return {
+    leftBox: { h, w: colW, x: MARGIN, y: CONTENT_TOP },
+    rightBox: { h, w: colW, x: MARGIN + colW + gap, y: CONTENT_TOP },
   };
 }
 
@@ -269,8 +388,8 @@ function metricCardsLayoutGeometry(plan: SlidePlanV1): {
   const gap = twoRows && hasFooter ? 0.2 : 0.28;
   const cols = twoRows ? 3 : Math.max(1, cards.length);
   const cardW = (fullWidth - gap * (cols - 1)) / cols;
-  const cardH = twoRows ? (hasFooter ? 1.85 : 2.45) : hasFooter ? 2.65 : 3.4;
-  const startY = twoRows ? CONTENT_TOP : hasFooter ? CONTENT_TOP : 2.0;
+  const cardH = twoRows ? (hasFooter ? 1.8 : 2.4) : hasFooter ? 2.5 : 3;
+  const startY = twoRows || hasFooter ? CONTENT_TOP : 2.2;
 
   const cardPlacements: SlideLayoutPlacementV1[] = cards.map((_, index) => {
     const row = twoRows ? Math.floor(index / cols) : 0;
@@ -296,7 +415,7 @@ function metricCardsLayoutGeometry(plan: SlidePlanV1): {
   const footerGap = twoRows ? 0.24 : 0.35;
   const footerY = cardsBottom + footerGap;
   const footerBox: Box = {
-    h: Math.max(0.6, HEIGHT - 0.45 - footerY),
+    h: Math.max(0.6, CONTENT_BOTTOM - footerY),
     w: fullWidth,
     x: MARGIN,
     y: footerY,
@@ -446,7 +565,7 @@ function defaultLayoutPlacements(plan: SlidePlanV1): SlideLayoutPlacementV1[] {
     const bodyH = estimateBodyBandHeight(plan.body!, fullW, 1.45);
     const gapY = 0.25;
     const remY = CONTENT_TOP + bodyH + gapY;
-    const remH = Math.max(1.2, HEIGHT - 0.5 - remY);
+    const remH = Math.max(1.2, CONTENT_BOTTOM - remY);
     const others = parts.filter((part) => part !== "body");
     const placements: SlideLayoutPlacementV1[] = [
       {
@@ -521,14 +640,19 @@ export function computeSlideLayoutBoxes(
     const sub = plan.subtitle ?? plan.body;
     return [
       {
-        box: { h: 1.4, w: WIDTH - MARGIN * 2, x: MARGIN, y: 2.55 },
+        box: { h: 1.9, w: WIDTH - COVER_LEFT - MARGIN, x: COVER_LEFT, y: 2.05 },
         half: false,
         kind: "title",
       },
       ...(sub
         ? [
             {
-              box: { h: 1.4, w: WIDTH - MARGIN * 2, x: MARGIN, y: 4.1 },
+              box: {
+                h: 1.4,
+                w: WIDTH - COVER_LEFT - MARGIN,
+                x: COVER_LEFT,
+                y: 4.35,
+              },
               half: false,
               kind: "subtitle",
             },
@@ -542,37 +666,22 @@ export function computeSlideLayoutBoxes(
     return [...cardPlacements, ...footerPlacements];
   }
   if (layout === "comparison") {
-    const gap = 0.45;
-    const colW = (WIDTH - MARGIN * 2 - gap) / 2;
-    const leftBox: Box = {
-      h: CONTENT_HEIGHT,
-      w: colW,
-      x: MARGIN,
-      y: CONTENT_TOP,
-    };
-    const rightBox: Box = {
-      h: CONTENT_HEIGHT,
-      w: colW,
-      x: MARGIN + colW + gap,
-      y: CONTENT_TOP,
-    };
+    const { leftBox, rightBox } = comparisonGeometry(plan);
     if (plan.comparison) {
       return [
         { box: leftBox, half: true, kind: "comparison_left" },
         { box: rightBox, half: true, kind: "comparison_right" },
       ];
     }
-    const inset = (box: Box): Box => ({
-      h: box.h - 0.4,
-      w: box.w - 0.44,
-      x: box.x + 0.22,
-      y: box.y + 0.2,
-    });
     return twoColumnContentPlacements(plan, inset(leftBox), inset(rightBox));
   }
   if (layout === "two_column") {
-    const { leftBox, rightBox } = twoColumnGeometry();
-    return twoColumnContentPlacements(plan, leftBox, rightBox);
+    const { leftBox, rightBox } = twoColumnGeometry(plan);
+    return twoColumnContentPlacements(
+      plan,
+      columnInset(plan, leftBox),
+      columnInset(plan, rightBox),
+    );
   }
   if (layout === "image" && plan.image) {
     return imageLayoutPlacements(plan);
@@ -581,12 +690,16 @@ export function computeSlideLayoutBoxes(
     (layout === "timeline" || layout === "process_flow") &&
     plan.steps?.length
   ) {
-    return stepLayoutBoxes(plan.steps.length);
+    return stepLayoutBoxes(plan.steps);
   }
   return defaultLayoutPlacements(plan);
 }
 
-function stepLayoutBoxes(count: number): SlideLayoutPlacementV1[] {
+function stepLayoutBoxes(
+  steps: NonNullable<SlidePlanV1["steps"]>,
+): SlideLayoutPlacementV1[] {
+  const count = steps.length;
+  const tallest = steps.some((step) => step.detail) ? 3 : 2;
   const safeCount = Math.max(1, count);
   const cols = Math.min(4, safeCount);
   const rows = Math.ceil(safeCount / cols);
@@ -594,9 +707,9 @@ function stepLayoutBoxes(count: number): SlideLayoutPlacementV1[] {
   const gapY = 0.28;
   const fullW = WIDTH - MARGIN * 2;
   const cardW = (fullW - gapX * (cols - 1)) / cols;
-  const cardH = Math.min(2.6, (CONTENT_HEIGHT - gapY * (rows - 1)) / rows);
+  const cardH = Math.min(tallest, (CONTENT_HEIGHT - gapY * (rows - 1)) / rows);
   const startY =
-    rows === 1 ? CONTENT_TOP + (CONTENT_HEIGHT - cardH) / 2 : CONTENT_TOP;
+    rows === 1 ? CONTENT_TOP + (CONTENT_HEIGHT - cardH) * 0.35 : CONTENT_TOP;
   return Array.from({ length: safeCount }, (_, idx) => {
     const col = idx % cols;
     const row = Math.floor(idx / cols);
@@ -753,51 +866,45 @@ export async function buildPresentation(
   if (includeCover) {
     const cover = deck.addSlide();
     cover.background = { color: palette.coverBackground };
-    cover.addShape("rect", {
-      fill: { color: palette.accent },
-      h: 0.18,
-      w: WIDTH,
-      x: 0,
-      y: 0,
-    });
+    addCoverArt(cover, palette);
     cover.addText(textRuns(input.title), {
       bold: true,
       color: palette.title,
       fit: "shrink",
       fontFace: headingFace,
-      fontSize: 40,
-      h: 1.6,
+      fontSize: input.title.length > 60 ? 36 : 46,
+      h: 2.4,
+      margin: 0,
       valign: "bottom",
-      w: WIDTH - MARGIN * 2,
-      x: MARGIN,
-      y: 2.2,
+      w: COVER_TEXT_WIDTH,
+      x: COVER_LEFT,
+      y: 1.5,
     });
     if (input.subtitle) {
       cover.addText(textRuns(input.subtitle), {
         color: palette.muted,
+        fit: "shrink",
         fontFace: bodyFace,
         fontSize: 22,
-        h: 1,
+        h: 1.2,
+        margin: 0,
         valign: "top",
-        w: WIDTH - MARGIN * 2,
-        x: MARGIN,
-        y: 3.9,
+        w: COVER_TEXT_WIDTH,
+        x: COVER_LEFT,
+        y: 4.35,
       });
     }
   }
 
   const slidesToRender = expandOvercrowdedSlidesV1(input.slides);
+  let deckPage = includeCover ? 1 : 0;
   for (const plan of slidesToRender) {
+    deckPage += 1;
     const slide = deck.addSlide();
-    slide.background = { color: palette.background };
-    slide.addShape("rect", {
-      fill: { color: palette.accent },
-      h: 0.12,
-      w: WIDTH,
-      x: 0,
-      y: 0,
-    });
     const layout = resolveLayout(plan);
+    slide.background = {
+      color: layout === "title" ? palette.coverBackground : palette.background,
+    };
     if (layout === "title") {
       renderTitleSlide(slide, plan, palette);
     } else {
@@ -806,13 +913,22 @@ export async function buildPresentation(
         color: palette.title,
         fit: "shrink",
         fontFace: headingFace,
-        fontSize: 30,
-        h: 0.9,
-        valign: "middle",
+        fontSize: 32,
+        h: 0.8,
+        margin: 0,
+        valign: "bottom",
         w: WIDTH - MARGIN * 2,
         x: MARGIN,
         y: 0.35,
       });
+      slide.addShape("rect", {
+        fill: { color: palette.accent },
+        h: 0.05,
+        w: 0.75,
+        x: MARGIN,
+        y: 1.27,
+      });
+      addFooter(slide, input.title, deckPage, palette);
       if (layout === "metric_cards" && plan.metrics?.length) {
         renderMetricCardsLayout(slide, plan, palette);
       } else if (layout === "comparison") {
@@ -839,6 +955,72 @@ export async function buildPresentation(
   return written as Uint8Array;
 }
 
+/** Shapes with this name are only decoration, so layout checks skip them. */
+export const DECORATION_NAME = "Decoration";
+
+const COVER_LEFT = 0.95;
+const COVER_TEXT_WIDTH = 8;
+
+/** Quiet shapes on the right of a cover, in the theme's own colours. */
+function addCoverArt(slide: Slide, palette: PresentationPaletteV1): void {
+  const panelX = 9.65;
+  slide.addShape("rect", {
+    fill: { color: palette.accent },
+    h: HEIGHT,
+    objectName: DECORATION_NAME,
+    w: WIDTH - panelX,
+    x: panelX,
+    y: 0,
+  });
+  const ring = (x: number, y: number, size: number, transparency: number) =>
+    slide.addShape("ellipse", {
+      fill: { color: "FFFFFF", transparency },
+      h: size,
+      objectName: DECORATION_NAME,
+      w: size,
+      x,
+      y,
+    });
+  ring(10.2, 3.9, 2.6, 88);
+  ring(11.1, 2.6, 1.7, 84);
+  ring(10.35, 1.5, 0.95, 78);
+  slide.addShape("rect", {
+    fill: { color: palette.accent },
+    h: 0.06,
+    w: 0.9,
+    x: COVER_LEFT,
+    y: 4.1,
+  });
+}
+
+function addFooter(
+  slide: Slide,
+  title: string,
+  page: number,
+  palette: PresentationPaletteV1,
+): void {
+  const line = {
+    color: palette.muted,
+    fontFace: "Calibri",
+    fontSize: 10,
+    h: 0.3,
+    margin: 0,
+    valign: "middle" as const,
+    y: 7.03,
+  };
+  slide.addText(title.length > 90 ? `${title.slice(0, 89)}…` : title, {
+    ...line,
+    w: 10,
+    x: MARGIN,
+  });
+  slide.addText(String(page), {
+    ...line,
+    align: "right",
+    w: 1,
+    x: WIDTH - MARGIN - 1,
+  });
+}
+
 function resolveLayout(plan: SlidePlanV1): SlideLayoutV1 | "default" {
   if (plan.layout) return plan.layout;
   if (plan.steps?.length) return "process_flow";
@@ -862,58 +1044,80 @@ function renderStepsLayout(
   palette: PresentationPaletteV1,
 ): void {
   const steps = plan.steps ?? [];
-  const placements = stepLayoutBoxes(steps.length);
+  const placements = stepLayoutBoxes(steps);
   const cols = Math.min(4, Math.max(1, steps.length));
   steps.forEach((step, idx) => {
     const placement = placements[idx];
     if (!placement) return;
     const { box } = placement;
-    slide.addShape("roundRect", {
-      fill: { color: palette.cardSurface },
-      h: box.h,
-      line: { color: palette.accent, pt: 1.25 },
-      rectRadius: 0.08,
-      w: box.w,
-      x: box.x,
-      y: box.y,
-    });
-    slide.addText(textRuns(`${idx + 1}. ${step.label}`), {
+    addCard(slide, box, palette);
+    const pad = 0.25;
+    const innerW = box.w - pad * 2;
+    const compact = box.h < 2.2;
+    const badge = compact ? 0.42 : 0.55;
+    slide.addText(String(idx + 1), {
+      align: "center",
       bold: true,
-      color: palette.title,
-      fit: "shrink",
+      color: palette.tableHeaderText,
+      fill: { color: palette.accent },
       fontFace: "Calibri",
-      fontSize: 15,
-      h: 0.55,
-      valign: "top",
-      w: box.w - 0.3,
-      x: box.x + 0.15,
-      y: box.y + 0.14,
+      fontSize: compact ? 14 : 18,
+      h: badge,
+      margin: 0,
+      shape: "ellipse",
+      valign: "middle",
+      w: badge,
+      x: box.x + pad,
+      y: box.y + pad,
     });
     if (step.date) {
       slide.addText(textRuns(step.date), {
+        align: "right",
         bold: true,
         color: palette.accent,
         fit: "shrink",
         fontFace: "Calibri",
-        fontSize: 11,
-        h: 0.32,
-        valign: "top",
-        w: box.w - 0.3,
-        x: box.x + 0.15,
-        y: box.y + 0.72,
+        fontSize: compact ? 12 : 14,
+        h: badge,
+        margin: 0,
+        valign: "middle",
+        w: innerW - badge - 0.1,
+        x: box.x + pad + badge + 0.1,
+        y: box.y + pad,
       });
     }
+    const labelY = box.y + pad + badge + (compact ? 0.1 : 0.2);
+    const labelBox = { h: compact ? 0.45 : 0.75, w: innerW };
+    slide.addText(textRuns(step.label), {
+      bold: true,
+      color: palette.title,
+      fit: "shrink",
+      fontFace: "Calibri",
+      fontSize: fittingFont([step.label], labelBox, compact ? 18 : 22),
+      h: labelBox.h,
+      margin: 0,
+      valign: "top",
+      w: innerW,
+      x: box.x + pad,
+      y: labelY,
+    });
     if (step.detail) {
+      const detailY = labelY + labelBox.h;
+      const detailBox = {
+        h: Math.max(0.35, box.y + box.h - 0.15 - detailY),
+        w: innerW,
+      };
       slide.addText(textRuns(step.detail), {
         color: palette.body,
         fit: "shrink",
         fontFace: "Calibri",
-        fontSize: 12,
-        h: Math.max(0.5, box.h - (step.date ? 1.15 : 0.85)),
+        fontSize: fittingFont([step.detail], detailBox, 16),
+        h: detailBox.h,
+        margin: 0,
         valign: "top",
-        w: box.w - 0.3,
-        x: box.x + 0.15,
-        y: box.y + (step.date ? 1.06 : 0.76),
+        w: innerW,
+        x: box.x + pad,
+        y: detailY,
       });
     }
     if (idx < steps.length - 1 && idx % cols < cols - 1) {
@@ -935,22 +1139,30 @@ function renderTitleSlide(
 ): void {
   slide.addShape("rect", {
     fill: { color: palette.accent },
-    h: 0.08,
-    w: 1.6,
-    x: MARGIN,
-    y: 2.35,
+    h: HEIGHT,
+    w: 0.35,
+    x: 0,
+    y: 0,
   });
   slide.addText(textRuns(plan.title), {
     bold: true,
     color: palette.title,
     fit: "shrink",
     fontFace: "Calibri",
-    fontSize: 38,
-    h: 1.4,
+    fontSize: plan.title.length > 70 ? 34 : 42,
+    h: 1.9,
+    margin: 0,
     valign: "bottom",
-    w: WIDTH - MARGIN * 2,
-    x: MARGIN,
-    y: 2.55,
+    w: WIDTH - COVER_LEFT - MARGIN,
+    x: COVER_LEFT,
+    y: 2.05,
+  });
+  slide.addShape("rect", {
+    fill: { color: palette.accent },
+    h: 0.06,
+    w: 0.9,
+    x: COVER_LEFT,
+    y: 4.1,
   });
   const sub = plan.subtitle ?? plan.body;
   if (sub) {
@@ -960,12 +1172,26 @@ function renderTitleSlide(
       fontFace: "Calibri",
       fontSize: 20,
       h: 1.4,
+      margin: 0,
       valign: "top",
-      w: WIDTH - MARGIN * 2,
-      x: MARGIN,
-      y: 4.1,
+      w: WIDTH - COVER_LEFT - MARGIN,
+      x: COVER_LEFT,
+      y: 4.35,
     });
   }
+}
+
+/** The shared card: one flat surface with a fine edge. */
+function addCard(slide: Slide, box: Box, palette: PresentationPaletteV1): void {
+  slide.addShape("roundRect", {
+    fill: { color: palette.cardSurface },
+    h: box.h,
+    line: { color: palette.cardBorder, pt: 0.75 },
+    rectRadius: 0.07,
+    w: box.w,
+    x: box.x,
+    y: box.y,
+  });
 }
 
 function renderMetricCardsLayout(
@@ -996,79 +1222,62 @@ function renderMetricCard(
   box: Box,
   palette: PresentationPaletteV1,
 ): void {
-  slide.addShape("roundRect", {
-    fill: { color: palette.cardSurface },
-    h: box.h,
-    line: { color: palette.cardBorder, pt: 1 },
-    rectRadius: 0.08,
-    w: box.w,
-    x: box.x,
-    y: box.y,
-  });
-  slide.addShape("rect", {
-    fill: { color: palette.accent },
-    h: 0.08,
-    w: box.w - 0.32,
-    x: box.x + 0.16,
-    y: box.y + 0.14,
-  });
-  const pad = 0.22;
+  addCard(slide, box, palette);
+  const pad = box.w < 2.6 ? 0.2 : 0.3;
   const innerW = box.w - pad * 2;
-  const valueFont = box.w < 3.2 ? 26 : 32;
   const compact = box.h < 2.1;
-  const valueH = Math.min(1.05, box.h * (compact && card.delta ? 0.36 : 0.42));
-  const labelY = box.y + 0.32 + valueH + (compact ? 0.04 : 0.06);
-  const deltaH = compact ? 0.36 : 0.42;
-  const deltaOffset = compact ? 0.46 : 0.56;
-  const maxLabelBottom = card.delta
-    ? box.y + box.h - deltaOffset - 0.04
-    : box.y + box.h - 0.16;
-  const labelH = Math.max(
-    0.3,
-    Math.min(0.75, box.h * 0.28, maxLabelBottom - labelY),
+  const labelH = compact ? 0.36 : 0.5;
+  const deltaH = card.delta ? (compact ? 0.32 : 0.42) : 0;
+  const valueH = compact ? 0.72 : 1;
+  const used = labelH + valueH + deltaH;
+  const top = box.y + Math.max(0.12, (box.h - used) / 2);
+  slide.addText(textRuns(card.label), {
+    color: palette.muted,
+    fit: "shrink",
+    fontFace: "Calibri",
+    fontSize: fittingFont(
+      [card.label],
+      { h: labelH, w: innerW },
+      compact ? 14 : 18,
+    ),
+    h: labelH,
+    margin: 0,
+    valign: "middle",
+    w: innerW,
+    x: box.x + pad,
+    y: top,
+  });
+  const widest = Math.floor(
+    (innerW * 72) / (Math.max(3, card.value.length) * 0.56),
   );
   slide.addText(textRuns(card.value), {
     bold: true,
     color: palette.title,
     fit: "shrink",
     fontFace: "Calibri",
-    fontSize: valueFont,
+    fontSize: Math.max(18, Math.min(compact ? 34 : 54, widest)),
     h: valueH,
-    valign: "bottom",
+    margin: 0,
+    valign: "middle",
     w: innerW,
     x: box.x + pad,
-    y: box.y + 0.32,
-  });
-  slide.addText(textRuns(card.label), {
-    color: palette.muted,
-    fit: "shrink",
-    fontFace: "Calibri",
-    fontSize: compact ? 12 : 14,
-    h: labelH,
-    valign: "top",
-    w: innerW,
-    x: box.x + pad,
-    y: labelY,
+    y: top + labelH,
   });
   if (card.delta) {
-    const trimmed = card.delta.trim();
-    const deltaColor =
-      trimmed.startsWith("+") || trimmed.startsWith("↑")
-        ? palette.positive
-        : trimmed.startsWith("-") || trimmed.startsWith("↓")
-          ? palette.negative
-          : palette.accent;
+    // Up is not always good and down is not always bad, so changes share one
+    // colour rather than claiming a verdict.
     slide.addText(textRuns(card.delta), {
       bold: true,
-      color: deltaColor,
+      color: palette.accent,
       fit: "shrink",
       fontFace: "Calibri",
-      fontSize: compact ? 12 : 13,
+      fontSize: compact ? 13 : 16,
       h: deltaH,
-      valign: "bottom",
+      margin: 0,
+      valign: "middle",
       w: innerW,
       x: box.x + pad,
-      y: box.y + box.h - deltaOffset,
+      y: top + labelH + valueH,
     });
   }
 }
@@ -1079,20 +1288,7 @@ function renderComparisonLayout(
   plan: SlidePlanV1,
   palette: PresentationPaletteV1,
 ): void {
-  const gap = 0.45;
-  const colW = (WIDTH - MARGIN * 2 - gap) / 2;
-  const leftBox: Box = {
-    h: CONTENT_HEIGHT,
-    w: colW,
-    x: MARGIN,
-    y: CONTENT_TOP,
-  };
-  const rightBox: Box = {
-    h: CONTENT_HEIGHT,
-    w: colW,
-    x: MARGIN + colW + gap,
-    y: CONTENT_TOP,
-  };
+  const { leftBox, rightBox } = comparisonGeometry(plan);
   if (plan.comparison) {
     renderComparisonCard(slide, plan.comparison.left, leftBox, true, palette);
     renderComparisonCard(
@@ -1105,24 +1301,8 @@ function renderComparisonLayout(
     return;
   }
   // Graceful fallback when comparison layout is requested without comparison object
-  const drawCard = (box: Box) =>
-    slide.addShape("roundRect", {
-      fill: { color: palette.cardSurface },
-      h: box.h,
-      line: { color: palette.cardBorder, pt: 1 },
-      rectRadius: 0.08,
-      w: box.w,
-      x: box.x,
-      y: box.y,
-    });
-  drawCard(leftBox);
-  drawCard(rightBox);
-  const inset = (box: Box): Box => ({
-    h: box.h - 0.4,
-    w: box.w - 0.44,
-    x: box.x + 0.22,
-    y: box.y + 0.2,
-  });
+  addCard(slide, leftBox, palette);
+  addCard(slide, rightBox, palette);
   renderTwoColumnContent(
     deck,
     slide,
@@ -1140,56 +1320,64 @@ function renderComparisonCard(
   primary: boolean,
   palette: PresentationPaletteV1,
 ): void {
-  slide.addShape("roundRect", {
+  const edge = primary ? palette.accent : palette.cardBorder;
+  slide.addShape("rect", {
     fill: { color: palette.cardSurface },
     h: box.h,
-    line: { color: palette.cardBorder, pt: 1 },
-    rectRadius: 0.08,
+    line: { color: edge, pt: primary ? 1.25 : 0.75 },
     w: box.w,
     x: box.x,
     y: box.y,
   });
-  const headerH = 0.62;
   slide.addShape("rect", {
     fill: { color: primary ? palette.accent : palette.accentSoft },
-    h: headerH,
+    h: COMPARISON_HEADER,
+    line: { color: edge, pt: primary ? 1.25 : 0.75 },
     w: box.w,
     x: box.x,
     y: box.y,
   });
+  const innerW = box.w - 0.6;
   slide.addText(textRuns(column.heading), {
     bold: true,
     color: primary ? palette.tableHeaderText : palette.title,
     fit: "shrink",
     fontFace: "Calibri",
-    fontSize: 18,
-    h: headerH,
+    fontSize: fittingFont(
+      [column.heading],
+      { h: COMPARISON_HEADER - 0.05, w: innerW },
+      22,
+    ),
+    h: COMPARISON_HEADER,
+    margin: 0,
     valign: "middle",
-    w: box.w - 0.4,
-    x: box.x + 0.2,
+    w: innerW,
+    x: box.x + 0.3,
     y: box.y,
   });
-  let cursorY = box.y + headerH + 0.22;
-  const innerW = box.w - 0.44;
-  const remainingH = () => Math.max(0.5, box.y + box.h - cursorY - 0.22);
+  let cursorY = box.y + COMPARISON_HEADER + 0.28;
+  const remainingH = () => Math.max(0.5, box.y + box.h - cursorY - 0.25);
   if (column.body) {
     const bodyH = column.bullets?.length
-      ? Math.min(1.4, remainingH() * 0.35)
+      ? Math.min(
+          textHeight([column.body], innerW, 20, 0) + 0.1,
+          remainingH() * 0.45,
+        )
       : remainingH();
     addBodyText(
       slide,
       column.body,
-      { h: bodyH, w: innerW, x: box.x + 0.22, y: cursorY },
+      { h: bodyH, w: innerW, x: box.x + 0.3, y: cursorY },
       true,
       palette,
     );
-    cursorY += bodyH + 0.16;
+    cursorY += bodyH + 0.08;
   }
   if (column.bullets?.length) {
     addBullets(
       slide,
       column.bullets,
-      { h: remainingH(), w: innerW, x: box.x + 0.22, y: cursorY },
+      { h: remainingH(), w: innerW, x: box.x + 0.3, y: cursorY },
       true,
       palette,
     );
@@ -1202,27 +1390,19 @@ function renderTwoColumnLayout(
   plan: SlidePlanV1,
   palette: PresentationPaletteV1,
 ): void {
-  const colW = (WIDTH - MARGIN * 3) / 2;
-  const leftBox: Box = {
-    h: CONTENT_HEIGHT,
-    w: colW,
-    x: MARGIN,
-    y: CONTENT_TOP,
-  };
-  const rightBox: Box = {
-    h: CONTENT_HEIGHT,
-    w: colW,
-    x: MARGIN * 2 + colW,
-    y: CONTENT_TOP,
-  };
-  slide.addShape("rect", {
-    fill: { color: palette.cardBorder },
-    h: CONTENT_HEIGHT - 0.2,
-    w: 0.02,
-    x: MARGIN + colW + MARGIN / 2 - 0.01,
-    y: CONTENT_TOP + 0.1,
-  });
-  renderTwoColumnContent(deck, slide, plan, leftBox, rightBox, palette);
+  const { leftBox, rightBox } = twoColumnGeometry(plan);
+  if (columnsAreWords(plan)) {
+    addCard(slide, leftBox, palette);
+    addCard(slide, rightBox, palette);
+  }
+  renderTwoColumnContent(
+    deck,
+    slide,
+    plan,
+    columnInset(plan, leftBox),
+    columnInset(plan, rightBox),
+    palette,
+  );
 }
 
 function renderTwoColumnContent(
@@ -1290,6 +1470,16 @@ function renderDefaultLayout(
   palette: PresentationPaletteV1,
 ): void {
   const placements = defaultLayoutPlacements(plan);
+  if (
+    placements.length === 1 &&
+    placements[0]!.kind === "bullets" &&
+    plan.bullets!.length >= 2 &&
+    plan.bullets!.length <= 5 &&
+    plan.bullets!.every((bullet) => bullet.length <= 150)
+  ) {
+    renderPointRows(slide, plan.bullets!, placements[0]!.box, palette);
+    return;
+  }
   for (const placement of placements) {
     renderPart(
       deck,
@@ -1301,6 +1491,53 @@ function renderDefaultLayout(
       palette,
     );
   }
+}
+
+/** A few short points, each on its own row, so the slide is filled. */
+function renderPointRows(
+  slide: Slide,
+  points: readonly string[],
+  box: Box,
+  palette: PresentationPaletteV1,
+): void {
+  const gap = 0.2;
+  const rowH = Math.min(
+    1.25,
+    (box.h - gap * (points.length - 1)) / points.length,
+  );
+  const textBox = { h: rowH - 0.16, w: box.w - 0.75 };
+  const fontSize = Math.min(
+    ...points.map((point) => fittingFont([point], textBox, 24)),
+  );
+  points.forEach((point, index) => {
+    const y = box.y + index * (rowH + gap);
+    slide.addShape("rect", {
+      fill: { color: palette.cardSurface },
+      h: rowH,
+      w: box.w,
+      x: box.x,
+      y,
+    });
+    slide.addShape("rect", {
+      fill: { color: palette.accent },
+      h: rowH,
+      w: 0.08,
+      x: box.x,
+      y,
+    });
+    slide.addText(textRuns(point), {
+      color: palette.body,
+      fit: "shrink",
+      fontFace: "Calibri",
+      fontSize,
+      h: rowH,
+      margin: 0,
+      valign: "middle",
+      w: textBox.w,
+      x: box.x + 0.4,
+      y,
+    });
+  });
 }
 
 function collectParts(plan: SlidePlanV1): ContentPart[] {
@@ -1347,7 +1584,8 @@ function addBodyText(
     color: palette.body,
     fit: "shrink",
     fontFace: "Calibri",
-    fontSize: sizeFor(body.length, half),
+    fontSize: fittingFont([body], box, half ? 20 : 24),
+    margin: 0,
     valign: "top",
   });
 }
@@ -1364,11 +1602,11 @@ function addBullets(
       textRuns(bullet).map((run, runIndex, all) => ({
         options: {
           ...run.options,
-          ...(runIndex === 0 ? { bullet: { indent: 18 } } : {}),
+          ...(runIndex === 0 ? { bullet: { indent: 20 } } : {}),
           ...(runIndex === all.length - 1 && bulletIndex < bullets.length - 1
             ? { breakLine: true }
             : {}),
-          paraSpaceAfter: 8,
+          paraSpaceAfter: BULLET_GAP,
         },
         text: run.text,
       })),
@@ -1378,7 +1616,13 @@ function addBullets(
       color: palette.body,
       fit: "shrink",
       fontFace: "Calibri",
-      fontSize: sizeFor(bullets.join(" ").length, half),
+      fontSize: fittingFont(
+        bullets,
+        { h: box.h, w: box.w - 0.35 },
+        half ? COLUMN_FONT : 24,
+        BULLET_GAP,
+      ),
+      margin: 0,
       valign: "top",
     },
   );
@@ -1424,11 +1668,6 @@ function addSlideImage(
   }
 }
 
-function sizeFor(characters: number, half: boolean): number {
-  const budget = half ? characters * 2 : characters;
-  return budget > 900 ? 12 : budget > 600 ? 14 : budget > 350 ? 16 : 18;
-}
-
 function textRuns(
   text: string,
 ): { options: Record<string, unknown>; text: string }[] {
@@ -1447,38 +1686,92 @@ function addTable(
   box: Box,
   palette: PresentationPaletteV1,
 ): void {
-  const fontSize =
-    table.rows.length > 12 ? 10 : table.rows.length > 7 ? 12 : 14;
+  const lines = table.rows.length + 1;
+  const rowH = Math.min(lines <= 6 ? 0.72 : 0.62, box.h / lines);
+  const longest = table.columns.map((column, index) =>
+    Math.max(
+      column.length,
+      ...table.rows.map((row) => (row[index] ?? "").length),
+      3,
+    ),
+  );
+  const weights = longest.map((length) =>
+    length <= 20 ? length + 4 : 24 + Math.sqrt(length - 20) * 5,
+  );
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const colW = weights.map((weight) => (weight / total) * box.w);
+  // The largest size at which every cell fits its row.
+  const fontSize = Math.min(
+    ...[table.columns, ...table.rows].flatMap((row) =>
+      row.map((cell, index) =>
+        fittingFont([cell], { h: rowH + 0.06, w: colW[index]! - 0.15 }, 20),
+      ),
+    ),
+  );
+  const numeric = table.columns.map((_, index) => {
+    const values = table.rows
+      .map((row) => (row[index] ?? "").trim())
+      .filter((value) => value !== "" && value !== "-" && value !== "—");
+    return (
+      values.length > 0 && values.every((value) => NUMERIC_CELL.test(value))
+    );
+  });
+  const align = (index: number) =>
+    numeric[index] ? ("right" as const) : ("left" as const);
+  const rule = { color: palette.tableBorder, pt: 0.75, type: "solid" as const };
+  const none = { type: "none" as const };
+  const isTotal = (rowIndex: number, row: readonly string[]) =>
+    rowIndex === table.rows.length - 1 &&
+    /^(?:sub-?|grand |net )?total\b/iu.test(row[0] ?? "");
   slide.addTable(
     [
-      table.columns.map((column) => ({
+      table.columns.map((column, index) => ({
         options: {
+          align: align(index),
           bold: true,
+          border: [none, none, none, none] as [
+            typeof none,
+            typeof none,
+            typeof none,
+            typeof none,
+          ],
           color: palette.tableHeaderText,
           fill: { color: palette.accent },
         },
         text: column,
       })),
       ...table.rows.map((row, rowIndex) =>
-        row.map((cell) => ({
+        row.map((cell, index) => ({
           options: {
-            color: palette.body,
+            align: align(index),
+            ...(isTotal(rowIndex, row) ? { bold: true } : {}),
+            border: [none, none, rule, none] as [
+              typeof none,
+              typeof none,
+              typeof rule,
+              typeof none,
+            ],
+            color: isTotal(rowIndex, row) ? palette.title : palette.body,
             fill: {
               color:
-                rowIndex % 2 === 1 ? palette.cardSurface : palette.background,
+                rowIndex % 2 === 1 || isTotal(rowIndex, row)
+                  ? palette.cardSurface
+                  : palette.background,
             },
           },
-          text: cell,
+          text: cell.replace(/\*\*/gu, ""),
         })),
       ),
     ],
     {
       autoPage: false,
-      border: { color: palette.tableBorder, pt: 0.75, type: "solid" },
+      colW,
       color: palette.body,
       fontFace: "Calibri",
       fontSize,
-      h: Math.min(box.h, 0.4 * (table.rows.length + 1)),
+      h: rowH * lines,
+      margin: [0.03, 0.14, 0.03, 0.14],
+      rowH,
       valign: "middle",
       w: box.w,
       x: box.x,
@@ -1533,9 +1826,17 @@ function addChart(
       ...(chart.yAxisLabel
         ? { valAxisTitle: chart.yAxisLabel, showValAxisTitle: true }
         : {}),
+      barGapWidthPct: 60,
       catAxisLabelColor: palette.muted,
+      catAxisLabelFontFace: "Calibri",
+      catAxisLabelFontSize: 14,
+      catAxisLineColor: palette.tableBorder,
+      catGridLine: { style: "none" },
       chartColors: [...palette.chartColors],
+      ...(chart.type === "donut" ? { holeSize: 58 } : {}),
       legendColor: palette.muted,
+      legendFontFace: "Calibri",
+      legendFontSize: 14,
       legendPos: "b",
       showLegend:
         chart.showLegend ??
@@ -1543,8 +1844,18 @@ function addChart(
           chart.type === "pie" ||
           chart.type === "donut"),
       valAxisLabelColor: palette.muted,
+      valAxisLabelFontFace: "Calibri",
+      valAxisLabelFontSize: 12,
+      valAxisLabelFormatCode: chartNumberFormat(chart),
+      valAxisLineShow: false,
+      valGridLine: { color: palette.tableBorder, size: 0.5 },
       ...(chart.type === "pie" || chart.type === "donut"
-        ? { showPercent: true }
+        ? {
+            dataLabelColor: "FFFFFF",
+            dataLabelFontBold: true,
+            dataLabelFontSize: 14,
+            showPercent: true,
+          }
         : {}),
     },
   );

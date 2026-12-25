@@ -15,6 +15,7 @@ import type { ExtractedUnit } from "./types.js";
  */
 
 const MAX_PAGES = 2_000;
+const MAX_FORM_PAGES = 200;
 const TIMEOUT_MS = 60_000;
 
 /**
@@ -65,6 +66,76 @@ function countNonWhitespaceChars(text: string): number {
     if (!/\s/u.test(text[i]!)) count += 1;
   }
   return count;
+}
+
+interface PdfFieldPart {
+  readonly charLimit?: number;
+  readonly editable?: boolean;
+  readonly exportValues?: string;
+  readonly id: string;
+  readonly items?: readonly { readonly displayValue?: string }[];
+  readonly page?: number;
+  readonly type: string;
+  readonly value?: unknown;
+}
+
+/** The form's own fields, one a line, by the name documents.edit fills in. */
+async function formFields(
+  document: PdfJsModule.PDFDocumentProxy,
+): Promise<string> {
+  const fields = (await document.getFieldObjects()) as unknown as ReadonlyMap<
+    string,
+    readonly PdfFieldPart[]
+  > | null;
+  if (!fields) return "";
+  const hints = new Map<string, string>();
+  const limit = Math.min(document.numPages, MAX_FORM_PAGES);
+  for (let number = 1; number <= limit; number++)
+    for (const note of (await (
+      await document.getPage(number)
+    ).getAnnotations()) as readonly {
+      readonly alternativeText?: string;
+      readonly id: string;
+    }[])
+      if (note.alternativeText) hints.set(note.id, note.alternativeText);
+  const lines = [...fields].flatMap(([name, all]) => {
+    const parts = all.filter((one) => one.type && one.type !== "button");
+    const first = parts[0];
+    if (!first) return [];
+    const box = first.type === "checkbox" || first.type === "radiobutton";
+    const many = parts.length > 1;
+    const choices = first.items
+      ? first.items.map((one) => one.displayValue ?? "").filter(Boolean)
+      : box && many
+        ? parts.map((one) => hints.get(one.id) ?? one.exportValues ?? "")
+        : [];
+    const hint = box && many ? undefined : hints.get(first.id);
+    const value = [first.value]
+      .flat()
+      .filter((one) => one !== null && one !== undefined)
+      .map(String)
+      .join(", ");
+    return [
+      [
+        name,
+        ...(hint && hint !== name ? [`"${hint}"`] : []),
+        `page ${(first.page ?? 0) + 1}`,
+        first.type === "signature"
+          ? "signature, for the person to sign"
+          : box && !many
+            ? "tick box: yes or no"
+            : choices.length
+              ? `one of: ${choices.slice(0, 60).join("; ")}`
+              : "text",
+        ...(first.charLimit ? [`at most ${first.charLimit} characters`] : []),
+        ...(first.editable === false ? ["locked"] : []),
+        ...(value && value !== "Off" && first.type !== "signature"
+          ? [`now: ${value.slice(0, 300)}`]
+          : []),
+      ].join(" | "),
+    ];
+  });
+  return lines.slice(0, 1_000).join("\n");
 }
 
 export async function extractPdf(
@@ -121,9 +192,18 @@ export async function extractPdf(
         page.cleanup();
       }
     }
+    const form = await formFields(document).catch(() => "");
+    if (form)
+      units.push({
+        index: pageCount + 1,
+        kind: "section",
+        label: "Form fields",
+        text: form,
+      });
     await task.destroy();
+    const pagesRead = units.length - (form ? 1 : 0);
     const isLikelyScanned =
-      units.length > 0 && scannedPages.length * 2 >= units.length;
+      pagesRead > 0 && scannedPages.length * 2 >= pagesRead;
     return { isLikelyScanned, pageCount, scannedPages, units };
   } finally {
     clearTimeout(timer);
@@ -218,4 +298,11 @@ export async function extractPdfInWorker(
       });
     });
   });
+}
+
+/** Where pdf.js and its fonts are, for the window that draws PDF pages. */
+export function pdfJsDirectory(): string {
+  return dirname(
+    createRequire(import.meta.url).resolve("pdfjs-dist/package.json"),
+  );
 }

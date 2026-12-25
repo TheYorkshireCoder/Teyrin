@@ -1,12 +1,24 @@
+import {
+  documentWords,
+  eastAsianFont,
+  isNumericText,
+  isRightToLeft,
+  isTotalLabel,
+  numberLocale,
+  paperOf,
+  withSign,
+} from "./locale.js";
 import { fitInside } from "./image-size.js";
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
 import {
   AlignmentType,
+  Bookmark,
   BorderStyle,
   Document,
   Footer,
   Header,
   ImageRun,
+  InternalHyperlink,
   LevelFormat,
   Packer,
   PageBreak,
@@ -15,6 +27,7 @@ import {
   ShadingType,
   Table,
   TableCell,
+  TableLayoutType,
   TableRow,
   TextRun,
   VerticalAlign,
@@ -35,7 +48,13 @@ import type {
   DocumentPaletteNameV1,
   DocumentTemplateV1,
 } from "./plan.js";
-import { buildWorkbook, chartXml } from "./xlsx.js";
+import {
+  buildWorkbook,
+  chartColorsFor,
+  chartStyleFor,
+  chartXml,
+  type ChartStyleV1,
+} from "./xlsx.js";
 import { NS, XML_HEADER } from "./xml.js";
 
 /**
@@ -55,7 +74,54 @@ export const DOCUMENT_THEME = {
   tableStripe: "F4F6FA",
 } as const;
 
-const NUMERIC_CELL = /^[-+(]?[£$€¥]?\s?\d[\d,.]*\s?%?[)]?$/u;
+/** Width and height in twentieths of a point. */
+const PAGES = { A4: [11_906, 16_838], Letter: [12_240, 15_840] } as const;
+const DEFAULT_MARGIN = 1_300;
+
+/** A chart value as a person writes it: £18,400, 12.5% or 1,250. */
+export function chartValueText(
+  value: number | undefined,
+  chart: Pick<ChartPlanV1, "currency" | "unit">,
+  language?: string,
+): string {
+  if (value === undefined || !Number.isFinite(value)) return "";
+  const text = Math.abs(value).toLocaleString(numberLocale(language), {
+    maximumFractionDigits: 2,
+    ...(chart.currency && !Number.isInteger(value)
+      ? { minimumFractionDigits: 2 }
+      : {}),
+  });
+  const sign = value < 0 ? "-" : "";
+  const unit = chart.unit?.trim() ?? "";
+  return `${sign}${chart.currency ? withSign(text, chart.currency, language) : text}${unit === "%" ? "%" : unit && !chart.currency ? ` ${unit}` : ""}`;
+}
+
+/** The palette, with the width between the margins that tables must fit. */
+interface WordStyle extends DocumentPaletteTokensV1 {
+  readonly language?: string;
+  readonly textWidth: number;
+}
+
+function marginTwips(mm: number | undefined): number {
+  return mm === undefined ? DEFAULT_MARGIN : Math.round(mm * 56.6929);
+}
+
+/** Borders and shading that make a paragraph read as a padded panel. */
+function panel(fill: string, edge: string) {
+  const pad = { color: fill, size: 4, style: BorderStyle.SINGLE };
+  return {
+    border: {
+      bottom: { ...pad, space: 8 },
+      left: { color: edge, size: 30, space: 11, style: BorderStyle.SINGLE },
+      right: { ...pad, space: 10 },
+      top: { ...pad, space: 8 },
+    },
+    indent: { left: 260, right: 220 },
+    keepLines: true,
+    shading: { color: "auto", fill, type: ShadingType.CLEAR },
+    spacing: { after: 320, before: 280, line: 276 },
+  };
+}
 
 function chartSlotToken(slotIndex: number): string {
   return `__TEYRIN_DOCX_CHART_${slotIndex}__`;
@@ -65,18 +131,28 @@ function chartSlotToken(slotIndex: number): string {
 export async function buildWordDocument(input: {
   readonly blocks: readonly DocumentBlockV1[];
   readonly brandProfile?: DocumentBrandProfileV1;
+  readonly country?: string;
   readonly coverPage?: DocumentCoverPageV1;
   readonly includeTableOfContents?: boolean;
+  readonly language?: string;
   readonly palette?: DocumentPaletteNameV1;
   readonly subtitle?: string;
   readonly template?: DocumentTemplateV1;
   readonly title: string;
 }): Promise<Uint8Array> {
-  const palette = resolveDocumentPalette(
-    input.template,
-    input.palette,
-    input.brandProfile,
-  );
+  const margins = input.brandProfile?.marginsMm;
+  const words = documentWords(input.language, input.country);
+  const [pageWidth, pageHeight] = PAGES[paperOf(input.country)];
+  const palette: WordStyle = {
+    ...(input.language ? { language: input.language } : {}),
+    ...resolveDocumentPalette(
+      input.template,
+      input.palette,
+      input.brandProfile,
+    ),
+    textWidth:
+      pageWidth - marginTwips(margins?.left) - marginTwips(margins?.right),
+  };
   const blocks = normalizeDocumentBlocks(input.title, input.blocks);
   const embeddedCharts: ChartPlanV1[] = [];
 
@@ -91,7 +167,7 @@ export async function buildWordDocument(input: {
             bold: true,
             color: palette.accent,
           }),
-          spacing: { after: 120, before: 900 },
+          spacing: { after: 160, before: 3_400 },
         }),
       );
     }
@@ -108,34 +184,41 @@ export async function buildWordDocument(input: {
         children: runs(input.title),
         spacing: {
           after: input.subtitle ? 120 : 320,
-          before: cover.badge ? 0 : 900,
+          before: cover.badge ? 0 : 3_400,
         },
-        style: "Title",
+        style: "CoverTitle",
       }),
     );
     if (input.subtitle) {
       children.push(
         new Paragraph({
           children: runs(input.subtitle),
-          spacing: { after: 320 },
+          spacing: { after: 560 },
           style: "Subtitle",
         }),
       );
     }
-    const metaLines = [
-      cover.organization ? `Organisation: ${cover.organization}` : undefined,
-      cover.author ? `Prepared by: ${cover.author}` : undefined,
-      cover.date ? `Date: ${cover.date}` : undefined,
-      cover.version ? `Version: ${cover.version}` : undefined,
-      cover.classification
-        ? `Classification: ${cover.classification}`
-        : undefined,
-    ].filter((line): line is string => Boolean(line));
-    for (const line of metaLines) {
+    for (const name of [
+      "organization",
+      "author",
+      "date",
+      "version",
+      "classification",
+    ] as const) {
+      const value = cover[name];
+      if (!value) continue;
       children.push(
         new Paragraph({
-          children: runs(line, { color: palette.muted }),
-          spacing: { after: 60 },
+          children: [
+            ...(words.cover
+              ? runs(`${words.cover[name]}: `, {
+                  bold: true,
+                  color: palette.navy,
+                })
+              : []),
+            ...runs(value, { color: palette.muted }),
+          ],
+          spacing: { after: 80 },
         }),
       );
     }
@@ -167,6 +250,8 @@ export async function buildWordDocument(input: {
     );
   }
 
+  let anchored = false;
+  let breakBefore = false;
   if (input.includeTableOfContents) {
     const headings = blocks.filter(
       (b): b is Extract<DocumentBlockV1, { readonly type: "heading" }> =>
@@ -175,23 +260,60 @@ export async function buildWordDocument(input: {
     if (headings.length > 0) {
       children.push(
         new Paragraph({
-          children: runs("Contents"),
+          children: runs(words.contents),
           style: "Heading1",
         }),
         ...headings.map(
-          (h) =>
+          (h, index) =>
             new Paragraph({
-              children: runs(h.text, { color: palette.navy }),
+              border: {
+                bottom: {
+                  color: palette.rule,
+                  size: 4,
+                  space: 5,
+                  style: BorderStyle.SINGLE,
+                },
+              },
+              children: [
+                new InternalHyperlink({
+                  anchor: headingAnchor(index),
+                  children: runs(h.text, {
+                    bold: h.level === 1,
+                    color: h.level === 1 ? palette.navy : palette.body,
+                  }),
+                }),
+              ],
               indent: { left: (h.level - 1) * 280 },
-              spacing: { after: 60 },
+              spacing: { after: 110, before: 40 },
             }),
         ),
       );
+      anchored = true;
+      // After a cover, a long contents list has a page to itself.
+      if (input.coverPage && headings.length > 7) breakBefore = true;
     }
   }
 
+  let headingNumber = 0;
   let list = 0;
+  if (breakBefore)
+    children.push(new Paragraph({ children: [new PageBreak()] }));
   for (const block of blocks) {
+    if (anchored && block.type === "heading" && block.level <= 2) {
+      children.push(
+        new Paragraph({
+          children: [
+            new Bookmark({
+              children: runs(block.text),
+              id: headingAnchor(headingNumber),
+            }),
+          ],
+          style: `Heading${block.level}`,
+        }),
+      );
+      headingNumber += 1;
+      continue;
+    }
     children.push(
       ...blockContent(
         block,
@@ -251,15 +373,14 @@ export async function buildWordDocument(input: {
             children: [
               new Paragraph({
                 alignment: AlignmentType.RIGHT,
+                style: "PageNumber",
                 children: [
+                  new TextRun({ ...small, text: words.page[0] }),
+                  new TextRun({ ...small, children: [PageNumber.CURRENT] }),
+                  new TextRun({ ...small, text: words.page[1] }),
                   new TextRun({
                     ...small,
-                    children: [
-                      "Page ",
-                      PageNumber.CURRENT,
-                      " of ",
-                      PageNumber.TOTAL_PAGES,
-                    ],
+                    children: [PageNumber.TOTAL_PAGES],
                   }),
                 ],
               }),
@@ -278,26 +399,14 @@ export async function buildWordDocument(input: {
         },
         properties: {
           page: {
-            size: { height: 16_838, width: 11_906 },
+            size: { height: pageHeight, width: pageWidth },
             margin: {
-              bottom:
-                input.brandProfile?.marginsMm?.bottom !== undefined
-                  ? Math.round(input.brandProfile.marginsMm.bottom * 56.6929)
-                  : 1300,
+              bottom: marginTwips(margins?.bottom),
               footer: 560,
               header: 560,
-              left:
-                input.brandProfile?.marginsMm?.left !== undefined
-                  ? Math.round(input.brandProfile.marginsMm.left * 56.6929)
-                  : 1300,
-              right:
-                input.brandProfile?.marginsMm?.right !== undefined
-                  ? Math.round(input.brandProfile.marginsMm.right * 56.6929)
-                  : 1300,
-              top:
-                input.brandProfile?.marginsMm?.top !== undefined
-                  ? Math.round(input.brandProfile.marginsMm.top * 56.6929)
-                  : 1300,
+              left: marginTwips(margins?.left),
+              right: marginTwips(margins?.right),
+              top: marginTwips(margins?.top),
             },
           },
           titlePage: true,
@@ -361,6 +470,24 @@ export async function buildWordDocument(input: {
       paragraphStyles: [
         {
           basedOn: "Normal",
+          id: "PageNumber",
+          name: "Page Number Line",
+          run: small,
+        },
+        {
+          basedOn: "Title",
+          id: "CoverTitle",
+          name: "Cover Title",
+          next: "Normal",
+          run: {
+            bold: true,
+            color: palette.navy,
+            font: palette.headingFont,
+            size: 76,
+          },
+        },
+        {
+          basedOn: "Normal",
           id: "Subtitle",
           name: "Subtitle",
           next: "Normal",
@@ -372,17 +499,115 @@ export async function buildWordDocument(input: {
     title: input.title,
   });
 
-  const packed = new Uint8Array(await Packer.toBuffer(document));
+  const packed = inLanguage(
+    new Uint8Array(await Packer.toBuffer(document)),
+    input.language,
+  );
   if (embeddedCharts.length === 0) {
     return packed;
   }
-  return injectNativeChartsIntoDocx(packed, embeddedCharts);
+  return injectNativeChartsIntoDocx(packed, embeddedCharts, {
+    ...chartStyleFor({ bodyFont: palette.bodyFont }),
+    colors: chartColorsFor(palette.accent),
+    title: palette.navy,
+  });
+}
+
+/** What must follow bidi in a paragraph's properties, and rtl in a run's. */
+const AFTER_BIDI = new Set(
+  "adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange".split(
+    " ",
+  ),
+);
+const AFTER_RTL = new Set(
+  "cs em lang eastAsianLayout specVanish oMath rPrChange".split(" "),
+);
+const AFTER_VISUAL = new Set(
+  "tblStyleRowBandSize tblStyleColBandSize tblW jc tblCellSpacing tblInd tblBorders shd tblLayout tblCellMar tblLook tblCaption tblDescription tblPrChange".split(
+    " ",
+  ),
+);
+
+/**
+ * Marks the document's language, so Word checks spelling in it, picks fonts
+ * with its letters, and lays out Arabic, Hebrew and the like from the right.
+ */
+function inLanguage(
+  bytes: Uint8Array,
+  language: string | undefined,
+): Uint8Array {
+  if (!language || /^en\b/iu.test(language)) return bytes;
+  const right = isRightToLeft(language);
+  const font = eastAsianFont(language);
+  const files = unzipSync(bytes);
+  for (const name of Object.keys(files)) {
+    if (!/^word\/(?:document|styles|header\d*|footer\d*)\.xml$/u.test(name))
+      continue;
+    const document = new DOMParser().parseFromString(
+      strFromU8(files[name]!),
+      "application/xml",
+    );
+    const each = (local: string) =>
+      Array.from(document.getElementsByTagNameNS(NS.wordprocessing, local));
+    const mark = (
+      parent: ReturnType<typeof each>[number],
+      local: string,
+      later: ReadonlySet<string>,
+    ) => {
+      const node = document.createElementNS(NS.wordprocessing, `w:${local}`);
+      let before = parent.firstChild;
+      while (before && !later.has(before.nodeName.replace(/^w:/u, "")))
+        before = before.nextSibling;
+      parent.insertBefore(node, before);
+      return node;
+    };
+    /** The properties of every paragraph or run, made where it has none. */
+    const properties = (owner: string, local: string) =>
+      each(owner).map((node) => {
+        const first = node.firstChild;
+        if (first?.nodeName === `w:${local}`)
+          return first as ReturnType<typeof each>[number];
+        const made = document.createElementNS(NS.wordprocessing, `w:${local}`);
+        node.insertBefore(made, first);
+        return made;
+      });
+    if (right) {
+      for (const one of properties("p", "pPr")) mark(one, "bidi", AFTER_BIDI);
+      for (const one of properties("r", "rPr")) mark(one, "rtl", AFTER_RTL);
+      for (const one of each("tblPr")) mark(one, "bidiVisual", AFTER_VISUAL);
+    }
+    if (font)
+      for (const one of each("rFonts"))
+        one.setAttributeNS(NS.wordprocessing, "w:eastAsia", font);
+    if (name === "word/styles.xml") {
+      const base = each("rPrDefault")[0]?.firstChild as
+        ReturnType<typeof each>[number] | null | undefined;
+      if (base) {
+        for (const old of Array.from(base.childNodes))
+          if (old.nodeName === "w:lang") base.removeChild(old);
+        const lang = mark(
+          base,
+          "lang",
+          new Set(["eastAsianLayout", "specVanish", "oMath"]),
+        );
+        lang.setAttributeNS(NS.wordprocessing, "w:val", language);
+        if (font)
+          lang.setAttributeNS(NS.wordprocessing, "w:eastAsia", language);
+        if (right) lang.setAttributeNS(NS.wordprocessing, "w:bidi", language);
+      }
+    }
+    files[name] = strToU8(
+      new XMLSerializer().serializeToString(document),
+    ) as (typeof files)[string];
+  }
+  return zipSync(files, { level: 6 });
 }
 
 /** Injects native editable DrawingML charts + embedded data workbooks into a packed `.docx`. */
 function injectNativeChartsIntoDocx(
   docxBytes: Uint8Array,
   charts: readonly ChartPlanV1[],
+  style: ChartStyleV1,
 ): Uint8Array {
   const archive = unzipSync(docxBytes);
   const docXmlBytes = archive["word/document.xml"];
@@ -409,7 +634,7 @@ function injectNativeChartsIntoDocx(
     const drawingXml =
       `<w:drawing xmlns:w="${NS.wordprocessing}">` +
       `<wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">` +
-      `<wp:extent cx="5486400" cy="2377440"/>` +
+      `<wp:extent cx="5900000" cy="2560000"/>` +
       `<wp:docPr id="${9000 + chartNum}" name="Chart ${chartNum}"/>` +
       `<a:graphic xmlns:a="${NS.a}">` +
       `<a:graphicData uri="${NS.c}">` +
@@ -428,7 +653,12 @@ function injectNativeChartsIntoDocx(
     slot.parentNode.replaceChild(doc.importNode(drawing, true), slot);
 
     archive[`word/charts/chart${chartNum}.xml`] = strToU8(
-      chartXml(chart, "ChartData", { externalDataRelId: "rId1" }),
+      chartXml(
+        // The caption above the chart already gives its title.
+        { ...chart, title: undefined },
+        "ChartData",
+        { externalDataRelId: "rId1", style },
+      ),
     ) as unknown as Uint8Array<ArrayBuffer>;
     archive[`word/embeddings/chart${chartNum}.xlsx`] = buildWorkbook({
       sheets: [
@@ -487,7 +717,7 @@ function injectNativeChartsIntoDocx(
 function blockContent(
   block: DocumentBlockV1,
   nextList: () => number,
-  palette: DocumentPaletteTokensV1,
+  palette: WordStyle,
   registerChart: (chart: ChartPlanV1) => string,
 ): (Paragraph | Table)[] {
   switch (block.type) {
@@ -510,22 +740,8 @@ function blockContent(
     case "quote":
       return [
         new Paragraph({
-          border: {
-            left: {
-              color: palette.accent,
-              size: 24,
-              space: 10,
-              style: BorderStyle.SINGLE,
-            },
-          },
-          children: runs(block.text, { color: palette.navy }),
-          indent: { left: 240, right: 240 },
-          shading: {
-            color: "auto",
-            fill: palette.accentSoft,
-            type: ShadingType.CLEAR,
-          },
-          spacing: { after: 200, before: 120, line: 300 },
+          ...panel(palette.accentSoft, palette.accent),
+          children: runs(block.text, { color: palette.navy, italics: true }),
         }),
       ];
     case "bullets":
@@ -534,7 +750,7 @@ function blockContent(
           new Paragraph({
             children: runs(item),
             numbering: { level: 0, reference: "bullets" },
-            spacing: { after: 60 },
+            spacing: { after: 80 },
           }),
       );
     case "numbered": {
@@ -544,33 +760,20 @@ function blockContent(
           new Paragraph({
             children: runs(item),
             numbering: { level: 0, reference },
-            spacing: { after: 60 },
+            spacing: { after: 80 },
           }),
       );
     }
     case "table":
-      return [
-        tableFor(block.columns, block.rows, palette),
-        new Paragraph({ children: [] }),
-      ];
-    case "metrics": {
-      const cols = block.items.map((item) => item.label);
-      const row = block.items.map((item) =>
-        [
-          item.value,
-          item.unit ? item.unit : undefined,
-          item.delta ? `(${item.delta})` : undefined,
-        ]
-          .filter(Boolean)
-          .join(" "),
-      );
-      return [tableFor(cols, [row], palette), new Paragraph({ children: [] })];
-    }
+      return [tableFor(block.columns, block.rows, palette), spacer()];
+    case "metrics":
+      return [...metricCards(block.items, palette), spacer()];
     case "figure": {
       const out: (Paragraph | Table)[] = [
         new Paragraph({
           children: runs(block.title, { bold: true, color: palette.navy }),
-          spacing: { after: 60, before: 160 },
+          keepNext: true,
+          spacing: { after: 80, before: 240 },
         }),
       ];
       if (block.summaryText || block.altText) {
@@ -586,18 +789,25 @@ function blockContent(
         out.push(
           new Paragraph({
             children: [new TextRun({ text: token })],
-            spacing: { after: 80 },
+
+            spacing: { after: 120, line: 240 },
           }),
         );
         // Canonical complete multi-series table so every series is preserved identically
         out.push(
           tableFor(
-            ["Category", ...block.chart.series.map((s) => s.name)],
+            [
+              block.chart.xAxisLabel ?? "Category",
+              ...block.chart.series.map((s) => s.name),
+            ],
             block.chart.categories.map((cat, idx) => [
               cat,
-              ...block.chart!.series.map((s) => String(s.values[idx] ?? "")),
+              ...block.chart!.series.map((s) =>
+                chartValueText(s.values[idx], block.chart!, palette.language),
+              ),
             ]),
             palette,
+            { compact: true },
           ),
         );
       }
@@ -613,10 +823,10 @@ function blockContent(
                 .join(" — "),
               { color: palette.muted, italics: true },
             ),
-            spacing: { after: 140 },
+            spacing: { after: 200, before: 100 },
           }),
         );
-      }
+      } else out.push(spacer());
       return out;
     }
     case "section_break":
@@ -672,14 +882,7 @@ function blockContent(
             : palette.accent;
       return [
         new Paragraph({
-          border: {
-            left: {
-              color: borderColor,
-              size: 24,
-              space: 10,
-              style: BorderStyle.SINGLE,
-            },
-          },
+          ...panel(fill, borderColor),
           children: [
             ...(block.title
               ? [
@@ -691,13 +894,6 @@ function blockContent(
               : []),
             ...runs(block.text, { color: palette.body }),
           ],
-          indent: { left: 200, right: 200 },
-          shading: {
-            color: "auto",
-            fill,
-            type: ShadingType.CLEAR,
-          },
-          spacing: { after: 160, before: 120 },
         }),
       ];
     }
@@ -707,23 +903,12 @@ function blockContent(
         out.push(
           new Paragraph({
             children: runs(block.title, { bold: true, color: palette.navy }),
-            spacing: { after: 60, before: 160 },
+            keepNext: true,
+            spacing: { after: 100, before: 240 },
           }),
         );
       }
-      out.push(
-        tableFor(
-          block.steps.some((s) => Boolean(s.date))
-            ? ["Step", "Date", "Detail"]
-            : ["Step", "Detail"],
-          block.steps.map((s) =>
-            block.steps.some((step) => Boolean(step.date))
-              ? [s.label, s.date ?? "—", s.detail ?? s.status ?? ""]
-              : [s.label, s.detail ?? s.status ?? ""],
-          ),
-          palette,
-        ),
-      );
+      out.push(...stepStrips(block.steps, palette));
       if (block.caption || block.sourceRef) {
         out.push(
           new Paragraph({
@@ -736,10 +921,10 @@ function blockContent(
                 .join(" — "),
               { color: palette.muted, italics: true },
             ),
-            spacing: { after: 140 },
+            spacing: { after: 200, before: 100 },
           }),
         );
-      }
+      } else out.push(spacer());
       return out;
     }
     case "image": {
@@ -787,10 +972,10 @@ function blockContent(
                 .join(" — "),
               { color: palette.muted, italics: true },
             ),
-            spacing: { after: 140 },
+            spacing: { after: 200, before: 100 },
           }),
         );
-      }
+      } else out.push(spacer());
       return out;
     }
     case "appendix": {
@@ -809,28 +994,59 @@ function blockContent(
   }
 }
 
+/** Space under a table, which Word cannot give the table itself. */
+function spacer(): Paragraph {
+  return new Paragraph({ children: [], spacing: { after: 60, line: 200 } });
+}
+
+const MIN_COLUMN_SHARE = 0.09;
+
+/** Column widths that follow the text, so short columns do not waste room. */
+function columnWidthsFor(
+  columns: readonly string[],
+  rows: readonly (readonly string[])[],
+  width: number,
+): number[] {
+  const plain = (text: string) => text.replace(/\*/gu, "").length;
+  const weights = columns.map((column, index) => {
+    const lengths = rows.map((row) => plain(row[index] ?? ""));
+    const longest = Math.max(plain(column), ...lengths, 4);
+    // Long text wraps, so its column grows more slowly than its length.
+    return longest <= 18 ? longest + 3 : 18 + 3 + Math.sqrt(longest - 18) * 4;
+  });
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const least = Math.min(MIN_COLUMN_SHARE, 1 / columns.length);
+  const shares = weights.map((weight) => Math.max(least, weight / total));
+  const sum = shares.reduce((a, b) => a + b, 0);
+  return shares.map((share) => Math.floor((share / sum) * width));
+}
+
 function tableFor(
   columns: readonly string[],
   rows: readonly (readonly string[])[],
-  palette: DocumentPaletteTokensV1,
+  palette: WordStyle,
+  options: { readonly compact?: boolean } = {},
 ): Table {
   const line = { color: palette.rule, size: 4, style: BorderStyle.SINGLE };
   const none = { color: "FFFFFF", size: 0, style: BorderStyle.NONE };
-  const numericColumn = columns.map(
-    (_, index) =>
-      rows.length > 0 &&
-      rows.every((row) => {
-        const value = (row[index] ?? "").trim();
-        return value === "" || NUMERIC_CELL.test(value);
-      }),
-  );
-  const margins = { bottom: 90, left: 140, right: 140, top: 90 };
-  const textWidth = 11_906 - 2 * 1_300;
-  const columnWidths = columns.map(() =>
-    Math.floor(textWidth / Math.max(1, columns.length)),
-  );
+  const numericColumn = columns.map((_, index) => {
+    const values = rows
+      .map((row) => (row[index] ?? "").trim())
+      .filter((value) => value !== "" && value !== "-" && value !== "—");
+    return values.length > 0 && values.every(isNumericText);
+  });
+  const pad = options.compact ? 50 : 90;
+  const margins = { bottom: pad, left: 140, right: 140, top: pad };
+  const spacing = { after: 0, line: 252 };
+  const columnWidths = columnWidthsFor(columns, rows, palette.textWidth);
+  const size = options.compact ? 19 : 21;
+  const alignment = (index: number) =>
+    numericColumn[index] ? AlignmentType.RIGHT : AlignmentType.LEFT;
+  const width = (index: number) => ({
+    size: columnWidths[index] ?? columnWidths[0]!,
+    type: WidthType.DXA,
+  });
   return new Table({
-    columnWidths,
     borders: {
       bottom: line,
       insideHorizontal: line,
@@ -839,65 +1055,233 @@ function tableFor(
       right: none,
       top: none,
     },
+    columnWidths,
+    layout: TableLayoutType.FIXED,
     rows: [
       new TableRow({
+        cantSplit: true,
         children: columns.map(
           (column, index) =>
             new TableCell({
               children: [
                 new Paragraph({
-                  alignment: numericColumn[index]
-                    ? AlignmentType.RIGHT
-                    : AlignmentType.LEFT,
-                  children: runs(column, { bold: true, color: "FFFFFF" }),
-                  spacing: { after: 0 },
+                  alignment: alignment(index),
+                  children: runs(column, {
+                    bold: true,
+                    color: options.compact ? palette.navy : "FFFFFF",
+                    size,
+                  }),
+                  keepNext: true,
+                  spacing,
                 }),
               ],
               margins,
               shading: {
                 color: "auto",
-                fill: palette.tableHeader,
+                fill: options.compact
+                  ? palette.tableStripe
+                  : palette.tableHeader,
                 type: ShadingType.CLEAR,
               },
               verticalAlign: VerticalAlign.CENTER,
+              width: width(index),
             }),
         ),
         tableHeader: true,
       }),
-      ...rows.map(
-        (row, rowIndex) =>
-          new TableRow({
-            cantSplit: true,
-            children: row.map(
-              (cell, index) =>
-                new TableCell({
-                  children: [
-                    new Paragraph({
-                      alignment: numericColumn[index]
-                        ? AlignmentType.RIGHT
-                        : AlignmentType.LEFT,
-                      children: runs(cell),
-                      spacing: { after: 0 },
-                    }),
-                  ],
-                  margins,
-                  ...(rowIndex % 2 === 1
-                    ? {
-                        shading: {
-                          color: "auto",
-                          fill: palette.tableStripe,
-                          type: ShadingType.CLEAR,
+      ...rows.map((row, rowIndex) => {
+        const isTotal =
+          rowIndex === rows.length - 1 && isTotalLabel(row[0] ?? "");
+        const fill = isTotal
+          ? palette.accentSoft
+          : rowIndex % 2 === 1 && !options.compact
+            ? palette.tableStripe
+            : undefined;
+        return new TableRow({
+          cantSplit: true,
+          children: row.map(
+            (cell, index) =>
+              new TableCell({
+                ...(isTotal
+                  ? {
+                      borders: {
+                        top: {
+                          color: palette.navy,
+                          size: 8,
+                          style: BorderStyle.SINGLE,
                         },
-                      }
-                    : {}),
-                  verticalAlign: VerticalAlign.CENTER,
-                }),
-            ),
-          }),
-      ),
+                      },
+                    }
+                  : {}),
+                children: [
+                  new Paragraph({
+                    alignment: alignment(index),
+                    children: runs(cell, {
+                      ...(isTotal ? { bold: true, color: palette.navy } : {}),
+                      size,
+                    }),
+                    // Short tables stay on one page.
+                    keepNext: rows.length <= 8 && rowIndex < rows.length - 1,
+                    spacing,
+                  }),
+                ],
+                margins,
+                ...(fill
+                  ? {
+                      shading: { color: "auto", fill, type: ShadingType.CLEAR },
+                    }
+                  : {}),
+                verticalAlign: VerticalAlign.CENTER,
+                width: width(index),
+              }),
+          ),
+        });
+      }),
     ],
-    width: { size: 100, type: WidthType.PERCENTAGE },
+    width: {
+      size: columnWidths.reduce((a, b) => a + b, 0),
+      type: WidthType.DXA,
+    },
   });
+}
+
+/** Rows of shaded cards with white gaps between them. */
+function cardRows(
+  cards: readonly (readonly Paragraph[])[],
+  perRow: number,
+  palette: WordStyle,
+): Table {
+  const none = { color: "FFFFFF", size: 0, style: BorderStyle.NONE };
+  const gap = { color: "FFFFFF", size: 48, style: BorderStyle.SINGLE };
+  const accent = { color: palette.accent, size: 18, style: BorderStyle.SINGLE };
+  const each = Math.floor(palette.textWidth / perRow);
+  const rows: TableRow[] = [];
+  for (let at = 0; at < cards.length; at += perRow) {
+    rows.push(
+      new TableRow({
+        cantSplit: true,
+        children: Array.from({ length: perRow }, (_, column) => {
+          const card = cards[at + column];
+          return new TableCell({
+            borders: {
+              bottom: at + perRow < cards.length ? gap : none,
+              left: column > 0 ? gap : none,
+              right: column < perRow - 1 ? gap : none,
+              top: card ? accent : none,
+            },
+            children: card ? [...card] : [new Paragraph({ children: [] })],
+            margins: { bottom: 150, left: 170, right: 120, top: 130 },
+            ...(card
+              ? {
+                  shading: {
+                    color: "auto",
+                    fill: palette.accentSoft,
+                    type: ShadingType.CLEAR,
+                  },
+                }
+              : {}),
+            width: { size: each, type: WidthType.DXA },
+          });
+        }),
+      }),
+    );
+  }
+  return new Table({
+    borders: {
+      bottom: none,
+      insideHorizontal: none,
+      insideVertical: none,
+      left: none,
+      right: none,
+      top: none,
+    },
+    columnWidths: Array.from({ length: perRow }, () => each),
+    layout: TableLayoutType.FIXED,
+    rows,
+    width: { size: each * perRow, type: WidthType.DXA },
+  });
+}
+
+function cardsPerRow(count: number): number {
+  return count <= 4 ? Math.max(1, count) : count === 5 || count === 6 ? 3 : 4;
+}
+
+function cardLine(
+  text: string,
+  style: Parameters<typeof runs>[1],
+  after = 0,
+): Paragraph {
+  return new Paragraph({
+    children: runs(text, style),
+    spacing: { after, line: 252 },
+  });
+}
+
+/** Headline numbers as cards: a small label, a large value and the change. */
+function metricCards(
+  items: Extract<DocumentBlockV1, { readonly type: "metrics" }>["items"],
+  palette: WordStyle,
+): Table[] {
+  const perRow = cardsPerRow(items.length);
+  const longest = Math.max(
+    ...items.map((item) => `${item.value} ${item.unit ?? ""}`.trim().length),
+  );
+  const size = longest > 44 / perRow ? 26 : longest > 30 / perRow ? 32 : 38;
+  return [
+    cardRows(
+      items.map((item) => [
+        cardLine(item.label, { color: palette.muted, size: 18 }, 40),
+        cardLine(
+          [item.value, item.unit].filter(Boolean).join(" "),
+          { bold: true, color: palette.navy, size },
+          item.delta ? 20 : 0,
+        ),
+        ...(item.delta
+          ? [
+              cardLine(item.delta, {
+                bold: true,
+                color: palette.accent,
+                size: 18,
+              }),
+            ]
+          : []),
+      ]),
+      perRow,
+      palette,
+    ),
+  ];
+}
+
+/** A process or timeline as numbered cards read from left to right. */
+function stepStrips(
+  steps: Extract<DocumentBlockV1, { readonly type: "diagram" }>["steps"],
+  palette: WordStyle,
+): Table[] {
+  return [
+    cardRows(
+      steps.map((step, index) => [
+        cardLine(
+          step.date ?? `Step ${index + 1}`,
+          { bold: true, color: palette.accent, size: 18 },
+          30,
+        ),
+        cardLine(
+          step.label,
+          { bold: true, color: palette.navy, size: 22 },
+          step.detail || step.status ? 30 : 0,
+        ),
+        ...(step.detail || step.status
+          ? [cardLine(step.detail ?? step.status!, { size: 19 })]
+          : []),
+      ]),
+      cardsPerRow(steps.length),
+      palette,
+    ),
+  ];
+}
+
+function headingAnchor(index: number): string {
+  return `section_${index + 1}`;
 }
 
 /** Text runs with **bold** and *italic* marks, and line breaks kept. */
@@ -907,6 +1291,7 @@ export function runs(
     readonly bold?: boolean;
     readonly color?: string;
     readonly italics?: boolean;
+    readonly size?: number;
   } = {},
 ): TextRun[] {
   const result: TextRun[] = [];
@@ -918,6 +1303,7 @@ export function runs(
           bold: Boolean(base.bold || piece.bold),
           ...(base.color ? { color: base.color } : {}),
           italics: Boolean(base.italics || piece.italic),
+          ...(base.size ? { size: base.size } : {}),
           text: line,
         }),
       );

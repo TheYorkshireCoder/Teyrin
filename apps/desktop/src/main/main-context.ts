@@ -190,5 +190,7 @@ export interface MainIpcContext {
     overrideConfig?: CompanionConfigSnapshotV1,
   ) => Promise<void>;
   readonly getCompanionStatusView: () => Promise<CompanionStatusViewV1>;
-  readonly createCompanionPairingSession: () => Promise<CompanionPairingViewV1>;
+  readonly createCompanionPairingSession: (
+    asLink?: boolean,
+  ) => Promise<CompanionPairingViewV1>;
 }

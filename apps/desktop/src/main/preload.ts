@@ -194,6 +194,8 @@ contextBridge.exposeInMainWorld("teyrin", {
     }) => ipcRenderer.invoke("teyrin:artifact:open", input),
     preview: (artifactId: string) =>
       ipcRenderer.invoke("teyrin:artifact:preview", artifactId),
+    workbook: (artifactId: string) =>
+      ipcRenderer.invoke("teyrin:artifact:workbook", artifactId),
     save: (input: {
       readonly artifactId: string;
       readonly versionId: string;
@@ -1360,7 +1362,8 @@ contextBridge.exposeInMainWorld("teyrin", {
   companion: {
     configureTailscale: () =>
       ipcRenderer.invoke("teyrin:companion:configure-tailscale"),
-    createPairing: () => ipcRenderer.invoke("teyrin:companion:create-pairing"),
+    createPairing: (purpose?: "link") =>
+      ipcRenderer.invoke("teyrin:companion:create-pairing", purpose),
     getStatus: () => ipcRenderer.invoke("teyrin:companion:get-status"),
     onSync: (listener: (event: unknown) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, value: unknown) =>

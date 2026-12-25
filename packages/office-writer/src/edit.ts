@@ -1,10 +1,8 @@
 import {
-  DOMParser,
-  XMLSerializer,
   type Document as XmlDocument,
   type Element as XmlElement,
 } from "@xmldom/xmldom";
-import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { strFromU8, strToU8, zipSync } from "fflate";
 
 import {
   cellRef,
@@ -24,7 +22,31 @@ import {
   type SlideImageV1,
   type SlidePlanV1,
 } from "./plan.js";
+import {
+  addOverride,
+  addRelationship,
+  children,
+  descendants,
+  fragment,
+  openPackage,
+  readXml,
+  relationshipTargets,
+  removeOverride,
+  writeXml,
+} from "./office-package.js";
 import { fitInside } from "./image-size.js";
+import { fillByLabel, wordFields } from "./word-fields.js";
+import {
+  addComment,
+  matchesOf,
+  replyToComment,
+  resolveComment,
+  settleChanges,
+  TrackedEditor,
+  visibleText,
+  wordEdits,
+  type ReviewerV1,
+} from "./word-review.js";
 import { escapeXml, NS, XML_HEADER } from "./xml.js";
 import { cellXml } from "./xlsx.js";
 
@@ -34,7 +56,10 @@ import { cellXml } from "./xlsx.js";
  * result is always a new file; the original bytes are never modified.
  */
 
-export type EditOperationV1 =
+export type EditOperationV1 = {
+  /** Why, as a comment beside the change (Word). */
+  readonly comment?: string;
+} & (
   | {
       readonly cells: readonly {
         readonly ref: string;
@@ -72,6 +97,40 @@ export type EditOperationV1 =
       readonly op: "replace_text";
       readonly replace: string;
     }
+  | {
+      readonly find?: string;
+      readonly op: "delete_paragraph";
+      readonly paragraph?: number;
+    }
+  | {
+      readonly blocks: readonly DocumentBlockV1[];
+      readonly find: string;
+      readonly op: "insert_after";
+    }
+  | {
+      /** The words it is about; the whole paragraph when only that is given. */
+      readonly find?: string;
+      readonly op: "add_comment";
+      readonly paragraph?: number;
+      readonly text: string;
+    }
+  | {
+      readonly commentId: number;
+      readonly op: "reply_comment";
+      readonly text: string;
+    }
+  | { readonly commentId: number; readonly op: "resolve_comment" }
+  | {
+      readonly author?: string;
+      readonly op: "accept_changes" | "reject_changes";
+    }
+  | {
+      readonly fields: readonly {
+        readonly name: string;
+        readonly value: string;
+      }[];
+      readonly op: "fill_fields";
+    }
   | { readonly op: "append_slides"; readonly slides: readonly SlidePlanV1[] }
   | { readonly op: "delete_slide"; readonly slide: number }
   | {
@@ -80,7 +139,8 @@ export type EditOperationV1 =
       /** Which picture, counted from 1 in reading order. */
       readonly picture: number;
       readonly slide?: number;
-    };
+    }
+);
 
 export interface EditResultV1 {
   readonly bytes: Uint8Array;
@@ -88,13 +148,20 @@ export interface EditResultV1 {
   readonly changes: readonly string[];
 }
 
-const MAX_ENTRIES = 2_048;
-const MAX_EXPANDED_BYTES = 128 * 1024 * 1024;
+/** Edits that can carry their own comment. */
+const REMARKABLE: ReadonlySet<string> = new Set([
+  "delete_paragraph",
+  "insert_after",
+  "replace_paragraph",
+  "replace_text",
+]);
 
 export function editOfficeFile(
   bytes: Uint8Array,
   format: "docx" | "pptx" | "xlsx",
   operations: readonly unknown[],
+  /** In a Word file, records text changes as this person's tracked changes. */
+  options: { readonly reviewer?: ReviewerV1; readonly track?: boolean } = {},
 ): EditResultV1 {
   if (
     !Array.isArray(operations) ||
@@ -104,30 +171,25 @@ export function editOfficeFile(
     throw new DocumentPlanError("Give between 1 and 50 edit operations.");
   const parts = openPackage(bytes);
   const changes: string[] = [];
-  const checked = operations.map((operation, index) =>
-    parseOperation(operation, `operations[${index}]`, format),
-  );
+  const checked = operations.map((operation, index) => {
+    const path = `operations[${index}]`;
+    const parsed = parseOperation(operation, path, format);
+    const comment = optionalName(
+      (operation as Record<string, unknown>)["comment"],
+      `${path}.comment`,
+      8_000,
+    );
+    if (comment && (format !== "docx" || !REMARKABLE.has(parsed.op)))
+      throw new DocumentPlanError(
+        `${path}.comment goes with ${[...REMARKABLE].join(", ")} in a Word file. Use add_comment for any other.`,
+      );
+    return comment ? { ...parsed, comment } : parsed;
+  });
   if (format === "xlsx") editWorkbook(parts, checked, changes);
-  else if (format === "docx") editWordDocument(parts, checked, changes);
+  else if (format === "docx")
+    editWordDocument(parts, checked, changes, options);
   else editPresentation(parts, checked, changes);
   return { bytes: zipSync(parts, { level: 6 }), changes };
-}
-
-function openPackage(bytes: Uint8Array): Record<string, Uint8Array> {
-  let total = 0;
-  let count = 0;
-  const parts = unzipSync(bytes, {
-    filter: (file) => {
-      count += 1;
-      total += file.originalSize;
-      if (count > MAX_ENTRIES || total > MAX_EXPANDED_BYTES)
-        throw new DocumentPlanError("That file is too large to edit.");
-      return true;
-    },
-  });
-  if (Object.keys(parts).some((name) => /vbaProject\.bin$/iu.test(name)))
-    throw new DocumentPlanError("Files with macros cannot be edited.");
-  return parts;
 }
 
 // ---------------------------------------------------------------------------
@@ -143,11 +205,19 @@ function parseOperation(
   const operation = value as Record<string, unknown>;
   const allowed = {
     docx: [
+      "accept_changes",
+      "add_comment",
       "append_blocks",
+      "delete_paragraph",
+      "fill_fields",
+      "insert_after",
+      "reject_changes",
       "replace_image",
       "replace_paragraph",
       "replace_table_cell",
       "replace_text",
+      "reply_comment",
+      "resolve_comment",
     ],
     pptx: ["append_slides", "delete_slide", "replace_image", "replace_text"],
     xlsx: ["add_sheet", "append_rows", "replace_text", "set_cells"],
@@ -158,7 +228,72 @@ function parseOperation(
       `${path}.op must be one of ${allowed.join(", ")} for a .${format} file.`,
     );
   const sheet = optionalName(operation["sheet"], `${path}.sheet`);
+  const words = (name: string, maximum: number): string => {
+    const value = operation[name];
+    if (typeof value !== "string" || !value.trim() || value.length > maximum)
+      throw new DocumentPlanError(
+        `${path}.${name} must be text up to ${maximum} characters.`,
+      );
+    return value;
+  };
+  const whole = (name: string, from: number): number => {
+    const value = operation[name];
+    if (
+      typeof value !== "number" ||
+      !Number.isSafeInteger(value) ||
+      value < from
+    )
+      throw new DocumentPlanError(
+        `${path}.${name} must be a number from ${from}.`,
+      );
+    return value;
+  };
+  /** Where in the text: a paragraph's number, words in it, or both. */
+  const place = () => {
+    const find = optionalName(operation["find"], `${path}.find`, 2_000);
+    const paragraph =
+      operation["paragraph"] === undefined ? undefined : whole("paragraph", 1);
+    if (!find && paragraph === undefined)
+      throw new DocumentPlanError(
+        `${path} needs find: words copied exactly from the document.`,
+      );
+    return {
+      ...(find ? { find } : {}),
+      ...(paragraph === undefined ? {} : { paragraph }),
+    };
+  };
   switch (op) {
+    case "delete_paragraph":
+      return { op, ...place() };
+    case "add_comment":
+      return { op, ...place(), text: words("text", 8_000) };
+    case "reply_comment":
+      return {
+        commentId: whole("commentId", 0),
+        op,
+        text: words("text", 8_000),
+      };
+    case "resolve_comment":
+      return { commentId: whole("commentId", 0), op };
+    case "accept_changes":
+    case "reject_changes": {
+      const author = optionalName(operation["author"], `${path}.author`, 200);
+      return { ...(author ? { author } : {}), op };
+    }
+    case "insert_after": {
+      const plan = parseDocumentPlan({
+        blocks: operation["blocks"],
+        kind: "document",
+        title: "Edit",
+      });
+      return {
+        blocks: plan.kind === "document" ? plan.blocks : [],
+        find: words("find", 2_000),
+        op,
+      };
+    }
+    case "fill_fields":
+      return { fields: parseFields(operation["fields"], path), op };
     case "set_cells": {
       const cells = Array.isArray(operation["cells"]) ? operation["cells"] : [];
       if (cells.length === 0 || cells.length > 5_000)
@@ -368,6 +503,27 @@ function parseOperation(
   }
 }
 
+/** The answers for a form, whether it is a Word file or a PDF. */
+export function parseFields(
+  value: unknown,
+  path: string,
+): readonly { readonly name: string; readonly value: string }[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 1_000)
+    throw new DocumentPlanError(`${path}.fields needs 1 to 1000 fields.`);
+  return value.map((entry: unknown, index) => {
+    const field = (entry ?? {}) as Record<string, unknown>;
+    const name = field["name"];
+    const given = field["value"];
+    const text =
+      typeof given === "boolean" ? (given ? "yes" : "no") : String(given ?? "");
+    if (typeof name !== "string" || !name.trim() || text.length > 8_000)
+      throw new DocumentPlanError(
+        `${path}.fields[${index}] needs the field's name and a value.`,
+      );
+    return { name, value: text };
+  });
+}
+
 function planCell(value: unknown, path: string): CellInputV1 {
   const plan = parseDocumentPlan({
     kind: "spreadsheet",
@@ -388,155 +544,6 @@ function optionalName(
   if (typeof value !== "string" || value.length > maximum)
     throw new DocumentPlanError(`${path} is invalid.`);
   return value;
-}
-
-// ---------------------------------------------------------------------------
-// XML helpers
-
-function readXml(parts: Record<string, Uint8Array>, name: string): XmlDocument {
-  const part = parts[name];
-  if (!part) throw new DocumentPlanError(`The file is missing ${name}.`);
-  return new DOMParser().parseFromString(strFromU8(part), "text/xml");
-}
-
-function writeXml(
-  parts: Record<string, Uint8Array>,
-  name: string,
-  document: XmlDocument,
-): void {
-  const serialised = new XMLSerializer().serializeToString(document);
-  parts[name] = strToU8(
-    serialised.startsWith("<?xml") ? serialised : XML_HEADER + serialised,
-  );
-}
-
-function children(
-  element: XmlElement | XmlDocument,
-  localName: string,
-): XmlElement[] {
-  const result: XmlElement[] = [];
-  for (let node = element.firstChild; node; node = node.nextSibling) {
-    if (node.nodeType === 1 && (node as XmlElement).localName === localName)
-      result.push(node as XmlElement);
-  }
-  return result;
-}
-
-function descendants(
-  element: XmlElement | XmlDocument,
-  namespace: string,
-  localName: string,
-): XmlElement[] {
-  return Array.from(
-    element.getElementsByTagNameNS(namespace, localName),
-  ) as XmlElement[];
-}
-
-function fragment(
-  document: XmlDocument,
-  xml: string,
-  namespaces: string,
-): XmlElement[] {
-  const wrapper = new DOMParser().parseFromString(
-    `<root ${namespaces}>${xml}</root>`,
-    "text/xml",
-  );
-  const nodes: XmlElement[] = [];
-  for (
-    let node = wrapper.documentElement!.firstChild;
-    node;
-    node = node.nextSibling
-  ) {
-    if (node.nodeType === 1)
-      nodes.push(document.importNode(node, true) as XmlElement);
-  }
-  return nodes;
-}
-
-function relationshipTargets(
-  parts: Record<string, Uint8Array>,
-  relsName: string,
-  baseDirectory: string,
-): Map<string, string> {
-  const targets = new Map<string, string>();
-  if (!parts[relsName]) return targets;
-  for (const relationship of descendants(
-    readXml(parts, relsName),
-    NS.packageRelationships,
-    "Relationship",
-  )) {
-    const target = relationship.getAttribute("Target") ?? "";
-    if (relationship.getAttribute("TargetMode") === "External") continue;
-    targets.set(
-      relationship.getAttribute("Id") ?? "",
-      resolvePath(baseDirectory, target),
-    );
-  }
-  return targets;
-}
-
-function resolvePath(base: string, target: string): string {
-  if (target.startsWith("/")) return target.slice(1);
-  const segments = base ? base.split("/") : [];
-  for (const segment of target.split("/")) {
-    if (segment === "..") segments.pop();
-    else if (segment !== ".") segments.push(segment);
-  }
-  return segments.join("/");
-}
-
-function nextRelationshipId(rels: XmlDocument): string {
-  let highest = 0;
-  for (const relationship of descendants(
-    rels,
-    NS.packageRelationships,
-    "Relationship",
-  )) {
-    const number = Number(
-      /^rId(\d+)$/u.exec(relationship.getAttribute("Id") ?? "")?.[1] ?? 0,
-    );
-    highest = Math.max(highest, number);
-  }
-  return `rId${highest + 1}`;
-}
-
-function addRelationship(
-  rels: XmlDocument,
-  type: string,
-  target: string,
-): string {
-  const id = nextRelationshipId(rels);
-  const element = rels.createElementNS(NS.packageRelationships, "Relationship");
-  element.setAttribute("Id", id);
-  element.setAttribute("Type", type);
-  element.setAttribute("Target", target);
-  rels.documentElement!.appendChild(element);
-  return id;
-}
-
-function addOverride(
-  parts: Record<string, Uint8Array>,
-  partName: string,
-  contentType: string,
-): void {
-  const types = readXml(parts, "[Content_Types].xml");
-  const element = types.createElementNS(NS.contentTypes, "Override");
-  element.setAttribute("PartName", partName);
-  element.setAttribute("ContentType", contentType);
-  types.documentElement!.appendChild(element);
-  writeXml(parts, "[Content_Types].xml", types);
-}
-
-function removeOverride(
-  parts: Record<string, Uint8Array>,
-  partName: string,
-): void {
-  const types = readXml(parts, "[Content_Types].xml");
-  for (const element of descendants(types, NS.contentTypes, "Override")) {
-    if (element.getAttribute("PartName") === partName)
-      element.parentNode?.removeChild(element);
-  }
-  writeXml(parts, "[Content_Types].xml", types);
 }
 
 // ---------------------------------------------------------------------------
@@ -1202,6 +1209,7 @@ function editWordDocument(
   parts: Record<string, Uint8Array>,
   operations: readonly EditOperationV1[],
   changes: string[],
+  options: { readonly reviewer?: ReviewerV1; readonly track?: boolean },
 ): void {
   const name = "word/document.xml";
   const document = readXml(parts, name);
@@ -1216,16 +1224,208 @@ function editWordDocument(
     id: nextDrawingId(document),
     relationship: addImagePart(parts, name, image),
   });
-  for (const operation of operations) {
-    if (operation.op === "append_blocks") {
-      const xml = operation.blocks
-        .map((block) => wordBlockXml(block, hasStyle, addPicture))
-        .join("");
-      const nodes = fragment(
-        document,
-        xml,
-        `xmlns:w="${W}" xmlns:r="${NS.officeRelationships}" xmlns:a="${NS.a}" xmlns:pic="${PIC}" xmlns:wp="${WP}"`,
+  const reviewer = options.reviewer ?? {
+    author: "Teyrin",
+    date: new Date().toISOString().replace(/\.\d+Z$/u, "Z"),
+  };
+  const tracked = options.track
+    ? new TrackedEditor(document, reviewer)
+    : undefined;
+  /** Headers, footers and notes, read when first needed. */
+  const others = new Map<string, XmlDocument>();
+  const everywhere = () => {
+    for (const part of Object.keys(parts))
+      if (
+        /^word\/(?:header|footer)\d*\.xml$|^word\/(?:foot|end)notes\.xml$/u.test(
+          part,
+        ) &&
+        !others.has(part)
+      )
+        others.set(part, readXml(parts, part));
+    return [document, ...others.values()];
+  };
+  const trackers = new Map<XmlDocument, TrackedEditor>();
+  const trackerFor = (one: XmlDocument) => {
+    if (one === document || !options.track) return tracked;
+    const known = trackers.get(one) ?? new TrackedEditor(one, reviewer);
+    trackers.set(one, known);
+    return known;
+  };
+  const makeBlocks = (blocks: readonly DocumentBlockV1[]) =>
+    fragment(
+      document,
+      blocks.map((block) => wordBlockXml(block, hasStyle, addPicture)).join(""),
+      `xmlns:w="${W}" xmlns:r="${NS.officeRelationships}" xmlns:a="${NS.a}" xmlns:pic="${PIC}" xmlns:wp="${WP}"`,
+    );
+  /** The paragraph an operation means, and where its words are in it. */
+  const locate = (wanted: {
+    readonly find?: string;
+    readonly paragraph?: number;
+  }) => {
+    const paragraphs = descendants(document, W, "p");
+    if (wanted.paragraph !== undefined && !paragraphs[wanted.paragraph - 1])
+      throw new DocumentPlanError(
+        `The document has ${paragraphs.length} paragraphs; there is no paragraph ${wanted.paragraph}.`,
       );
+    const among =
+      wanted.paragraph === undefined
+        ? paragraphs
+        : [paragraphs[wanted.paragraph - 1]!];
+    if (!wanted.find) return { paragraph: among[0]!, range: undefined };
+    for (const paragraph of among) {
+      const start = matchesOf(visibleText(paragraph), wanted.find)[0];
+      if (start !== undefined)
+        return {
+          paragraph,
+          range: { end: start + wanted.find.length, start },
+        };
+    }
+    throw new DocumentPlanError(
+      `"${wanted.find.slice(0, 120)}" is not in the document. Copy a shorter run of words exactly, from within one paragraph.`,
+    );
+  };
+  /** Puts an edit's own comment beside it, once the edit is made. */
+  const remark = (operation: EditOperationV1) => {
+    const { comment } = operation;
+    if (!comment || !("find" in operation || "paragraph" in operation))
+      return undefined;
+    let paragraph: XmlElement;
+    try {
+      ({ paragraph } = locate(operation));
+    } catch (error) {
+      if (operation.op !== "replace_text") throw error;
+      // Word has no comments in headers, footers or notes.
+      return () => {
+        changes.push("Its comment was left out: it can only go in the text.");
+      };
+    }
+    const before = paragraph.nextSibling;
+    return () => {
+      let target = paragraph;
+      let range: { readonly end: number; readonly start: number } | undefined;
+      if (operation.op === "insert_after") {
+        const added = paragraph.nextSibling as XmlElement | null;
+        if (added && added !== before)
+          target =
+            added.localName === "p"
+              ? added
+              : (descendants(added, W, "p")[0] ?? paragraph);
+      } else if (operation.op === "replace_text" && operation.replace) {
+        const start = matchesOf(visibleText(target), operation.replace)[0];
+        if (start !== undefined)
+          range = { end: start + operation.replace.length, start };
+      }
+      if (!target.parentNode) {
+        changes.push(
+          "Its comment was left out, as the paragraph is gone. Set trackChanges to keep both.",
+        );
+        return;
+      }
+      addComment(parts, document, target, range, comment, reviewer);
+      changes.push("Added its comment.");
+    };
+  };
+  for (const operation of operations) {
+    const addRemark = remark(operation);
+    if (operation.op === "add_comment") {
+      const { paragraph, range } = locate(operation);
+      const id = addComment(
+        parts,
+        document,
+        paragraph,
+        range,
+        operation.text,
+        reviewer,
+      );
+      changes.push(
+        `Added comment ${id}${operation.find ? ` on "${operation.find.slice(0, 80)}"` : ""}.`,
+      );
+    } else if (operation.op === "reply_comment") {
+      replyToComment(
+        parts,
+        document,
+        operation.commentId,
+        operation.text,
+        reviewer,
+      );
+      changes.push(`Replied to comment ${operation.commentId}.`);
+    } else if (operation.op === "resolve_comment") {
+      resolveComment(parts, operation.commentId);
+      changes.push(`Marked comment ${operation.commentId} as resolved.`);
+    } else if (
+      operation.op === "accept_changes" ||
+      operation.op === "reject_changes"
+    ) {
+      const accept = operation.op === "accept_changes";
+      const count = everywhere().reduce(
+        (sum, one) => sum + settleChanges(one, accept, operation.author),
+        0,
+      );
+      changes.push(
+        `${accept ? "Accepted" : "Rejected"} ${count} tracked change${count === 1 ? "" : "s"}${operation.author ? ` by ${operation.author}` : ""}.`,
+      );
+    } else if (operation.op === "delete_paragraph") {
+      const { paragraph } = locate(operation);
+      const text = visibleText(paragraph);
+      if (tracked) tracked.deleteParagraph(paragraph);
+      else if (
+        children(paragraph.parentNode as XmlElement, "p").length > 1 ||
+        paragraph.parentNode === body
+      )
+        paragraph.parentNode!.removeChild(paragraph);
+      else rewriteWordParagraphPreservingFormatting(document, paragraph, "");
+      changes.push(`Deleted the paragraph "${text.slice(0, 80)}".`);
+    } else if (operation.op === "insert_after") {
+      const { paragraph } = locate(operation);
+      const nodes = makeBlocks(operation.blocks);
+      // Added wording looks like the clause it follows.
+      const look = children(paragraph, "pPr")[0];
+      const run = descendants(paragraph, W, "r").find(
+        (one) => children(one, "rPr")[0],
+      );
+      if (operation.blocks.every((block) => block.type === "paragraph"))
+        nodes.forEach((node) => {
+          if (look && !children(node, "pPr")[0]) {
+            const own = look.cloneNode(true) as XmlElement;
+            for (const extra of ["rPr", "sectPr", "pPrChange"])
+              for (const old of children(own, extra)) own.removeChild(old);
+            node.insertBefore(own, node.firstChild);
+          }
+          for (const one of children(node, "r"))
+            if (run && !children(one, "rPr")[0])
+              one.insertBefore(
+                children(run, "rPr")[0]!.cloneNode(true),
+                one.firstChild,
+              );
+        });
+      const next = paragraph.nextSibling;
+      for (const node of nodes) paragraph.parentNode!.insertBefore(node, next);
+      tracked?.markInserted(nodes);
+      changes.push(`Added text after "${operation.find.slice(0, 80)}".`);
+    } else if (operation.op === "fill_fields") {
+      const fields = everywhere().flatMap((one) => wordFields(one));
+      const missing: string[] = [];
+      let filled = 0;
+      for (const { name: wanted, value } of operation.fields) {
+        const key = wanted.trim().toLowerCase();
+        const named = fields.filter((one) => one.name.toLowerCase() === key);
+        for (const field of named) field.fill(value);
+        if (
+          named.length > 0 ||
+          everywhere().some((one) => fillByLabel(one, wanted, value))
+        )
+          filled += 1;
+        else missing.push(wanted);
+      }
+      if (filled === 0)
+        throw new DocumentPlanError(
+          `None of those fields were found.${fields.length ? ` The form has: ${[...new Set(fields.map((one) => one.name))].slice(0, 80).join("; ")}.` : " Use the labels printed on the form, which must have an empty cell or line beside or below them."}`,
+        );
+      changes.push(
+        `Filled in ${filled} field${filled === 1 ? "" : "s"}.${missing.length ? ` Not found: ${missing.join("; ")}.` : ""}`,
+      );
+    } else if (operation.op === "append_blocks") {
+      const nodes = makeBlocks(operation.blocks);
       const anchor = operation.afterHeading
         ? sectionEnd(body, operation.afterHeading)
         : finalSectionProperties(body);
@@ -1234,6 +1434,7 @@ function editWordDocument(
           `There is no heading "${operation.afterHeading}" in the document.`,
         );
       for (const node of nodes) body.insertBefore(node, anchor ?? null);
+      tracked?.markInserted(nodes);
       changes.push(
         `Added ${operation.blocks.length} block${operation.blocks.length === 1 ? "" : "s"}${operation.afterHeading ? ` under "${operation.afterHeading}"` : " at the end"}.`,
       );
@@ -1250,18 +1451,22 @@ function editWordDocument(
       const target =
         operation.paragraph !== undefined
           ? paragraphs[operation.paragraph - 1]
-          : paragraphs.find((p) => paragraphText(p).includes(operation.find!));
+          : paragraphs.find(
+              (p) => matchesOf(visibleText(p), operation.find!).length > 0,
+            );
       if (!target)
         throw new DocumentPlanError(
           operation.paragraph !== undefined
             ? `The document has ${paragraphs.length} paragraphs; there is no paragraph ${operation.paragraph}.`
             : `There is no paragraph containing "${operation.find!}".`,
         );
-      rewriteWordParagraphPreservingFormatting(
-        document,
-        target,
-        operation.text,
-      );
+      if (tracked) tracked.rewrite(target, operation.text);
+      else
+        rewriteWordParagraphPreservingFormatting(
+          document,
+          target,
+          operation.text,
+        );
       changes.push(
         operation.paragraph !== undefined
           ? `Replaced paragraph ${operation.paragraph}.`
@@ -1293,31 +1498,62 @@ function editWordDocument(
         firstParagraph = document.createElementNS(W, "w:p");
         tc.appendChild(firstParagraph);
       }
-      rewriteWordParagraphPreservingFormatting(
-        document,
-        firstParagraph,
-        operation.text,
-      );
-      for (const extra of cellParagraphs.slice(1)) {
-        tc.removeChild(extra);
+      if (tracked) {
+        tracked.rewrite(firstParagraph, operation.text);
+        for (const extra of cellParagraphs.slice(1))
+          tracked.deleteParagraph(extra);
+      } else {
+        rewriteWordParagraphPreservingFormatting(
+          document,
+          firstParagraph,
+          operation.text,
+        );
+        for (const extra of cellParagraphs.slice(1)) tc.removeChild(extra);
       }
       changes.push(
         `Updated table ${tableIndex} cell (${operation.row}, ${operation.column}).`,
       );
     } else if (operation.op === "replace_text") {
-      const count = replaceInParagraphs(
-        descendants(document, W, "p"),
-        W,
-        "t",
-        operation.find,
-        operation.replace,
-      );
+      let count = 0;
+      for (const one of everywhere())
+        for (const paragraph of descendants(one, W, "p")) {
+          const editor = trackerFor(one);
+          if (!editor) {
+            count += replaceInParagraphs(
+              [paragraph],
+              W,
+              "t",
+              operation.find,
+              operation.replace,
+            );
+            continue;
+          }
+          const text = visibleText(paragraph);
+          const found = matchesOf(text, operation.find);
+          count += found.length;
+          editor.apply(
+            paragraph,
+            found.flatMap((at) =>
+              wordEdits(
+                text.slice(at, at + operation.find.length),
+                operation.replace,
+              ).map((edit) => ({
+                end: at + edit.end,
+                insert: edit.insert,
+                start: at + edit.start,
+              })),
+            ),
+          );
+        }
+      if (tracked && count === 0) locate({ find: operation.find });
       changes.push(
         `Replaced "${operation.find}" ${count} time${count === 1 ? "" : "s"}.`,
       );
     }
+    addRemark?.();
   }
   writeXml(parts, name, document);
+  for (const [part, one] of others) writeXml(parts, part, one);
 }
 
 function finalSectionProperties(body: XmlElement): XmlElement | null {
@@ -1959,7 +2195,7 @@ function hasTitleArea(
 interface DeckLookV1 {
   /** The background, as it is written in the slide it came from. */
   readonly background: string;
-  /** A coloured strip along the top, if the deck has one. */
+  /** The coloured strip or title line, if the deck has one. */
   readonly strip: string;
   /** The text colour and typeface. */
   readonly text: string;
@@ -1978,16 +2214,25 @@ function deckLook(
   const xml = part && parts[part] ? strFromU8(parts[part]) : "";
   const strip =
     (xml.match(/<p:sp>.*?<\/p:sp>/gsu) ?? []).find((shape) => {
-      const at = /<a:off x="0" y="0"\/><a:ext cx="(\d+)" cy="(\d+)"\/>/u.exec(
-        shape,
-      );
-      return (
-        at &&
-        !shape.includes("<p:txBody>") &&
-        !shape.includes("r:embed") &&
-        Number(at[1]) > slide.width * 0.98 &&
-        Number(at[2]) < 200_000
-      );
+      const at =
+        /<a:off x="(\d+)" y="(\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"\/>/u.exec(
+          shape,
+        );
+      if (!at || shape.includes("r:embed") || /<a:t>/u.test(shape))
+        return false;
+      const [left, top, width, height] = at.slice(1).map(Number) as [
+        number,
+        number,
+        number,
+        number,
+      ];
+      // A strip across the top, or the short line under a title.
+      return left === 0 && top === 0
+        ? width > slide.width * 0.98 && height < 200_000
+        : top < slide.width * 0.11 &&
+            top > slide.width * 0.08 &&
+            width < slide.width * 0.1 &&
+            height < 60_000;
     }) ?? "";
   const run = /<a:rPr\b[^>]*>(.*?)<\/a:rPr>/su.exec(xml)?.[1] ?? "";
   const background = /<p:bg>.*?<\/p:bg>/su.exec(xml)?.[0] ?? "";
@@ -2019,7 +2264,7 @@ function slideXml(
           )
             .map(
               (piece) =>
-                `<a:r><a:rPr lang="en-GB" dirty="0"${look ? ` sz="${title ? 3000 : 1800}"` : ""}${piece.bold || (look && title) ? ' b="1"' : ""}${piece.italic ? ' i="1"' : ""}${look?.text ? `>${look.text}</a:rPr>` : "/>"}<a:t>${escapeXml(piece.text)}</a:t></a:r>`,
+                `<a:r><a:rPr dirty="0"${look ? ` sz="${title ? 3200 : 2200}"` : ""}${piece.bold || (look && title) ? ' b="1"' : ""}${piece.italic ? ' i="1"' : ""}${look?.text ? `>${look.text}</a:rPr>` : "/>"}<a:t>${escapeXml(piece.text)}</a:t></a:r>`,
             )
             .join("")}</a:p>`,
       )
@@ -2040,7 +2285,7 @@ function slideXml(
   const table = plan.table ? tableFrame(plan.table) : "";
   // A picture takes the right half beside text, or the whole space alone.
   const margin = Math.round(slide.width * 0.05);
-  const top = Math.round(slide.height * (look ? 0.2 : 0.25));
+  const top = Math.round(slide.height * (look ? 0.23 : 0.25));
   const room = {
     height: Math.round(slide.height * 0.65),
     width:
@@ -2103,7 +2348,7 @@ function tableFrame(table: {
   const width = 10_972_800;
   const columnWidth = Math.floor(width / table.columns.length);
   const cell = (text: string, header: boolean) =>
-    `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-GB" sz="1400"${header ? ' b="1"' : ""}/><a:t>${escapeXml(text)}</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>`;
+    `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="1400"${header ? ' b="1"' : ""}/><a:t>${escapeXml(text)}</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>`;
   return (
     `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Table"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>` +
     `<p:xfrm><a:off x="609600" y="1600200"/><a:ext cx="${width}" cy="${370_840 * (table.rows.length + 1)}"/></p:xfrm>` +

@@ -17,6 +17,8 @@ import type {
 } from "@teyrin/companion-protocol" with { "resolution-mode": "import" };
 
 const PAIRING_TTL_MS = 2 * 60 * 1_000;
+/** A link has to be sent to the phone and pasted, so it gets longer. */
+const PAIRING_LINK_TTL_MS = 10 * 60 * 1_000;
 const MAX_PAIRING_ATTEMPTS = 5;
 const LAST_SEEN_FLUSH_INTERVAL_MS = 60 * 1_000;
 const TOKEN_ROTATION_GRACE_MS = 60_000;
@@ -140,9 +142,11 @@ export class CompanionAuthStoreV1 {
     hostName: string,
     /** For the hosted link: the certificate the phone must insist on. */
     fingerprint = this.getHostFingerprint(),
+    asLink = false,
   ): CompanionPairingIssueResultV1 {
     const pairingCode = `pair_${randomBytes(24).toString("base64url")}`;
-    const expiresAtMs = this.#now().getTime() + PAIRING_TTL_MS;
+    const expiresAtMs =
+      this.#now().getTime() + (asLink ? PAIRING_LINK_TTL_MS : PAIRING_TTL_MS);
     const expiresAt = new Date(expiresAtMs).toISOString();
     const payload: CompanionQrPairingPayloadV1 = {
       version: 1,

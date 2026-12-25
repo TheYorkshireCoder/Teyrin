@@ -405,6 +405,19 @@ export function previewArtifact(
   );
 }
 
+export async function artifactWorkbook(
+  ctx: FounderRuntimeContext,
+  artifactId: unknown,
+) {
+  if (typeof artifactId !== "string" || !artifactId.trim()) {
+    throw new TypeError("Artifact identifier is invalid.");
+  }
+  return (
+    (await ctx.state.documentRuntime.readArtifactWorkbook(artifactId.trim())) ??
+    null
+  );
+}
+
 export function saveArtifact(
   ctx: FounderRuntimeContext,
   input: unknown,

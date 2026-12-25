@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { DATE_LOCALE, errorMessage } from "../../types/app";
+import { Icon } from "../../components";
 import { isMacPlatform } from "../../utils/platform-shortcuts";
 
 export interface AppUpdateBuildView {
@@ -43,22 +44,110 @@ function getAppUpdateBridge(): AppUpdateBridge | undefined {
   return teyrin?.appUpdate;
 }
 
-const UPDATE_CHECK_MS = 24 * 60 * 60 * 1_000;
+const UPDATE_CHECK_MS = 60 * 60 * 1_000;
 
-/** The newer released version waiting, if any. Looks on opening, then daily. */
+/**
+ * The newer released version waiting, if any. Teyrin is often left open for
+ * days, so it looks every hour and when the window is used again after one.
+ * A look that finds nothing, or no internet, leaves a known version showing.
+ */
 export function useUpdateReady(): string | null {
   const [version, setVersion] = useState<string | null>(null);
   useEffect(() => {
-    const look = () =>
+    let lookedAt = 0;
+    const look = () => {
+      lookedAt = Date.now();
       void getAppUpdateBridge()
         ?.ready?.()
-        .then((next) => setVersion(next?.version ?? null))
+        .then((next) => {
+          if (next?.version) setVersion(next.version);
+        })
         .catch(() => undefined);
+    };
+    const lookAgain = () => {
+      if (Date.now() - lookedAt >= UPDATE_CHECK_MS) look();
+    };
     look();
     const timer = window.setInterval(look, UPDATE_CHECK_MS);
-    return () => window.clearInterval(timer);
+    // Timers stand still while the computer sleeps.
+    window.addEventListener("focus", lookAgain);
+    window.addEventListener("online", look);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", lookAgain);
+      window.removeEventListener("online", look);
+    };
   }, []);
   return version;
+}
+
+/** Says a new version is waiting, in the sidebar, with one button to take it. */
+export function UpdateNotice({
+  collapsed,
+  onOpenSettings,
+  version,
+}: {
+  readonly collapsed: boolean;
+  readonly onOpenSettings: () => void;
+  readonly version: string;
+}) {
+  const [later, setLater] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function install() {
+    setBusy(true);
+    setError(null);
+    try {
+      await getAppUpdateBridge()?.install();
+    } catch (cause) {
+      const message = errorMessage(cause, "The update couldn't be installed.");
+      if (!/cancelled/i.test(message)) setError(message);
+      setBusy(false);
+    }
+  }
+
+  if (collapsed || later === version)
+    return (
+      <button
+        aria-label={`Update to Teyrin ${version}`}
+        className="sidebar__nav-item sidebar__update"
+        onClick={onOpenSettings}
+        title={collapsed ? "Update ready" : undefined}
+        type="button"
+      >
+        <Icon name="arrow-down" />
+        {!collapsed && <span>Update ready</span>}
+      </button>
+    );
+  return (
+    <section
+      aria-label="Update ready"
+      className="sidebar__update-card"
+      role="status"
+    >
+      <strong>Teyrin {version} is ready</strong>
+      <p>{error ?? "Your chats and settings are kept."}</p>
+      <div>
+        <button
+          className="primary-button"
+          disabled={busy}
+          onClick={() => void install()}
+          type="button"
+        >
+          {busy ? "Updating…" : "Update now"}
+        </button>
+        <button
+          className="text-button"
+          disabled={busy}
+          onClick={() => setLater(version)}
+          type="button"
+        >
+          Later
+        </button>
+      </div>
+    </section>
+  );
 }
 
 export function describeBuild(build: AppUpdateBuildView | undefined): string {
@@ -144,7 +233,7 @@ export function AppUpdateCard() {
           <h2 id="app-update-heading">Updates</h2>
           <p className="route-copy">
             {released
-              ? "Teyrin looks for a new version once a day, and installs one only when you say so."
+              ? "Teyrin looks for a new version every hour, and installs one only when you say so."
               : !status?.folder
                 ? "How this copy of Teyrin gets new versions."
                 : isMacPlatform()

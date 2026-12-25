@@ -3316,3 +3316,51 @@ test("setProviderDisabled pauses a connected provider without deleting its key a
     harness.cleanup();
   }
 });
+
+test("the model named before sending is the one that does the work", async () => {
+  const harness = await createRuntimeHarness({
+    ollamaModels: [
+      {
+        digest: "sha256:gemma3",
+        modifiedAt: "2026-11-26T00:00:00.000Z",
+        name: "gemma3:4b",
+        sizeBytes: 4_000_000_000,
+      },
+    ],
+  });
+  try {
+    for (const provider of ["openai", "deepseek", "google"] as const) {
+      await harness.runtime.configureProvider(
+        provider,
+        `${provider}-fixture-key-01234567890`,
+      );
+    }
+    for (const prompt of [
+      "Say hello!",
+      "Create a Word report on heat pumps with three sections and a table",
+      "Write a TypeScript function that parses dates and explain it",
+      // Once named a cloud model while the local one did the work.
+      "Summarise the pros and cons of heat pumps",
+    ]) {
+      const forecast = await harness.runtime.preflightChat({
+        prompt,
+        routeId: "auto",
+      });
+      const before = harness.calls.length;
+      await collectChat(harness.runtime, {
+        conversationId: harness.runtime.reserveAttachmentConversation(),
+        prompt,
+        routeId: "auto",
+      }).catch(() => undefined);
+      const first = harness.calls[before];
+      assert.ok(first, prompt);
+      assert.equal(
+        forecast.activeProviderId,
+        first.policy.endpointProfile.id,
+        `${prompt}: said ${forecast.routeDisplayName}, used ${first.body.model}`,
+      );
+    }
+  } finally {
+    harness.cleanup();
+  }
+});

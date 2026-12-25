@@ -44,6 +44,7 @@ import {
   toolUsageFloor,
   type ProviderAdapter,
   type ProviderRoute,
+  type ToolDraftV1,
 } from "./adapter-shared.js";
 
 export const LOCAL_CLI_PROVIDER_IDS = [
@@ -2999,6 +3000,18 @@ export class ToolCallStreamFilter {
     return emitted;
   }
 
+  /** The tool call being written now, if one is. */
+  get draft(): ToolDraftV1 | undefined {
+    if (this.#mode !== "inside") return undefined;
+    const name = /"name"\s*:\s*"([A-Za-z0-9_.:-]{1,128})"/u.exec(
+      this.#pending.slice(0, 600),
+    )?.[1];
+    return {
+      characters: this.#pending.length,
+      ...(name ? { name } : {}),
+    };
+  }
+
   flushPending(): string {
     if (this.#mode === "inside") {
       const remaining = `${this.#openTag}${this.#pending}`;
@@ -3669,6 +3682,8 @@ export function createLocalCliAdapter(
               const toolFiltered = streamFilter
                 ? streamFilter.push(parsed.textDelta)
                 : parsed.textDelta;
+              const draft = streamFilter?.draft;
+              if (draft) streamOptions?.onToolDraft?.(draft);
               const visibleDelta =
                 toolFiltered.length > 0
                   ? resultSanitizer.push(toolFiltered)

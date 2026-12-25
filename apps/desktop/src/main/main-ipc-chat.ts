@@ -1293,6 +1293,12 @@ export function registerChatAndFilesIpc(ctx: MainIpcContext): void {
     (artifactId: unknown) =>
       requireFounderRuntime().previewArtifact(artifactId),
   );
+  secureHandle(
+    "teyrin:artifact:workbook",
+    "artifact.read",
+    (artifactId: unknown) =>
+      requireFounderRuntime().artifactWorkbook(artifactId),
+  );
   secureHandle("teyrin:artifact:save", "artifact.read", (input) =>
     requireFounderRuntime().saveArtifact(input),
   );

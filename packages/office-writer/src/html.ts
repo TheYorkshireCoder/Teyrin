@@ -1,10 +1,18 @@
+import {
+  documentWords,
+  isNumericText,
+  isRightToLeft,
+  isTotalLabel,
+  paperOf,
+  type PaperV1,
+} from "./locale.js";
 import { renderChartSvg } from "./charts-svg.js";
 import {
   normalizeDocumentBlocks,
   resolveDocumentPalette,
   type DocumentPaletteTokensV1,
 } from "./document-normalize.js";
-import { DOCUMENT_THEME, inlineMarks } from "./docx.js";
+import { chartValueText, DOCUMENT_THEME, inlineMarks } from "./docx.js";
 import type {
   DocumentBlockV1,
   DocumentBrandProfileV1,
@@ -13,14 +21,13 @@ import type {
   DocumentPaletteNameV1,
   DocumentTemplateV1,
 } from "./plan.js";
+import { chartColorsFor } from "./xlsx.js";
 
 /*
  * A print-ready HTML page for a document plan, in the shared template design system.
  * Rendered to PDF by a sandboxed browser with scripts off, so it carries no script
  * and loads nothing from the network.
  */
-
-const NUMERIC_CELL = /^[-+(]?[£$€¥]?\s?\d[\d,.]*\s?%?[)]?$/u;
 
 function escapeHtml(text: string): string {
   return text
@@ -45,83 +52,49 @@ function inline(text: string): string {
 function tableHtml(
   columns: readonly string[],
   rows: readonly (readonly string[])[],
+  className = "",
 ): string {
-  const numeric = columns.map(
-    (_, index) =>
-      rows.length > 0 &&
-      rows.every((row) => {
-        const value = (row[index] ?? "").trim();
-        return value === "" || NUMERIC_CELL.test(value);
-      }),
-  );
+  const numeric = columns.map((_, index) => {
+    const values = rows
+      .map((row) => (row[index] ?? "").trim())
+      .filter((value) => value !== "" && value !== "-" && value !== "—");
+    return values.length > 0 && values.every(isNumericText);
+  });
+  const totalAt = isTotalLabel(rows.at(-1)?.[0] ?? "") ? rows.length - 1 : -1;
   const cls = (index: number) => (numeric[index] ? ' class="num"' : "");
   return [
-    "<table><thead><tr>",
+    `<table${className ? ` class="${className}"` : ""}><thead><tr>`,
     ...columns.map(
       (column, index) => `<th${cls(index)}>${inline(column)}</th>`,
     ),
     "</tr></thead><tbody>",
     ...rows.map(
-      (row) =>
-        `<tr>${row.map((cell, index) => `<td${cls(index)}>${inline(cell)}</td>`).join("")}</tr>`,
+      (row, rowIndex) =>
+        `<tr${rowIndex === totalAt ? ' class="total"' : ""}>${row.map((cell, index) => `<td${cls(index)}>${inline(cell)}</td>`).join("")}</tr>`,
     ),
     "</tbody></table>",
   ].join("");
 }
 
-function renderDiagramSvg(
+/** Steps as numbered cards. Text wraps, so nothing is ever cut short. */
+function stepCardsHtml(
   diagramType: "flowchart" | "process" | "timeline",
   steps: readonly DocumentDiagramStepV1[],
-  palette: DocumentPaletteTokensV1,
 ): string {
-  const cols = Math.min(4, Math.max(1, steps.length));
-  const boxW = 148;
-  const gapX = 24;
-  const boxH = diagramType === "timeline" ? 76 : 64;
-  const gapY = 26;
-  const rows = Math.ceil(steps.length / cols);
-  const width = Math.max(360, cols * boxW + (cols - 1) * gapX + 24);
-  const height = rows * boxH + (rows - 1) * gapY + 24;
-
-  const nodes: string[] = [];
-  steps.forEach((step, idx) => {
-    const col = idx % cols;
-    const row = Math.floor(idx / cols);
-    const x = 12 + col * (boxW + gapX);
-    const y = 12 + row * (boxH + gapY);
-    nodes.push(
-      `<rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="6" fill="#${palette.accentSoft}" stroke="#${palette.accent}" stroke-width="1.4"/>`,
-      `<text x="${x + 10}" y="${y + 20}" font-size="10.5" font-weight="700" fill="#${palette.navy}">${escapeHtml(step.label.slice(0, 22))}</text>`,
-    );
-    if (step.date) {
-      nodes.push(
-        `<text x="${x + 10}" y="${y + 34}" font-size="8.5" font-weight="600" fill="#${palette.accent}">${escapeHtml(step.date.slice(0, 24))}</text>`,
-      );
-    }
-    if (step.detail) {
-      const detailY = step.date ? y + 50 : y + 38;
-      nodes.push(
-        `<text x="${x + 10}" y="${detailY}" font-size="9" fill="#${palette.body}">${escapeHtml(step.detail.slice(0, 26))}</text>`,
-      );
-    }
-    // Connector arrow to next step in the same row
-    if (idx < steps.length - 1 && col < cols - 1) {
-      const ax1 = x + boxW + 2;
-      const ax2 = x + boxW + gapX - 2;
-      const ay = y + boxH / 2;
-      nodes.push(
-        `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="#${palette.accent}" stroke-width="1.5"/>`,
-        `<polygon points="${ax2 - 5},${ay - 3.5} ${ax2},${ay} ${ax2 - 5},${ay + 3.5}" fill="#${palette.accent}"/>`,
-      );
-    }
-  });
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeHtml(diagramType)} diagram">${nodes.join("")}</svg>`;
+  const columns =
+    steps.length <= 4 ? Math.max(1, steps.length) : steps.length <= 6 ? 3 : 4;
+  return `<ol class="step-strip" style="grid-template-columns: repeat(${columns}, minmax(0, 1fr))" aria-label="${escapeHtml(diagramType)}">${steps
+    .map((step, index) => {
+      const detail = step.detail ?? step.status;
+      return `<li class="step-card"><div class="step-head"><span class="step-number">${index + 1}</span>${step.date ? `<span class="step-date">${inline(step.date)}</span>` : ""}</div><div class="step-label">${inline(step.label)}</div>${detail ? `<div class="step-detail">${inline(detail)}</div>` : ""}</li>`;
+    })
+    .join("")}</ol>`;
 }
 
 function blockHtml(
   block: DocumentBlockV1,
   palette: DocumentPaletteTokensV1,
+  language?: string,
 ): string {
   switch (block.type) {
     case "heading":
@@ -148,27 +121,31 @@ function blockHtml(
         .join("")}</div>`;
     case "figure": {
       const chartSvg = block.chart
-        ? `<div class="figure-chart">${renderChartSvg(block.chart, {
-            mutedColor: `#${palette.muted}`,
-            palette: [
-              `#${palette.accent}`,
-              "#E07A5F",
-              "#1B7A4A",
-              "#D97706",
-              "#6366F1",
-              "#0EA5E9",
-            ],
-            titleColor: `#${palette.navy}`,
-          })}</div>`
+        ? `<div class="figure-chart">${renderChartSvg(
+            { ...block.chart, title: undefined },
+            {
+              height: 250,
+              ...(language ? { language } : {}),
+              mutedColor: `#${palette.muted}`,
+              palette: chartColorsFor(palette.accent).map((c) => `#${c}`),
+              titleColor: `#${palette.navy}`,
+            },
+          )}</div>`
         : "";
       const fallbackTable =
         block.chart && block.chart.series.length > 0
           ? tableHtml(
-              ["Category", ...block.chart.series.map((s) => s.name)],
+              [
+                block.chart.xAxisLabel ?? "Category",
+                ...block.chart.series.map((s) => s.name),
+              ],
               block.chart.categories.map((cat, idx) => [
                 cat,
-                ...block.chart!.series.map((s) => String(s.values[idx] ?? "")),
+                ...block.chart!.series.map((s) =>
+                  chartValueText(s.values[idx], block.chart!, language),
+                ),
               ]),
+              "figure-data",
             )
           : "";
       return [
@@ -202,7 +179,7 @@ function blockHtml(
         block.title
           ? `<figcaption><strong>${inline(block.title)}</strong></figcaption>`
           : "",
-        renderDiagramSvg(block.diagramType, block.steps, palette),
+        stepCardsHtml(block.diagramType, block.steps),
         block.caption || block.sourceRef
           ? `<p class="figure-meta">${escapeHtml([block.caption, block.sourceRef ? `Source: ${block.sourceRef}` : undefined].filter(Boolean).join(" • "))}</p>`
           : "",
@@ -220,13 +197,14 @@ function blockHtml(
         "</figure>",
       ].join("");
     case "appendix":
-      return `<section class="doc-appendix"><h2>${inline(block.title)}</h2>${block.blocks.map((inner) => blockHtml(inner, palette)).join("")}</section>`;
+      return `<section class="doc-appendix"><h2>${inline(block.title)}</h2>${block.blocks.map((inner) => blockHtml(inner, palette, language)).join("")}</section>`;
   }
 }
 
 export function documentStylesheet(
   palette: DocumentPaletteTokensV1 = DOCUMENT_THEME,
   brandProfile?: DocumentBrandProfileV1,
+  paper: PaperV1 = "A4",
 ): string {
   const t = palette;
   const margins = brandProfile?.marginsMm;
@@ -241,7 +219,7 @@ export function documentStylesheet(
     ? `"${brandProfile.headingFont.replace(/"/gu, "")}", ${bodyFontCss}`
     : bodyFontCss;
   return `
-@page { size: A4; margin: ${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm; }
+@page { size: ${paper}; margin: ${topMm}mm ${rightMm}mm ${bottomMm}mm ${leftMm}mm; }
 * { box-sizing: border-box; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body {
@@ -257,14 +235,19 @@ h1, h2, h3, h4 { font-family: ${headingFontCss}; }
 .doc-brand-bar { display: flex; align-items: center; justify-content: space-between; gap: 10pt; margin-bottom: 10pt; }
 .doc-brand-logo { max-height: 28pt; max-width: 140pt; object-fit: contain; }
 .doc-brand-name { font-size: 9pt; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #${t.muted}; }
-.doc-cover { min-height: 220mm; display: flex; flex-direction: column; justify-content: center; padding: 24pt 0; page-break-after: always; break-after: page; border-bottom: 3pt solid #${t.accent}; }
+.doc-cover { min-height: 236mm; display: flex; flex-direction: column; justify-content: center; padding: 24pt 0; page-break-after: always; break-after: page; border-bottom: 3pt solid #${t.accent}; }
 .doc-cover__badge { display: inline-block; width: fit-content; padding: 3pt 9pt; margin-bottom: 12pt; border-radius: 4pt; background: #${t.accentSoft}; color: #${t.accent}; font-size: 8.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
-.doc-cover h1 { margin: 0 0 10pt; color: #${t.navy}; font-size: 30pt; line-height: 1.12; }
+.doc-cover h1 { margin: 0 0 10pt; color: #${t.navy}; font-size: 38pt; letter-spacing: -0.02em; line-height: 1.12; }
 .doc-cover .subtitle { margin: 0 0 18pt; color: #${t.muted}; font-size: 14pt; }
 .doc-cover__meta { margin-top: 24pt; padding-top: 12pt; border-top: 0.75pt solid #${t.rule}; display: grid; gap: 4pt; font-size: 9.5pt; color: #${t.muted}; }
 .doc-toc { margin: 0 0 18pt; padding: 10pt 12pt; background: #${t.tableStripe}; border: 0.75pt solid #${t.rule}; border-radius: 5pt; break-inside: avoid; }
 .doc-toc h2 { margin: 0 0 6pt; border: 0; font-size: 12pt; }
-.doc-toc ul { margin: 0; padding-left: 14pt; }
+.doc-toc ul { margin: 0; padding: 0; list-style: none; }
+.doc-toc li { margin: 0; padding: 3pt 0; border-top: 0.5pt solid #${t.rule}; }
+.doc-toc li:first-child { border-top: 0; }
+.doc-toc a { color: #${t.navy}; font-weight: 600; text-decoration: none; }
+.doc-toc .toc-2 { padding-left: 12pt; }
+.doc-toc .toc-2 a { font-weight: 400; color: #${t.body}; }
 .doc-title { margin: 0 0 18pt; padding-bottom: 12pt; border-bottom: 2.5pt solid #${t.accent}; }
 .doc-title h1 { margin: 0; color: #${t.navy}; font-size: 26pt; line-height: 1.15; letter-spacing: -0.01em; font-weight: 700; }
 .doc-title .subtitle { margin: 6pt 0 0; color: #${t.muted}; font-size: 13pt; line-height: 1.35; }
@@ -273,45 +256,59 @@ h3 { margin: 14pt 0 4pt; color: #${t.accent}; font-size: 12.5pt; line-height: 1.
 h4 { margin: 12pt 0 3pt; color: #${t.navy}; font-size: 11pt; break-after: avoid; }
 p { margin: 0 0 7pt; orphans: 3; widows: 3; }
 strong { color: #${t.navy}; }
-ul, ol { margin: 0 0 9pt; padding-left: 18pt; }
+ul, ol { margin: 0 0 9pt; padding-inline-start: 18pt; }
 li { margin: 0 0 3pt; padding-left: 2pt; }
 ul li::marker { color: #${t.accent}; }
 ol li::marker { color: #${t.accent}; font-weight: 700; }
 blockquote {
   margin: 10pt 0 12pt; padding: 9pt 12pt;
   border-left: 3pt solid #${t.accent}; border-radius: 0 4pt 4pt 0;
-  background: #${t.accentSoft}; color: #${t.navy};
+  background: #${t.accentSoft}; color: #${t.navy}; font-style: italic;
   break-inside: avoid;
 }
 .doc-callout { margin: 10pt 0 12pt; padding: 9pt 12pt; border-left: 3.5pt solid #${t.accent}; border-radius: 0 5pt 5pt 0; background: #${t.accentSoft}; break-inside: avoid; }
 .doc-callout--warning { border-left-color: #B45309; background: #FEF3C7; }
 .doc-callout--success { border-left-color: #15803D; background: #ECFDF5; }
+.doc-callout p:last-child { margin-bottom: 0; }
 .doc-callout__title { font-weight: 700; font-size: 10pt; color: #${t.navy}; margin-bottom: 3pt; }
 table { width: 100%; margin: 6pt 0 14pt; border-collapse: collapse; font-size: 9.5pt; }
 thead { display: table-header-group; }
-th { padding: 6pt 8pt; background: #${t.tableHeader}; color: #fff; font-weight: 600; text-align: left; }
+th { padding: 6pt 8pt; background: #${t.tableHeader}; color: #fff; font-weight: 600; text-align: start; }
 th:first-child { border-top-left-radius: 3pt; }
 th:last-child { border-top-right-radius: 3pt; }
 td { padding: 5.5pt 8pt; border-bottom: 0.75pt solid #${t.rule}; vertical-align: top; }
 tbody tr:nth-child(even) td { background: #${t.tableStripe}; }
 tr { break-inside: avoid; }
-.num { text-align: right; }
+.num { text-align: end; }
+tbody tr.total td { background: #${t.accentSoft}; border-top: 1pt solid #${t.navy}; color: #${t.navy}; font-weight: 700; }
+.figure-data { font-size: 8.5pt; }
+.figure-data th { background: #${t.tableStripe}; color: #${t.navy}; border-radius: 0; }
+.figure-data tbody tr:nth-child(even) td { background: transparent; }
 .metric-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(110pt, 1fr)); gap: 8pt; margin: 10pt 0 14pt; break-inside: avoid; }
 .metric-card { padding: 8pt 10pt; border-radius: 5pt; background: #${t.accentSoft}; border: 0.75pt solid #${t.rule}; }
 .metric-label { font-size: 8pt; text-transform: uppercase; letter-spacing: 0.04em; color: #${t.muted}; }
 .metric-value { margin-top: 2pt; font-size: 16pt; font-weight: 700; color: #${t.navy}; }
 .metric-unit, .metric-delta { font-size: 8.5pt; color: #${t.accent}; font-weight: 600; }
 .metric-source, .figure-meta { font-size: 8pt; color: #${t.muted}; margin-top: 3pt; }
-.doc-figure { margin: 12pt 0 16pt; padding: 10pt 12pt; border: 0.75pt solid #${t.rule}; border-radius: 5pt; break-inside: avoid; }
+.doc-figure { margin: 14pt 0 16pt; padding: 0; }
+.doc-figure figcaption { break-after: avoid; }
+.figure-chart, .doc-image, .doc-diagram { break-inside: avoid; }
+.step-strip { display: grid; gap: 8pt; margin: 8pt 0 4pt; padding: 0; list-style: none; }
+.step-card { margin: 0; padding: 8pt 10pt 9pt; border: 0.75pt solid #${t.rule}; border-top: 2pt solid #${t.accent}; border-radius: 4pt; background: #${t.accentSoft}; }
+.step-head { display: flex; align-items: center; justify-content: space-between; gap: 6pt; }
+.step-number { display: grid; place-items: center; width: 15pt; height: 15pt; border-radius: 50%; background: #${t.accent}; color: #fff; font-size: 8pt; font-weight: 700; }
+.step-date { color: #${t.accent}; font-size: 8.5pt; font-weight: 600; }
+.step-label { margin-top: 5pt; color: #${t.navy}; font-size: 10pt; font-weight: 700; line-height: 1.3; }
+.step-detail { margin-top: 2pt; font-size: 9pt; line-height: 1.4; }
 .figure-chart { margin: 8pt 0; }
 .doc-image img { max-width: 100%; height: auto; border-radius: 4pt; display: block; margin: 4pt 0; }
 .section-break { margin: 16pt 0 10pt; padding-top: 8pt; border-top: 0.75pt solid #${t.rule}; font-size: 8.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #${t.muted}; }
 .section-break-rule { border: 0; border-top: 0.75pt solid #${t.rule}; margin: 16pt 0; }
 .doc-sources { margin-top: 16pt; padding-top: 8pt; border-top: 0.75pt solid #${t.rule}; font-size: 9pt; color: #${t.muted}; }
 @media print {
-  .doc-figure { padding: 6pt 9pt; margin: 7pt 0 9pt; }
+  .doc-figure { margin: 10pt 0 12pt; }
   .figure-chart { margin: 4pt 0; }
-  .figure-chart svg { display: block; max-height: 62mm; margin: auto; }
+  .figure-chart svg { display: block; max-height: 70mm; margin: auto; }
   .metric-strip, table { margin: 5pt 0 8pt; }
   .metric-card { padding: 5pt 8pt; }
   th, td { padding: 3.5pt 6pt; }
@@ -343,24 +340,18 @@ function renderCoverHtml(input: {
   readonly coverPage: DocumentCoverPageV1;
   readonly subtitle?: string;
   readonly title: string;
+  readonly words: ReturnType<typeof documentWords>;
 }): string {
   const c = input.coverPage;
-  const meta = [
-    c.organization
-      ? `<div><strong>Organisation:</strong> ${inline(c.organization)}</div>`
-      : "",
-    c.author
-      ? `<div><strong>Prepared by:</strong> ${inline(c.author)}</div>`
-      : "",
-    c.date ? `<div><strong>Date:</strong> ${inline(c.date)}</div>` : "",
-    c.version
-      ? `<div><strong>Version:</strong> ${inline(c.version)}</div>`
-      : "",
-    c.classification
-      ? `<div><strong>Classification:</strong> ${inline(c.classification)}</div>`
-      : "",
-  ]
-    .filter(Boolean)
+  const names = input.words.cover;
+  const meta = (
+    ["organization", "author", "date", "version", "classification"] as const
+  )
+    .map((name) =>
+      c[name]
+        ? `<div>${names ? `<strong>${names[name]}:</strong> ` : ""}${inline(c[name])}</div>`
+        : "",
+    )
     .join("");
   return [
     '<section class="doc-cover">',
@@ -377,8 +368,10 @@ function renderCoverHtml(input: {
 export function buildDocumentHtml(input: {
   readonly blocks: readonly DocumentBlockV1[];
   readonly brandProfile?: DocumentBrandProfileV1;
+  readonly country?: string;
   readonly coverPage?: DocumentCoverPageV1;
   readonly includeTableOfContents?: boolean;
+  readonly language?: string;
   readonly palette?: DocumentPaletteNameV1;
   readonly subtitle?: string;
   readonly template?: DocumentTemplateV1;
@@ -389,6 +382,7 @@ export function buildDocumentHtml(input: {
     input.palette,
     input.brandProfile,
   );
+  const words = documentWords(input.language, input.country);
   const blocks = normalizeDocumentBlocks(input.title, input.blocks);
   const headings = blocks.filter(
     (b): b is Extract<DocumentBlockV1, { readonly type: "heading" }> =>
@@ -396,8 +390,11 @@ export function buildDocumentHtml(input: {
   );
   const tocHtml =
     input.includeTableOfContents && headings.length > 0
-      ? `<nav class="doc-toc" aria-label="Contents"><h2>Contents</h2><ul>${headings
-          .map((h) => `<li>${inline(h.text)}</li>`)
+      ? `<nav class="doc-toc" aria-label="${words.contents}"><h2>${words.contents}</h2><ul>${headings
+          .map(
+            (h, index) =>
+              `<li class="toc-${h.level}"><a href="#section-${index + 1}">${inline(h.text)}</a></li>`,
+          )
           .join("")}</ul></nav>`
       : "";
   const headerHtml = input.coverPage
@@ -406,6 +403,7 @@ export function buildDocumentHtml(input: {
         coverPage: input.coverPage,
         ...(input.subtitle ? { subtitle: input.subtitle } : {}),
         title: input.title,
+        words,
       })
     : [
         '<header class="doc-title">',
@@ -417,29 +415,39 @@ export function buildDocumentHtml(input: {
         "</header>",
       ].join("");
 
+  let sectionNumber = 0;
   return [
     "<!DOCTYPE html>",
-    '<html lang="en"><head><meta charset="utf-8">',
+    `<html lang="${escapeHtml(input.language ?? "en")}" dir="${isRightToLeft(input.language) ? "rtl" : "ltr"}"><head><meta charset="utf-8">`,
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`,
     `<title>${escapeHtml(input.title)}</title>`,
-    `<style>${documentStylesheet(palette, input.brandProfile)}</style>`,
+    `<style>${documentStylesheet(palette, input.brandProfile, paperOf(input.country))}</style>`,
     "</head><body>",
     headerHtml,
     tocHtml,
-    ...blocks.map((block) => blockHtml(block, palette)),
+    ...blocks.map((block) => {
+      if (block.type !== "heading" || block.level > 2)
+        return blockHtml(block, palette, input.language);
+      sectionNumber += 1;
+      return `<h${block.level + 1} id="section-${sectionNumber}">${inline(block.text)}</h${block.level + 1}>`;
+    }),
     "</body></html>",
   ].join("");
 }
 
 /** Header and footer for the printed pages: title, and page X of Y. */
-export function documentPrintChrome(title: string): {
+export function documentPrintChrome(
+  title: string,
+  language?: string,
+): {
   readonly footerTemplate: string;
   readonly headerTemplate: string;
 } {
   const t = DOCUMENT_THEME;
+  const [before, between] = documentWords(language).page;
   const base = `font-family: 'Segoe UI', -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 7.5pt; color: #${t.muted}; width: 100%; padding: 0 20mm;`;
   return {
-    footerTemplate: `<div style="${base} text-align: right;">Page <span class="pageNumber"></span> of <span class="totalPages"></span></div>`,
+    footerTemplate: `<div style="${base} text-align: right;">${before}<span class="pageNumber"></span>${between}<span class="totalPages"></span></div>`,
     headerTemplate: `<div style="${base} text-align: right;">${escapeHtml(title)}</div>`,
   };
 }

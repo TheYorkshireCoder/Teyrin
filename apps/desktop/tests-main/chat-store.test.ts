@@ -403,3 +403,37 @@ test("a stopped reply is labelled Stopped and keeps its estimated cost", () => {
   assert.equal(message?.streaming, false);
   assert.equal(message?.usage?.costUsd, 0.0021);
 });
+
+test("what the model is writing is shown until the step starts or words arrive", () => {
+  const store = createChatStore();
+  store.setActiveConversation("conv-draft");
+  store.startStream({
+    conversationId: "conv-draft",
+    messageId: "msg-draft",
+    runId: "run-draft",
+  });
+  const draft = () =>
+    store.getState().streamsByConversationId["conv-draft"]?.draft?.characters;
+  const write = () =>
+    store.applyRunEvent("run-draft", {
+      draft: { characters: 1_200, toolName: "documents.create" },
+      type: "tool_draft",
+    });
+  write();
+  assert.equal(draft(), 1_200);
+  store.applyRunEvent("run-draft", { delta: "Done.", type: "text_delta" });
+  assert.equal(draft(), undefined);
+  write();
+  store.applyRunEvent("run-draft", {
+    step: {
+      id: "s1",
+      label: "Creating the document",
+      name: "documents.create",
+      phase: "running",
+      round: 1,
+      status: "running",
+    },
+    type: "tool_progress",
+  });
+  assert.equal(draft(), undefined);
+});

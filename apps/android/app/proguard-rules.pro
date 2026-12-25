@@ -67,3 +67,12 @@
 -keep class com.teyrin.companion.notifications.CompanionSyncService { *; }
 -keep class com.teyrin.companion.tile.TeyrinQuickCaptureTileService { *; }
 -keep class com.teyrin.companion.widget.TeyrinWidgetProvider { *; }
+
+# ---------------------------------------------------------------------------
+# QR scanner (Google ML Kit)
+# ML Kit starts these classes by name. Its own rule keeps the classes but not
+# their constructors, which R8 now removes, so opening the scanner crashed.
+# ---------------------------------------------------------------------------
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}

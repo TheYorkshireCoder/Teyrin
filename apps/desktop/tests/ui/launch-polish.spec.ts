@@ -206,6 +206,7 @@ test("a released copy says when a new version is ready, and leads to it", async 
     };
   });
   await page.goto("/");
+  await page.getByRole("button", { name: "Later" }).click();
   await page.getByRole("button", { name: "Update to Teyrin 1.0.1" }).click();
   await expect(page.getByRole("tab", { name: "About" })).toHaveAttribute(
     "aria-selected",
@@ -218,4 +219,57 @@ test("a released copy says when a new version is ready, and leads to it", async 
     page.getByRole("button", { name: "Install update & restart" }),
   ).toBeEnabled();
   await expect(page.getByText(/builds folder/u)).toHaveCount(0);
+});
+
+test("a version released while Teyrin is open is offered when the window is used again", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-12-24T21:00:00Z") });
+  await stubTeyrin(page);
+  await page.addInitScript(() => {
+    const state = { installs: 0, version: null as string | null };
+    Object.assign(window, { __update: state });
+    Object.assign((window as unknown as { teyrin: object }).teyrin, {
+      appUpdate: {
+        install: async () => {
+          state.installs += 1;
+          return { installing: true };
+        },
+        ready: async () => (state.version ? { version: state.version } : null),
+        status: async () => ({
+          folderChosen: false,
+          message: "",
+          schemaVersion: 1,
+          source: "release",
+          state: "available",
+        }),
+      },
+    });
+  });
+  await page.goto("/");
+  await expect(page.locator(".sidebar__settings")).toBeVisible();
+  const notice = page.getByRole("status", { name: "Update ready" });
+  await expect(notice).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as { __update: { version: string } }).__update.version =
+      "0.10.3";
+  });
+  // Asleep for two hours, so no timer ran.
+  await page.clock.setSystemTime(new Date("2026-12-24T23:10:00Z"));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(notice).toContainText("Teyrin 0.10.3 is ready");
+  await notice.getByRole("button", { name: "Update now" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __update: { installs: number } }).__update
+            .installs,
+      ),
+    )
+    .toBe(1);
+  if (process.env["TEYRIN_SHOTS"])
+    await page.screenshot({
+      path: `${process.env["TEYRIN_SHOTS"]}/update.png`,
+    });
 });

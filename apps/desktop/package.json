@@ -1,6 +1,6 @@
 {
   "name": "@teyrin/desktop",
-  "version": "0.10.1",
+  "version": "0.10.4",
   "private": true,
   "description": "Teyrin desktop application",
   "desktopName": "teyrin.desktop",
@@ -25,6 +25,7 @@
     "test:app-start": "corepack pnpm run build && node --test tests-packaged/app-start.test.mjs",
     "test:computer-background": "node --test tests-packaged/computer-background.test.mjs",
     "test:browser-pane": "corepack pnpm run build:main && node --test tests-packaged/browser-pane.test.mjs",
+    "test:file-view": "corepack pnpm run build:main && node --test tests-packaged/file-page-view.test.mjs",
     "test:storage-smoke": "node --test tests-packaged/storage-migration-smoke.test.mjs",
     "test:ui": "corepack pnpm run build && playwright test",
     "check:live-engine": "node scripts/live-engine-check.mjs",

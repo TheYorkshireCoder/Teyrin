@@ -1,3 +1,4 @@
+import { evaluateMoreFunctions } from "./functions.js";
 import type { CellInputV1 } from "./plan.js";
 
 /*
@@ -73,9 +74,9 @@ export type CellLookup = (
   row: number,
 ) => CellValueV1;
 
-type Scalar = boolean | number | string | null;
+export type Scalar = boolean | number | string | null;
 
-interface RangeValue {
+export interface RangeValue {
   readonly cols: number;
   readonly kind: "range";
   readonly rowCount: number;
@@ -85,9 +86,9 @@ interface RangeValue {
   readonly startRow: number;
 }
 
-type EvalValue = RangeValue | Scalar;
+export type EvalValue = RangeValue | Scalar;
 
-class FormulaError extends Error {
+export class FormulaError extends Error {
   public constructor(
     public readonly code:
       "#DIV/0!" | "#ERROR!" | "#N/A" | "#NAME?" | "#NUM!" | "#REF!" | "#VALUE!",
@@ -98,7 +99,7 @@ class FormulaError extends Error {
   }
 }
 
-class RecursionGuardError extends Error {
+export class RecursionGuardError extends Error {
   public constructor(message: string) {
     super(message);
     this.name = "RecursionGuardError";
@@ -108,16 +109,27 @@ class RecursionGuardError extends Error {
 type Token =
   | { readonly type: "number"; readonly value: number }
   | { readonly type: "string"; readonly value: string }
-  | { readonly type: "ref"; readonly sheet?: string; readonly value: string }
+  | {
+      /** As written, with the $ signs that hold it still when copied. */
+      readonly anchored: string;
+      readonly type: "ref";
+      readonly sheet?: string;
+      readonly value: string;
+    }
   | { readonly type: "name"; readonly value: string }
   | { readonly type: "op"; readonly value: string };
 
-type Expr =
+export type Expr =
   | { readonly type: "number"; readonly value: number }
   | { readonly type: "string"; readonly value: string }
   | { readonly type: "boolean"; readonly value: boolean }
   | { readonly type: "omitted" }
-  | { readonly sheet?: string; readonly type: "ref"; readonly value: string }
+  | {
+      readonly anchored?: string;
+      readonly sheet?: string;
+      readonly type: "ref";
+      readonly value: string;
+    }
   | {
       readonly expr: Expr;
       readonly op: "+" | "-" | "%";
@@ -146,6 +158,51 @@ type Expr =
       readonly name: string;
       readonly type: "call";
     };
+
+/** Reads a formula once, so it can be worked out for many cells. */
+export function parseFormula(formula: string): Expr | undefined {
+  if (formula.length > MAX_FORMULA_LENGTH) return undefined;
+  try {
+    return new AstParser(tokenize(formula)).parse();
+  } catch {
+    return undefined;
+  }
+}
+
+/** The same formula as Excel would copy it to another cell. */
+export function shiftFormula(expr: Expr, columns: number, rows: number): Expr {
+  const shift = (one: Expr) => shiftFormula(one, columns, rows);
+  switch (expr.type) {
+    case "ref":
+      return {
+        ...expr,
+        value: (expr.anchored ?? expr.value).replace(
+          /(\$?)([A-Za-z]{1,3})(\$?)(\d+)/gu,
+          (
+            _match: string,
+            fixedColumn: string,
+            column: string,
+            fixedRow: string,
+            row: string,
+          ) => {
+            const across = fixedColumn
+              ? column
+              : columnName(columnIndex(column) + columns);
+            const down = fixedRow ? row : String(Number(row) + rows);
+            return `${across}${down}`;
+          },
+        ),
+      };
+    case "unary":
+      return { ...expr, expr: shift(expr.expr) };
+    case "binary":
+      return { ...expr, left: shift(expr.left), right: shift(expr.right) };
+    case "call":
+      return { ...expr, args: expr.args.map(shift) };
+    default:
+      return expr;
+  }
+}
 
 /**
  * Evaluates an Excel formula to a scalar cached value (number, string, or
@@ -185,7 +242,7 @@ export function evaluateFormula(
   }
 }
 
-function roundFloat(value: number): number {
+export function roundFloat(value: number): number {
   return Math.round(value * 1e10) / 1e10;
 }
 
@@ -269,6 +326,7 @@ function tokenize(formula: string): Token[] {
             ? rawSheet.slice(1, -1).replace(/''/gu, "'")
             : rawSheet;
       tokens.push({
+        anchored: refMatch[2]!,
         type: "ref",
         value: refMatch[2]!.replace(/\$/gu, ""),
         ...(sheet !== undefined ? { sheet } : {}),
@@ -280,7 +338,11 @@ function tokenize(formula: string): Token[] {
     // Function name or boolean keyword
     const nameMatch = /^[A-Za-z_][A-Za-z0-9_.]*/u.exec(formula.slice(index));
     if (nameMatch) {
-      tokens.push({ type: "name", value: nameMatch[0].toUpperCase() });
+      // Excel stores newer functions with a prefix people never type.
+      tokens.push({
+        type: "name",
+        value: nameMatch[0].toUpperCase().replace(/^(?:_XLFN\.|_XLWS\.)+/u, ""),
+      });
       index += nameMatch[0].length;
       continue;
     }
@@ -388,6 +450,7 @@ class AstParser {
     if (token.type === "string") return { type: "string", value: token.value };
     if (token.type === "ref")
       return {
+        anchored: token.anchored,
         type: "ref",
         value: token.value,
         ...(token.sheet !== undefined ? { sheet: token.sheet } : {}),
@@ -435,7 +498,7 @@ class AstParser {
   }
 }
 
-interface EvalContext {
+export interface EvalContext {
   /**
    * The sheet whose cell is being evaluated. Unqualified references inside a
    * formula resolve against it, so a formula on another sheet reached through
@@ -447,11 +510,11 @@ interface EvalContext {
   readonly visiting: Set<string>;
 }
 
-function isRange(value: EvalValue): value is RangeValue {
+export function isRange(value: EvalValue): value is RangeValue {
   return typeof value === "object" && value !== null && value.kind === "range";
 }
 
-function evaluateExpr(expr: Expr, ctx: EvalContext): EvalValue {
+export function evaluateExpr(expr: Expr, ctx: EvalContext): EvalValue {
   if (ctx.depth > MAX_EVAL_DEPTH)
     throw new RecursionGuardError("formula depth limit exceeded");
   switch (expr.type) {
@@ -478,7 +541,7 @@ function evaluateExpr(expr: Expr, ctx: EvalContext): EvalValue {
   }
 }
 
-function evaluateCell(
+export function evaluateCell(
   sheet: string | undefined,
   column: number,
   row: number,
@@ -624,12 +687,12 @@ function evaluateBinary(
   return result;
 }
 
-function requireScalar(value: EvalValue): Scalar {
+export function requireScalar(value: EvalValue): Scalar {
   if (isRange(value)) throw new FormulaError("#VALUE!", "range used as scalar");
   return value;
 }
 
-function toNumber(value: Scalar): number {
+export function toNumber(value: Scalar): number {
   if (typeof value === "number") return value;
   if (value === null) return 0;
   if (typeof value === "boolean") return value ? 1 : 0;
@@ -641,7 +704,7 @@ function toNumber(value: Scalar): number {
   throw new FormulaError("#VALUE!", "text in arithmetic");
 }
 
-function toBoolean(value: Scalar): boolean {
+export function toBoolean(value: Scalar): boolean {
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return value !== 0;
   if (value === null) return false;
@@ -651,7 +714,7 @@ function toBoolean(value: Scalar): boolean {
   throw new FormulaError("#VALUE!", "invalid boolean");
 }
 
-function toText(value: Scalar): string {
+export function toText(value: Scalar): string {
   if (value === null) return "";
   if (typeof value === "string") return value;
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
@@ -659,7 +722,7 @@ function toText(value: Scalar): string {
 }
 
 /** Excel comparison semantics: null coerces to peer type; strings case-insensitive. */
-function compareScalars(left: Scalar, right: Scalar): number {
+export function compareScalars(left: Scalar, right: Scalar): number {
   let a: Scalar = left;
   let b: Scalar = right;
   if (a === null && b === null) return 0;
@@ -690,7 +753,7 @@ function compareScalars(left: Scalar, right: Scalar): number {
   return rank(a) - rank(b);
 }
 
-function toRange(value: EvalValue, refExpr?: Expr): RangeValue {
+export function toRange(value: EvalValue, refExpr?: Expr): RangeValue {
   if (isRange(value)) return value;
   let sheet: string | undefined;
   let startCol = 1;
@@ -714,7 +777,7 @@ function toRange(value: EvalValue, refExpr?: Expr): RangeValue {
   };
 }
 
-function flattenNumbers(
+export function flattenNumbers(
   args: readonly Expr[],
   ctx: EvalContext,
 ): readonly number[] {
@@ -782,7 +845,7 @@ function hasWildcard(pattern: string): boolean {
   return /[*?]/u.test(pattern);
 }
 
-function matchesCriteria(cell: Scalar, criteria: Scalar): boolean {
+export function matchesCriteria(cell: Scalar, criteria: Scalar): boolean {
   if (criteria === null) return cell === null || cell === "";
   if (typeof criteria === "boolean") return cell === criteria;
   if (typeof criteria === "number") {
@@ -840,7 +903,7 @@ function matchesCriteria(cell: Scalar, criteria: Scalar): boolean {
     : cell.toLowerCase() === criteria.toLowerCase();
 }
 
-function exactMatch(
+export function exactMatch(
   cell: Scalar,
   lookup: Scalar,
   allowWildcard = false,
@@ -864,7 +927,11 @@ function exactMatch(
 }
 
 /** Converts (year, month 1..12, day 1..31) to an Excel 1900 serial number. */
-function dateToExcelSerial(year: number, month: number, day: number): number {
+export function dateToExcelSerial(
+  year: number,
+  month: number,
+  day: number,
+): number {
   let y = Math.trunc(year);
   if (y >= 0 && y < 1900) y += 1900;
   if (y < 1900 || y >= 10_000) throw new FormulaError("#NUM!");
@@ -879,7 +946,7 @@ function dateToExcelSerial(year: number, month: number, day: number): number {
 }
 
 /** Converts an Excel 1900 serial number to { year, month (1..12), day (1..31) }. */
-function excelSerialToDate(serial: number): {
+export function excelSerialToDate(serial: number): {
   readonly day: number;
   readonly month: number;
   readonly year: number;
@@ -900,11 +967,11 @@ function excelSerialToDate(serial: number): {
   };
 }
 
-function daysInMonth(year: number, month: number): number {
+export function daysInMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
-function requireArity(
+export function requireArity(
   name: string,
   args: readonly Expr[],
   min: number,
@@ -1496,7 +1563,7 @@ function evaluateCall(
     }
 
     default:
-      throw new FormulaError("#NAME?", `unsupported function ${name}`);
+      return evaluateMoreFunctions(name, args, ctx);
   }
 }
 

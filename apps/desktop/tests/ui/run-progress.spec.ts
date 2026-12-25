@@ -118,6 +118,15 @@ for (const colorScheme of ["light", "dark"] as const) {
       await distinctPixels(page, ".working-status__label"),
     ).toBeGreaterThan(40);
 
+    // The long quiet stretch: the model writing something out in full.
+    await emit(page, {
+      draft: { characters: 1_440, toolName: "documents.create" },
+      type: "chat.tool_draft",
+    });
+    await expect(status).toContainText(
+      "Writing the document · about 240 words",
+    );
+
     await emit(page, plan(["in_progress", "pending", "pending"]));
     const card = page.getByTestId("live-plan");
     await expect(card).toContainText("0 of 3 done");

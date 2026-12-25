@@ -1,3 +1,5 @@
+import { countryOf, isCurrency } from "./locale.js";
+
 /*
  * The content plan a model writes for a document. It is data, not code:
  * text, numbers and formulas in a fixed shape. Every field is checked and
@@ -273,6 +275,8 @@ export type ColumnFormatV1 =
   | "currency_gbp"
   | "currency_usd"
   | "currency_eur"
+  /** Any other currency, by its code: currency_inr. */
+  | `currency_${string}`
   | "percent"
   | "date";
 
@@ -297,10 +301,14 @@ export type DocumentPlanV1 =
   | {
       readonly blocks: readonly DocumentBlockV1[];
       readonly brandProfile?: DocumentBrandProfileV1;
+      /** Sets the paper size; the app's own country when left out. */
+      readonly country?: string;
       readonly coverPage?: DocumentCoverPageV1;
       readonly editorialBrief?: EditorialBriefV1;
       readonly includeTableOfContents?: boolean;
       readonly kind: "document";
+      /** The language it is written in, such as ar or pt-BR. */
+      readonly language?: string;
       readonly palette?: DocumentPaletteNameV1;
       readonly revisionId?: string;
       readonly subtitle?: string;
@@ -440,13 +448,22 @@ export function parseDocumentPlan(value: unknown): DocumentPlanV1 {
     const includeTableOfContents =
       plan["includeTableOfContents"] === true ? true : undefined;
     const revisionId = optionalText(plan["revisionId"], "revisionId", 128);
+    const language = optionalText(plan["language"], "language", 20)?.replaceAll(
+      "_",
+      "-",
+    );
+    const country = countryOf(
+      optionalText(plan["country"], "country", 20)?.toUpperCase(),
+    );
     return {
       blocks,
       ...(brandProfile ? { brandProfile } : {}),
+      ...(country ? { country } : {}),
       ...(coverPage ? { coverPage } : {}),
       ...(editorialBrief ? { editorialBrief } : {}),
       ...(includeTableOfContents ? { includeTableOfContents } : {}),
       kind,
+      ...(language ? { language } : {}),
       ...(palette ? { palette } : {}),
       ...(revisionId ? { revisionId } : {}),
       ...(subtitle ? { subtitle } : {}),
@@ -1377,10 +1394,15 @@ function sheetPlan(value: unknown, path: string): SheetPlanV1 {
         ).map((format, index) => {
           if (
             typeof format !== "string" ||
-            !COLUMN_FORMATS.includes(format as ColumnFormatV1)
+            (!COLUMN_FORMATS.includes(format as ColumnFormatV1) &&
+              !(
+                typeof format === "string" &&
+                format.startsWith("currency_") &&
+                isCurrency(format.slice(9).toUpperCase())
+              ))
           ) {
             throw new DocumentPlanError(
-              `${path}.columnFormats[${index}] must be one of ${COLUMN_FORMATS.join(", ")}.`,
+              `${path}.columnFormats[${index}] must be one of ${COLUMN_FORMATS.join(", ")}, or currency_ and a currency code such as currency_inr.`,
             );
           }
           return format as ColumnFormatV1;

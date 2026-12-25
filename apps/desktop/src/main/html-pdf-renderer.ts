@@ -6,6 +6,8 @@
  * session that refuses every request except the page itself; it can reach no
  * file, network or IPC (Rule 5).
  */
+import { randomUUID } from "node:crypto";
+
 import * as electronRuntime from "electron";
 
 export interface HtmlPdfChromeV1 {
@@ -20,14 +22,21 @@ export type HtmlPdfRendererV1 = (
 ) => Promise<Uint8Array | undefined>;
 
 const RENDER_TIMEOUT_MS = 30_000;
-const MAX_HTML_BYTES = 1_500_000;
+const MAX_HTML_BYTES = 48 * 1024 * 1024;
+/** Pages are handed over in memory: a link this long would not load. */
+const PAGE_SCHEME = "teyrin-page";
 const PARTITION = "teyrin-pdf-render";
 const PAINT_SETTLE_MS = 200;
 const PAINT_WAIT_MS = 8_000;
 
 export type HtmlPngRendererV1 = (
   html: string,
-  size: { readonly height: number; readonly width: number },
+  size: {
+    readonly height: number;
+    /** Dots per pixel, so a preview stays sharp when it is enlarged. */
+    readonly scale?: 1 | 2;
+    readonly width: number;
+  },
   signal?: AbortSignal,
 ) => Promise<Uint8Array | undefined>;
 
@@ -47,6 +56,7 @@ function electronRenderRuntime(): ElectronRenderRuntime | undefined {
 }
 
 let guardedSession = false;
+const waitingPages = new Map<string, string>();
 
 /**
  * Loads the page in a hidden, script-free, sandboxed window whose session
@@ -59,20 +69,37 @@ async function withRenderWindow<T>(
     readonly height: number;
     readonly width: number;
     readonly offscreen?: boolean;
+    readonly scale?: 1 | 2;
   },
   signal: AbortSignal | undefined,
   use: (window: electronRuntime.BrowserWindow) => Promise<T>,
 ): Promise<T | undefined> {
   if (signal?.aborted) return undefined;
-  const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-  if (url.length > MAX_HTML_BYTES * 3) return undefined;
+  if (html.length > MAX_HTML_BYTES) return undefined;
+  const pageId = randomUUID();
+  const url = `${PAGE_SCHEME}://${pageId}/`;
   const renderSession = runtime.session.fromPartition(PARTITION, {
     cache: false,
   });
   if (!guardedSession) {
     guardedSession = true;
+    renderSession.protocol.handle(PAGE_SCHEME, (request) => {
+      const known = waitingPages.get(new URL(request.url).host);
+      return known === undefined
+        ? new Response(null, { status: 404 })
+        : new Response(known, {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+    });
     renderSession.webRequest.onBeforeRequest((details, respond) => {
-      respond({ cancel: !details.url.startsWith("data:") });
+      respond({
+        cancel:
+          !details.url.startsWith("data:") &&
+          !(
+            details.resourceType === "mainFrame" &&
+            details.url.startsWith(`${PAGE_SCHEME}://`)
+          ),
+      });
     });
     renderSession.setPermissionRequestHandler((_wc, _p, respond) =>
       respond(false),
@@ -86,7 +113,9 @@ async function withRenderWindow<T>(
       contextIsolation: true,
       javascript: false,
       nodeIntegration: false,
-      ...(size.offscreen ? { offscreen: true } : {}),
+      ...(size.offscreen
+        ? { offscreen: { deviceScaleFactor: size.scale ?? 1 } }
+        : {}),
       sandbox: true,
       session: renderSession,
       spellcheck: false,
@@ -101,6 +130,7 @@ async function withRenderWindow<T>(
   };
   signal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(abort, RENDER_TIMEOUT_MS);
+  waitingPages.set(pageId, html);
   try {
     await window.loadURL(url);
     if (window.isDestroyed()) return undefined;
@@ -108,6 +138,7 @@ async function withRenderWindow<T>(
   } catch {
     return undefined;
   } finally {
+    waitingPages.delete(pageId);
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
     abort();

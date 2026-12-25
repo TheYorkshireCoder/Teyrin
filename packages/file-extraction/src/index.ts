@@ -22,9 +22,12 @@ import {
   translateSharedFormula,
   type OfficePackageInspection,
 } from "./ooxml.js";
+import { dxfToPdf, extractDxf, isDxf } from "./dxf.js";
+import { decodeXer, extractXer } from "./xer.js";
 import {
   extractPdf,
   extractPdfInWorker,
+  pdfJsDirectory,
   SCANNED_PAGE_CHAR_THRESHOLD,
   type ExtractPdfWorkerOptions,
   type PdfExtractionResult,
@@ -69,9 +72,12 @@ export {
   FORMAT_CAPABILITY_REGISTRY_V1,
   XML_LIMITS,
   classifyExcelDateFormat,
+  decodeXer,
+  dxfToPdf,
   editXmlDocument,
   extractPdf,
   extractPdfInWorker,
+  pdfJsDirectory,
   formatExcelDateSerial,
   getFormatCapability,
   inspectOfficePackage,
@@ -100,6 +106,7 @@ export {
 
 /** Media types Teyrin can read; code and plain text all arrive as text/plain. */
 export type ExtractableMediaType =
+  | "application/dxf"
   | "application/epub+zip"
   | "application/pdf"
   | "application/rtf"
@@ -109,6 +116,7 @@ export type ExtractableMediaType =
   | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
   | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  | "application/x-xer"
   | "application/xml"
   | "image/gif"
   | "image/jpeg"
@@ -177,6 +185,12 @@ const READ_ONLY_STRUCTURED_TEXT: Readonly<
 };
 
 const LEGACY_EXPORT_GUIDANCE: Readonly<Record<string, string>> = {
+  ".dwg":
+    "DWG is AutoCAD's own closed format. In the CAD program use Save As and choose DXF, or plot it to a PDF, then attach that.",
+  ".mpp":
+    "Microsoft Project's .mpp files are not supported directly; in Project use Save As and choose XML, then attach that.",
+  ".pp":
+    "Asta Powerproject's .pp files are not supported directly; export it as Microsoft Project XML, then attach that.",
   ".doc":
     "Legacy .doc binary files are not supported directly; save as .docx or .pdf and re-import.",
   ".key":
@@ -242,6 +256,16 @@ export function detectMediaType(
   const legacyHint = LEGACY_EXPORT_GUIDANCE[extension];
   if (legacyHint) {
     throw new TypeError(legacyHint);
+  }
+  if (extension === ".dxf") {
+    const binary = Buffer.from(bytes.subarray(0, 18)).toString("latin1");
+    if (!isDxf(bytes) && binary !== "AutoCAD Binary DXF")
+      throw new TypeError("This file does not look like a .dxf drawing.");
+    return "application/dxf";
+  }
+  if (extension === ".xer") {
+    decodeXer(bytes);
+    return "application/x-xer";
   }
   const structuredText = READ_ONLY_STRUCTURED_TEXT[extension];
   if (structuredText) {
@@ -333,6 +357,10 @@ export async function extractFile(
       return extractOds(bytes);
     case "application/vnd.oasis.opendocument.presentation":
       return extractOdp(bytes);
+    case "application/dxf":
+      return extractDxf(bytes);
+    case "application/x-xer":
+      return extractXer(bytes);
     case "application/rtf":
       return extractRtf(bytes);
     case "application/epub+zip":

@@ -211,8 +211,8 @@ export function ArtifactPreviewPane({
     if (value === null || value === undefined) return "—";
     if (typeof value === "number") {
       const formatted = Number.isInteger(value)
-        ? value.toLocaleString("en-GB")
-        : value.toLocaleString("en-GB", { maximumFractionDigits: 2 });
+        ? value.toLocaleString()
+        : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
       return chartSpec?.unit ? `${formatted} ${chartSpec.unit}` : formatted;
     }
     return value;

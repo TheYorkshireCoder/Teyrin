@@ -316,7 +316,7 @@ export function extractDocx(container: Unzipped): ExtractedUnit[] {
     handleBlock(block);
   }
 
-  return sections
+  const units = sections
     .filter((section) => section.lines.length > 0)
     .map((section, index) => ({
       index: index + 1,
@@ -324,6 +324,155 @@ export function extractDocx(container: Unzipped): ExtractedUnit[] {
       label: section.heading === "Start" ? "Opening" : section.heading,
       text: section.lines.join("\n\n"),
     }));
+  for (const [label, lines] of [
+    ["Comments", wordComments(container, doc)],
+    ["Tracked changes", wordChanges(doc)],
+    ["Form fields", wordFormFields(doc)],
+  ] as const)
+    if (lines.length)
+      units.push({
+        index: units.length + 1,
+        kind: "section" as const,
+        label,
+        text: lines.join("\n"),
+      });
+  return units;
+}
+
+const MAX_NOTES = 2_000;
+const wordValue = (element: XmlElement, name: string) =>
+  element.getAttribute(`w:${name}`) ?? getAttr(element, name) ?? "";
+const signed = (mark: XmlElement) =>
+  [wordValue(mark, "author") || "Unknown", wordValue(mark, "date").slice(0, 10)]
+    .filter(Boolean)
+    .join(", ");
+
+/** Each comment with its number, who made it and the words it is about. */
+function wordComments(container: Unzipped, doc: XmlDocument): string[] {
+  const notes = parseXml(entry(container, "word/comments.xml"));
+  if (!notes) return [];
+  const about = new Map<string, string>();
+  const open = new Set<string>();
+  const walk = (node: XmlNode) => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (!isElement(child)) continue;
+      const name = localNameOf(child);
+      if (name === "commentRangeStart") open.add(wordValue(child, "id"));
+      else if (name === "commentRangeEnd") open.delete(wordValue(child, "id"));
+      else if (name === "t" || name === "delText")
+        for (const id of open)
+          about.set(id, `${about.get(id) ?? ""}${textOf(child)}`.slice(0, 400));
+      else walk(child);
+    }
+  };
+  walk(doc);
+  const states = new Map<string, XmlElement>();
+  const extended = parseXml(entry(container, "word/commentsExtended.xml"));
+  for (const state of extended ? descendantElements(extended, "commentEx") : [])
+    states.set(state.getAttribute("w15:paraId") ?? "", state);
+  const idByKey = new Map<string, string>();
+  const comments = descendantElements(notes, "comment").slice(0, MAX_NOTES);
+  const keyOf = (comment: XmlElement) =>
+    childElements(comment, "p").at(-1)?.getAttribute("w14:paraId") ?? "";
+  for (const comment of comments)
+    if (keyOf(comment)) idByKey.set(keyOf(comment), wordValue(comment, "id"));
+  return comments.map((comment) => {
+    const id = wordValue(comment, "id");
+    const state = states.get(keyOf(comment));
+    const parent = idByKey.get(state?.getAttribute("w15:paraIdParent") ?? "");
+    const words = childElements(comment, "p").map(runText).join(" ").trim();
+    return `Comment ${id} (${signed(comment)}${state?.getAttribute("w15:done") === "1" ? ", resolved" : ""})${parent ? ` in reply to comment ${parent}` : about.has(id) ? ` on "${about.get(id)!}"` : ""}: ${words}`;
+  });
+}
+
+/** Changes still waiting to be accepted or rejected. */
+function wordChanges(doc: XmlDocument): string[] {
+  const lines: string[] = [];
+  const walk = (node: XmlNode) => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (!isElement(child) || lines.length >= MAX_NOTES) continue;
+      const name = localNameOf(child);
+      if (["del", "ins", "moveFrom", "moveTo"].includes(name)) {
+        const words = descendantElements(
+          child,
+          name === "del" || name === "moveFrom" ? "delText" : "t",
+        )
+          .map(textOf)
+          .join("");
+        if (words)
+          lines.push(
+            `${signed(child)} ${name === "ins" || name === "moveTo" ? "added" : "deleted"} "${words.slice(0, 600)}"`,
+          );
+      }
+      walk(child);
+    }
+  };
+  walk(doc);
+  return lines;
+}
+
+/** Named blanks to fill in: content controls and older form fields. */
+function wordFormFields(doc: XmlDocument): string[] {
+  const lines: string[] = [];
+  const line = (
+    name: string,
+    kind: string,
+    value: string,
+    choices: string[] = [],
+  ) =>
+    lines.push(
+      `${name} (${kind}${choices.length ? `: ${choices.slice(0, 40).join("; ")}` : ""})${value.trim() ? ` = ${value.trim().slice(0, 300)}` : ""}`,
+    );
+  for (const control of descendantElements(doc, "sdt")) {
+    const about = firstChildElement(control, "sdtPr");
+    const content = firstChildElement(control, "sdtContent");
+    if (!about || !content) continue;
+    const given = (name: string) => {
+      const found = firstChildElement(about, name);
+      return found ? wordValue(found, "val") : "";
+    };
+    const name = given("alias") || given("tag");
+    if (!name || firstChildElement(about, "docPartObj")) continue;
+    const list =
+      firstChildElement(about, "dropDownList") ??
+      firstChildElement(about, "comboBox");
+    line(
+      name,
+      firstChildElement(about, "checkbox")
+        ? "tick box"
+        : list
+          ? "choice"
+          : firstChildElement(about, "date")
+            ? "date"
+            : "text",
+      firstChildElement(about, "showingPlcHdr") ? "" : runText(content),
+      list
+        ? childElements(list, "listItem").map(
+            (item) =>
+              wordValue(item, "displayText") || wordValue(item, "value"),
+          )
+        : [],
+    );
+  }
+  for (const data of descendantElements(doc, "ffData")) {
+    const named = firstChildElement(data, "name");
+    const name = named ? wordValue(named, "val") : "";
+    if (!name) continue;
+    const list = firstChildElement(data, "ddList");
+    line(
+      name,
+      firstChildElement(data, "checkBox")
+        ? "tick box"
+        : list
+          ? "choice"
+          : "text",
+      "",
+      list
+        ? childElements(list, "listEntry").map((item) => wordValue(item, "val"))
+        : [],
+    );
+  }
+  return lines.slice(0, MAX_NOTES);
 }
 
 export function extractPptx(container: Unzipped): ExtractedUnit[] {

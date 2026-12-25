@@ -971,6 +971,26 @@ button:disabled {
   color: var(--teyrin-accent);
 }
 
+.sidebar__update-card {
+  margin: 0 8px 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--teyrin-accent-soft);
+  font-size: 13px;
+}
+
+.sidebar__update-card p {
+  margin: 2px 0 10px;
+  color: var(--teyrin-muted);
+  font-size: 12px;
+}
+
+.sidebar__update-card > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .app-shell[data-sidebar-collapsed="true"] .sidebar__header {
   justify-content: center;
   padding: 12px 6px 8px;

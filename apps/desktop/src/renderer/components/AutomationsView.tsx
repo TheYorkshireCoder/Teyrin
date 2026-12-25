@@ -220,8 +220,6 @@ export function AutomationsView({
           </p>
         )}
 
-        <NeedsYou inbox={inbox} />
-
         <MissionControlView
           embedded
           {...(onOpenConversation ? { onOpenConversation } : {})}
@@ -263,6 +261,8 @@ export function AutomationsView({
             </ul>
           </section>
         )}
+
+        <NeedsYou inbox={inbox} />
 
         {schedules && rows.length < SCHEDULE_IDEAS.length && (
           <section aria-labelledby="ideas-heading" className="block">

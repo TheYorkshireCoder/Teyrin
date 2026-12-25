@@ -149,7 +149,6 @@ fun TeyrinApp(
             PairingScreen(
                 state = state,
                 onPairWithUri = { uri, name -> viewModel.pairWithUri(uri, name) },
-                onPairManual = { url, code, name -> viewModel.pairManual(url, code, name) },
                 onStartDemoMode = {
                     activeTab = AppTab.CHATS
                     showBuilds = false

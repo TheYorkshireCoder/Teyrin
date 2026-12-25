@@ -1316,6 +1316,15 @@ test("local CLI nonce tags resist code-fence spoofing, enforce forced toolChoice
     "Use tag <teyrin_tool_call_11223344> in docs without close",
   );
 
+  // 1b. A call still being written reports its name and size, never its text.
+  const drafting = new ToolCallStreamFilter("<call_1>", "</call_1>");
+  assert.equal(drafting.push("On it. "), "On it. ");
+  drafting.push('<call_1>{"name": "documents.create", "arguments": {"t');
+  assert.equal(drafting.draft?.name, "documents.create");
+  assert.ok((drafting.draft?.characters ?? 0) > 40);
+  drafting.push('itle": "x"}}</call_1>');
+  assert.equal(drafting.draft, undefined);
+
   // 2. Per-turn random nonces differ across turns and fenced code blocks never trigger spoofed tool calls.
   const seenPrompts: string[] = [];
   const spoofAdapter = createLocalCliAdapter({

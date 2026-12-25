@@ -582,11 +582,11 @@ test("expanded Excel formula evaluator supports logic, conditional aggregates, l
   );
   assert.match(
     sheetXml,
-    /<c r="C2" t="str"><f>IF\(B2&gt;100,&quot;High&quot;,&quot;Low&quot;\)<\/f><v>High<\/v><\/c>/u,
+    /<c r="C2" t="str" s="17"><f>IF\(B2&gt;100,&quot;High&quot;,&quot;Low&quot;\)<\/f><v>High<\/v><\/c>/u,
   );
   assert.match(
     sheetXml,
-    /<c r="D2" t="b"><f>AND\(B2&gt;0,ISNUMBER\(B2\)\)<\/f><v>1<\/v><\/c>/u,
+    /<c r="D2" t="b" s="17"><f>AND\(B2&gt;0,ISNUMBER\(B2\)\)<\/f><v>1<\/v><\/c>/u,
   );
 });
 
@@ -733,9 +733,9 @@ test("PPTX supports themes, metric_cards, two_column, comparison, title layouts,
     ),
     "embedded PNG media part exists",
   );
-  // Midnight theme background color (0F172A) and accent (38BDF8) applied
+  // Midnight title background (0B1120) and accent (38BDF8) applied
   const slide2Xml = strFromU8(parts["ppt/slides/slide2.xml"]!);
-  assert.match(slide2Xml, /0F172A/iu);
+  assert.match(slide2Xml, /0B1120/iu);
   assert.match(slide2Xml, /38BDF8/iu);
 
   const read = await extractFile(built.bytes, PPTX);
@@ -1646,7 +1646,7 @@ test("IR-414-06: multi-series charts preserve every series, negative values, and
   assert.match(docText, /Budget/);
   assert.match(docText, /Actual/);
   assert.match(docText, /Variance/);
-  assert.match(docText, /-15/);
+  assert.match(docText, /-£?15/);
 
   // HTML renders multi-series SVG + complete multi-series table
   const html = buildDocumentHtml({
@@ -1661,7 +1661,7 @@ test("IR-414-06: multi-series charts preserve every series, negative values, and
   });
   assert.match(html, /<svg[^>]+role="img"/);
   assert.match(html, /<th[^>]*>Variance<\/th>/);
-  assert.match(html, /-15/);
+  assert.match(html, /-£?15/);
 
   // All 13 chart types render cleanly to accessible SVG
   const allTypes = [

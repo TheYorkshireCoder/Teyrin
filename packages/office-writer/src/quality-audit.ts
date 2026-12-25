@@ -1,3 +1,4 @@
+import { DECORATION_NAME } from "./pptx.js";
 import { DOMParser, type Element as XmlElement } from "@xmldom/xmldom";
 import { strFromU8, unzipSync } from "fflate";
 
@@ -449,12 +450,19 @@ function auditXlsx(
       issues.push({
         code: "xlsx_formula_mismatch",
         location: `${m.sheet}!${m.ref}`,
-        message: `Stored formula result (${String(m.stored)}) does not match recalculated value (${String(m.computed)}) for =${m.formula}.`,
+        message:
+          m.stored === null && m.computed === null
+            ? `The formula =${m.formula} gives an error instead of a value.`
+            : `Stored formula result (${String(m.stored)}) does not match recalculated value (${String(m.computed)}) for =${m.formula}.`,
         severity: "error",
       });
     }
   } else {
-    checks.push("formula_recalc_verified");
+    checks.push(
+      formulaCheck.unchecked.length > 0
+        ? "formula_recalc_partly_checked"
+        : "formula_recalc_verified",
+    );
   }
 
   if (
@@ -506,6 +514,11 @@ function parseSlideBoxes(slideXml: string): {
     const el = child as XmlElement;
     const kind = el.localName ?? el.nodeName;
     if (kind !== "sp" && kind !== "graphicFrame" && kind !== "pic") continue;
+    if (
+      collectByLocalName(el, "cNvPr")[0]?.getAttribute("name") ===
+      DECORATION_NAME
+    )
+      continue;
     const xfrm = collectByLocalName(el, "xfrm")[0];
     if (!xfrm) continue;
     const off = collectByLocalName(xfrm, "off")[0];

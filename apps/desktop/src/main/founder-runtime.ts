@@ -104,10 +104,12 @@ import type {
   BuildProgressEventV1,
 } from "./build-release-runtime.js";
 import { DocumentAuthoring } from "./document-authoring.js";
+import { createElectronPdfFormFiller } from "./file-page-view.js";
 import {
   createElectronHtmlPdfRenderer,
   createElectronHtmlPngRenderer,
 } from "./html-pdf-renderer.js";
+import { systemCountry } from "./system-country.js";
 import {
   type DesktopArtifactViewV1,
   DesktopDocumentRuntime,
@@ -699,18 +701,19 @@ export class FounderDesktopRuntime {
     orchestratorOps.rtRegisterOrchestratorDefaults(ctx);
     const renderHtmlToPdf = createElectronHtmlPdfRenderer();
     const renderHtmlToPng = createElectronHtmlPngRenderer();
+    const fillPdf = createElectronPdfFormFiller();
     const createDocumentAuthoringFor = (
       workspaceFileRuntime: DesktopWorkspaceFileRuntime,
     ) =>
       new DocumentAuthoring(
         dependencies.documentRuntime,
         workspaceFileRuntime,
-        renderHtmlToPdf || renderHtmlToPng
-          ? {
-              ...(renderHtmlToPdf ? { renderHtmlToPdf } : {}),
-              ...(renderHtmlToPng ? { renderHtmlToPng } : {}),
-            }
-          : undefined,
+        {
+          country: systemCountry,
+          ...(fillPdf ? { fillPdf } : {}),
+          ...(renderHtmlToPdf ? { renderHtmlToPdf } : {}),
+          ...(renderHtmlToPng ? { renderHtmlToPng } : {}),
+        },
       );
     ctx.state.documentAuthoring = createDocumentAuthoringFor(
       dependencies.workspaceFileRuntime,
@@ -2261,6 +2264,10 @@ export class FounderDesktopRuntime {
 
   public previewArtifact(artifactId: unknown) {
     return integrationOps.previewArtifact(this.#ctx, artifactId);
+  }
+
+  public artifactWorkbook(artifactId: unknown) {
+    return integrationOps.artifactWorkbook(this.#ctx, artifactId);
   }
 
   public saveArtifact(

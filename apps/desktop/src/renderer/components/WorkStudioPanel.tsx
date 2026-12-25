@@ -233,7 +233,7 @@ function formatControlNumber(
   unit?: string,
 ): string {
   const abs = Math.abs(value);
-  const formatted = abs.toLocaleString("en-GB", {
+  const formatted = abs.toLocaleString(undefined, {
     maximumFractionDigits: Number.isInteger(abs) && !currency ? 0 : 2,
     minimumFractionDigits: currency ? 2 : 0,
   });

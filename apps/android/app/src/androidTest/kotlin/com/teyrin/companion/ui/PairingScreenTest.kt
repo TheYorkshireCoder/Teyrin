@@ -24,7 +24,6 @@ class PairingScreenTest {
                 PairingScreen(
                     state = CompanionUiState(),
                     onPairWithUri = { _, _ -> error("Unexpected pairing") },
-                    onPairManual = { _, _, _ -> error("Unexpected pairing") },
                     onStartDemoMode = { demoSelections += 1 },
                 )
             }

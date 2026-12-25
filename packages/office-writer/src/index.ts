@@ -7,6 +7,14 @@ export * from "./cells.js";
 export * from "./charts-svg.js";
 export * from "./deliverable-bundle.js";
 export * from "./document-normalize.js";
+export {
+  fromStoredFormula,
+  SUPPORTED_FUNCTIONS,
+  toStoredFormula,
+  unsupportedFunctions,
+} from "./functions.js";
+export * from "./locale.js";
+export * from "./number-format.js";
 export * from "./layout-repair.js";
 export * from "./quality-audit.js";
 export * from "./templates.js";
@@ -19,10 +27,14 @@ export {
 } from "./html.js";
 export {
   editOfficeFile,
+  parseFields,
   type EditOperationV1,
   type EditResultV1,
 } from "./edit.js";
 export * from "./plan.js";
+export { BUILT_IN_LANGUAGES, printedWords } from "./printed-words.js";
+export * from "./priced/index.js";
+export * from "./programme/index.js";
 export {
   auditPresentationLayout,
   computeSlideLayoutBoxes,
@@ -73,3 +85,4 @@ export async function buildOfficeFile(
       return { bytes: buildWorkbook(plan), format: "xlsx", title: plan.title };
   }
 }
+export * from "./preview/index.js";

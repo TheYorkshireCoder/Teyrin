@@ -571,6 +571,7 @@ test("Word, Excel and PowerPoint files are made in-app when the sandbox is not s
     "base64",
   );
   const drawn: string[] = [];
+  let sheetId = "";
   try {
     const Documents = DesktopDocumentRuntime as unknown as new (
       options: unknown,
@@ -586,7 +587,9 @@ test("Word, Excel and PowerPoint files are made in-app when the sandbox is not s
     const files = await DesktopWorkspaceFileRuntime.create(store, session);
     const authoring = new DocumentAuthoring(documents, files, {
       renderHtmlToPng: async (html, size) => {
-        drawn.push(`${size.width}x${size.height}`);
+        drawn.push(
+          `${size.width}x${size.height}${size.scale ? `@${size.scale}` : ""}`,
+        );
         assert.doesNotMatch(html, /<script/iu);
         return new Uint8Array(png);
       },
@@ -632,6 +635,7 @@ test("Word, Excel and PowerPoint files are made in-app when the sandbox is not s
         "internal",
       );
       assert.ok(outcome.artifactId, outcome.message);
+      if (plan.kind === "spreadsheet") sheetId = outcome.artifactId;
       assert.ok(outcome.checks?.includes("structure_valid"));
       assert.ok(outcome.checks?.includes("active_content_absent"));
       assert.ok(!outcome.checks?.includes("page_rendered"));
@@ -705,9 +709,14 @@ test("Word, Excel and PowerPoint files are made in-app when the sandbox is not s
       assert.ok(documents.officeArtifact(outcome.artifactId));
     }
     assert.equal(guestCalls, 0, "the sandbox worker must not be needed");
-    assert.ok(drawn.includes("794x1123"));
-    assert.ok(drawn.includes("1100x760"));
-    assert.ok(drawn.includes("960x540"));
+    assert.ok(drawn.includes("794x1123@2"), drawn.join(" "));
+    // Sharp pictures: the page is drawn at twice its size.
+    assert.ok(drawn.includes("1280x720@2"), drawn.join(" "));
+    assert.equal(drawn.filter((size) => size.endsWith("@2")).length, 3);
+    // The live sheet behind the spreadsheet, for the viewer.
+    const costs = await documents.readArtifactWorkbook(sheetId);
+    assert.equal(costs?.sheets[0]?.name, "Costs");
+    assert.equal(await documents.readArtifactWorkbook("missing"), undefined);
   } finally {
     store.close();
     rmSync(directory, { force: true, recursive: true });

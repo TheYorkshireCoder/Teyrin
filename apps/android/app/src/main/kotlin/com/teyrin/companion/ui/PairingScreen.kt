@@ -1,6 +1,7 @@
 package com.teyrin.companion.ui
 
 import android.os.Build
+import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -43,43 +45,52 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.teyrin.companion.data.CompanionUiState
 
+private const val SCANNER_FAILED =
+    "The scanner couldn't open. It may still be downloading, so try again in a minute, or paste the link below."
+
 @Composable
 fun PairingScreen(
     state: CompanionUiState,
     onPairWithUri: (String, String) -> Unit,
-    onPairManual: (String, String, String) -> Unit,
     onStartDemoMode: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var showManual by remember { mutableStateOf(false) }
     var pastedUri by remember { mutableStateOf("") }
-    var serverUrl by remember { mutableStateOf("") }
-    var pairingCode by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
 
     val deviceName = remember {
         "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}".trim()
     }
 
+    val scannerFailed = {
+        localError = SCANNER_FAILED
+        showManual = true
+    }
     val startScan = {
         localError = null
-        val options = GmsBarcodeScannerOptions.Builder()
-            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-            .enableAutoZoom()
-            .build()
-        val scanner = GmsBarcodeScanning.getClient(context, options)
-        scanner.startScan()
-            .addOnSuccessListener { barcode ->
-                val raw = barcode.rawValue
-                if (!raw.isNullOrBlank()) {
-                    onPairWithUri(raw, deviceName)
+        // Opening the scanner can throw as well as report a failure.
+        try {
+            val options = GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .enableAutoZoom()
+                .build()
+            GmsBarcodeScanning.getClient(context, options)
+                .startScan()
+                .addOnSuccessListener { barcode ->
+                    val raw = barcode.rawValue
+                    if (raw.isNullOrBlank()) scannerFailed() else onPairWithUri(raw, deviceName)
                 }
-            }
-            .addOnFailureListener { err ->
-                localError = err.message ?: "The scanner isn't available on this phone. Paste the link below instead."
-                showManual = true
-            }
+                .addOnFailureListener { err ->
+                    Log.w("PairingScreen", "The scanner failed", err)
+                    scannerFailed()
+                }
+        } catch (err: RuntimeException) {
+            Log.w("PairingScreen", "The scanner did not open", err)
+            scannerFailed()
+        }
         Unit
     }
 
@@ -147,6 +158,25 @@ fun PairingScreen(
 
         AnimatedVisibility(visible = showManual) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "On your computer, press Copy pairing link and send it to this phone. It works once, for ten minutes.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FilledTonalButton(
+                    onClick = {
+                        val copied = clipboard.getText()?.text.orEmpty()
+                        if (copied.isBlank()) {
+                            localError = "There is nothing to paste yet. Copy the link on this phone first."
+                        } else {
+                            localError = null
+                            pastedUri = copied
+                            onPairWithUri(copied, deviceName)
+                        }
+                    },
+                    enabled = !state.isPairingBusy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                ) { Text("Paste link and pair") }
                 OutlinedTextField(
                     value = pastedUri,
                     onValueChange = { pastedUri = it },
@@ -162,29 +192,6 @@ fun PairingScreen(
                     enabled = pastedUri.isNotBlank() && !state.isPairingBusy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                 ) { Text("Pair with link") }
-                SectionLabel("Or enter the details", modifier = Modifier.padding(top = 10.dp))
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Address ending in .ts.net") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = pairingCode,
-                    onValueChange = { pairingCode = it },
-                    label = { Text("One-time code") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                FilledTonalButton(
-                    onClick = {
-                        localError = null
-                        onPairManual(serverUrl, pairingCode, deviceName)
-                    },
-                    enabled = serverUrl.isNotBlank() && pairingCode.isNotBlank() && !state.isPairingBusy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                ) { Text("Pair with code") }
             }
         }
     }

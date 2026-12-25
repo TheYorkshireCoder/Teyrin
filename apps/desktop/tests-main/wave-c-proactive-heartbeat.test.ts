@@ -751,3 +751,49 @@ test("a new profile checks nothing until the owner resumes it", async () => {
     await rm(tempDir, { force: true, recursive: true });
   }
 });
+
+test("waiting items that no longer need anyone are cleared, and stay cleared", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "teyrin-proactive-stale-"));
+  let currentNow = new Date("2026-12-01T10:00:00.000Z");
+  const item = (
+    source: "calendar" | "email" | "github",
+    title: string,
+  ): ProactiveCandidateItemV1 => ({
+    fingerprint: `${source}:${title}`,
+    severity: "important",
+    source,
+    summary: title,
+    title,
+  });
+  try {
+    const service = await ProactiveHeartbeatService.create({
+      collectors: {
+        checkCalendar: async () => [item("calendar", "Stand-up")],
+        checkEmail: async () => [item("email", "Lunch?")],
+        checkGithub: async () => [item("github", "Review")],
+      },
+      encryption: createTestEncryption(),
+      notify: () => undefined,
+      now: () => currentNow,
+      scope: TEST_SCOPE,
+      userDataDirectory: tempDir,
+    });
+    service.setPaused(false);
+    const titles = () =>
+      service
+        .getState()
+        .activeItems.map((entry) => entry.title)
+        .sort();
+    await service.runNow();
+    assert.deepEqual(titles(), ["Lunch?", "Review", "Stand-up"]);
+    currentNow = new Date("2026-12-03T10:00:00.000Z");
+    await service.runNow();
+    assert.deepEqual(titles(), ["Lunch?", "Review"]);
+    currentNow = new Date("2026-12-09T10:00:00.000Z");
+    await service.runNow();
+    assert.deepEqual(titles(), ["Review"]);
+    service.close();
+  } finally {
+    await rm(tempDir, { force: true, recursive: true });
+  }
+});

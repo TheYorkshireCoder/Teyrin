@@ -4,7 +4,7 @@ import type { FormEvent } from "react";
 import "../styles/pages.css";
 
 import { Icon } from "../components";
-import { errorMessage, formatMoney, relativeTime } from "../types/app";
+import { errorMessage, formatMoney, relativeTimeInline } from "../types/app";
 import {
   FALLBACK_TEMPLATES,
   SpecialistForm,
@@ -572,8 +572,8 @@ export function PersistentAgentsPanel() {
                   <span>{entry.summary}</span>
                   <small>
                     {ACTIVITY_KIND_LABELS[entry.kind]} ·{" "}
-                    {relativeTime(entry.createdAt).toLowerCase() || "just now"}{" "}
-                    · {formatMoney(entry.costUsdCents)}
+                    {relativeTimeInline(entry.createdAt) || "just now"} ·{" "}
+                    {formatMoney(entry.costUsdCents)}
                   </small>
                 </span>
               </li>

@@ -548,9 +548,9 @@ test("SkillsStudioService ships 6 built-in skills, supports SKILL.md CRUD, custo
           workspaceRoot: workspaceDir,
         });
 
-        // 1. All 6 built-in starter skills are available idempotently
+        // 1. All 12 built-in starter skills are available idempotently
         const initial = await service.list();
-        assert.equal(initial.length, 6);
+        assert.equal(initial.length, 12);
         assert.deepEqual(
           initial.map((s) => s.name),
           BUILT_IN_SKILLS_V1.map((s) => s.name),

@@ -237,6 +237,7 @@ test("sandboxed preload is self-contained and exposes the fixed Microsoft bridge
     "teyrin:personal-mail:remove",
     "teyrin:personal-mail:test",
     "teyrin:artifact:preview",
+    "teyrin:artifact:workbook",
     "teyrin:project-settings:get",
     "teyrin:project-settings:save",
     "teyrin:project-settings:pick-folder",

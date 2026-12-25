@@ -61,6 +61,21 @@
   --teyrin-brand-monogram-webflow: #146ef5;
   --teyrin-brand-monogram-wix: #111111;
   --teyrin-brand-monogram-zapier: #ff4f00;
+
+  /* Pages and sheets are drawn on paper, whatever the theme. */
+  --teyrin-preview-veil: rgb(0 0 0 / 38%);
+  --teyrin-paper: #fff;
+  --teyrin-paper-ink: #1f2937;
+  --teyrin-sheet-line: #dfe3e8;
+  --teyrin-sheet-head: #f5f6f8;
+  --teyrin-sheet-head-ink: #5b6470;
+  --teyrin-sheet-picked: #dce8fb;
+  --teyrin-sheet-picked-ink: #174ea6;
+  --teyrin-sheet-grid: #e6e8ec;
+  --teyrin-sheet-cursor: #1a73e8;
+  --teyrin-paper-shadow:
+    0 0 0 1px rgb(15 23 42 / 10%), 0 6px 22px rgb(15 23 42 / 12%);
+  --teyrin-peek-fade-mask: linear-gradient(#000 70%, transparent);
 }
 
 :root,

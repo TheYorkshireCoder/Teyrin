@@ -37,6 +37,7 @@ export type {
   RichMemoryUsedItem,
   RichMessageError,
   RichRouteInfo,
+  RichToolDraft,
   RichToolStep,
   RichToolStepStatus,
   RichUsageInfo,
@@ -317,6 +318,7 @@ function syncStreamToMessage(
         ? { chatMode: base.chatMode }
         : {}),
     ...(stream.thinking ? { thinking: stream.thinking } : {}),
+    ...(stream.draft ? { draft: stream.draft } : {}),
     ...(stream.toolSteps.length > 0
       ? { toolSteps: stream.toolSteps }
       : base?.toolSteps
@@ -499,21 +501,27 @@ export function createChatStore(
             !/^\s/u.test(event.delta)
               ? existing.content + "\n\n"
               : existing.content) + event.delta,
+          draft: undefined,
           pendingRoundBreak: false,
         };
         break;
       case "thinking_delta":
         nextStream = {
           ...nextStream,
+          draft: undefined,
           thinking: existing.thinking + event.delta,
         };
         break;
       case "tool_progress":
         nextStream = {
           ...nextStream,
+          draft: undefined,
           toolSteps: upsertToolStep(existing.toolSteps, event.step),
           pendingRoundBreak: true,
         };
+        break;
+      case "tool_draft":
+        nextStream = { ...nextStream, draft: event.draft };
         break;
       case "citation":
         nextStream = {

@@ -3,6 +3,7 @@ import type { KeyboardEvent } from "react";
 
 import teyrinMark from "../assets/teyrin-mark-v2.png";
 import { Icon } from "../components";
+import { UpdateNotice } from "./settings/AppUpdateCard";
 import type { IconName } from "../components";
 import {
   defaultQuickCaptureLabel,
@@ -1319,16 +1320,11 @@ export function Sidebar({
       )}
 
       {updateVersion !== null && (
-        <button
-          aria-label={`Update to Teyrin ${updateVersion}`}
-          className="sidebar__nav-item sidebar__update"
-          onClick={onOpenUpdate}
-          title={collapsed ? "Update ready" : undefined}
-          type="button"
-        >
-          <Icon name="arrow-down" />
-          {!collapsed && <span>Update ready</span>}
-        </button>
+        <UpdateNotice
+          collapsed={collapsed}
+          onOpenSettings={() => onOpenUpdate?.()}
+          version={updateVersion}
+        />
       )}
       <div className="sidebar__footer">
         <button

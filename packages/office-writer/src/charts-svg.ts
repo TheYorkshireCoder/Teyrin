@@ -1,3 +1,4 @@
+import { numberLocale, withSign } from "./locale.js";
 import type { ChartPlanV1 } from "./plan.js";
 
 const DEFAULT_SERIES_COLORS = [
@@ -25,6 +26,8 @@ const GRAYSCALE_SERIES_COLORS = [
 const GRAYSCALE_DASH_ARRAYS = ["", "6 3", "2 2", "8 3 2 3"] as const;
 
 export interface ChartSvgOptionsV1 {
+  /** The language its figures are written in; English if left out. */
+  readonly language?: string;
   readonly grayscale?: boolean;
   readonly gridColor?: string;
   readonly height?: number;
@@ -49,24 +52,42 @@ function formatTickValue(
   value: number,
   currency?: string,
   unit?: string,
+  language?: string,
 ): string {
   const safeValue = Number.isFinite(value) ? value : 0;
   const abs = Math.abs(safeValue);
+  const locale = numberLocale(language);
+  const short = (divided: number, suffix: string) =>
+    `${divided.toLocaleString(locale, { maximumFractionDigits: 1 })}${suffix}`;
   const compact =
-    abs >= 1_000_000_000
-      ? `${(abs / 1_000_000_000).toFixed(1)}B`
-      : abs >= 1_000_000
-        ? `${(abs / 1_000_000).toFixed(1)}M`
-        : abs >= 10_000
-          ? `${(abs / 1_000).toFixed(1)}k`
-          : Number.isInteger(abs)
-            ? String(abs)
-            : abs.toFixed(1);
+    abs < 1_000_000
+      ? abs.toLocaleString(locale, {
+          maximumFractionDigits: abs >= 100 ? 0 : 2,
+        })
+      : !/^en\b/iu.test(locale)
+        ? abs.toLocaleString(locale, {
+            maximumFractionDigits: 1,
+            notation: "compact",
+          })
+        : abs >= 1_000_000_000
+          ? short(abs / 1_000_000_000, "B")
+          : short(abs / 1_000_000, "M");
   const sign = safeValue < 0 ? "-" : "";
-  if (currency) {
-    return `${sign}${currency}${compact}`;
-  }
+  if (currency) return `${sign}${withSign(compact, currency, language)}`;
   return unit === "%" ? `${sign}${compact}%` : `${sign}${compact}`;
+}
+
+/** Axis marks at round numbers: 0, 5,000, 10,000 rather than 0, 5,525. */
+function niceTicks(low: number, high: number): readonly number[] {
+  const rough = (high - low || 1) / 5;
+  const power = 10 ** Math.floor(Math.log10(rough));
+  const step =
+    [1, 2, 2.5, 5, 10].map((n) => n * power).find((n) => n >= rough) ?? rough;
+  const first = Math.floor(low / step + 1e-9);
+  const last = Math.ceil(high / step - 1e-9);
+  return Array.from({ length: Math.max(1, last - first) + 1 }, (_, index) =>
+    Number(((first + index) * step).toPrecision(12)),
+  );
 }
 
 function seriesColor(
@@ -126,8 +147,18 @@ export function renderChartSvg(
     s.values.filter((v) => Number.isFinite(v)),
   );
   const sampleLabels = [
-    formatTickValue(Math.min(0, ...allFiniteNums), chart.currency, chart.unit),
-    formatTickValue(Math.max(0, ...allFiniteNums), chart.currency, chart.unit),
+    formatTickValue(
+      Math.min(0, ...allFiniteNums),
+      chart.currency,
+      chart.unit,
+      options.language,
+    ),
+    formatTickValue(
+      Math.max(0, ...allFiniteNums),
+      chart.currency,
+      chart.unit,
+      options.language,
+    ),
   ];
   const widestTickChars = Math.max(4, ...sampleLabels.map((l) => l.length));
   const dynamicLeftPad = Math.min(
@@ -205,7 +236,7 @@ export function renderChartSvg(
         const color = palette[idx % palette.length]!;
         elements.push(
           `<rect x="${legendX}" y="${ly - 9}" width="10" height="10" rx="2" fill="${color}"/>`,
-          `<text x="${legendX + 16}" y="${ly}" font-size="11" fill="${titleColor}">${escapeXml(cat)}: ${escapeXml(formatTickValue(val, chart.currency, chart.unit))} (${pct}%)</text>`,
+          `<text x="${legendX + 16}" y="${ly}" font-size="12" fill="${titleColor}">${escapeXml(cat)}: ${escapeXml(formatTickValue(val, chart.currency, chart.unit, options.language))} (${pct}%)</text>`,
         );
       }
     });
@@ -219,18 +250,19 @@ export function renderChartSvg(
             }),
           )
         : chart.series.flatMap((s) => s.values);
-    const minVal = Math.min(0, ...allNums);
-    const maxVal = Math.max(0, ...allNums, minVal + 1);
-    const span = maxVal - minVal || 1;
+    const lowest = Math.min(0, ...allNums);
+    const highest = Math.max(0, ...allNums);
+    const ticks = niceTicks(lowest, highest > lowest ? highest : lowest + 1);
+    const minVal = ticks[0]!;
+    const span = ticks[ticks.length - 1]! - minVal || 1;
     const xPos = (v: number) => leftPad + ((v - minVal) / span) * plotW;
     const zeroX = xPos(0);
 
-    for (let t = 0; t <= 4; t += 1) {
-      const val = minVal + (span * t) / 4;
+    for (const val of ticks) {
       const gx = xPos(val);
       elements.push(
         `<line x1="${gx.toFixed(1)}" y1="${topPad}" x2="${gx.toFixed(1)}" y2="${topPad + plotH}" stroke="${gridColor}" stroke-width="1"/>`,
-        `<text x="${gx.toFixed(1)}" y="${topPad + plotH + 14}" text-anchor="middle" font-size="10" fill="${mutedColor}">${escapeXml(formatTickValue(val, chart.currency, chart.unit))}</text>`,
+        `<text x="${gx.toFixed(1)}" y="${topPad + plotH + 14}" text-anchor="middle" font-size="11.5" fill="${mutedColor}">${escapeXml(formatTickValue(val, chart.currency, chart.unit, options.language))}</text>`,
       );
     }
     elements.push(
@@ -245,7 +277,7 @@ export function renderChartSvg(
     chart.categories.forEach((cat, cIdx) => {
       const cy = topPad + cIdx * groupH + groupH / 2;
       elements.push(
-        `<text x="${leftPad - 8}" y="${(cy + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${titleColor}">${escapeXml(cat.slice(0, 22))}</text>`,
+        `<text x="${leftPad - 8}" y="${(cy + 4).toFixed(1)}" text-anchor="end" font-size="12" fill="${titleColor}">${escapeXml(cat.slice(0, 22))}</text>`,
       );
       chart.series.forEach((s, sIdx) => {
         const val = s.values[cIdx] ?? 0;
@@ -295,16 +327,18 @@ export function renderChartSvg(
       maxVal = Math.max(0, ...nums);
     }
     if (maxVal === minVal) maxVal = minVal + 1;
+    const ticks = niceTicks(minVal, maxVal);
+    minVal = ticks[0]!;
+    maxVal = ticks[ticks.length - 1]!;
     const span = maxVal - minVal;
     const yPos = (v: number) => topPad + ((maxVal - v) / span) * plotH;
     const zeroY = yPos(0);
 
-    for (let t = 0; t <= 4; t += 1) {
-      const val = minVal + (span * t) / 4;
+    for (const val of ticks) {
       const gy = yPos(val);
       elements.push(
         `<line x1="${leftPad}" y1="${gy.toFixed(1)}" x2="${leftPad + plotW}" y2="${gy.toFixed(1)}" stroke="${gridColor}" stroke-width="1"/>`,
-        `<text x="${leftPad - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="${mutedColor}">${escapeXml(formatTickValue(val, chart.currency, chart.unit))}</text>`,
+        `<text x="${leftPad - 8}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" font-size="11.5" fill="${mutedColor}">${escapeXml(formatTickValue(val, chart.currency, chart.unit, options.language))}</text>`,
       );
     }
     elements.push(
@@ -411,7 +445,7 @@ export function renderChartSvg(
       const barW = Math.max(
         4,
         Math.min(
-          34,
+          72,
           slotW / seriesCount - (chart.type === "histogram" ? 0 : 2),
         ),
       );
@@ -440,7 +474,8 @@ export function renderChartSvg(
     }
 
     // Category labels (compact/stride when narrow so ticks never collide)
-    const maxCatChars = width < 420 || groupW < 54 ? 8 : 14;
+    const maxCatChars =
+      width < 420 || groupW < 54 ? 8 : Math.max(14, Math.floor(groupW / 7));
     const tickStride =
       width < 420 || groupW < 42
         ? Math.max(1, Math.ceil(catCount / Math.max(2, Math.floor(plotW / 58))))
@@ -454,19 +489,19 @@ export function renderChartSvg(
           ? `${cat.slice(0, Math.max(1, maxCatChars - 1))}…`
           : cat;
       elements.push(
-        `<text x="${xCenter(cIdx).toFixed(1)}" y="${topPad + plotH + 15}" text-anchor="middle" font-size="10" fill="${mutedColor}">${escapeXml(trimmedLabel)}</text>`,
+        `<text x="${xCenter(cIdx).toFixed(1)}" y="${topPad + plotH + 15}" text-anchor="middle" font-size="11.5" fill="${mutedColor}">${escapeXml(trimmedLabel)}</text>`,
       );
     });
   }
 
   if (chart.xAxisLabel) {
     elements.push(
-      `<text x="${leftPad + plotW / 2}" y="${topPad + plotH + 30}" text-anchor="middle" font-size="10" font-weight="600" fill="${mutedColor}">${escapeXml(chart.xAxisLabel)}</text>`,
+      `<text x="${leftPad + plotW / 2}" y="${topPad + plotH + 30}" text-anchor="middle" font-size="11.5" font-weight="600" fill="${mutedColor}">${escapeXml(chart.xAxisLabel)}</text>`,
     );
   }
   if (chart.yAxisLabel) {
     elements.push(
-      `<text x="16" y="${topPad + plotH / 2}" transform="rotate(-90 16 ${topPad + plotH / 2})" text-anchor="middle" font-size="10" font-weight="600" fill="${mutedColor}">${escapeXml(chart.yAxisLabel)}</text>`,
+      `<text x="16" y="${topPad + plotH / 2}" transform="rotate(-90 16 ${topPad + plotH / 2})" text-anchor="middle" font-size="11.5" font-weight="600" fill="${mutedColor}">${escapeXml(chart.yAxisLabel)}</text>`,
     );
   }
 
@@ -489,7 +524,7 @@ export function renderChartSvg(
       if (lx + 110 <= width) {
         elements.push(
           `<rect x="${lx}" y="${ly - 9}" width="10" height="10" rx="2" fill="${color}"/>`,
-          `<text x="${lx + 14}" y="${ly}" font-size="10.5" fill="${titleColor}">${escapeXml(s.name)}</text>`,
+          `<text x="${lx + 14}" y="${ly}" font-size="12" fill="${titleColor}">${escapeXml(s.name)}</text>`,
         );
         lx += Math.max(75, s.name.length * 6.8 + 26);
       }

@@ -14,11 +14,14 @@ import type {
   ExtractedUnit,
   XmlEditOperationV1,
 } from "@teyrin/file-extraction" with { "resolution-mode": "import" };
+import type * as OfficeWriterModule from "@teyrin/office-writer" with {
+  "resolution-mode": "import",
+};
 import type { DocumentBlockV1 } from "@teyrin/office-writer" with {
   "resolution-mode": "import",
 };
 
-import { DocumentRequestError } from "./chat-tools.js";
+import { DocumentRequestError, highest } from "./chat-tools.js";
 import type {
   DesktopArtifactViewV1,
   ExternalDocumentLifecycleV1,
@@ -29,7 +32,8 @@ import type {
   HtmlPdfRendererV1,
   HtmlPngRendererV1,
 } from "./html-pdf-renderer.js";
-import { officePreviewPages } from "./office-preview-html.js";
+import type { PdfFormFillerV1, PdfTextV1 } from "./file-page-view.js";
+import { drawOfficePreview } from "./office-preview.js";
 import {
   buildSafeLimaHostEnv,
   DEFAULT_LIMA_INSTANCE_NAME,
@@ -70,10 +74,14 @@ export type DocumentArtifactKindV1 =
   | StructuredDocumentKindV1;
 
 export const MAX_PREVIEW_IMAGES = 4;
-export const MAX_PREVIEW_IMAGE_BYTES = 450 * 1024;
-export const MAX_PREVIEW_TOTAL_BYTES = Math.floor(1.5 * 1024 * 1024);
+/** The largest page picture shown to a model; bigger ones are left out. */
+export const MAX_PREVIEW_IMAGE_BYTES = 1024 * 1024;
+/** The largest page picture kept for the person to look at. */
+const MAX_STORED_PREVIEW_BYTES = 4 * 1024 * 1024;
+export const MAX_PREVIEW_TOTAL_BYTES = 3 * 1024 * 1024;
 export const MAX_DOCUMENT_TOOL_PREVIEW_CHARS = 450;
 const MAX_IMAGE_URL_LENGTH = 4_194_304;
+const PROGRAMME_PART_CHARS = 12_000;
 const PDF_CONVERSION_TIMEOUT_MS = 30_000;
 
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -128,6 +136,14 @@ export interface DocumentStoreV1 {
       readonly sourceHashes?: readonly string[];
     },
   ): Promise<DesktopArtifactViewV1>;
+  /** A stored PDF, for filling in as a form. */
+  pdfArtifact?(artifactId: string):
+    | {
+        readonly bytes: Uint8Array;
+        readonly classification: DataClassification;
+        readonly title: string;
+      }
+    | undefined;
   readStructuredArtifact?(artifactId: string):
     | {
         readonly bytes: Uint8Array;
@@ -170,6 +186,18 @@ export interface DocumentStoreV1 {
 }
 
 export interface AttachedOfficeFilesV1 {
+  /** An attached PDF (or picture). */
+  viewableFile?(
+    conversationId: string,
+    fileId: string,
+  ):
+    | {
+        readonly bytes: Uint8Array;
+        readonly classification?: DataClassification;
+        readonly displayName: string;
+        readonly mediaType: string;
+      }
+    | undefined;
   officeFile(
     conversationId: string,
     fileId: string,
@@ -189,7 +217,7 @@ export interface AttachedOfficeFilesV1 {
         readonly bytes: Uint8Array;
         readonly classification?: DataClassification;
         readonly displayName: string;
-        readonly format: "xml";
+        readonly format: "xer" | "xml";
       }
     | undefined;
 }
@@ -211,6 +239,10 @@ export interface DocumentAuthoringOptionsV1 {
     docxBytes: Uint8Array,
     signal?: AbortSignal,
   ) => Promise<Uint8Array | undefined>;
+  /** Fills in a PDF form, in the locked-down window that draws PDFs. */
+  readonly fillPdf?: PdfFormFillerV1;
+  /** The country this computer is set to, for paper sizes and currency. */
+  readonly country?: () => string | undefined;
 }
 
 type PdfRendererTagV1 = "chromium_pdf" | "libreoffice_pdf" | "pdf14_fallback";
@@ -255,8 +287,8 @@ export function capDocumentPreview(
 
 /**
  * Validates and bounds rendered PNG previews for visual-loop inspection.
- * Returns up to 4 valid PNG ImageContentBlocks (each <= 450 KB decoded,
- * total <= 1.5 MB decoded). Invalid or oversized entries are skipped cleanly.
+ * Returns up to 4 valid PNG ImageContentBlocks (each <= 1 MB decoded,
+ * total <= 3 MB decoded). Invalid or oversized entries are skipped cleanly.
  */
 export function buildPreviewImageBlocks(
   previews: readonly StoredArtifactPreviewV1[],
@@ -303,8 +335,13 @@ function safeArtifactFileName(title: string, extension: string): string {
     .join("")
     .replace(/\s+/gu, " ")
     .trim();
-  const base = (cleaned || "Teyrin document").slice(0, 110);
-  return `${base}.${extension}`;
+  // Disks count bytes, and a Chinese or Arabic letter takes two to four.
+  let base = "";
+  for (const letter of cleaned || "Teyrin document") {
+    if (base.length >= 110 || Buffer.byteLength(base + letter) > 200) break;
+    base += letter;
+  }
+  return `${base.trim()}.${extension}`;
 }
 
 function formatToKind(format: OfficeFormat | "pdf"): DocumentArtifactKindV1 {
@@ -1359,6 +1396,8 @@ function summarizePlanForPreview(plan: {
 
 export class DocumentAuthoring {
   readonly #renderHtmlToPdf: HtmlPdfRendererV1 | undefined;
+  readonly #country: (() => string | undefined) | undefined;
+  readonly #fillPdf: PdfFormFillerV1 | undefined;
   readonly #renderHtmlToPng: HtmlPngRendererV1 | undefined;
   readonly #convertDocxToPdf: (
     docxBytes: Uint8Array,
@@ -1374,6 +1413,8 @@ export class DocumentAuthoring {
       options?.convertDocxToPdf ?? convertDocxToPdfViaWslLibreOffice;
     this.#renderHtmlToPdf = options?.renderHtmlToPdf;
     this.#renderHtmlToPng = options?.renderHtmlToPng;
+    this.#fillPdf = options?.fillPdf;
+    this.#country = options?.country;
   }
 
   /** An artifact's text from a given part onward, labelled by part. */
@@ -1383,13 +1424,20 @@ export class DocumentAuthoring {
   ): Promise<string | undefined> {
     const structured = this.documents.readStructuredArtifact?.(artifactId);
     if (structured) {
+      const programme =
+        structured.format === "xml" || structured.format === "xer"
+          ? await this.#programmeText(structured.bytes, fromPart)
+          : undefined;
+      if (programme) return programme;
       const extraction = await import("@teyrin/file-extraction");
       const mediaType =
         structured.format === "xml"
           ? "application/xml"
-          : structured.format === "csv"
-            ? "text/csv"
-            : "text/plain";
+          : structured.format === "xer"
+            ? "application/x-xer"
+            : structured.format === "csv"
+              ? "text/csv"
+              : "text/plain";
       const read = await extraction.extractFile(structured.bytes, mediaType);
       const body =
         read.units.map((u) => u.text).join("\n") ||
@@ -1418,12 +1466,14 @@ export class DocumentAuthoring {
   }
 
   async create(
-    raw: JsonObject,
+    given: JsonObject,
     taskId: string,
     requestId: string,
     signal?: AbortSignal,
     classification: DataClassification = "confidential",
   ): Promise<DocumentOutcomeV1> {
+    const here = given["country"] === undefined ? this.#country?.() : undefined;
+    let raw: JsonObject = here ? { ...given, country: here } : given;
     const rawKind = typeof raw["kind"] === "string" ? raw["kind"] : "";
     if (
       [
@@ -1484,7 +1534,11 @@ export class DocumentAuthoring {
                   >[0],
                 ),
               );
-      raw = builtPlan as unknown as JsonObject;
+      raw = {
+        ...(builtPlan as unknown as JsonObject),
+        ...(raw["country"] === undefined ? {} : { country: raw["country"] }),
+        ...(raw["language"] === undefined ? {} : { language: raw["language"] }),
+      };
     }
     if (raw["kind"] === "pdf") {
       const parsedPlan = planned(writer, () =>
@@ -1526,7 +1580,7 @@ export class DocumentAuthoring {
       if (this.#renderHtmlToPdf) {
         const printed = await this.#renderHtmlToPdf(
           writer.buildDocumentHtml(documentPlan),
-          writer.documentPrintChrome(documentPlan.title),
+          writer.documentPrintChrome(documentPlan.title, documentPlan.language),
           signal,
         ).catch(() => undefined);
         if (isValidPdfBytes(printed)) {
@@ -1608,6 +1662,8 @@ export class DocumentAuthoring {
   async edit(
     request: {
       readonly artifactId?: string;
+      /** Whose name tracked changes and comments carry. */
+      readonly author?: string;
       readonly checkInvoiceBusinessRules?: boolean;
       readonly fileId?: string;
       readonly operations: readonly JsonObject[];
@@ -1615,6 +1671,7 @@ export class DocumentAuthoring {
       readonly schemaName?: string;
       readonly schemaVersion?: string;
       readonly title?: string;
+      readonly trackChanges?: boolean;
       readonly xsd?: string;
     },
     conversationId: string,
@@ -1639,7 +1696,10 @@ export class DocumentAuthoring {
     ) {
       return this.#editXml(
         {
-          attached: attachedStructured,
+          attached: attachedStructured && {
+            ...attachedStructured,
+            format: "xml",
+          },
           artifact: artifactStructured,
           request,
         },
@@ -1656,15 +1716,45 @@ export class DocumentAuthoring {
       ? this.documents.officeArtifact(request.artifactId)
       : undefined;
     const source = attached ?? artifact;
+    const form = source
+      ? undefined
+      : request.fileId
+        ? this.files.viewableFile?.(conversationId, request.fileId)
+        : this.documents.pdfArtifact?.(request.artifactId ?? "");
+    if (form && !("mediaType" in form && form.mediaType !== "application/pdf"))
+      return this.#fillPdfForm(
+        {
+          bytes: form.bytes,
+          classification: higherClassification(
+            form.classification ?? "confidential",
+            runClassification,
+          ),
+          name:
+            "displayName" in form
+              ? form.displayName.replace(/\.pdf$/iu, "")
+              : form.title,
+          operations: request.operations,
+          ...(request.title ? { title: request.title } : {}),
+        },
+        taskId,
+        requestId,
+        signal,
+      );
     if (!source)
       throw new DocumentRequestError(
         request.fileId
-          ? `There is no Word, PowerPoint or Excel file ${request.fileId} in this conversation.`
+          ? `There is no Word, PowerPoint, Excel or PDF file ${request.fileId} in this conversation.`
           : `There is no document ${request.artifactId ?? ""} to edit.`,
       );
     const writer = await import("@teyrin/office-writer");
     const edited = planned(writer, () =>
-      writer.editOfficeFile(source.bytes, source.format, request.operations),
+      writer.editOfficeFile(source.bytes, source.format, request.operations, {
+        reviewer: {
+          author: request.author?.trim() || "Teyrin",
+          date: new Date().toISOString(),
+        },
+        track: request.trackChanges === true,
+      }),
     );
     const baseName = attached
       ? attached.displayName.replace(/\.(docx|pptx|xlsx)$/iu, "")
@@ -1688,6 +1778,656 @@ export class DocumentAuthoring {
     return {
       ...stored,
       message: `${edited.changes.join(" ")}\n${stored.message}`,
+    };
+  }
+
+  /** Fills in a PDF form's own fields, or prints answers beside its words. */
+  async #fillPdfForm(
+    form: {
+      readonly bytes: Uint8Array;
+      readonly classification: DataClassification;
+      readonly name: string;
+      readonly operations: readonly JsonObject[];
+      readonly title?: string;
+    },
+    taskId: string,
+    requestId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<DocumentOutcomeV1> {
+    const writer = await import("@teyrin/office-writer");
+    const fields: { readonly name: string; readonly value: string }[] = [];
+    const texts: PdfTextV1[] = [];
+    form.operations.forEach((operation, index) => {
+      const where = `operations[${index}]`;
+      if (operation["op"] === "fill_fields")
+        fields.push(
+          ...planned(writer, () =>
+            writer.parseFields(operation["fields"], where),
+          ),
+        );
+      else if (operation["op"] === "place_text") {
+        const { find, left, page, text, top } = operation;
+        if (typeof text !== "string" || !text.trim() || text.length > 4_000)
+          throw new DocumentRequestError(`${where} needs text to print.`);
+        const spot = typeof left === "number" && typeof top === "number";
+        if (!(typeof find === "string" && find.trim()) && !spot)
+          throw new DocumentRequestError(
+            `${where} needs find (the printed words it goes after), or page, left and top.`,
+          );
+        texts.push({
+          ...(typeof find === "string" && find.trim()
+            ? { find }
+            : { left: left as number, top: top as number }),
+          ...(typeof page === "number" ? { page } : {}),
+          text,
+        });
+      } else
+        throw new DocumentRequestError(
+          `A PDF can only be filled in. Put every answer in one operation, such as {"op":"fill_fields","fields":[{"name":"company","value":"…"}]}, with the names files.read listed. If it lists none, use place_text. For any other change, make a new document.`,
+        );
+    });
+    if (!this.#fillPdf)
+      throw new DocumentRequestError("PDF forms can't be filled in here.");
+    const done = await this.#fillPdf(form.bytes, { fields, texts }, signal);
+    if (signal?.aborted) throw new Error("Filling in the form was cancelled.");
+    if (!done)
+      throw new DocumentRequestError(
+        "This PDF could not be filled in: it may be damaged or locked with a password.",
+      );
+    const trouble = [
+      ...(done.missing.length
+        ? [`Not found on the form: ${done.missing.join("; ")}.`]
+        : []),
+      ...done.problems.map((one) => `${one}.`),
+    ];
+    if (!done.bytes)
+      throw new DocumentRequestError(
+        [
+          "Nothing was filled in.",
+          ...trouble,
+          done.names.length
+            ? `The form's fields are: ${done.names.slice(0, 150).join("; ")}.`
+            : "This PDF has no form fields: use place_text.",
+        ].join(" "),
+      );
+    const title = form.title ?? `${form.name} (filled in)`;
+    const kept = await this.#keepPdf(
+      {
+        bytes: done.bytes,
+        fileName: safeArtifactFileName(title, "pdf"),
+        title,
+      },
+      {
+        classification: form.classification,
+        requestId,
+        signal,
+        sourceHashes: [sha256(form.bytes)],
+        taskId,
+      },
+    );
+    return {
+      artifactId: kept.artifactId,
+      artifactLocators: kept.artifactLocators,
+      bytes: done.bytes,
+      checks: ["form_filled"],
+      classification: form.classification,
+      fileName: safeArtifactFileName(title, "pdf"),
+      ...(kept.images.length ? { images: kept.images } : {}),
+      kind: "pdf",
+      message: [
+        `Saved a filled-in copy as "${title}" (artifactId: ${kept.artifactId}): ${done.filled} fields filled in${done.placed ? `, ${done.placed} answers printed on the page` : ""}.`,
+        ...trouble,
+        ...(fields.some((one) => /[^\n\u0020-\u00ff]/u.test(one.value))
+          ? [
+              "Some answers use letters that a few PDF readers don't draw inside form fields: suggest opening it in a browser or Adobe Reader to check before sending.",
+            ]
+          : []),
+        "Look at the pages to see that every answer fits its space. Tell the person what was left empty, and that they need to check it and sign it themselves.",
+      ].join("\n"),
+      mimeType: "application/pdf",
+    };
+  }
+
+  /**
+   * A quote, invoice, application for payment or bill of quantities. The
+   * model gives quantities, prices and rates; every total is worked out here.
+   */
+  async priced(
+    raw: JsonObject,
+    taskId: string,
+    requestId: string,
+    signal?: AbortSignal,
+    classification: DataClassification = "confidential",
+  ): Promise<DocumentOutcomeV1> {
+    const writer = await import("@teyrin/office-writer");
+    const { artifactId, clear, formats, ...changes } = raw;
+    const wanted = Array.isArray(formats) ? formats : [];
+    const given: Record<string, unknown> = {
+      ...changes,
+      ...Object.fromEntries(
+        (Array.isArray(clear) ? clear : []).map((name) => [String(name), null]),
+      ),
+    };
+    let level = classification;
+    let request: Readonly<Record<string, unknown>> = given;
+    if (artifactId === undefined) needsLanguage(given);
+    if (artifactId !== undefined) {
+      const source =
+        typeof artifactId === "string"
+          ? this.documents.officeArtifact(artifactId)
+          : undefined;
+      if (source?.format !== "xlsx")
+        throw new DocumentRequestError(
+          "There is no such document. Give the artifactId of its Excel workbook.",
+        );
+      const earlier = writer.readPricedRequest(source.bytes);
+      if (!earlier)
+        throw new DocumentRequestError(
+          "That workbook was changed since it was made, or was not made with documents.priced. Read it, then give the whole document again without artifactId.",
+        );
+      level = highest([
+        classification,
+        source.classification ?? "confidential",
+      ]);
+      request = planned(writer, () =>
+        writer.revisePriced(earlier.request, given),
+      );
+    }
+    // Where neither is said, go by where this computer is.
+    const here = this.#country?.();
+    let assumed = "";
+    if (here && request["country"] === undefined) {
+      const usual = writer.currencyOf(here);
+      const said = request["currency"];
+      if (said === undefined && usual) {
+        assumed = `The currency, ${usual}, was taken from this computer's region: say so.`;
+        request = { ...request, country: here };
+      } else if (typeof said === "string" && said.toUpperCase() === usual)
+        request = { ...request, country: here };
+    }
+    const priced = planned(writer, () =>
+      writer.pricePlan(writer.parsePricedPlan(request)),
+    );
+    const { plan } = priced;
+    const title = writer.pricedName(plan, " ");
+    const copyOf =
+      typeof artifactId === "string" &&
+      wanted.length > 0 &&
+      Object.keys(given).length === 0
+        ? artifactId
+        : undefined;
+    const wants = (format: string) => !copyOf || wanted.includes(format);
+    const hash = sha256(JSON.stringify(request));
+    const made: string[] = [];
+    const locators: ChatRunArtifactLocatorV1[] = [];
+    let images: readonly ImageContentBlock[] = [];
+    let main: Pick<
+      DocumentOutcomeV1,
+      "bytes" | "fileName" | "kind" | "mimeType"
+    > = {};
+    let workbookId = copyOf ?? "";
+    const printed = wants("pdf")
+      ? await this.#renderHtmlToPdf?.(
+          writer.buildPricedHtml(priced),
+          writer.pricedPrintChrome(priced),
+          signal,
+        ).catch(() => undefined)
+      : undefined;
+    if (signal?.aborted) throw new Error("The document was cancelled.");
+    if (isValidPdfBytes(printed)) {
+      const fileName = safeArtifactFileName(title, "pdf");
+      const kept = await this.#keepPdf(
+        { bytes: printed, fileName, title },
+        {
+          classification: level,
+          requestId,
+          signal,
+          sourceHashes: [hash],
+          taskId,
+        },
+      );
+      locators.push(...kept.artifactLocators);
+      images = kept.images;
+      made.push(`PDF (artifactId: ${kept.artifactId})`);
+      main = {
+        bytes: printed,
+        fileName,
+        kind: "pdf",
+        mimeType: "application/pdf",
+      };
+    }
+    if (wants("xlsx")) {
+      const bytes = writer.buildPricedWorkbook(priced, request);
+      const kept = await this.#store(
+        { bytes, format: "xlsx", title },
+        taskId,
+        requestId,
+        [hash],
+        "Created",
+        signal,
+        level,
+      );
+      workbookId = kept.artifactId ?? workbookId;
+      locators.push(...kept.artifactLocators);
+      made.push(
+        `Excel workbook with live formulas (artifactId: ${workbookId})`,
+      );
+      if (!main.bytes)
+        main = {
+          bytes,
+          fileName: safeArtifactFileName(title, "xlsx"),
+          kind: "spreadsheet",
+        };
+    }
+    if (wanted.includes("docx")) {
+      const file = await writer.buildOfficeFile(writer.pricedWordPlan(priced));
+      const kept = await this.#store(
+        { bytes: file.bytes, format: "docx", title },
+        taskId,
+        requestId,
+        [hash],
+        "Created",
+        signal,
+        level,
+      );
+      locators.push(...kept.artifactLocators);
+      made.push(`Word document (artifactId: ${kept.artifactId})`);
+      if (!main.bytes)
+        main = {
+          bytes: file.bytes,
+          fileName: safeArtifactFileName(title, "docx"),
+          kind: "document",
+        };
+    }
+    const untranslated =
+      plan.language && !/^en\b/iu.test(plan.language)
+        ? writer.PRICED_LABELS.filter(
+            (label, at) =>
+              !plan.labels[label] && (at > 5 || label === plan.title),
+          )
+        : [];
+    const message = [
+      `Made "${title}": ${made.join("; ")}.${isValidPdfBytes(printed) || !wants("pdf") ? "" : " The PDF could not be drawn."}`,
+      ...(assumed ? [assumed] : []),
+      ...(priced.points.length
+        ? [`Points to check:\n- ${priced.points.join("\n- ")}`]
+        : []),
+      ...(untranslated.length
+        ? [
+            `These words are still in English where they are printed; give them in labels: ${untranslated.join(", ")}.`,
+          ]
+        : []),
+      ...(plan.kind === "invoice" || plan.kind === "credit_note"
+        ? [
+            "This is a printed document, not a structured e-invoice. If the seller's country requires those, tell the person to send it through their approved e-invoicing system.",
+          ]
+        : []),
+      `Tell the person the total, what is still missing and any points to check. To change it, call documents.priced with artifactId ${workbookId} and only what changes.`,
+      ...writer.describePriced(priced),
+    ].join("\n");
+    return {
+      ...(workbookId ? { artifactId: workbookId } : {}),
+      artifactLocators: locators,
+      checks: [
+        "totals_calculated",
+        ...(images.length ? ["page_rendered"] : []),
+      ],
+      classification: level,
+      ...(images.length ? { images } : {}),
+      ...main,
+      message,
+    };
+  }
+
+  /** Stores a finished PDF and draws its first pages. */
+  async #keepPdf(
+    file: {
+      readonly bytes: Uint8Array;
+      readonly fileName: string;
+      readonly title: string;
+    },
+    options: {
+      readonly classification: DataClassification;
+      readonly requestId: string;
+      readonly signal: AbortSignal | undefined;
+      readonly sourceHashes: readonly string[];
+      readonly taskId: string;
+    },
+  ): Promise<{
+    readonly artifactId: string;
+    readonly artifactLocators: readonly ChatRunArtifactLocatorV1[];
+    readonly images: readonly ImageContentBlock[];
+  }> {
+    let artifactId: string;
+    let artifactLocators: readonly ChatRunArtifactLocatorV1[];
+    let images: readonly ImageContentBlock[] = [];
+
+    if (this.documents.createPdfArtifact) {
+      const before = new Set(
+        this.documents
+          .artifactLocatorsForTask(options.taskId)
+          .map((locator) => locator.versionId),
+      );
+      const view = await this.documents.createPdfArtifact(
+        {
+          bytes: file.bytes,
+          fileName: file.fileName,
+          mimeType: "application/pdf",
+          title: file.title,
+        },
+        {
+          classification: options.classification,
+          lifecycle: {
+            externallyOwnedLifecycle: true,
+            requestId: `${options.requestId}_pdf_${randomUUID()}`,
+            taskId: options.taskId,
+          },
+          ...(options.signal ? { signal: options.signal } : {}),
+          sourceHashes: options.sourceHashes,
+        },
+      );
+      artifactId = view.artifactId;
+      artifactLocators = this.documents
+        .artifactLocatorsForTask(options.taskId)
+        .filter((locator) => !before.has(locator.versionId));
+      const rawPreviews =
+        this.documents.officeArtifactPreviews?.(view.artifactId) ??
+        previewFromDataUrl(view.previewDataUrl);
+      images = buildPreviewImageBlocks(rawPreviews);
+    } else {
+      artifactId = `artifact_${randomUUID()}`;
+      const versionId = `version_${randomUUID()}`;
+      artifactLocators = [
+        {
+          artifactId,
+          contentHash: sha256(file.bytes),
+          taskId: options.taskId,
+          versionId,
+        },
+      ];
+    }
+    return { artifactId, artifactLocators, images };
+  }
+
+  async #keepStructured(
+    file: {
+      readonly bytes: Uint8Array;
+      readonly fileName: string;
+      readonly format: StructuredArtifactFormatV1;
+      readonly mimeType: string;
+      readonly title: string;
+    },
+    options: {
+      readonly classification: DataClassification;
+      readonly requestId: string;
+      readonly taskId: string;
+    },
+  ): Promise<{
+    readonly artifactId: string;
+    readonly artifactLocators: readonly ChatRunArtifactLocatorV1[];
+  }> {
+    let artifactId: string;
+    let artifactLocators: readonly ChatRunArtifactLocatorV1[];
+    if (this.documents.createStructuredArtifact) {
+      const before = new Set(
+        this.documents
+          .artifactLocatorsForTask(options.taskId)
+          .map((locator) => locator.versionId),
+      );
+      const view = await this.documents.createStructuredArtifact(file, {
+        classification: options.classification,
+        lifecycle: {
+          externallyOwnedLifecycle: true,
+          requestId: `${options.requestId}_${file.format}_${randomUUID()}`,
+          taskId: options.taskId,
+        },
+        sourceHashes: [sha256(file.bytes)],
+      });
+      artifactId = view.artifactId;
+      artifactLocators = this.documents
+        .artifactLocatorsForTask(options.taskId)
+        .filter((locator) => !before.has(locator.versionId));
+    } else {
+      artifactId = `artifact_${randomUUID()}`;
+      artifactLocators = [
+        {
+          artifactId,
+          contentHash: sha256(file.bytes),
+          taskId: options.taskId,
+          versionId: `version_${randomUUID()}`,
+        },
+      ];
+    }
+    return { artifactId, artifactLocators };
+  }
+
+  /** An attached Project XML or P6 programme as a list of activities, if it is one. */
+  async programmeText(
+    conversationId: string,
+    fileId: string,
+    fromPart: number,
+  ): Promise<string | undefined> {
+    const file = this.files.structuredFile?.(conversationId, fileId);
+    return file ? this.#programmeText(file.bytes, fromPart) : undefined;
+  }
+
+  async #programmeText(
+    bytes: Uint8Array,
+    fromPart: number,
+  ): Promise<string | undefined> {
+    const writer = await import("@teyrin/office-writer");
+    try {
+      const read = await readProgrammeFile(writer, bytes);
+      if (!read) return undefined;
+      const { leftOut, request } = read;
+      const programme = writer.scheduleProgramme(
+        writer.parseProgrammePlan(request),
+      );
+      const text = [
+        `${programme.plan.title}: a programme of ${programme.tasks.length} lines, ${writer.isoDay(Math.floor(programme.start / writer.DAY))} to ${writer.isoDay(Math.floor(programme.finish / writer.DAY))}. Dates are worked out again from its durations and links. Change it with documents.programme.`,
+        ...(leftOut.length ? [`Not carried: ${leftOut.join("; ")}.`] : []),
+        ...writer.describeProgramme(programme),
+      ].join("\n");
+      const from = (fromPart - 1) * PROGRAMME_PART_CHARS;
+      const more = text.length > from + PROGRAMME_PART_CHARS;
+      return `${text.slice(from, from + PROGRAMME_PART_CHARS)}${more ? `\n[more: read again with fromPart ${fromPart + 1}]` : ""}`;
+    } catch {
+      // Still readable as plain text.
+      return undefined;
+    }
+  }
+
+  /**
+   * A construction or project programme. The model gives activities,
+   * durations and links; dates, float and the critical path are worked out
+   * here. Saved for Microsoft Project, Asta and P6, with a bar chart.
+   */
+  async programme(
+    raw: JsonObject,
+    conversationId: string,
+    taskId: string,
+    requestId: string,
+    signal?: AbortSignal,
+    classification: DataClassification = "confidential",
+  ): Promise<DocumentOutcomeV1> {
+    const writer = await import("@teyrin/office-writer");
+    const { artifactId, fileId, formats, ...given } = raw;
+    const wanted = Array.isArray(formats) ? formats : [];
+    let level = classification;
+    let leftOut: readonly string[] = [];
+    let request: Readonly<Record<string, unknown>> = given;
+    planned(writer, () =>
+      writer.checkProgrammeRequest(
+        given,
+        artifactId === undefined && fileId === undefined,
+      ),
+    );
+    if (artifactId === undefined && fileId === undefined) needsLanguage(given);
+    if (artifactId !== undefined || fileId !== undefined) {
+      const source =
+        typeof artifactId === "string"
+          ? this.documents.readStructuredArtifact?.(artifactId)
+          : typeof fileId === "string"
+            ? this.files.structuredFile?.(conversationId, fileId)
+            : undefined;
+      if (!source)
+        throw new DocumentRequestError(
+          "There is no such programme. Give the artifactId of its Project XML file, or the fileId of an attached Project XML or P6 XER file.",
+        );
+      level = highest([
+        classification,
+        source.classification ?? "confidential",
+      ]);
+      let read: Awaited<ReturnType<typeof readProgrammeFile>>;
+      try {
+        read = await readProgrammeFile(writer, source.bytes);
+      } catch (error) {
+        planned(writer, () => {
+          throw error;
+        });
+      }
+      request = planned(writer, () => {
+        if (!read)
+          throw new DocumentRequestError(
+            "That file is not a Microsoft Project XML or Primavera P6 XER programme.",
+          );
+        leftOut = read.leftOut;
+        return writer.reviseProgramme(read.request, given);
+      });
+    }
+    const programme = planned(writer, () =>
+      writer.scheduleProgramme(writer.parseProgrammePlan(request)),
+    );
+    const { title } = programme.plan;
+    const options = { classification: level, requestId, taskId };
+    const made: string[] = [];
+    const locators: ChatRunArtifactLocatorV1[] = [];
+    // Another copy of an unchanged programme needs no new Project file.
+    const copyOf =
+      typeof artifactId === "string" &&
+      wanted.length > 0 &&
+      Object.keys(given).length === 0
+        ? artifactId
+        : undefined;
+    const wants = (format: string) => !copyOf || wanted.includes(format);
+    const xml = new Uint8Array(
+      Buffer.from(writer.buildProjectXml(programme), "utf8"),
+    );
+    let projectId = copyOf ?? "";
+    if (wants("project_xml")) {
+      const project = await this.#keepStructured(
+        {
+          bytes: xml,
+          fileName: safeArtifactFileName(title, "xml"),
+          format: "xml",
+          mimeType: "application/xml",
+          title,
+        },
+        options,
+      );
+      projectId = project.artifactId;
+      locators.push(...project.artifactLocators);
+      made.push(
+        `Project XML for Microsoft Project, Asta Powerproject and P6 (artifactId: ${projectId})`,
+      );
+    }
+    if (wanted.includes("p6_xer")) {
+      const xer = await this.#keepStructured(
+        {
+          bytes: writer.buildPrimaveraXer(programme),
+          fileName: safeArtifactFileName(title, "xer"),
+          format: "xer",
+          mimeType: "application/octet-stream",
+          title,
+        },
+        options,
+      );
+      locators.push(...xer.artifactLocators);
+      made.push(
+        "Primavera P6 XER" +
+          (programme.tasks.every((one) =>
+            writer.fitsWindowsLatin1(`${one.task.id}${one.task.name}`),
+          )
+            ? ""
+            : " (this format cannot hold some of the letters in the names and shows ? for them: tell the person to import the Project XML into P6 instead)"),
+      );
+    }
+    if (wanted.includes("xlsx")) {
+      const workbook = await this.#store(
+        {
+          bytes: writer.buildProgrammeWorkbook(programme),
+          format: "xlsx",
+          title,
+        },
+        taskId,
+        requestId,
+        [sha256(xml)],
+        "Created",
+        signal,
+        level,
+      );
+      locators.push(...workbook.artifactLocators);
+      made.push(
+        `Excel workbook with a Gantt chart (artifactId: ${workbook.artifactId})`,
+      );
+    }
+    let images: readonly ImageContentBlock[] = [];
+    const printed = wants("pdf")
+      ? await this.#renderHtmlToPdf?.(
+          writer.buildProgrammeHtml(programme),
+          writer.programmePrintChrome(programme.plan),
+          signal,
+        ).catch(() => undefined)
+      : undefined;
+    if (signal?.aborted) throw new Error("Programme creation was cancelled.");
+    if (isValidPdfBytes(printed)) {
+      const chart = await this.#keepPdf(
+        {
+          bytes: printed,
+          fileName: safeArtifactFileName(title, "pdf"),
+          title,
+        },
+        { ...options, signal, sourceHashes: [sha256(xml)] },
+      );
+      locators.push(...chart.artifactLocators);
+      images = chart.images;
+      made.push("A3 Gantt chart PDF");
+    }
+    const day = (minute: number) =>
+      writer.isoDay(Math.floor(minute / writer.DAY));
+    const critical = programme.tasks.filter(
+      (one) => (one.critical || one.driving) && !one.group,
+    );
+    const message = [
+      `Made "${title}": ${made.join("; ")}.${isValidPdfBytes(printed) || !wants("pdf") ? "" : " The Gantt chart PDF could not be drawn."}`,
+      `Starts ${day(programme.start)}, finishes ${day(programme.finish)}, ${programme.tasks.filter((one) => !one.group).length} activities.`,
+      `Critical path: ${critical
+        .slice(0, 40)
+        .map((one) => one.task.id)
+        .join(", ")}${critical.length > 40 ? " and more" : ""}.`,
+      ...(leftOut.length
+        ? [`Not carried over from the original: ${leftOut.join("; ")}.`]
+        : []),
+      ...(programme.warnings.length
+        ? [`Points to check:\n- ${programme.warnings.join("\n- ")}`]
+        : []),
+      `Tell the person the finish date, what drives it, your assumptions and any points left to check. To change it, call documents.programme with artifactId ${projectId} and only what changes${programme.plan.language ? ", with language and labels again" : ""}.`,
+      `Activities:\n${writer.describeProgramme(programme).join("\n")}`,
+    ].join("\n");
+    return {
+      artifactId: projectId,
+      artifactLocators: locators,
+      bytes: xml,
+      checks: [
+        "programme_scheduled",
+        ...(images.length ? ["page_rendered"] : []),
+      ],
+      classification: level,
+      fileName: safeArtifactFileName(title, "xml"),
+      ...(images.length ? { images } : {}),
+      kind: "xml",
+      message,
+      mimeType: "application/xml",
     };
   }
 
@@ -1771,54 +2511,10 @@ export class DocumentAuthoring {
       ...readbackChecks,
     ] as const;
 
-    let artifactId: string;
-    let artifactLocators: readonly ChatRunArtifactLocatorV1[];
-    let images: readonly ImageContentBlock[] = [];
-
-    if (this.documents.createPdfArtifact) {
-      const before = new Set(
-        this.documents
-          .artifactLocatorsForTask(taskId)
-          .map((locator) => locator.versionId),
-      );
-      const view = await this.documents.createPdfArtifact(
-        {
-          bytes: input.bytes,
-          fileName,
-          mimeType: "application/pdf",
-          title: input.title,
-        },
-        {
-          classification,
-          lifecycle: {
-            externallyOwnedLifecycle: true,
-            requestId: `${requestId}_pdf_${randomUUID()}`,
-            taskId,
-          },
-          ...(signal ? { signal } : {}),
-          sourceHashes,
-        },
-      );
-      artifactId = view.artifactId;
-      artifactLocators = this.documents
-        .artifactLocatorsForTask(taskId)
-        .filter((locator) => !before.has(locator.versionId));
-      const rawPreviews =
-        this.documents.officeArtifactPreviews?.(view.artifactId) ??
-        previewFromDataUrl(view.previewDataUrl);
-      images = buildPreviewImageBlocks(rawPreviews);
-    } else {
-      artifactId = `artifact_${randomUUID()}`;
-      const versionId = `version_${randomUUID()}`;
-      artifactLocators = [
-        {
-          artifactId,
-          contentHash: sha256(input.bytes),
-          taskId,
-          versionId,
-        },
-      ];
-    }
+    const { artifactId, artifactLocators, images } = await this.#keepPdf(
+      { bytes: input.bytes, fileName, title: input.title },
+      { classification, requestId, signal, sourceHashes, taskId },
+    );
 
     const visualNote = images.length > 0 ? `\n\n${VISUAL_INSPECTION_CUE}` : "";
     const checks =
@@ -2001,24 +2697,17 @@ export class DocumentAuthoring {
         "The file contains macros or embedded objects, which Teyrin does not save. Remove them and try again.",
       );
     }
-    const previews: Uint8Array[] = [];
-    for (const page of render
-      ? officePreviewPages(file.format, file.title, read.units)
-      : []) {
-      if (signal?.aborted) break;
-      const png = await render?.(
-        page.html,
-        { height: page.height, width: page.width },
-        signal,
-      ).catch(() => undefined);
-      if (
-        png &&
-        png.byteLength <= MAX_PREVIEW_IMAGE_BYTES &&
-        Buffer.from(png.subarray(0, 8)).equals(PNG_MAGIC)
-      )
-        previews.push(png);
-      else break;
-    }
+    const previews = render
+      ? await drawOfficePreview(
+          await import("@teyrin/office-writer"),
+          file,
+          render,
+          (png) =>
+            png.byteLength <= MAX_STORED_PREVIEW_BYTES &&
+            Buffer.from(png.subarray(0, 8)).equals(PNG_MAGIC),
+          signal,
+        )
+      : [];
     if (signal?.aborted) throw new Error("Stopped.");
     const checks = [
       { code: "structure_valid", status: "passed" },
@@ -2304,47 +2993,10 @@ export class DocumentAuthoring {
       MAX_DOCUMENT_TOOL_PREVIEW_CHARS,
     );
 
-    let artifactId: string;
-    let artifactLocators: readonly ChatRunArtifactLocatorV1[];
-    if (this.documents.createStructuredArtifact) {
-      const before = new Set(
-        this.documents
-          .artifactLocatorsForTask(taskId)
-          .map((locator) => locator.versionId),
-      );
-      const view = await this.documents.createStructuredArtifact(
-        {
-          bytes,
-          fileName,
-          format,
-          mimeType,
-          title: rawTitle,
-        },
-        {
-          classification,
-          lifecycle: {
-            externallyOwnedLifecycle: true,
-            requestId: `${requestId}_${format}_${randomUUID()}`,
-            taskId,
-          },
-          sourceHashes: [sha256(bytes)],
-        },
-      );
-      artifactId = view.artifactId;
-      artifactLocators = this.documents
-        .artifactLocatorsForTask(taskId)
-        .filter((locator) => !before.has(locator.versionId));
-    } else {
-      artifactId = `artifact_${randomUUID()}`;
-      artifactLocators = [
-        {
-          artifactId,
-          contentHash: sha256(bytes),
-          taskId,
-          versionId: `version_${randomUUID()}`,
-        },
-      ];
-    }
+    const { artifactId, artifactLocators } = await this.#keepStructured(
+      { bytes, fileName, format, mimeType, title: rawTitle },
+      { classification, requestId, taskId },
+    );
 
     return {
       artifactId,
@@ -2572,6 +3224,29 @@ export class DocumentAuthoring {
       message: `${result.diff ? `XML diff:\n${result.diff}\n` : ""}${created.message}`,
     };
   }
+}
+
+/** Without it, the words Teyrin prints itself would be left in English. */
+function needsLanguage(given: Readonly<Record<string, unknown>>): void {
+  if (!given["language"])
+    throw new DocumentRequestError(
+      "Say which language it is written in: language en, de, ar and so on.",
+    );
+}
+
+/** A programme from its Project XML or P6 file; undefined if it is neither. */
+async function readProgrammeFile(
+  writer: typeof OfficeWriterModule,
+  bytes: Uint8Array,
+) {
+  if (
+    Buffer.from(bytes.subarray(0, 16)).toString("latin1").includes("ERMHDR")
+  ) {
+    const { decodeXer } = await import("@teyrin/file-extraction");
+    return writer.readPrimaveraXer(decodeXer(bytes));
+  }
+  const xml = Buffer.from(bytes).toString("utf8");
+  return writer.isProjectXml(xml) ? writer.readProjectXml(xml) : undefined;
 }
 
 /** Runs a plan step, turning the writer's plan errors into ones the model sees. */

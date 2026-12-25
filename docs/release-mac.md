@@ -78,7 +78,7 @@ Apple account, hosting or approval; only the certificate and the notarisation si
 
 ## How an installed copy decides
 
-Released copies look at the feed when they open, once a day after that, and
+Released copies look at the feed when they open, about once an hour after that, and
 whenever Settings → About is open. When there is something newer, "Update ready"
 appears above Settings in the sidebar. Nothing is downloaded until the owner of
 that computer chooses to install and confirms it. An update must be signed with the release key, be

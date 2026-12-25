@@ -75,6 +75,28 @@ test("CompanionAuthStoreV1 issues QR pairing, enforces expiry/single-use/lockout
       /Pairing code expired/,
     );
 
+    // A link that is sent and pasted gets ten minutes, and no more.
+    for (const [minutes, works] of [
+      [9, true],
+      [11, false],
+    ] as const) {
+      const sent = store.issuePairingSession(
+        "https://teyrin-host.example.ts.net",
+        "teyrin-host",
+        undefined,
+        true,
+      );
+      currentNowMs += minutes * 60 * 1_000;
+      const exchange = store.exchangePairingCode({
+        pairingCode: sent.payload.pairingCode,
+        deviceName: "Pixel 8 Pro",
+        platform: "android",
+        appVersion: "1.0.0",
+      });
+      if (works) await store.revokeDevice((await exchange).deviceId);
+      else await assert.rejects(exchange, /Pairing code expired/);
+    }
+
     // Valid pairing exchanges once and rejects replay.
     const pairing3 = store.issuePairingSession(
       "https://teyrin-host.example.ts.net",

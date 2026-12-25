@@ -90,15 +90,23 @@ const FILE_ESSENTIAL_TOOLS: readonly string[] = [
   "files.list",
   "files.read",
   "files.search",
+  "files.view",
+  // Offered only when there is a PDF and the talk is of measuring.
+  "files.measure",
 ];
 
 const DOCUMENT_ESSENTIAL_TOOLS: readonly string[] = [
   "documents.create",
+  // Offered only in a conversation about a programme of work, or prices.
+  "documents.programme",
+  "documents.priced",
   "documents.edit",
   "documents.read",
   "files.read",
   "files.list",
   "files.search",
+  "files.view",
+  "files.measure",
 ];
 
 const CONNECTOR_FALLBACK_PREFIXES: readonly string[] = [
@@ -115,10 +123,14 @@ const LOCAL_FULL_CORE_TOOLS: readonly string[] = [
   "files.list",
   "files.search",
   "files.read",
+  "files.view",
+  "files.measure",
   "workspace.search",
   "memory_search",
   "memory_save",
   "documents.read",
+  "documents.programme",
+  "documents.priced",
   "documents.create",
   "documents.edit",
   "web.search",
@@ -350,6 +362,8 @@ const MUTATING_TOOL_NAMES = new Set<string>([
   "deploy.vercel",
   "documents.create",
   "documents.edit",
+  "documents.priced",
+  "documents.programme",
   "git.branch",
   "git.checkout",
   "git.commit",
@@ -481,6 +495,78 @@ const NON_CODING_GENERAL_RE =
 const DOCUMENT_ARTIFACT_RE =
   /\b(powerpoint|pptx|slide\s*deck|\d+-?slide\s+(?:deck|presentation)|slides|presentation|\bdeck\b|word\s+doc(?:ument)?|docx|spreadsheet|excel|xlsx|workbook|\bpdf\b|memo|proposal|whitepaper|handbook|brochure|fact\s+sheet|report)\b/i;
 
+/** The documents a construction project runs on. */
+export const CONSTRUCTION_DOCUMENT_RE =
+  /\b(?:rfis?|technical\s+quer(?:y|ies)|wbs|work\s+breakdown\s+structure|rams|method\s+statements?|risk\s+assessments?|toolbox\s+talks?|site\s+(?:diary|diaries|instructions?)|variation\s+(?:order|notice|request|instruction|account)s?|early\s+warning(?:\s+notice)?s?|compensation\s+events?|delay\s+notices?|extension\s+of\s+time|inspection\s+(?:and|&)\s+test\s+plans?|(?:rfi|drawing|submittal|risk|snag(?:ging)?|change|defects?|issues?)\s+(?:register|log|list|schedule)s?|procurement\s+schedules?|bills?\s+of\s+quantities|scope\s+of\s+works?|meeting\s+minutes|handover\s+(?:file|pack))\b/iu;
+
+/** Documents other trades run on, by the names their people use. */
+export const TRADE_DOCUMENT_RE =
+  /\b(?:tenders?|bid\s+(?:response|document)s?|(?:supplier|tender|security|pre[\s-]?qualification)\s+questionnaires?|ndas?|contracts?|agreements?|polic(?:y|ies)|tracked\s+changes|(?:inspection|condition|survey|audit|non[\s-]?conformance|ncr|8d|capa|downtime|scrap|production)\s+reports?|schedules?\s+of\s+(?:condition|repairs?|dilapidations)|dilapidations|inventor(?:y|ies)|check[\s-]?(?:in|out)\s+reports?|sops?|standard\s+operating\s+procedures?|work\s+instructions?|(?:control|inspection|food\s+safety|haccp)\s+plans?|haccp|p?fmea|management\s+accounts|cash\s?flows?|budgets?|break[\s-]?even|reconciliations?|aged\s+(?:debtors?|creditors?|receivables?|payables?)|allergen\s+(?:matrix|chart|list|sheet)|(?:recipe|dish|menu)\s+costings?|cleaning\s+schedules?|temperature\s+logs?|rotas?|(?:staff|shift)\s+rosters?)\b/iu;
+
+/** A programme of work, by the names planners use for one and its software. */
+const PROGRAMME_RE =
+  /\b(?:gantt|critical\s+path|(?:ms|microsoft)[\s-]*project|project\s+(?:xml|file\s+for\s+project)|power\s?project|asta|primavera|p6|xer|programme|wbs|work\s+breakdown\s+structure|(?:construction|build(?:ing)?|contract|master|baseline|tender|works|site|project|target)\s+(?:program|schedule|timeline)|program(?:me)?\s+of\s+works?)\b/iu;
+
+/** The same in other languages, matched anywhere: many don't space words. */
+const PROGRAMME_WORLD_RE =
+  /(?:bauzeiten|terminplan|bauablauf|netzplan|cronograma|programa\s+de\s+obra|planning\s+(?:de\s+|des\s+|du\s+)?(?:travaux|chantier)|calendrier\s+(?:des\s+)?travaux|chemin\s+critique|cronoprogramma|programma\s+lavori|bouwplanning|harmonogram|framdriftsplan|tidsplan|tidplan|aikataulu|ütemterv|grafic\s+de\s+execuție|iş\s+program|tiến\s+độ|jadwal\s+(?:proyek|pelaksanaan)|jadual\s+(?:kerja|projek)|календарн\S*\s+план|график\s+(?:работ|строительств)|графік\s+робіт|χρονοδι[αά]γραμμα|جدول\s*زمني|الجدول\s+الزمني|برنامج\s+(?:العمل|المشروع|الأعمال)|לוח\s+זמנים|زمان‌?بندی|कार्य\s*योजना|निर्माण\s+कार्यक्रम|แผนงาน|进度|進度|甘特|工程表|工期|ガント|공정표|공정\s*계획|간트)/iu;
+
+/** Documents made of prices and sums. */
+const PRICES_RE =
+  /\b(?:invoices?|invoicing|quote\s+(?:for|to|them|him|her|template)|(?:an?|the|my|our|this|that|new|sales|price|client|customer|formal|written|detailed)\s+quotes?|quotations?|estimates?|credit\s+notes?|purchase\s+orders?|pro[\s-]?forma|(?:applications?|requests?)\s+for\s+payment|payment\s+(?:applications?|claims?|certificates?)|progress\s+(?:claims?|billing)|interim\s+(?:applications?|valuations?|payments?)|final\s+account|(?:priced?|pricing|unpriced)\s+(?:schedules?|bills?|lists?|up|this|the)|(?:schedule|bill)s?\s+of\s+(?:quantit(?:y|ies)|rates|values)|boqs?|bqs?|cost\s+(?:plan|estimate|breakdown)s?|tender\s+(?:price|sum)s?|retention|valuations?|bill\s+(?:the|my|a|our)\s+(?:client|customer))\b/iu;
+const PRICES_WORLD_RE =
+  /(?:rechnung|angebot|kostenvoranschlag|leistungsverzeichnis|gutschrift|bestellung|abschlagsrechnung|(?<!manu)factur|presupuesto|cotizaci[oó]n|mediciones|certificaci[oó]n\s+de\s+obra|orden\s+de\s+compra|\bdevis\b|bon\s+de\s+commande|situation\s+de\s+travaux|métré|bordereau\s+(?:de|des)\s+prix|preventivo|fattura|computo\s+metrico|ordine\s+(?:di\s+)?acquisto|or[cç]amento|fatura|mapa\s+de\s+quantidades|planilha\s+(?:de\s+)?quantitativos|pedido\s+de\s+compra|offerte|factuur|meetstaat|hoeveelhedenstaat|faktur|faktúr|faktura|offert|tilbud|tarjous|lasku|przedmiar|kosztorys|rozpočet|cenová\s+nabídka|nabídk|számla|árajánlat|ofert[aăe]|deviz|teklif|keşif|metraj|hóa\s+đơn|báo\s+giá|dự\s+toán|penawaran|tagihan|sebut\s*harga|invois|ankara\s+ya\s+malipo|makadirio|счет|счёт|накладн|смет|коммерческ\S*\s+предложени|рахунок|кошторис|оферта|τιμολ[οό]γιο|προσφορ[αά]|προμ[εέ]τρηση|فاتورة|فواتير|عرض\s+(?:سعر|أسعار)|جدول\s+الكميات|مستخلص|أمر\s+شراء|חשבונית|הצעת\s+מחיר|כתב\s+כמויות|فاکتور|پیش‌?فاکتور|بل\s+آف|इनवॉइस|चालान|कोटेशन|बिल|দরপত্র|চালান|விலைப்பட்டியல்|ใบแจ้งหนี้|ใบเสนอราคา|发票|發票|报价|報價|工程量|采购单|請求書|见积|見積|発注書|納品書|数量表|견적|청구서|세금계산서|내역서|발주서)/iu;
+
+/** Taking sizes or quantities off a drawing. */
+const MEASURING_RE =
+  /\b(?:measur\w*|take[\s-]?offs?|taking\s+off|quantit(?:y|ies)|boqs?|bqs?|floor\s+areas?|square\s+(?:met(?:re|er)s?|feet|footage)|sq\.?\s*(?:m|ft)|m2|m²|gross\s+internal|(?:the\s+)?(?:area|length|perimeter|size)s?\s+of|how\s+(?:long|wide|big|large|far|many|much)|estimat\w*|price\s+(?:this|the|up)|quote|scale)\b/iu;
+const MEASURING_WORLD_RE =
+  /(?:aufma(?:ß|ss)|fläche|massenermittlung|leistungsverzeichnis|medir|medici[oó]n|medição|superficie|superfície|surface|métré|mesur|misur|computo\s+metrico|oppervlakte|opmeten|powierzchni|przedmiar|plocha|výměr|terület|suprafaț|metraj|alan(?:ı|ını)\b|ölç|diện\s+tích|khối\s+lượng|luas|ukur|площад|измер|объ[её]м|площ|εμβαδ|μέτρ|προμέτρηση|مساحة|قياس|كميات|שטח|מדיד|کمیت|متراژ|क्षेत्रफल|माप|พื้นที่|วัด|面积|面積|测量|測量|工程量|寸法|数量|면적|물량|치수)/iu;
+
+function recentlyOrNow(
+  matches: (text: string) => boolean,
+  prompt: string,
+  recentMessages: readonly ToolProfileRecentMessageV1[] | undefined,
+): boolean {
+  return (
+    matches(prompt) ||
+    (recentMessages ?? []).slice(-6).some(({ content }) => matches(content))
+  );
+}
+
+const aboutProgramme = (text: string) =>
+  PROGRAMME_RE.test(text) || PROGRAMME_WORLD_RE.test(text);
+const aboutPrices = (text: string) =>
+  PRICES_RE.test(text) || PRICES_WORLD_RE.test(text);
+
+/** Whether the conversation is about building or changing a programme. */
+export function concernsProgramme(
+  prompt: string,
+  recentMessages?: readonly ToolProfileRecentMessageV1[],
+): boolean {
+  return recentlyOrNow(aboutProgramme, prompt, recentMessages);
+}
+
+/** Whether it is about a quote, invoice, payment or bill of quantities. */
+export function concernsPrices(
+  prompt: string,
+  recentMessages?: readonly ToolProfileRecentMessageV1[],
+): boolean {
+  return recentlyOrNow(aboutPrices, prompt, recentMessages);
+}
+
+/** Whether it is about sizes or quantities, for when a drawing is attached. */
+export function concernsMeasuring(
+  prompt: string,
+  recentMessages?: readonly ToolProfileRecentMessageV1[],
+): boolean {
+  return recentlyOrNow(
+    (text) => MEASURING_RE.test(text) || MEASURING_WORLD_RE.test(text),
+    prompt,
+    recentMessages,
+  );
+}
+
 const DOCUMENT_CREATION_VERB_RE =
   /\b(create|make|build|generate|write|draft|produce|prepare|put\s+together|turn\s+(?:that|this|it|those|them|the\s+above)\s+into|convert\s+(?:that|this|it|those|them)\s+(?:to|into)|export|format\s+(?:that|this|it)\s+as|save\s+(?:that|this|it)\s+as|edit|update|revise)\b/i;
 
@@ -500,7 +586,7 @@ const RECENT_CODE_CONTEXT_RE =
   /\b(code|codebase|repo|repository|workspace|function|class|method|module|typescript|javascript|python|rust|go|react|electron|component|unit\s+test|failing\s+test|stack\s+trace|type\s+error|bug|diff|commit|branch|src\/|apps\/|packages\/)\b|```|\.(?:ts|tsx|js|jsx|mjs|cjs|css|scss|html|json|py|rs|go)\b/i;
 
 const RECENT_DOCUMENT_CONTEXT_RE =
-  /\b(powerpoint|pptx|slide\s*deck|slides|presentation|word\s+doc|docx|spreadsheet|excel|xlsx|pdf|report|proposal|brief|summary|comparison|table)\b/i;
+  /\b(powerpoint|pptx|slide\s*deck|slides|presentation|word\s+doc|docx|spreadsheet|excel|xlsx|pdf|report|proposal|brief|summary|comparison|table|programme|gantt)\b/i;
 
 const RECENT_CONNECTOR_CONTEXT_RE =
   /\b(email|gmail|outlook|inbox|calendar|meeting|event|notion|google\s+drive|onedrive|sharepoint)\b/i;
@@ -606,7 +692,11 @@ export function analyzeConversationTurnIntent(input: {
       /\b(it|that|this|them|those)\b/i.test(prompt));
 
   const hasExplicitDocumentCreation =
-    DOCUMENT_ARTIFACT_RE.test(prompt) &&
+    (DOCUMENT_ARTIFACT_RE.test(prompt) ||
+      aboutProgramme(prompt) ||
+      aboutPrices(prompt) ||
+      CONSTRUCTION_DOCUMENT_RE.test(prompt) ||
+      TRADE_DOCUMENT_RE.test(prompt)) &&
     (DOCUMENT_CREATION_VERB_RE.test(prompt) ||
       /\b(\d+-?slide|slide\s*deck|powerpoint|pptx|word\s+doc|docx|spreadsheet|xlsx)\b/i.test(
         prompt,
@@ -614,7 +704,9 @@ export function analyzeConversationTurnIntent(input: {
   const hasFollowUpDocumentContinuation =
     !hasExplicitDocumentCreation &&
     hasFollowUpReference &&
-    RECENT_DOCUMENT_CONTEXT_RE.test(recentContext) &&
+    (RECENT_DOCUMENT_CONTEXT_RE.test(recentContext) ||
+      CONSTRUCTION_DOCUMENT_RE.test(recentContext) ||
+      TRADE_DOCUMENT_RE.test(recentContext)) &&
     /\b(add\s+a\s+slide|update|edit|revise|expand|shorten|export|regenerate|remake|turn\s+(?:that|this|it)\s+into)\b/i.test(
       prompt,
     );
@@ -697,7 +789,13 @@ export function analyzeConversationTurnIntent(input: {
  * messages, so they are safe to allow in plain Chat (`ask`) mode.
  */
 export const ARTIFACT_CREATION_SAFE_TOOL_NAMES_V1: ReadonlySet<string> =
-  new Set<string>(["documents.create", "documents.edit", "documents.read"]);
+  new Set<string>([
+    "documents.create",
+    "documents.edit",
+    "documents.priced",
+    "documents.programme",
+    "documents.read",
+  ]);
 
 /**
  * Actions on this computer that plain Chat (`ask`) mode may offer when the

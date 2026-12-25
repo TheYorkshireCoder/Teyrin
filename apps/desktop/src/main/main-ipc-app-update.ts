@@ -102,7 +102,7 @@ export function registerAppUpdateIpc(ctx: MainIpcContext): void {
         .status,
   );
 
-  // Asked once a day by an open window. Only a released copy has anywhere to
+  // Asked every hour by an open window. Only a released copy has anywhere to
   // look, and the answer is a version number: nothing is downloaded.
   secureHandle("teyrin:app-update:ready", "workspace.read", async () => {
     const status = (await checkRelease())?.status;

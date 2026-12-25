@@ -9,12 +9,15 @@ import {
   type CellValueV1,
   type FormulaValueV1,
 } from "./cells.js";
+import { toStoredFormula, unsupportedFunctions } from "./functions.js";
+import { currencyDecimals, currencySymbol, isCurrency } from "./locale.js";
 import type {
   ChartPlanV1,
   ColumnFormatV1,
   DocumentBrandProfileV1,
   SheetPlanV1,
 } from "./plan.js";
+import { DocumentPlanError } from "./plan.js";
 import { parseWorkbookDataV1 } from "./workbook-read.js";
 import { escapeXml, NS, XML_HEADER } from "./xml.js";
 
@@ -24,7 +27,6 @@ import { escapeXml, NS, XML_HEADER } from "./xml.js";
  * be worked out, native charts bound to ranges inside Print_Area, and fitToPage.
  */
 
-const STYLE_PLAIN = 0;
 const STYLE_HEADER = 1;
 const STYLE_NUMBER = 2;
 const STYLE_INTEGER = 3;
@@ -41,6 +43,28 @@ const STYLE_TOTAL_NUMBER = 13;
 const STYLE_TOTAL_PERCENT = 14;
 const STYLE_INPUT_NUMBER = 15;
 const STYLE_HEADER_RIGHT = 16;
+const STYLE_TEXT = 17;
+const STYLE_GENERAL_NUMBER = 18;
+const STYLE_GBP_WHOLE = 19;
+const STYLE_USD_WHOLE = 20;
+const STYLE_EUR_WHOLE = 21;
+const STYLE_TOTAL_GBP_WHOLE = 22;
+const STYLE_TOTAL_USD_WHOLE = 23;
+const STYLE_TOTAL_EUR_WHOLE = 24;
+const STYLE_TOTAL_GENERAL = 25;
+
+/** Money columns with no pence anywhere read better without ".00". */
+const WHOLE_MONEY_STYLES: Readonly<Record<number, number>> = {
+  [STYLE_EUR]: STYLE_EUR_WHOLE,
+  [STYLE_GBP]: STYLE_GBP_WHOLE,
+  [STYLE_TOTAL_EUR]: STYLE_TOTAL_EUR_WHOLE,
+  [STYLE_TOTAL_GBP]: STYLE_TOTAL_GBP_WHOLE,
+  [STYLE_TOTAL_USD]: STYLE_TOTAL_USD_WHOLE,
+  [STYLE_USD]: STYLE_USD_WHOLE,
+};
+
+/** Longer text wraps on to more lines instead of stretching the column. */
+const MAX_TEXT_COLUMN_WIDTH = 46;
 
 export interface ChartBindingV1 {
   readonly categories?: readonly string[];
@@ -337,11 +361,86 @@ function findMatchingVisibleChartBinding(
   return undefined;
 }
 
-export function buildWorkbook(input: {
+/** Which currency a column's heading names, by its sign or code. */
+function headingCurrency(heading: string): string | undefined {
+  const sign = /\p{Sc}/u.exec(heading)?.[0];
+  if (sign)
+    return {
+      $: "USD",
+      "£": "GBP",
+      "€": "EUR",
+      "₹": "INR",
+      "₩": "KRW",
+      "₦": "NGN",
+      "₫": "VND",
+      "₱": "PHP",
+      "₺": "TRY",
+      "₪": "ILS",
+      "₴": "UAH",
+      "฿": "THB",
+    }[sign];
+  return (heading.match(/\b[A-Z]{3}\b/gu) ?? []).find(isCurrency);
+}
+
+/** The three money styles hold whichever currencies the workbook uses. */
+const MONEY_SLOTS = ["currency_gbp", "currency_usd", "currency_eur"] as const;
+type MoneySlots = readonly [string, string, string];
+
+function moneySlots(sheets: readonly SheetPlanV1[]): {
+  readonly sheets: readonly SheetPlanV1[];
+  readonly slots: MoneySlots;
+} {
+  const used: string[] = [];
+  const named = sheets.map((sheet) =>
+    sheet.columns.map((heading, index) => {
+      const format = sheet.columnFormats?.[index];
+      const currency = format?.startsWith("currency_")
+        ? format.slice(9).toUpperCase()
+        : !format || format === "auto"
+          ? headingCurrency(heading)
+          : undefined;
+      if (currency && !used.includes(currency)) used.push(currency);
+      return currency;
+    }),
+  );
+  if (used.length > MONEY_SLOTS.length)
+    throw new DocumentPlanError(
+      `One workbook can show ${MONEY_SLOTS.length} currencies; this has ${used.join(", ")}. Use decimal2 for the others, with the currency in the heading.`,
+    );
+  const slots: string[] = ["GBP", "USD", "EUR"];
+  for (const currency of used)
+    if (!slots.includes(currency))
+      slots[slots.findIndex((one) => !used.includes(one))] = currency;
+  return {
+    sheets: sheets.map((sheet, at) => ({
+      ...sheet,
+      columnFormats: sheet.columns.map((_, index) => {
+        const currency = named[at]![index];
+        return currency
+          ? MONEY_SLOTS[slots.indexOf(currency)]!
+          : (sheet.columnFormats?.[index] ?? "auto");
+      }),
+    })),
+    slots: slots as unknown as MoneySlots,
+  };
+}
+
+/** How Excel shows a currency: its sign, or its code where it has none. */
+function moneyFormat(currency: string, whole: boolean): string {
+  const sign = currencySymbol(currency);
+  const shown = /^\p{Sc}$/u.test(sign) ? sign : `"${sign} "`;
+  const decimals = whole ? 0 : currencyDecimals(currency);
+  const figure = `${shown}#,##0${decimals ? `.${"0".repeat(decimals)}` : ""}`;
+  return escapeXml(`${figure};[Red]-${figure}`);
+}
+
+export function buildWorkbook(request: {
   readonly brandProfile?: DocumentBrandProfileV1;
   readonly sheets: readonly SheetPlanV1[];
   readonly title: string;
 }): Uint8Array {
+  const money = moneySlots(request.sheets);
+  const input = { ...request, sheets: money.sheets };
   // Bind charts directly to visible sheet cells whenever they match or specify
   // cell ranges; fall back to a hidden data sheet only for disconnected values.
   const userGrids = input.sheets.map((sheet) => [
@@ -412,9 +511,6 @@ export function buildWorkbook(input: {
         const explicit = sheet.columnFormats?.[cIdx];
         if (explicit && explicit !== "auto") return explicit;
         const lower = colTitle.toLowerCase();
-        if (/(\(£\)|£|\bgbp\b)/u.test(lower)) return "currency_gbp";
-        if (/(\(\$\)|\$|\busd\b)/u.test(lower)) return "currency_usd";
-        if (/(\(€\)|€|\beur\b)/u.test(lower)) return "currency_eur";
         if (/(%|\bpct\b|percent|margin)/u.test(lower)) return "percent";
         if (/\b(date|due|start|end|milestone)\b/u.test(lower)) return "date";
         return explicit ?? "auto";
@@ -459,6 +555,39 @@ export function buildWorkbook(input: {
       },
     );
 
+    const columnIsWhole = Array.from({ length: width }, (_, cIdx) =>
+      grid.slice(1).every((cells) => {
+        const cell = cells[cIdx];
+        const value =
+          cell?.kind === "number"
+            ? cell.value
+            : cell?.kind === "formula"
+              ? evalCell(cell.formula)
+              : undefined;
+        return typeof value !== "number" || Number.isInteger(value);
+      }),
+    );
+    const columnWidths = Array.from({ length: width }, (_, column) => {
+      const chosen = sheet.columnWidths?.[column];
+      if (chosen) return chosen;
+      const header = grid[0]?.[column];
+      const longest = Math.max(
+        8,
+        headingWidth(header),
+        ...grid
+          .slice(1)
+          .map((cells) =>
+            displayLength(
+              cells[column],
+              evalCell,
+              inferredFormats[column] ?? "auto",
+              columnIsWhole[column] === true,
+            ),
+          ),
+      );
+      return Math.min(MAX_TEXT_COLUMN_WIDTH, longest) + 3;
+    });
+
     const rows = grid
       .map((cells, rowIndex) => {
         const row = rowIndex + 1;
@@ -478,24 +607,37 @@ export function buildWorkbook(input: {
               isTotalRow,
               hasFormulasOnSheet,
               columnIsNumeric[columnIndex] === true,
+              columnIsWhole[columnIndex] === true,
             ),
           )
           .join("");
-        return `<row r="${row}">${xml}</row>`;
+        // Rows with wrapped text have no set height, so Excel fits them.
+        const lines = Math.max(
+          1,
+          ...cells.map((cell, column) =>
+            cell.kind === "text"
+              ? wrappedLines(cell.value, columnWidths[column]! - 3)
+              : 1,
+          ),
+        );
+        const height =
+          rowIndex === 0
+            ? ` ht="${11 + 15 * lines}" customHeight="1"`
+            : lines > 1
+              ? ""
+              : ` ht="20" customHeight="1"`;
+        return `<row r="${row}"${height}>${xml}</row>`;
       })
       .join("");
     const placeChartBelow = Boolean(sheet.chart) && width > 5;
     const addChartSpacerColumn = Boolean(sheet.chart) && !placeChartBelow;
     const columns =
-      Array.from({ length: width }, (_, column) => {
-        const chosen = sheet.columnWidths?.[column];
-        const longest = Math.max(
-          10,
-          ...grid.map((cells) => displayLength(cells[column])),
-        );
-        const value = chosen ?? Math.min(60, longest + 3);
-        return `<col min="${column + 1}" max="${column + 1}" width="${value}" customWidth="1"/>`;
-      }).join("") +
+      columnWidths
+        .map(
+          (value, column) =>
+            `<col min="${column + 1}" max="${column + 1}" width="${value}" customWidth="1"/>`,
+        )
+        .join("") +
       (addChartSpacerColumn
         ? `<col min="${width + 1}" max="${width + 1}" width="3" customWidth="1"/>`
         : "");
@@ -521,7 +663,9 @@ export function buildWorkbook(input: {
       chartBoxColsEnd = Math.max(width, anchor.toCol + 1);
       chartBoxRowsEnd = Math.max(grid.length, anchor.toRow + 1);
       files[`xl/charts/chart${chartNumber}.xml`] = strToU8(
-        chartXml(sheet.chart, chartBindings.get(index)),
+        chartXml(sheet.chart, chartBindings.get(index), {
+          style: chartStyleFor(input.brandProfile),
+        }),
       );
       files[`xl/drawings/drawing${chartNumber}.xml`] = strToU8(
         drawingXml(anchor, chartNumber),
@@ -572,9 +716,9 @@ export function buildWorkbook(input: {
       `${XML_HEADER}<worksheet xmlns="${NS.spreadsheet}" xmlns:r="${NS.officeRelationships}">` +
         `<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>` +
         `<dimension ref="A1:${lastCell}"/>` +
-        `<sheetViews><sheetView workbookViewId="0"${index === 0 ? ' tabSelected="1"' : ""}>` +
+        `<sheetViews><sheetView showGridLines="0" workbookViewId="0"${index === 0 ? ' tabSelected="1"' : ""}>` +
         `<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` +
-        `<sheetFormatPr defaultRowHeight="16"/>` +
+        `<sheetFormatPr defaultRowHeight="20" customHeight="1"/>` +
         `<cols>${columns}</cols><sheetData>${rows}</sheetData>` +
         (grid.length > 1 ? `<autoFilter ref="A1:${lastCell}"/>` : "") +
         condFormatsXml +
@@ -623,7 +767,9 @@ export function buildWorkbook(input: {
       [`rId${sheets.length + 1}`, "styles", "styles.xml"],
     ]),
   );
-  files["xl/styles.xml"] = strToU8(buildStylesXml(input.brandProfile));
+  files["xl/styles.xml"] = strToU8(
+    buildStylesXml(money.slots, input.brandProfile),
+  );
   files["docProps/core.xml"] = strToU8(coreProperties(input.title));
   files["docProps/app.xml"] = strToU8(
     `${XML_HEADER}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Teyrin</Application></Properties>`,
@@ -679,7 +825,7 @@ function styleIndexForNumber(
     ) {
       return STYLE_TOTAL_NUMBER;
     }
-    return STYLE_TOTAL;
+    return STYLE_TOTAL_GENERAL;
   }
   if (format === "currency_gbp") return STYLE_GBP;
   if (format === "currency_usd") return STYLE_USD;
@@ -694,7 +840,7 @@ function styleIndexForNumber(
     return STYLE_NUMBER;
   }
   if (!isFormula && hasFormulasOnSheet) return STYLE_INPUT_NUMBER;
-  return STYLE_PLAIN;
+  return STYLE_GENERAL_NUMBER;
 }
 
 /** One cell's XML; formulas carry a cached value when it can be computed. */
@@ -707,6 +853,7 @@ export function cellXml(
   isTotalRow = false,
   hasFormulasOnSheet = false,
   headerRightAligned = false,
+  wholeMoney = false,
 ): string {
   const format: ColumnFormatV1 =
     columnFormat === true
@@ -719,7 +866,7 @@ export function cellXml(
     ? headerStyle
     : isTotalRow
       ? ` s="${STYLE_TOTAL}"`
-      : "";
+      : ` s="${STYLE_TEXT}"`;
   const numericStyleAttr = (value: number | undefined, isFormula: boolean) => {
     if (header) return headerStyle;
     const id = styleIndexForNumber(
@@ -729,7 +876,7 @@ export function cellXml(
       isFormula,
       hasFormulasOnSheet,
     );
-    return id === STYLE_PLAIN ? "" : ` s="${id}"`;
+    return ` s="${(wholeMoney && WHOLE_MONEY_STYLES[id]) || id}"`;
   };
   switch (cell.kind) {
     case "empty":
@@ -737,7 +884,7 @@ export function cellXml(
         ? `<c r="${ref}"${headerStyle}/>`
         : isTotalRow
           ? `<c r="${ref}" s="${STYLE_TOTAL}"/>`
-          : "";
+          : `<c r="${ref}" s="${STYLE_TEXT}"/>`;
     case "text":
       return `<c r="${ref}" t="inlineStr"${textStyle}><is><t xml:space="preserve">${escapeXml(cell.value)}</t></is></c>`;
     case "number":
@@ -747,31 +894,136 @@ export function cellXml(
     case "formula": {
       const cached = evaluate(cell.formula);
       if (typeof cached === "string") {
-        return `<c r="${ref}" t="str"${textStyle}><f>${escapeXml(cell.formula)}</f><v>${escapeXml(cached)}</v></c>`;
+        return `<c r="${ref}" t="str"${textStyle}><f>${escapeXml(toStoredFormula(cell.formula))}</f><v>${escapeXml(cached)}</v></c>`;
       }
       if (typeof cached === "boolean") {
-        return `<c r="${ref}" t="b"${textStyle}><f>${escapeXml(cell.formula)}</f><v>${cached ? 1 : 0}</v></c>`;
+        return `<c r="${ref}" t="b"${textStyle}><f>${escapeXml(toStoredFormula(cell.formula))}</f><v>${cached ? 1 : 0}</v></c>`;
       }
-      return `<c r="${ref}"${numericStyleAttr(cached, true)}><f>${escapeXml(cell.formula)}</f>${cached === undefined ? "" : `<v>${cached}</v>`}</c>`;
+      return `<c r="${ref}"${numericStyleAttr(cached, true)}><f>${escapeXml(toStoredFormula(cell.formula))}</f>${cached === undefined ? "" : `<v>${cached}</v>`}</c>`;
     }
   }
 }
 
-function displayLength(cell: CellValueV1 | undefined): number {
-  if (!cell) return 0;
-  if (cell.kind === "text")
-    return Math.min(
-      60,
-      Math.max(...cell.value.split("\n").map((line) => line.length)),
-    );
-  if (cell.kind === "number") return String(cell.value).length + 2;
-  if (cell.kind === "formula") return 12;
-  return 4;
+const MAX_HEADING_WIDTH = 20;
+
+/** Room for a heading: long ones wrap, but never in the middle of a word. */
+function headingWidth(header: CellValueV1 | undefined): number {
+  const text = header?.kind === "text" ? header.value : "";
+  const word = Math.max(0, ...text.split(/\s+/u).map((part) => part.length));
+  // The filter arrow sits at the end of the heading.
+  return Math.max(word, Math.min(MAX_HEADING_WIDTH, text.length)) + 2;
+}
+
+function wrappedLines(text: string, width: number): number {
+  let lines = 0;
+  for (const paragraph of text.split("\n")) {
+    lines += 1;
+    let used = 0;
+    for (const word of paragraph.split(/\s+/u)) {
+      if (used > 0 && used + 1 + word.length > width) {
+        lines += 1;
+        used = 0;
+      }
+      used += (used > 0 ? 1 : 0) + word.length;
+    }
+  }
+  return lines;
+}
+
+function displayLength(
+  cell: CellValueV1 | undefined,
+  evaluate?: (formula: string) => FormulaValueV1 | undefined,
+  format: ColumnFormatV1 = "auto",
+  whole = false,
+): number {
+  if (!cell || cell.kind === "empty") return 0;
+  if (cell.kind === "boolean") return 6;
+  const value = cell.kind === "formula" ? evaluate?.(cell.formula) : cell.value;
+  if (value === undefined) return 12;
+  if (typeof value === "string")
+    return Math.max(...value.split("\n").map((line) => line.length));
+  if (typeof value === "boolean") return 6;
+  if (format === "date") return 11;
+  if (format === "percent") return 8;
+  const digits = String(Math.trunc(Math.abs(value))).length;
+  const pence = whole && format !== "decimal2" ? 0 : format === "auto" ? 3 : 4;
+  return digits + Math.floor((digits - 1) / 3) + pence + 2;
+}
+
+export interface ChartStyleV1 {
+  readonly axis: string;
+  readonly colors: readonly string[];
+  readonly font: string;
+  readonly grid: string;
+  readonly title: string;
+}
+
+const DEFAULT_CHART_STYLE: ChartStyleV1 = {
+  axis: "6B7280",
+  colors: [
+    "2B59C3",
+    "E07A5F",
+    "2A9D8F",
+    "E9A23B",
+    "7C6BD6",
+    "4BA3C7",
+    "B5657A",
+    "64748B",
+  ],
+  font: "Calibri",
+  grid: "E5E9F0",
+  title: "14213D",
+};
+
+/** Chart colours led by one accent, without others too close to tell apart. */
+export function chartColorsFor(accent: string): readonly string[] {
+  const channels = (hex: string) =>
+    [0, 2, 4].map((at) => Number.parseInt(hex.slice(at, at + 2), 16));
+  const lead = channels(accent);
+  const far = DEFAULT_CHART_STYLE.colors.filter(
+    (color) =>
+      Math.hypot(...channels(color).map((value, at) => value - lead[at]!)) > 90,
+  );
+  return [accent, ...far];
+}
+
+export function chartStyleFor(
+  brand?: Pick<
+    DocumentBrandProfileV1,
+    "accentColor" | "bodyFont" | "primaryColor"
+  >,
+): ChartStyleV1 {
+  const clean = (value?: string) => {
+    const hex = value?.replace(/^#/u, "").toUpperCase();
+    return hex && /^[0-9A-F]{6}$/u.test(hex) ? hex : undefined;
+  };
+  const accent = clean(brand?.accentColor);
+  return {
+    ...DEFAULT_CHART_STYLE,
+    ...(accent ? { colors: chartColorsFor(accent) } : {}),
+    ...(brand?.bodyFont ? { font: brand.bodyFont } : {}),
+    title: clean(brand?.primaryColor) ?? DEFAULT_CHART_STYLE.title,
+  };
+}
+
+/** The number format for a chart's value axis: money, percent or thousands. */
+export function chartNumberFormat(chart: ChartPlanV1): string {
+  const values = chart.series.flatMap((entry) => entry.values);
+  const largest = Math.max(0, ...values.map((value) => Math.abs(value)));
+  const base =
+    largest >= 10 || values.every(Number.isInteger) ? "#,##0" : "0.0";
+  if (chart.currency) {
+    const sign = chart.currency.replace(/["\\]/gu, "");
+    return `"${sign}"${base};-"${sign}"${base}`;
+  }
+  if (chart.unit?.trim() === "%") return `${base}"%"`;
+  return base;
 }
 
 export interface ChartXmlOptionsV1 {
   /** Only set when the chart XML has a matching `.rels` entry (e.g. Word embedded workbooks). */
   readonly externalDataRelId?: string;
+  readonly style?: ChartStyleV1;
 }
 
 /** A native chart bound to visible or hidden sheet cells with cached values. */
@@ -780,6 +1032,19 @@ export function chartXml(
   binding?: ChartBindingV1 | string,
   options?: ChartXmlOptionsV1,
 ): string {
+  const style = options?.style ?? DEFAULT_CHART_STYLE;
+  const colour = (index: number) => style.colors[index % style.colors.length]!;
+  const numberFormat = escapeXml(chartNumberFormat(chart));
+  const textXml = (size: number, color: string, bold = false) =>
+    `<a:defRPr sz="${size}" b="${bold ? 1 : 0}"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="${escapeXml(style.font)}"/></a:defRPr>`;
+  const textProperties = (size: number, color: string) =>
+    `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>${textXml(size, color)}</a:pPr><a:endParaRPr/></a:p></c:txPr>`;
+  const richText = (value: string, size: number, color: string) =>
+    `<c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr>${textXml(size, color, true)}</a:pPr><a:r><a:rPr sz="${size}" b="1"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:latin typeface="${escapeXml(style.font)}"/></a:rPr><a:t>${escapeXml(value)}</a:t></a:r></a:p></c:rich>`;
+  const gridlines = `<c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="${style.grid}"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>`;
+  const ticks = `<c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="low"/>`;
+  const categoryLine = `<c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="C9D2DE"/></a:solidFill></a:ln></c:spPr>${textProperties(1000, style.axis)}`;
+  const valueLine = `<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>${textProperties(1000, style.axis)}`;
   const sheetRef =
     typeof binding === "string" ? quoteSheetName(binding) : undefined;
   const resolvedBinding = typeof binding === "object" ? binding : undefined;
@@ -838,7 +1103,8 @@ export function chartXml(
                   (_, point) =>
                     `<c:dPt><c:idx val="${point}"/><c:bubble3D val="0"/><c:spPr><a:solidFill><a:srgbClr val="${colour(point)}"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:ln></c:spPr></c:dPt>`,
                 )
-                .join("")
+                .join("") +
+              `<c:dLbls>${textProperties(1000, "FFFFFF")}<c:showLegendKey val="0"/><c:showVal val="0"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="1"/><c:showBubbleSize val="0"/></c:dLbls>`
             : `<c:spPr><a:solidFill><a:srgbClr val="${serColor}"/></a:solidFill></c:spPr><c:invertIfNegative val="0"/>`) +
         (catFormula && valFormula
           ? `<c:cat><c:strRef><c:f>${escapeXml(catFormula)}</c:f><c:strCache>${points(categories, false)}</c:strCache></c:strRef></c:cat>` +
@@ -855,7 +1121,7 @@ export function chartXml(
     chart.type === "pie"
       ? `<c:pieChart><c:varyColors val="1"/>${series}<c:firstSliceAng val="0"/></c:pieChart>`
       : chart.type === "donut"
-        ? `<c:doughnutChart><c:varyColors val="1"/>${series}<c:firstSliceAng val="0"/><c:holeSize val="50"/></c:doughnutChart>`
+        ? `<c:doughnutChart><c:varyColors val="1"/>${series}<c:firstSliceAng val="0"/><c:holeSize val="58"/></c:doughnutChart>`
         : chart.type === "line" || chart.type === "timeline"
           ? `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${series}<c:marker val="1"/>${axes}</c:lineChart>`
           : chart.type === "area"
@@ -863,13 +1129,13 @@ export function chartXml(
             : chart.type === "scatter"
               ? `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${series}${axes}</c:scatterChart>`
               : chart.type === "horizontal_bar" || chart.type === "gantt"
-                ? `<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:varyColors val="0"/>${series}<c:gapWidth val="140"/>${axes}</c:barChart>`
+                ? `<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:varyColors val="0"/>${series}<c:gapWidth val="70"/>${axes}</c:barChart>`
                 : chart.type === "stacked_bar"
-                  ? `<c:barChart><c:barDir val="col"/><c:grouping val="stacked"/><c:varyColors val="0"/>${series}<c:gapWidth val="140"/>${axes}</c:barChart>`
-                  : `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>${series}<c:gapWidth val="${chart.type === "histogram" ? "10" : "150"}"/>${axes}</c:barChart>`;
+                  ? `<c:barChart><c:barDir val="col"/><c:grouping val="stacked"/><c:varyColors val="0"/>${series}<c:gapWidth val="70"/>${axes}</c:barChart>`
+                  : `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>${series}<c:gapWidth val="${chart.type === "histogram" ? "10" : "70"}"/>${axes}</c:barChart>`;
   const axisTitleXml = (textVal?: string) =>
     textVal
-      ? `<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>${escapeXml(textVal)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`
+      ? `<c:title><c:tx>${richText(textVal, 1000, style.axis)}</c:tx><c:overlay val="0"/></c:title>`
       : "";
   const isBarLikeChart =
     chart.type === "bar" ||
@@ -896,20 +1162,28 @@ export function chartXml(
     chart.type === "pie" || chart.type === "donut"
       ? ""
       : chart.type === "scatter"
-        ? `<c:valAx><c:axId val="500000001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/>${axisTitleXml(chart.xAxisLabel)}<c:numFmt formatCode="General" sourceLinked="0"/><c:tickLblPos val="nextTo"/><c:crossAx val="500000002"/><c:crosses val="autoZero"/></c:valAx>` +
-          `<c:valAx><c:axId val="500000002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/>${axisTitleXml(chart.yAxisLabel)}<c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="0"/><c:tickLblPos val="nextTo"/><c:crossAx val="500000001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>`
-        : `<c:catAx><c:axId val="500000001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${chart.type === "horizontal_bar" || chart.type === "gantt" ? "l" : "b"}"/>${axisTitleXml(chart.xAxisLabel)}<c:numFmt formatCode="General" sourceLinked="0"/><c:tickLblPos val="nextTo"/><c:crossAx val="500000002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx>` +
-          `<c:valAx><c:axId val="500000002"/>${valAxisScalingXml}<c:delete val="0"/><c:axPos val="${chart.type === "horizontal_bar" || chart.type === "gantt" ? "b" : "l"}"/>${axisTitleXml(chart.yAxisLabel)}<c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="0"/><c:tickLblPos val="nextTo"/><c:crossAx val="500000001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>`;
+        ? `<c:valAx><c:axId val="500000001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/>${axisTitleXml(chart.xAxisLabel)}<c:numFmt formatCode="General" sourceLinked="0"/>${ticks}${categoryLine}<c:crossAx val="500000002"/><c:crosses val="autoZero"/></c:valAx>` +
+          `<c:valAx><c:axId val="500000002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/>${axisTitleXml(chart.yAxisLabel)}${gridlines}<c:numFmt formatCode="${numberFormat}" sourceLinked="0"/>${ticks}${valueLine}<c:crossAx val="500000001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>`
+        : `<c:catAx><c:axId val="500000001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${chart.type === "horizontal_bar" || chart.type === "gantt" ? "l" : "b"}"/>${axisTitleXml(chart.xAxisLabel)}<c:numFmt formatCode="General" sourceLinked="0"/>${ticks}${categoryLine}<c:crossAx val="500000002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx>` +
+          `<c:valAx><c:axId val="500000002"/>${valAxisScalingXml}<c:delete val="0"/><c:axPos val="${chart.type === "horizontal_bar" || chart.type === "gantt" ? "b" : "l"}"/>${axisTitleXml(chart.yAxisLabel)}${gridlines}<c:numFmt formatCode="${numberFormat}" sourceLinked="0"/>${ticks}${valueLine}<c:crossAx val="500000001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>`;
   const title = chart.title
-    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>${escapeXml(chart.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
+    ? `<c:title><c:tx>${richText(chart.title, 1300, style.title)}</c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
     : `<c:autoTitleDeleted val="1"/>`;
+  const showLegend =
+    chart.showLegend ??
+    (chart.series.length > 1 || chart.type === "pie" || chart.type === "donut");
   const externalDataXml = options?.externalDataRelId
     ? `<c:externalData r:id="${escapeXml(options.externalDataRelId)}"><c:autoUpdate val="0"/></c:externalData>`
     : "";
   return (
     `${XML_HEADER}<c:chartSpace xmlns:c="${NS.c}" xmlns:a="${NS.a}" xmlns:r="${NS.officeRelationships}">` +
     `<c:roundedCorners val="0"/><c:chart>${title}<c:plotArea><c:layout/>${plot}${axisXml}</c:plotArea>` +
-    `<c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/></c:chart>${externalDataXml}</c:chartSpace>`
+    (showLegend
+      ? `<c:legend><c:legendPos val="b"/><c:overlay val="0"/>${textProperties(1000, style.axis)}</c:legend>`
+      : "") +
+    `<c:plotVisOnly val="1"/></c:chart>` +
+    `<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>` +
+    `${externalDataXml}</c:chartSpace>`
   );
 }
 
@@ -932,7 +1206,7 @@ function drawingXml(
   );
 }
 
-function relationships(
+export function relationships(
   entries: readonly (readonly [string, string, string])[],
 ): string {
   return (
@@ -947,7 +1221,7 @@ function relationships(
   );
 }
 
-function override(part: string, contentType: string): string {
+export function override(part: string, contentType: string): string {
   return `<Override PartName="${part}" ContentType="${contentType}"/>`;
 }
 
@@ -958,11 +1232,14 @@ export function coreProperties(title: string): string {
   );
 }
 
-function buildStylesXml(brandProfile?: DocumentBrandProfileV1): string {
+function buildStylesXml(
+  slots: MoneySlots,
+  brandProfile?: DocumentBrandProfileV1,
+): string {
   const primary = brandProfile?.primaryColor?.replace(/^#/u, "").toUpperCase();
   const accent = brandProfile?.accentColor?.replace(/^#/u, "").toUpperCase();
   const fontName = escapeXml(brandProfile?.bodyFont ?? "Calibri");
-  let xml = STYLES;
+  let xml = stylesFor(slots);
   if (primary && /^[0-9A-F]{6}$/u.test(primary)) {
     xml = xml.replaceAll("FF14213D", `FF${primary}`);
   }
@@ -975,15 +1252,87 @@ function buildStylesXml(brandProfile?: DocumentBrandProfileV1): string {
   return xml;
 }
 
-const STYLES =
+const thinLine = (color: string) =>
+  `<border><left/><right/><top/><bottom style="thin"><color rgb="FF${color}"/></bottom><diagonal/></border>`;
+
+interface CellStyleParts {
+  readonly align?: "left" | "right";
+  readonly border: number;
+  readonly fill?: number;
+  readonly font?: number;
+  readonly format?: number;
+  readonly wrap?: boolean;
+}
+
+function cellStyle(style: CellStyleParts): string {
+  const align =
+    (style.align ? ` horizontal="${style.align}" indent="1"` : "") +
+    ` vertical="center"` +
+    (style.wrap ? ` wrapText="1"` : "");
+  return (
+    `<xf numFmtId="${style.format ?? 0}" fontId="${style.font ?? 0}" fillId="${style.fill ?? 0}" borderId="${style.border}" xfId="0"` +
+    `${style.format ? ' applyNumberFormat="1"' : ""}${style.font ? ' applyFont="1"' : ""}${style.fill ? ' applyFill="1"' : ""}${style.border ? ' applyBorder="1"' : ""} applyAlignment="1">` +
+    `<alignment${align}/></xf>`
+  );
+}
+
+const number = (format: number, font = 0, fill = 0): CellStyleParts => ({
+  align: "right",
+  border: 3,
+  fill,
+  font,
+  format,
+});
+const total = (format: number): CellStyleParts => ({
+  align: "right",
+  border: 2,
+  fill: 3,
+  font: 2,
+  format,
+});
+
+/** In the order of the STYLE_ numbers above, after the plain default. */
+const CELL_STYLES: readonly CellStyleParts[] = [
+  { align: "left", border: 1, fill: 2, font: 1, wrap: true }, // 1 header
+  number(164), // 2 decimal2
+  number(165), // 3 integer
+  number(166), // 4 gbp
+  number(167), // 5 usd
+  number(168), // 6 eur
+  number(170), // 7 percent
+  { align: "left", border: 3, format: 169 }, // 8 date
+  { align: "left", border: 2, fill: 3, font: 2, wrap: true }, // 9 total
+  total(166), // 10 total gbp
+  total(167), // 11 total usd
+  total(168), // 12 total eur
+  total(164), // 13 total decimal2
+  total(170), // 14 total percent
+  number(0, 3, 4), // 15 input numeric
+  { align: "right", border: 1, fill: 2, font: 1, wrap: true }, // 16 header right
+  { align: "left", border: 3, wrap: true }, // 17 text
+  number(0), // 18 number as typed
+  number(171), // 19 gbp, whole pounds
+  number(172), // 20 usd, whole dollars
+  number(173), // 21 eur, whole euros
+  total(171), // 22 total gbp whole
+  total(172), // 23 total usd whole
+  total(173), // 24 total eur whole
+  total(0), // 25 total number as typed
+];
+
+const stylesFor = (slots: MoneySlots) =>
   `${XML_HEADER}<styleSheet xmlns="${NS.spreadsheet}">` +
-  `<numFmts count="6">` +
+  `<numFmts count="10">` +
   `<numFmt numFmtId="164" formatCode="#,##0.00"/>` +
   `<numFmt numFmtId="165" formatCode="#,##0"/>` +
-  `<numFmt numFmtId="166" formatCode="£#,##0.00;[Red]-£#,##0.00"/>` +
-  `<numFmt numFmtId="167" formatCode="$#,##0.00;[Red]-$#,##0.00"/>` +
-  `<numFmt numFmtId="168" formatCode="€#,##0.00;[Red]-€#,##0.00"/>` +
-  `<numFmt numFmtId="169" formatCode="yyyy-mm-dd"/>` +
+  `<numFmt numFmtId="166" formatCode="${moneyFormat(slots[0], false)}"/>` +
+  `<numFmt numFmtId="167" formatCode="${moneyFormat(slots[1], false)}"/>` +
+  `<numFmt numFmtId="168" formatCode="${moneyFormat(slots[2], false)}"/>` +
+  `<numFmt numFmtId="169" formatCode="d mmm yyyy"/>` +
+  `<numFmt numFmtId="170" formatCode="0.0%"/>` +
+  `<numFmt numFmtId="171" formatCode="${moneyFormat(slots[0], true)}"/>` +
+  `<numFmt numFmtId="172" formatCode="${moneyFormat(slots[1], true)}"/>` +
+  `<numFmt numFmtId="173" formatCode="${moneyFormat(slots[2], true)}"/>` +
   `</numFmts>` +
   `<fonts count="4">` +
   `<font><sz val="11"/><name val="Calibri"/></font>` +
@@ -998,30 +1347,16 @@ const STYLES =
   `<fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/><bgColor indexed="64"/></patternFill></fill>` +
   `<fill><patternFill patternType="solid"><fgColor rgb="FFEEF3FC"/><bgColor indexed="64"/></patternFill></fill>` +
   `</fills>` +
-  `<borders count="3">` +
+  `<borders count="4">` +
   `<border><left/><right/><top/><bottom/><diagonal/></border>` +
-  `<border><left/><right/><top/><bottom style="medium"><color rgb="FF2B59C3"/></bottom><diagonal/></border>` +
-  `<border><left/><right/><top style="thin"><color rgb="FF94A3B8"/></top><bottom style="double"><color rgb="FF14213D"/></bottom><diagonal/></border>` +
+  thinLine("14213D") +
+  `<border><left/><right/><top style="thin"><color rgb="FF14213D"/></top><bottom style="thin"><color rgb="FF14213D"/></bottom><diagonal/></border>` +
+  thinLine("E3E8EF") +
   `</borders>` +
   `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
-  `<cellXfs count="17">` +
-  `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` + // 0 plain
-  `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>` + // 1 header
-  `<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` + // 2 decimal2
-  `<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` + // 3 integer
-  `<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` + // 4 gbp
-  `<xf numFmtId="167" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` + // 5 usd
-  `<xf numFmtId="168" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` + // 6 eur
-  `<xf numFmtId="10" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` + // 7 percent 0.00%
-  `<xf numFmtId="169" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` + // 8 date
-  `<xf numFmtId="0" fontId="2" fillId="3" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>` + // 9 total
-  `<xf numFmtId="166" fontId="2" fillId="3" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>` + // 10 total gbp
-  `<xf numFmtId="167" fontId="2" fillId="3" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>` + // 11 total usd
-  `<xf numFmtId="168" fontId="2" fillId="3" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>` + // 12 total eur
-  `<xf numFmtId="164" fontId="2" fillId="3" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>` + // 13 total decimal2
-  `<xf numFmtId="10" fontId="2" fillId="3" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>` + // 14 total percent
-  `<xf numFmtId="0" fontId="3" fillId="4" borderId="0" xfId="0" applyFont="1" applyFill="1"/>` + // 15 input numeric
-  `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right"/></xf>` + // 16 header right-aligned
+  `<cellXfs count="${CELL_STYLES.length + 1}">` +
+  `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
+  CELL_STYLES.map(cellStyle).join("") +
   `</cellXfs>` +
   `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` +
   `<dxfs count="3">` +
@@ -1033,6 +1368,13 @@ const STYLES =
 
 export interface WorkbookFormulaCheckResultV1 {
   readonly formulaCount: number;
+  /** Formulas that use a function only Excel can work out. Not an error. */
+  readonly unchecked: readonly {
+    readonly formula: string;
+    readonly functions: readonly string[];
+    readonly ref: string;
+    readonly sheet: string;
+  }[];
   readonly mismatches: readonly {
     readonly computed: string | number | boolean | null;
     readonly formula: string;
@@ -1055,6 +1397,7 @@ export function verifyWorkbookFormulas(
     readonly sheet: string;
     readonly stored: string | number | boolean | null;
   }[] = [];
+  const unchecked: WorkbookFormulaCheckResultV1["unchecked"][number][] = [];
   let formulaCount = 0;
 
   for (const sheet of parsed.sheets) {
@@ -1074,6 +1417,19 @@ export function verifyWorkbookFormulas(
             ref: cell.ref,
             sheet: sheet.name,
             stored,
+          });
+          continue;
+        }
+        const functions =
+          stored === null || computed === stored
+            ? unsupportedFunctions(cell.formula)
+            : [];
+        if (functions.length > 0) {
+          unchecked.push({
+            formula: cell.formula,
+            functions,
+            ref: cell.ref,
+            sheet: sheet.name,
           });
           continue;
         }
@@ -1103,6 +1459,7 @@ export function verifyWorkbookFormulas(
   return {
     formulaCount,
     mismatches,
+    unchecked,
     valid: mismatches.length === 0,
   };
 }
@@ -1111,19 +1468,4 @@ export function verifyWorkbookFormulas(
 function absoluteRange(column: number, lastRow: number): string {
   const letters = columnName(column);
   return `$${letters}$2:$${letters}$${lastRow}`;
-}
-
-const PALETTE = [
-  "2F5B8A",
-  "E07A5F",
-  "81B29A",
-  "F2CC8F",
-  "3D405B",
-  "8E9AAF",
-  "BC6C25",
-  "457B9D",
-];
-
-function colour(index: number): string {
-  return PALETTE[index % PALETTE.length]!;
 }

@@ -16,7 +16,7 @@ public struct PairingLink: Equatable, Sendable {
 
     public init(_ text: String, now: Date = .now) throws {
         guard
-            let parts = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+            let parts = URLComponents(string: Self.find(in: text)),
             parts.scheme == "teyrin-pair", parts.host == "v1"
         else { throw PlainError("This isn't a Teyrin code. Open Settings, then Phone, in Teyrin on your computer.") }
         // Spaces arrive as "+", which URLComponents leaves alone.
@@ -38,6 +38,17 @@ public struct PairingLink: Equatable, Sendable {
         self.code = code
         self.hostName = host
         self.fingerprint = fingerprint
+    }
+
+    /// A link sent through a message can pick up words around it, or be broken
+    /// over lines. It has no spaces of its own, and ends with a time in UTC.
+    private static func find(in text: String) -> String {
+        guard let start = text.range(of: "teyrin-pair://") else {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let joined = String(text[start.lowerBound...].filter { !$0.isWhitespace && $0 != "\u{200B}" })
+        let pattern = #"^teyrin-pair://v1\?\S*?exp=[0-9T.%A-Fa-f:-]+Z"#
+        return joined.range(of: pattern, options: .regularExpression).map { String(joined[$0]) } ?? joined
     }
 
     /// Only ever a secure address. Plain HTTP is allowed to this same device,

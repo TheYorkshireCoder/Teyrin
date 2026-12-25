@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 
 import { Icon } from "../../components";
-import { errorMessage, relativeTime } from "../../types/app";
+import { errorMessage, relativeTimeInline } from "../../types/app";
 import { Switch } from "../Switch";
 import {
   ANDROID_INSTALL_COMMAND,
@@ -20,12 +20,18 @@ type CompanionPairing = Awaited<
   ReturnType<NonNullable<CompanionApi>["createPairing"]>
 >;
 
+function timeLeft(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 const PHONE_APP_URL = "https://teyrin.app/download#phone";
 
 export function MobileSettingsTab() {
   const [status, setStatus] = useState<CompanionStatus | null>(null);
   const [pairing, setPairing] = useState<CompanionPairing | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
+  const [linkNotice, setLinkNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // Until the real settings arrive, "off" and "not paired" would be guesses.
   const [loaded, setLoaded] = useState(() => !window.teyrin?.companion);
@@ -173,10 +179,32 @@ export function MobileSettingsTab() {
     if (!api) return;
     setBusy(true);
     setFeedback(null);
+    setLinkNotice(null);
     try {
       setPairing(await api.createPairing());
     } catch (error) {
       setFeedback(errorMessage(error, "The code could not be made."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // A copied link has to reach the phone first, so it is a fresh one that
+  // lasts longer. What happened is said beside the button that was pressed.
+  async function copyPairingLink() {
+    const api = window.teyrin?.companion;
+    if (!api) return;
+    setBusy(true);
+    setLinkNotice(null);
+    try {
+      const next = await api.createPairing("link");
+      setPairing(next);
+      await navigator.clipboard.writeText(next.uri);
+      setLinkNotice(
+        "Copied. Send it to your phone, then in the Teyrin app press Pair without the camera and paste it. It works once, so send it only to yourself.",
+      );
+    } catch (error) {
+      setLinkNotice(errorMessage(error, "The link could not be copied."));
     } finally {
       setBusy(false);
     }
@@ -340,20 +368,25 @@ export function MobileSettingsTab() {
                 <path className="companion-qr-fg" d={pairing.qrPath} />
               </svg>
               <div className="companion-qr-meta">
-                <strong>Expires in {secondsLeft}s</strong>
+                <strong>Expires in {timeLeft(secondsLeft)}</strong>
                 <button
                   className="secondary-button"
-                  onClick={() => void copyText(pairing.uri, "Pairing link")}
+                  disabled={busy}
+                  onClick={() => void copyPairingLink()}
                   type="button"
                 >
                   Copy pairing link
                 </button>
+                <p className="companion-qr-note" role="status">
+                  {linkNotice ??
+                    "No camera? Copy the link and paste it in the app. It lasts ten minutes."}
+                </p>
               </div>
             </div>
           )}
         </>
       ),
-      detail: "Scan it in the Teyrin app. It works for two minutes.",
+      detail: "Scan the code in the Teyrin app, or copy a link to paste there.",
       done: activeDevices.length > 0,
       title: "Pair your phone",
     },
@@ -402,7 +435,7 @@ export function MobileSettingsTab() {
                 <span>
                   {device.deviceName}{" "}
                   <small>
-                    Last seen {relativeTime(device.lastSeenAt).toLowerCase()}
+                    Last seen {relativeTimeInline(device.lastSeenAt)}
                   </small>
                 </span>
                 <button
