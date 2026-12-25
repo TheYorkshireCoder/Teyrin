@@ -384,6 +384,7 @@
     "tests-main/afternoon-review-regressions.test.ts",
     "tests-main/many-chats.test.ts",
     "tests-main/shell-delete-check.test.ts",
-    "tests-main/native-connector-tools.test.ts"
+    "tests-main/native-connector-tools.test.ts",
+    "tests-main/documents-in-folder.test.ts"
   ]
 }

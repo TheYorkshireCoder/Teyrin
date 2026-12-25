@@ -53,6 +53,8 @@ import type {
  */
 
 export const MAX_HOST_FILE_BYTES = 1024 * 1024;
+/** Documents carry pictures, so they may be larger than source files. */
+export const MAX_HOST_DOCUMENT_BYTES = 64 * 1024 * 1024;
 export const NON_GIT_BASE_COMMIT = "0".repeat(40);
 const MAX_READ_OUTPUT_BYTES = 96 * 1024;
 const MAX_GREP_OUTPUT_BYTES = 64 * 1024;
@@ -992,6 +994,60 @@ async function atomicWriteFile(
     }
     throw error;
   }
+}
+
+/**
+ * Puts a finished document in the folder without touching a file already
+ * there. The name is claimed first, which works on disks that have no hard
+ * links, such as a USB stick. Only the exact version named by `replaceSha256`
+ * may be replaced.
+ */
+export async function placeHostDocument(
+  hostPath: string,
+  relPath: string,
+  bytes: Buffer,
+  replaceSha256?: string,
+): Promise<"created" | "replaced" | "taken"> {
+  const {
+    fullPath,
+    realRoot,
+    relPath: clean,
+  } = await resolveHostFilePath(hostPath, relPath, { forWrite: true });
+  await mkdir(dirname(fullPath), { recursive: true });
+  // Re-verify containment after mkdir.
+  await resolveHostFilePath(hostPath, clean, { forWrite: true });
+  try {
+    await writeFile(fullPath, "", { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const info = await lstat(fullPath);
+    if (!info.isFile() || info.size > MAX_HOST_DOCUMENT_BYTES) return "taken";
+    const current = createHash("sha256")
+      .update(await readFile(fullPath))
+      .digest("hex");
+    if (current !== replaceSha256) return "taken";
+    await atomicWriteFile(fullPath, bytes, realRoot);
+    return "replaced";
+  }
+  try {
+    await atomicWriteFile(fullPath, bytes, realRoot);
+  } catch (error) {
+    await rm(fullPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  return "created";
+}
+
+/** What is already at a relative path, if anything. */
+export async function hostEntryKind(
+  hostPath: string,
+  relPath: string,
+): Promise<"folder" | "other" | undefined> {
+  const { fullPath } = await resolveHostFilePath(hostPath, relPath, {
+    allowRoot: true,
+  });
+  const info = await lstat(fullPath).catch(() => undefined);
+  return info ? (info.isDirectory() ? "folder" : "other") : undefined;
 }
 
 /** Atomically writes a UTF-8 file strictly inside `hostPath`. */

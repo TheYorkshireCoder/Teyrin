@@ -2104,6 +2104,11 @@ export function codeTools(context: CodeToolContextV1): TrustedChatToolV1[] {
           const content = args["content"];
           if (typeof content !== "string")
             throw new TypeError("Send a patch, or a path with its content.");
+          // Text under an Office name is a file Word or Excel cannot open.
+          if (/\.(?:docx|pptx|xlsx)$/iu.test(path.trim()))
+            throw new TypeError(
+              "This tool writes plain text, which cannot make a Word, PowerPoint or Excel file. Use a documents tool with saveTo, or a script.",
+            );
           const rawExpectedHash = optionalString(args, "expected_hash", 80);
           if (rawExpectedHash !== undefined) {
             const expectedHash = normaliseExpectedHash(rawExpectedHash);
@@ -4886,7 +4891,7 @@ export function worktreeTools(
 }
 
 /** Where a full path sits below a folder, or undefined when it does not. */
-function pathInside(root: string, path: string): string | undefined {
+export function pathInside(root: string, path: string): string | undefined {
   const below = (at: string) => {
     const inside = relative(root, at);
     return inside === ".." ||
@@ -4910,7 +4915,10 @@ function pathInside(root: string, path: string): string | undefined {
  * alone when the folder really holds something by that first name, or when only
  * the folder's own name matches and the shorter path leads nowhere.
  */
-function withoutFolderName(root: string, path: string): string | undefined {
+export function withoutFolderName(
+  root: string,
+  path: string,
+): string | undefined {
   const parts = path.replaceAll("\\", "/").split("/");
   if (parts.includes("..") || existsSync(join(root, parts[0]!))) {
     return undefined;

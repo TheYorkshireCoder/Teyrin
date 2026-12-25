@@ -101,6 +101,8 @@ const DOCUMENT_ESSENTIAL_TOOLS: readonly string[] = [
   "documents.programme",
   "documents.priced",
   "documents.edit",
+  // Offered only while the chat has a folder it may write in.
+  "documents.save",
   "documents.read",
   "files.read",
   "files.list",
@@ -133,6 +135,7 @@ const LOCAL_FULL_CORE_TOOLS: readonly string[] = [
   "documents.priced",
   "documents.create",
   "documents.edit",
+  "documents.save",
   "web.search",
   "web.fetch",
   "weather.forecast",
@@ -364,6 +367,7 @@ const MUTATING_TOOL_NAMES = new Set<string>([
   "documents.edit",
   "documents.priced",
   "documents.programme",
+  "documents.save",
   "git.branch",
   "git.checkout",
   "git.commit",
@@ -719,7 +723,7 @@ export function analyzeConversationTurnIntent(input: {
     (RECENT_DOCUMENT_CONTEXT_RE.test(recentContext) ||
       CONSTRUCTION_DOCUMENT_RE.test(recentContext) ||
       TRADE_DOCUMENT_RE.test(recentContext)) &&
-    /\b(add\s+a\s+slide|update|edit|revise|expand|shorten|export|regenerate|remake|turn\s+(?:that|this|it)\s+into)\b/i.test(
+    /\b(add\s+a\s+slide|update|edit|revise|expand|shorten|export|save|regenerate|remake|turn\s+(?:that|this|it)\s+into)\b/i.test(
       prompt,
     );
   const hasDocumentIntent =

@@ -101,6 +101,7 @@ const TOOL_NAME_SLIPS: Readonly<Record<string, string>> = {
   "document.create": "documents.create",
   "document.edit": "documents.edit",
   "documents.fill": "documents.edit",
+  "documents.export": "documents.save",
   "documents.write": "documents.create",
   "files.create": "documents.create",
   "files.edit": "documents.edit",

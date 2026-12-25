@@ -6,6 +6,7 @@ import type * as ChatRuntimeModule from "@teyrin/chat-runtime" with {
   "resolution-mode": "import",
 };
 import type {
+  ChatRunArtifactLocatorV1,
   DataClassification,
   JsonObject,
   ModelEvent,
@@ -32,7 +33,9 @@ import {
   memoryTools,
   workspaceSearchTool,
   DocumentRequestError,
+  type DocumentToolHandlersV1,
 } from "./chat-tools.js";
+import { NOT_SAVED, saveDocumentsToFolder } from "./document-folder.js";
 import {
   formDetails,
   inventedDetails,
@@ -579,6 +582,23 @@ export function requestsExplicitInteractiveBrowserInCoding(
   return false;
 }
 
+/**
+ * Whether a message in a project folder asks for a document: named by its
+ * type ("in Word"), or as something like a quote or a risk assessment, as
+ * long as it is not about code for one ("add an invoice component").
+ */
+export function wantsDocumentsInCoding(
+  prompt: string,
+  recentMessages?: readonly ToolProfileRecentMessageV1[],
+): boolean {
+  if (ACTIVE_CODING_DOCUMENTS_RE.test(prompt)) return true;
+  const intent = analyzeConversationTurnIntent({
+    prompt,
+    ...(recentMessages ? { recentMessages } : {}),
+  });
+  return intent.hasDocumentIntent && !intent.hasCodingIntent;
+}
+
 function isMcpToolExplicitlyRequested(
   toolName: string,
   prompt: string,
@@ -621,7 +641,7 @@ export function filterActiveCodingSessionTools<
   const allowBrowser =
     options.browserSessionActive === true ||
     requestsExplicitInteractiveBrowserInCoding(prompt, options.recentMessages);
-  const allowDocuments = ACTIVE_CODING_DOCUMENTS_RE.test(prompt);
+  const allowDocuments = wantsDocumentsInCoding(prompt, options.recentMessages);
   const allowMail = ACTIVE_CODING_MAIL_RE.test(prompt);
   const allowCalendar = ACTIVE_CODING_CALENDAR_RE.test(prompt);
   const allowWeather = ACTIVE_CODING_WEATHER_RE.test(prompt);
@@ -681,6 +701,24 @@ export function filterActiveCodingSessionTools<
     }
     return true;
   });
+}
+
+/** The files this chat made, or the latest ones when no id is given. */
+function documentsMadeInChat(
+  ctx: FounderRuntimeContext,
+  conversationId: string,
+  taskId: string,
+  artifactId: string | undefined,
+): readonly ChatRunArtifactLocatorV1[] {
+  const batches = [
+    ...ctx.state.founderState
+      .listChatRuns(conversationId)
+      .flatMap((run) => run.attempts.map((entry) => entry.artifactLocators)),
+    ctx.state.documentRuntime.artifactLocatorsForTask(taskId),
+  ].filter((batch) => batch.length > 0);
+  if (artifactId === undefined) return batches.at(-1) ?? [];
+  const found = batches.flat().find((entry) => entry.artifactId === artifactId);
+  return found ? [found] : [];
 }
 
 export async function assembleChatTurnToolsAndContext(
@@ -809,6 +847,76 @@ export async function assembleChatTurnToolsAndContext(
   // The folder this chat moved to during this turn (opened by name, or a new
   // worktree for "start working on it"). The code tools follow it at once.
   let chatLinkedWorkspaceId: string | undefined;
+  // Whether this message may open a folder part-way through.
+  const mayOpenFolder = Boolean(
+    !activeCodeWorkspace &&
+    !isPrivate &&
+    !options?.scheduledReadOnly &&
+    options?.approveWrite &&
+    (chat.author === undefined || chat.author === "owner") &&
+    (mentionsCodebaseWork(chat.prompt) || asksToBuildSomethingNew(chat.prompt)),
+  );
+  // Documents may be saved in the folder on the same terms as code edits:
+  // the owner's own message, and never in a look-only or scheduled turn.
+  const documentFolder: DocumentToolHandlersV1["folder"] =
+    (activeCodeWorkspace || mayOpenFolder) &&
+    !isPrivate &&
+    !options?.scheduledReadOnly &&
+    options?.approveWrite &&
+    (chat.author === undefined || chat.author === "owner") &&
+    !reviewOnly &&
+    chat.chatMode !== "plan" &&
+    !(chat.chatMode === "ask" && routeReadOnlyCeiling !== false)
+      ? {
+          made: (artifactId) =>
+            documentsMadeInChat(ctx, conversationId, taskId, artifactId),
+          save: async (locators, saveTo, classification) => {
+            const id = chatLinkedWorkspaceId ?? activeCodeWorkspace?.id;
+            const workspace = rtCodeWorkspaces(ctx)
+              .list()
+              .find((entry) => entry.id === id);
+            if (!workspace)
+              return `${NOT_SAVED}: no folder is open in this chat.`;
+            try {
+              const root = codeWorkspaceHostRoot(workspace);
+              const { message, paths } = await saveDocumentsToFolder({
+                actor: { kind: "agent" },
+                classification: highestDataClassification([
+                  classification ?? "internal",
+                  turnState.observedClassification,
+                  ...locators.map(
+                    ({ artifactId }) =>
+                      ctx.state.documentRuntime.officeArtifact(artifactId)
+                        ?.classification ??
+                      ctx.state.documentRuntime.readStructuredArtifact(
+                        artifactId,
+                      )?.classification ??
+                      ctx.state.documentRuntime.pdfArtifact(artifactId)
+                        ?.classification ??
+                      "confidential",
+                  ),
+                ]),
+                documents: locators.map(({ artifactId, versionId }) =>
+                  ctx.state.documentRuntime.getArtifactDownload({
+                    artifactId,
+                    versionId,
+                  }),
+                ),
+                owner: conversationId,
+                ...(root ? { root } : {}),
+                saveTo,
+                workspaceId: workspace.id,
+                workspaces: rtCodeWorkspaces(ctx),
+              });
+              if (paths.length === 0) return message;
+              rtCodeChanged(ctx, workspace.id);
+              return message;
+            } catch (error) {
+              return `${NOT_SAVED}: ${error instanceof Error ? error.message : "it could not be written."} The file is in the chat.`;
+            }
+          },
+        }
+      : undefined;
 
   // The owner's Settings; never changed by a model, page or tool result.
   const uploadRoot =
@@ -1284,9 +1392,10 @@ export async function assembleChatTurnToolsAndContext(
             )
           : []),
         ...(!isActiveCodingWorkspaceTurn ||
-        ACTIVE_CODING_DOCUMENTS_RE.test(chat.prompt)
+        wantsDocumentsInCoding(chat.prompt, recentTurnMessages)
           ? documentTools(
               {
+                ...(documentFolder ? { folder: documentFolder } : {}),
                 artifactClassification: (artifactId) =>
                   ctx.state.documentRuntime.officeArtifact(artifactId)
                     ?.classification ??
@@ -1960,14 +2069,7 @@ export async function assembleChatTurnToolsAndContext(
   // owner approves it. The code tools join the loop on the next round, bound
   // to that folder; later turns use it as the chat's saved folder.
   const lateFolderTools: ChatRuntimeModule.TrustedChatToolV1[] = [];
-  if (
-    !activeCodeWorkspace &&
-    !isPrivate &&
-    !options?.scheduledReadOnly &&
-    options?.approveWrite &&
-    (chat.author === undefined || chat.author === "owner") &&
-    (mentionsCodebaseWork(chat.prompt) || asksToBuildSomethingNew(chat.prompt))
-  ) {
+  if (mayOpenFolder && options?.approveWrite) {
     const gate = rtWriteGate(
       ctx,
       taskId,

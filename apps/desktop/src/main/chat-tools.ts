@@ -12,6 +12,11 @@ import type {
   SourceCitation,
 } from "@teyrin/contracts" with { "resolution-mode": "import" };
 
+import {
+  NOT_SAVED,
+  withTypeOf,
+  type SaveToFolderV1,
+} from "./document-folder.js";
 import type { FilePageViewV1, PageAreaV1 } from "./file-page-view.js";
 import {
   describeMeasure,
@@ -690,6 +695,14 @@ export interface DocumentToolHandlersV1 {
     },
     signal: AbortSignal | undefined,
   ) => Promise<DocumentCreationResultV1>;
+  /** Left out unless the chat has a folder open that it may write in. */
+  readonly folder?: {
+    /** Files already made in this chat; the latest when no id is given. */
+    readonly made: (
+      artifactId: string | undefined,
+    ) => readonly ChatRunArtifactLocatorV1[];
+    readonly save: SaveToFolderV1;
+  };
 }
 
 const TEXT = (maxLength: number): JsonObject => ({
@@ -1275,11 +1288,20 @@ const PRICED_TOOL = {
   name: "documents.priced",
 };
 
+const SAVE_TO: JsonObject = {
+  description:
+    "File name, or path inside the open project folder, such as quote.docx. Give it whenever the person wants the file in their folder or names the file; without it the file is only in the chat.",
+  maxLength: 500,
+  minLength: 1,
+  type: "string",
+};
+
 /**
  * documents.create and documents.edit: the model writes a structured plan or
  * a list of edits; main builds the Office file, the isolated worker checks
  * and renders it, and the result is attached to the answer. Files are only
- * ever written as new artifacts; an original is never changed.
+ * ever written as new artifacts; an original is never changed. With a folder
+ * open, a copy can go there too, under a name that is free.
  */
 export function documentTools(
   handlers: DocumentToolHandlersV1,
@@ -1295,13 +1317,22 @@ export function documentTools(
     maxResultBytes,
   };
   const MAX_DOCUMENT_TOOL_RESULT_CHARS = 1_200;
-  const { priced, programme } = handlers;
+  const { folder, priced, programme } = handlers;
   const run = async (
     action: () => Promise<DocumentCreationResultV1>,
+    saveTo: string | undefined,
     maxChars = MAX_DOCUMENT_TOOL_RESULT_CHARS,
   ): Promise<TrustedChatToolResultV1> => {
     try {
       const created = await action();
+      const saved =
+        folder && saveTo
+          ? `${await folder.save(
+              created.artifactLocators,
+              saveTo,
+              created.classification,
+            )}\n`
+          : "";
       const boundedMessage =
         created.message.length > maxChars
           ? `${created.message.slice(0, maxChars - 1).trimEnd()}…`
@@ -1309,7 +1340,10 @@ export function documentTools(
       return {
         artifactLocators: created.artifactLocators,
         classification: created.classification ?? "internal",
-        content: truncateUtf8(boundedMessage, maxResultBytes - 256),
+        content: truncateUtf8(
+          `${saved}${boundedMessage}`,
+          maxResultBytes - 256,
+        ),
         ...(created.images?.length ? { images: created.images } : {}),
         status: "success",
       };
@@ -1322,9 +1356,52 @@ export function documentTools(
       throw error;
     }
   };
-  return [
-    {
+  /** Adds saveTo to a tool, only while there is a folder to save in. */
+  const withSaving = (tool: {
+    readonly definition: TrustedChatToolV1["definition"];
+    readonly label: string;
+    readonly maxChars?: number;
+    /** The formats the tool can make, when it can make several. */
+    readonly formats?: readonly string[];
+    make(
+      args: JsonObject,
+      signal: AbortSignal | undefined,
+    ): Promise<DocumentCreationResultV1>;
+  }): TrustedChatToolV1 => {
+    const schema = tool.definition.inputSchema as JsonObject;
+    return {
       ...base,
+      definition: folder
+        ? {
+            ...tool.definition,
+            inputSchema: {
+              ...schema,
+              properties: {
+                ...(schema["properties"] as JsonObject),
+                saveTo: SAVE_TO,
+              },
+            },
+          }
+        : tool.definition,
+      effectClass: "write" as const,
+      label: tool.label,
+      name: tool.definition.name,
+      execute: (given, signal) => {
+        const { saveTo, ...rest } = given;
+        const args =
+          tool.formats && folder && typeof saveTo === "string"
+            ? withTypeOf(rest, saveTo, tool.formats)
+            : rest;
+        return run(
+          () => tool.make(tidied(args), signal),
+          typeof saveTo === "string" ? saveTo.trim().slice(0, 500) : undefined,
+          tool.maxChars,
+        );
+      },
+    };
+  };
+  return [
+    withSaving({
       definition: {
         description:
           "Create a Word document, PDF, PowerPoint deck, Excel workbook, or validated structured deliverable (XML, CSV, TSV, JSON, JSONL, Markdown, HTML, SVG). Put a picture in with an image block, or a slide's image, giving its imageId. For XML and structured formats, supply kind plus content (and optional xsd/schemaName/schemaVersion/checkInvoiceBusinessRules). For document or pdf, supply blocks; for presentation, slides; for spreadsheet, sheets. Write it in the person's language, and give language when that isn't English.",
@@ -1405,12 +1482,9 @@ export function documentTools(
         },
         name: "documents.create",
       },
-      effectClass: "write" as const,
       label: "Creating the document…",
-      name: "documents.create",
-      execute: (argumentsValue, signal) =>
-        run(() => handlers.create(tidied(argumentsValue), signal)),
-    },
+      make: (args, signal) => handlers.create(args, signal),
+    }),
     {
       ...base,
       definition: {
@@ -1447,8 +1521,7 @@ export function documentTools(
             };
       },
     },
-    {
-      ...base,
+    withSaving({
       definition: {
         description:
           "Edit a Word, PowerPoint or Excel file the person attached (fileId from files.list) or one you created (artifactId), or fill in a Word or PDF form, saving the result as a new file; the original is never changed. Read the file first with files.read so cell references, headings and form fields are exact. Operations: Excel set_cells (cells with ref like D2 and value, = for formulas), append_rows, add_sheet, replace_text; Word append_blocks (optionally afterHeading), insert_after (blocks after the paragraph with find), replace_text, replace_paragraph and delete_paragraph (by find or paragraph number), replace_table_cell, replace_image, add_comment (text, on find), reply_comment and resolve_comment (commentId), accept_changes and reject_changes (optionally one author's), fill_fields; PDF fill_fields (name and value; yes or no for a tick box), and place_text for a form with no fields, which prints text just after the printed words in find, or at left and top in percent of page; PowerPoint append_slides, delete_slide (slide number, the first slide is 1), replace_image, replace_text. replace_image swaps picture number `picture` (counted from 1, on `slide` if given) for imageId. For a contract, policy, tender or anything someone else will review, set trackChanges so Word shows each change for them to accept or reject, with small exact edits rather than whole paragraphs, and give the reason in comment on the same operation. Never fill in a signature, declaration or answer the person hasn't given: leave it and say so.",
@@ -1586,96 +1659,123 @@ export function documentTools(
         },
         name: "documents.edit",
       },
-      effectClass: "write" as const,
       label: "Editing the document…",
-      name: "documents.edit",
-      execute: (given, signal) =>
-        run(() => {
-          const argumentsValue = tidied(given);
-          const artifactId = optionalStringArgument(
-            argumentsValue,
-            "artifactId",
-            128,
+      async make(argumentsValue, signal) {
+        const artifactId = optionalStringArgument(
+          argumentsValue,
+          "artifactId",
+          128,
+        );
+        const fileId = optionalStringArgument(argumentsValue, "fileId", 100);
+        const title = optionalStringArgument(argumentsValue, "title", 240);
+        const author = optionalStringArgument(argumentsValue, "author", 80);
+        const xsd = optionalStringArgument(argumentsValue, "xsd", 524_288);
+        const schemaName = optionalStringArgument(
+          argumentsValue,
+          "schemaName",
+          120,
+        );
+        const schemaVersion = optionalStringArgument(
+          argumentsValue,
+          "schemaVersion",
+          60,
+        );
+        const checkInvoiceBusinessRules =
+          argumentsValue["checkInvoiceBusinessRules"] === true;
+        if (Boolean(artifactId) === Boolean(fileId))
+          throw new DocumentRequestError(
+            "Give exactly one of fileId (an attached file) or artifactId (a file you created).",
           );
-          const fileId = optionalStringArgument(argumentsValue, "fileId", 100);
-          const title = optionalStringArgument(argumentsValue, "title", 240);
-          const author = optionalStringArgument(argumentsValue, "author", 80);
-          const xsd = optionalStringArgument(argumentsValue, "xsd", 524_288);
-          const schemaName = optionalStringArgument(
-            argumentsValue,
-            "schemaName",
-            120,
-          );
-          const schemaVersion = optionalStringArgument(
-            argumentsValue,
-            "schemaVersion",
-            60,
-          );
-          const checkInvoiceBusinessRules =
-            argumentsValue["checkInvoiceBusinessRules"] === true;
-          if (Boolean(artifactId) === Boolean(fileId))
-            throw new DocumentRequestError(
-              "Give exactly one of fileId (an attached file) or artifactId (a file you created).",
-            );
-          const operations = argumentsValue["operations"];
-          if (!Array.isArray(operations))
-            throw new DocumentRequestError("operations must be a list.");
-          return handlers.edit(
-            {
-              ...(artifactId ? { artifactId } : {}),
-              ...(author ? { author } : {}),
-              ...(checkInvoiceBusinessRules
-                ? { checkInvoiceBusinessRules: true }
-                : {}),
-              ...(fileId ? { fileId } : {}),
-              // add_sheet's sheet travels as sheetPlan, beside the sheet name.
-              operations: operations.map((operation) => {
-                const record = operation as JsonObject;
-                return record["op"] === "add_sheet"
-                  ? { op: "add_sheet", sheet: record["sheetPlan"] ?? null }
-                  : record;
-              }),
-              ...(schemaName ? { schemaName } : {}),
-              ...(schemaVersion ? { schemaVersion } : {}),
-              ...(title ? { title } : {}),
-              ...(argumentsValue["trackChanges"] === true
-                ? { trackChanges: true }
-                : {}),
-              ...(xsd ? { xsd } : {}),
-            },
-            signal,
-          );
-        }),
-    },
+        const operations = argumentsValue["operations"];
+        if (!Array.isArray(operations))
+          throw new DocumentRequestError("operations must be a list.");
+        return handlers.edit(
+          {
+            ...(artifactId ? { artifactId } : {}),
+            ...(author ? { author } : {}),
+            ...(checkInvoiceBusinessRules
+              ? { checkInvoiceBusinessRules: true }
+              : {}),
+            ...(fileId ? { fileId } : {}),
+            // add_sheet's sheet travels as sheetPlan, beside the sheet name.
+            operations: operations.map((operation) => {
+              const record = operation as JsonObject;
+              return record["op"] === "add_sheet"
+                ? { op: "add_sheet", sheet: record["sheetPlan"] ?? null }
+                : record;
+            }),
+            ...(schemaName ? { schemaName } : {}),
+            ...(schemaVersion ? { schemaVersion } : {}),
+            ...(title ? { title } : {}),
+            ...(argumentsValue["trackChanges"] === true
+              ? { trackChanges: true }
+              : {}),
+            ...(xsd ? { xsd } : {}),
+          },
+          signal,
+        );
+      },
+    }),
     ...(programme
       ? [
-          {
-            ...base,
+          withSaving({
             definition: PROGRAMME_TOOL,
-            effectClass: "write" as const,
             label: "Building the programme…",
-            name: PROGRAMME_TOOL.name,
-            execute: (argumentsValue: JsonObject, signal?: AbortSignal) =>
-              run(
-                () => programme(withLabels(tidied(argumentsValue)), signal),
-                9_000,
-              ),
-          },
+            make: (args, signal) => programme(withLabels(args), signal),
+            formats: ["project_xml", "pdf", "p6_xer", "xlsx"],
+            maxChars: 9_000,
+          }),
         ]
       : []),
     ...(priced
       ? [
+          withSaving({
+            definition: PRICED_TOOL,
+            label: "Working out the figures…",
+            make: (args, signal) => priced(withLabels(args), signal),
+            formats: ["pdf", "xlsx", "docx"],
+            maxChars: 9_000,
+          }),
+        ]
+      : []),
+    ...(folder
+      ? [
           {
             ...base,
-            definition: PRICED_TOOL,
+            definition: {
+              description:
+                "Save a document already made in this chat into the open project folder, unchanged. Without artifactId it saves the latest one.",
+              inputSchema: {
+                additionalProperties: false,
+                properties: { artifactId: TEXT(128), saveTo: SAVE_TO },
+                required: ["saveTo"],
+                type: "object",
+              },
+              name: "documents.save",
+            },
             effectClass: "write" as const,
-            label: "Working out the figures…",
-            name: PRICED_TOOL.name,
-            execute: (argumentsValue: JsonObject, signal?: AbortSignal) =>
-              run(
-                () => priced(withLabels(tidied(argumentsValue)), signal),
-                9_000,
-              ),
+            label: "Saving the document…",
+            name: "documents.save",
+            async execute(args: JsonObject): Promise<TrustedChatToolResultV1> {
+              const made = folder.made(
+                optionalStringArgument(args, "artifactId", 128),
+              );
+              if (made.length === 0)
+                return {
+                  content:
+                    "There is no such document in this chat. Make it first with saveTo.",
+                  status: "error",
+                };
+              const content = await folder.save(
+                made,
+                stringArgument(args, "saveTo", 500),
+                undefined,
+              );
+              return {
+                content,
+                status: content.startsWith(NOT_SAVED) ? "error" : "success",
+              };
+            },
           },
         ]
       : []),

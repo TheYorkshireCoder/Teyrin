@@ -17,6 +17,7 @@ export const COMPLETED_TOOL_LABELS: Readonly<Record<string, string>> = {
   "Creating the document": "Created the document",
   "Reading the document": "Read the document",
   "Editing the document": "Edited the document",
+  "Saving the document": "Saved the document",
   "Listing workspaces": "Listed workspaces",
   "Cloning the repository": "Cloned repository",
   "Reading code": "Read code",

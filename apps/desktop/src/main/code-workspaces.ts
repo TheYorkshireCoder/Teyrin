@@ -73,6 +73,9 @@ import {
   replaceHostFile,
   resolveHostFilePath,
   writeHostFile,
+  hostEntryKind,
+  MAX_HOST_DOCUMENT_BYTES,
+  placeHostDocument,
 } from "./code-host-workspace.js";
 import {
   assertExportRelativePath,
@@ -1282,6 +1285,146 @@ export class CodeWorkspaces {
       );
     await this.checkpoint(id, label, actor);
     return `Wrote ${file} (${bytes.byteLength} bytes).`;
+  }
+
+  /** Documents saved into folders this session, by workspace and path. */
+  readonly #savedDocuments = new Map<
+    string,
+    { readonly owner: string; readonly sha256: string }
+  >();
+
+  /**
+   * Saves a finished document into the workspace as an undoable change. A file
+   * that is already there keeps its name and this one gets a number, unless it
+   * is the version the same chat saved before and nobody has changed since.
+   */
+  async saveDocument(
+    id: string,
+    file: {
+      readonly bytes: Uint8Array;
+      readonly extension: string;
+      /** The name to use when `path` is empty or a folder. */
+      readonly fileName: string;
+      readonly path?: string;
+    },
+    owner: string,
+    actor?: CheckpointActorV1,
+  ): Promise<{
+    readonly path: string;
+    readonly replaced: boolean;
+    readonly wanted: string;
+  }> {
+    const workspace = this.get(id);
+    const bytes = Buffer.from(file.bytes);
+    if (bytes.byteLength > MAX_HOST_DOCUMENT_BYTES)
+      throw new CodeWorkspaceError("That document is too large to save there.");
+    const direct = this.#directHost(workspace);
+    const given = (file.path ?? "").trim().replaceAll("\\", "/");
+    const inFolder =
+      given === "" ||
+      given === "." ||
+      given.endsWith("/") ||
+      (direct !== undefined &&
+        (await this.#wrapHost(() => hostEntryKind(direct.hostPath, given))) ===
+          "folder");
+    const folder = inFolder ? given.replace(/\/+$/u, "") : undefined;
+    const wanted = assertNotGitPath(
+      assertRelativePath(
+        folder === undefined
+          ? given
+          : folder === "" || folder === "."
+            ? file.fileName
+            : `${folder}/${file.fileName}`,
+      ),
+    );
+    const suffix = `.${file.extension}`;
+    const stem = wanted.toLowerCase().endsWith(suffix)
+      ? wanted.slice(0, -suffix.length)
+      : wanted;
+    for (let number = 1; number <= 99; number += 1) {
+      const path = `${stem}${number === 1 ? "" : ` (${number})`}${suffix}`;
+      const key = `${id}\0${path}`;
+      const earlier = this.#savedDocuments.get(key);
+      const ownSha256 = earlier?.owner === owner ? earlier.sha256 : undefined;
+      // Someone else's file is never tracked, so undo can never touch it.
+      if (
+        direct &&
+        ownSha256 === undefined &&
+        (await this.#wrapHost(() => hostEntryKind(direct.hostPath, path)))
+      )
+        continue;
+      if (direct && !direct.isGit)
+        await this.#wrapHost(() =>
+          this.#nonGitTracker(id, direct.hostPath).recordBeforeMutation([path]),
+        );
+      const outcome = direct
+        ? await this.#wrapHost(() =>
+            placeHostDocument(direct.hostPath, path, bytes, ownSha256),
+          )
+        : await this.#placeSandboxDocument(id, path, bytes, ownSha256);
+      if (outcome === "taken") continue;
+      this.#savedDocuments.set(key, {
+        owner,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+      if (direct) this.#markHostDirty(id);
+      await this.checkpoint(id, `Save ${path}`, actor);
+      return {
+        path,
+        replaced: outcome === "replaced",
+        wanted: `${stem}${suffix}`,
+      };
+    }
+    throw new CodeWorkspaceError(
+      `There are already too many files named like ${stem}${suffix}. Give another name.`,
+    );
+  }
+
+  /** The same rules as `placeHostDocument`, for a workspace in the sandbox. */
+  async #placeSandboxDocument(
+    id: string,
+    path: string,
+    bytes: Buffer,
+    replaceSha256: string | undefined,
+  ): Promise<"created" | "replaced" | "taken"> {
+    const result = await this.sandbox.run(
+      id,
+      [
+        SANDBOX_PATH_GUARD_SH,
+        `f=${sh(path)}`,
+        `teyrin_check_path write "$f" || exit $?`,
+        `mkdir -p -- "$(dirname -- "$f")"`,
+        `teyrin_check_path write "$f" || exit $?`,
+        `known=${sh(replaceSha256 ?? "")}`,
+        `if [ -e "$f" ] || [ -L "$f" ]; then`,
+        `  [ -n "$known" ] && [ -f "$f" ] && [ ! -L "$f" ] || { echo TAKEN; exit 0; }`,
+        `  now=$( (sha256sum -- "$f" 2>/dev/null || shasum -a 256 -- "$f") | cut -d' ' -f1 | tr -d '\\\\')`,
+        `  [ "$now" = "$known" ] || { echo TAKEN; exit 0; }`,
+        `  said=REPLACED`,
+        `else`,
+        `  (set -C; : > "$f") 2>/dev/null || { [ -e "$f" ] && { echo TAKEN; exit 0; }; echo "cannot create $f"; exit 2; }`,
+        `  said=CREATED`,
+        `fi`,
+        `tmp="$(dirname -- "$f")/.teyrin-tmp-$$-$RANDOM"`,
+        `trap 'rm -f -- "$tmp"' EXIT`,
+        `cat > "$tmp" || exit 2`,
+        `teyrin_check_path write "$f" || exit $?`,
+        `mv -f -T -- "$tmp" "$f" || exit 2`,
+        `trap - EXIT`,
+        `echo "$said"`,
+      ].join("\n"),
+      { input: bytes },
+    );
+    const said = result.output.trim().split("\n").at(-1);
+    if (result.exitCode !== 0 || !said)
+      throw new CodeWorkspaceError(
+        `The document could not be saved: ${result.output.slice(0, 300)}`,
+      );
+    return said === "TAKEN"
+      ? "taken"
+      : said === "REPLACED"
+        ? "replaced"
+        : "created";
   }
 
   /**

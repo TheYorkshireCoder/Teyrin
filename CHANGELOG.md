@@ -12,6 +12,23 @@ All notable changes are recorded here using the Keep a Changelog structure.
   it or put words around it. On Android, one button pastes the link and pairs, and
   the boxes asking for details the computer never showed are gone.
 
+## 0.10.7 (25 December 2026)
+
+### Added
+
+- Ask for a document "in this folder", or give it a file name, and Teyrin saves it
+  straight into the project folder the chat has open: Word, PDF, Excel, PowerPoint,
+  quotes and invoices, programmes and edited copies. "Save it in the folder" works
+  afterwards too. A file already there is never overwritten; the new one gets a
+  number instead. It appears under Changes, where it can be undone.
+- A project folder now offers the document tools when you ask for a quote, an
+  invoice, a risk assessment and the like, not only when you name Word or Excel.
+
+### Fixed
+
+- The code tools can no longer write plain text under a Word, Excel or PowerPoint
+  name, which made a file that would not open.
+
 ## 0.10.6 (25 December 2026)
 
 ### Fixed
