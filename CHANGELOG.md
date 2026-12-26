@@ -12,6 +12,37 @@ All notable changes are recorded here using the Keep a Changelog structure.
   it or put words around it. On Android, one button pastes the link and pairs, and
   the boxes asking for details the computer never showed are gone.
 
+## 0.10.15 (26 December 2026)
+
+### Fixed
+
+- **Eliminated multi-second freezes with a connected phone and at launch:**
+  - `companion-bridge.ts` now caches conversation previews by change stamp,
+    coalesces bursts of simultaneous chat-list refreshes, and enriches missing
+    previews one at a time in the background only while no AI chat is running
+    (eliminating the 1.3–4.3 s freezes caused by opening 30 full chats on every
+    chat start).
+  - `rtConfiguredProviders` no longer blocks non-OpenRouter chats (such as
+    DeepSeek, Claude, OpenAI, or local models) or warm cached catalogues waiting
+    up to 3 seconds for OpenRouter's background refresh.
+  - `TrustedActionRepositoryV1.warmVerifiedChain` pre-verifies large
+    permissions histories (28,000+ entries) in small yielded chunks after
+    launch so the first command never freezes.
+  - Startup `recoverInterruptedChatRunsAsync` checks saved chats in small
+    yielded batches instead of blocking the main thread at launch.
+  - Added privacy-safe local step-timing logs (`timings.jsonl`, step names and
+    timings only; skipped for incognito and vault chats).
+- **Quote comparison omission safeguard (`office-writer`):** Supplier wording
+  checks now always run before any AI-assigned `negativeLineKind` label, so an
+  AI labelling `"Omit painting and decorating, by others"` as a discount can
+  never hide omitted scope.
+- **Local CLI timeout detection & per-tool cache (`model-fabric` &
+  `local-cli-providers`):** `runSimpleCommand` now returns an explicit
+  `timedOut` flag (verified with a real slow subprocess) so slow Antigravity
+  probes reliably report `"unknown"` and preserve the last confirmed sign-in
+  status; uninstalled tools no longer shorten the 6-hour cache TTL for
+  installed signed-in tools.
+
 ## 0.10.14 (26 December 2026)
 
 ### Fixed

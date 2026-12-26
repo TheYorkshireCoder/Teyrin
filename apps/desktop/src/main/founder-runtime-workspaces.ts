@@ -43,6 +43,7 @@ import type {
 } from "./model-scorecard.js";
 import { codeId, resolveProjectContext } from "./founder-runtime-helpers.js";
 import { rtCatalogueStore } from "./founder-runtime-providers.js";
+import { startStepTimer } from "./step-timing.js";
 import {
   CODE_REMOTE_STATUS_TTL_MS,
   type FounderRuntimeContext,
@@ -345,6 +346,18 @@ export function realFolder(path: string): string {
 
 /** The owner picked this folder in a dialog main showed. */
 export async function openCodeFolder(
+  ctx: FounderRuntimeContext,
+  hostPath: string,
+): Promise<CodeWorkspaceV1> {
+  const timing = startStepTimer("open_folder");
+  try {
+    return await openFolderOnce(ctx, hostPath);
+  } finally {
+    timing.finish();
+  }
+}
+
+async function openFolderOnce(
   ctx: FounderRuntimeContext,
   hostPath: string,
 ): Promise<CodeWorkspaceV1> {

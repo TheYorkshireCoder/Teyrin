@@ -3450,15 +3450,24 @@ export async function developmentModelBindings(
 
 /**
  * The provider routes configured now. OpenRouter's catalogue is kept fresh
- * in the background; a request waits briefly for a refresh already under
- * way (at start-up) but never starts one, so expired metadata is still
- * never trusted and no request pays for the refresh.
+ * in the background; we only wait briefly for an in-flight start-up refresh
+ * when the request can actually use OpenRouter AND no cached catalogue exists
+ * yet, so chats targeting DeepSeek/Claude/OpenAI/local models never stall.
  */
 export async function rtConfiguredProviders(
   ctx: FounderRuntimeContext,
+  options?: { readonly waitForOpenRouter?: boolean },
 ): Promise<RuntimeProviderDefinition[]> {
+  let permittedOpenRouterModels = await rtCatalogueStore(ctx)
+    .permittedModelIds()
+    .catch(() => []);
   const pending = ctx.state.openRouterCatalogueRefresh;
-  if (pending) {
+  const shouldWaitForOpenRouter =
+    options?.waitForOpenRouter !== false &&
+    Boolean(pending) &&
+    permittedOpenRouterModels.length === 0 &&
+    rtHasProviderCredential(ctx, "openrouter");
+  if (pending && shouldWaitForOpenRouter) {
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
       pending.catch(() => undefined),
@@ -3466,10 +3475,10 @@ export async function rtConfiguredProviders(
         timer = setTimeout(resolve, CATALOGUE_WAIT_MS);
       }),
     ]).finally(() => clearTimeout(timer));
+    permittedOpenRouterModels = await rtCatalogueStore(ctx)
+      .permittedModelIds()
+      .catch(() => []);
   }
-  const permittedOpenRouterModels = await rtCatalogueStore(ctx)
-    .permittedModelIds()
-    .catch(() => []);
   const confidentialOptIn = new Set(
     ctx.runtime.getConfidentialCloudProviders(),
   );

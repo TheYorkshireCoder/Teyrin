@@ -195,6 +195,7 @@ import {
   rtRecordScorecardEvent,
   rtRecordVerifiedScorecardOutcome,
 } from "./founder-runtime-workspaces.js";
+import { startStepTimer, type StepTimerV1 } from "./step-timing.js";
 
 const LOCAL_ASK_EXPLICIT_TOOL_CUE_PATTERNS: readonly RegExp[] = [
   // File paths, extensions, or explicit workspace/file actions
@@ -323,6 +324,29 @@ export function buildRouteResolutionMemoKey(
 export async function* streamChat(
   rawCtx: FounderRuntimeContext,
   input: unknown,
+  searchSources?: (
+    query: string,
+  ) => Promise<readonly FounderChatEvidenceSource[]>,
+  options?: FounderStreamChatOptions,
+): AsyncGenerator<FounderChatStreamEventV1> {
+  const privacyMode = (input as { privacyMode?: unknown } | null | undefined)
+    ?.privacyMode;
+  const timing = startStepTimer(
+    "chat",
+    privacyMode === undefined || privacyMode === "standard",
+  );
+  try {
+    yield* streamTimedChat(rawCtx, input, timing, searchSources, options);
+  } finally {
+    // A chat that stops before the AI is asked still shows where it got to.
+    timing.finish();
+  }
+}
+
+async function* streamTimedChat(
+  rawCtx: FounderRuntimeContext,
+  input: unknown,
+  timing: StepTimerV1,
   searchSources?: (
     query: string,
   ) => Promise<readonly FounderChatEvidenceSource[]>,
@@ -748,6 +772,7 @@ export async function* streamChat(
     : (
         await ctx.state.workspaceFileRuntime.manifest(resolvedConversationId)
       ).filter((file) => !excludedFileIdSet.has(file.fileId));
+  timing.mark("files_listed");
   const attachedImages = isPrivate
     ? (chat.ephemeralAttachments ?? []).flatMap((block) => {
         if (
@@ -811,6 +836,7 @@ export async function* streamChat(
               .catch(() => false)
           : Promise.resolve(false),
       ]);
+  timing.mark("project_read");
   const slashExpansion =
     projectInstructions && projectInstructions.commands.length > 0
       ? expandSlashCommand(chat.prompt, projectInstructions.commands)
@@ -872,16 +898,26 @@ export async function* streamChat(
     ...conversationFiles.map((file) => extname(file.displayName)),
     ...attachedImages.map((image) => extname(image.displayName)),
   ].filter((ext) => ext.length > 0);
+  const canUseOpenRouterForChat =
+    !chat.routeId ||
+    chat.routeId === "auto" ||
+    chat.routeId.startsWith("auto:") ||
+    chat.routeId === "openrouter";
   const backgroundClassifierProviders =
     !isPrivate &&
     runClassification !== "restricted" &&
     !options?.scheduledReadOnly
-      ? (await rtConfiguredProviders(ctx)).filter(
+      ? (
+          await rtConfiguredProviders(ctx, {
+            waitForOpenRouter: canUseOpenRouterForChat,
+          })
+        ).filter(
           (definition) =>
             !isLocalCliProviderId(definition.id) &&
             definition.manualOnly !== true,
         )
       : [];
+  timing.mark("providers_loaded");
   const confidentialCloudAllowed = backgroundClassifierProviders.some(
     (definition) =>
       definition.policy.dataPolicy.allowedClassifications.includes(
@@ -990,7 +1026,9 @@ export async function* streamChat(
     chatMode: resolvedChatMode,
   };
 
+  timing.mark("mode_chosen");
   if (resolvedChatMode === "orchestrate") {
+    timing.finish();
     if (shouldUseNonGitOrchestrator(routeDecision, isGitRepo)) {
       yield* rtStreamNonGitOrchestrateChat(ctx, {
         chat: resolvedChat,
@@ -1075,6 +1113,7 @@ export async function* streamChat(
     codingLoopBudgetActive,
     targetingLocalModel,
   );
+  timing.mark("limits_loaded");
   const runDeadlineMs =
     Number.isFinite(loopLimits.maxWallClockMs) && loopLimits.maxWallClockMs > 0
       ? Date.now() + loopLimits.maxWallClockMs
@@ -1114,6 +1153,7 @@ export async function* streamChat(
       "orphaned_run_recovered",
     );
   }
+  timing.mark("older_runs_checked");
   const maxResultBytes = loopRunStore.limits.maxResultBytesPerCall;
   const webSession =
     privacyMode === "vault" ||
@@ -1136,6 +1176,7 @@ export async function* streamChat(
     jsonSchema: true,
     toolCalling: true,
   });
+  timing.mark("tools_allowed");
   // Images go to the model only when a route that can see them exists.
   // Never silently strip an attached image — fall back from tools+vision to
   // vision-only if needed, or raise a clear actionable error.
@@ -1206,6 +1247,7 @@ export async function* streamChat(
           .cleanHostRevision(activeCodeWorkspace.id)
           .catch(() => undefined)
       : undefined;
+  timing.mark("folder_checked");
   const isLeanLocalAsk =
     (chat.chatMode === "ask" || routeDecision.readOnlyCeiling === true) &&
     precomputedChatMode === "ask" &&
@@ -1329,12 +1371,14 @@ export async function* streamChat(
     streamAdapterFor,
     taskEvents,
     taskId,
+    timing,
     toolsAvailable,
     turnState,
     usageCostUsd,
     webSession,
   });
 
+  timing.mark("request_prepared");
   // Pre-query hybrid semantic + BM25 recall off-blocking-path (bounded so
   // an offline Ollama instance adds zero latency and falls back to BM25).
   // F01 boundary: never pull higher-sensitivity turns (e.g. confidential or
@@ -1349,6 +1393,7 @@ export async function* streamChat(
         conversationId,
         maxCrossConversationClassification,
       );
+  timing.mark("recall_done");
   const toolLabelsByName = new Map(
     tools.map((tool) => [tool.name, tool.label]),
   );
@@ -2075,6 +2120,7 @@ export async function* streamChat(
               ? ""
               : "ollama-local";
           roundDispatched = true;
+          timing.mark("asked_ai");
           let draftedTool: { characters: number; name?: string } = {
             characters: 0,
           };
@@ -2085,6 +2131,7 @@ export async function* streamChat(
             apiKey,
             { ...effectiveStreamOptions, onToolDraft: reportToolDraft },
           )) {
+            timing.finish();
             if (event.type === "response.tool_call.started") {
               draftedTool = { characters: 0, name: event.name };
               reportToolDraft(draftedTool);

@@ -843,6 +843,73 @@ function appendTerminalTaskEventIfOpen(
   }
 }
 
+function recoverSingleActiveChatRun(
+  ctx: FounderRuntimeContext,
+  taskEvents: TaskRuntimeModule.TransactionalTaskEventStoreV2,
+  loopRunStore: InstanceType<
+    FounderRuntimeContext["state"]["ChatLoopRunStoreV1"]
+  >,
+  indexed: ChatRunRecordV1,
+): void {
+  const indexedAttempt = indexed.attempts.at(-1);
+  const artifactLocators = indexedAttempt
+    ? ctx.state.documentRuntime.artifactLocatorsForTask(indexedAttempt.taskId)
+    : [];
+  ctx.state.founderState.transaction((transaction) => {
+    const current = ctx.state.founderState.loadChatRunInTransaction(
+      transaction,
+      indexed.runId,
+    );
+    const attempt = current?.attempts.at(-1);
+    if (!current || current.status !== "active" || !attempt) return;
+    const interruptedAt = new Date().toISOString();
+    const write = withoutChatRunRecordHash(current);
+    ctx.state.founderState.appendChatRunInTransaction(transaction, {
+      ...write,
+      attempts: [
+        ...current.attempts.slice(0, -1),
+        {
+          ...attempt,
+          artifactLocators: [...artifactLocators],
+          completedAt: interruptedAt,
+          leaseStatus: "settled",
+          safeErrorCode: "restart_interrupted",
+          status: "interrupted",
+          updatedAt: interruptedAt,
+        },
+      ],
+      previousRecordHash: current.recordHash,
+      revision: current.revision + 1,
+      status: "retryable",
+      updatedAt: interruptedAt,
+    });
+    loopRunStore.closeOrphanedPendingRunsInTransaction(
+      transaction,
+      ctx.state.session.scope,
+      current.conversationId,
+      "restart_interrupted",
+      interruptedAt,
+    );
+    appendTerminalTaskEventIfOpen(
+      taskEvents,
+      transaction,
+      rtActiveSession(ctx),
+      {
+        contractVersion: "2026-08-12",
+        idempotencyKey: `${attempt.attemptId}.interrupted`,
+        occurredAt: interruptedAt,
+        payload: {
+          errorCode: "restart_interrupted",
+          kind: "task.failed",
+        },
+        taskId: attempt.taskId,
+        type: "task.failed",
+      },
+      { allowMissingInitial: true },
+    );
+  });
+}
+
 export function recoverInterruptedChatRuns(ctx: FounderRuntimeContext): void {
   const taskEvents = new ctx.state.TransactionalTaskEventStoreV2(
     ctx.state.localState,
@@ -850,64 +917,44 @@ export function recoverInterruptedChatRuns(ctx: FounderRuntimeContext): void {
   const loopRunStore = new ctx.state.ChatLoopRunStoreV1(ctx.state.localState);
   const recoveredConversations = new Set<string>();
   for (const indexed of ctx.state.founderState.listActiveChatRuns()) {
-    const indexedAttempt = indexed.attempts.at(-1);
-    const artifactLocators = indexedAttempt
-      ? ctx.state.documentRuntime.artifactLocatorsForTask(indexedAttempt.taskId)
-      : [];
     recoveredConversations.add(indexed.conversationId);
-    ctx.state.founderState.transaction((transaction) => {
-      const current = ctx.state.founderState.loadChatRunInTransaction(
-        transaction,
-        indexed.runId,
-      );
-      const attempt = current?.attempts.at(-1);
-      if (!current || current.status !== "active" || !attempt) return;
-      const interruptedAt = new Date().toISOString();
-      const write = withoutChatRunRecordHash(current);
-      ctx.state.founderState.appendChatRunInTransaction(transaction, {
-        ...write,
-        attempts: [
-          ...current.attempts.slice(0, -1),
-          {
-            ...attempt,
-            artifactLocators: [...artifactLocators],
-            completedAt: interruptedAt,
-            leaseStatus: "settled",
-            safeErrorCode: "restart_interrupted",
-            status: "interrupted",
-            updatedAt: interruptedAt,
-          },
-        ],
-        previousRecordHash: current.recordHash,
-        revision: current.revision + 1,
-        status: "retryable",
-        updatedAt: interruptedAt,
-      });
-      loopRunStore.closeOrphanedPendingRunsInTransaction(
-        transaction,
-        ctx.state.session.scope,
-        current.conversationId,
-        "restart_interrupted",
-        interruptedAt,
-      );
-      appendTerminalTaskEventIfOpen(
-        taskEvents,
-        transaction,
-        rtActiveSession(ctx),
-        {
-          contractVersion: "2026-08-12",
-          idempotencyKey: `${attempt.attemptId}.interrupted`,
-          occurredAt: interruptedAt,
-          payload: {
-            errorCode: "restart_interrupted",
-            kind: "task.failed",
-          },
-          taskId: attempt.taskId,
-          type: "task.failed",
-        },
-        { allowMissingInitial: true },
-      );
-    });
+    recoverSingleActiveChatRun(ctx, taskEvents, loopRunStore, indexed);
+  }
+  for (const conversationId of recoveredConversations) {
+    rtReconcileOrphanedLoopRuns(ctx, conversationId, "restart_interrupted");
+  }
+}
+
+/**
+ * Chunked async version of `recoverInterruptedChatRuns` used at startup so
+ * large conversation histories are checked in small yielded steps instead of
+ * freezing the main thread for seconds at launch.
+ */
+export async function recoverInterruptedChatRunsAsync(
+  ctx: FounderRuntimeContext,
+  batchSize = 5,
+): Promise<void> {
+  const taskEvents = new ctx.state.TransactionalTaskEventStoreV2(
+    ctx.state.localState,
+  );
+  const loopRunStore = new ctx.state.ChatLoopRunStoreV1(ctx.state.localState);
+  const recoveredConversations = new Set<string>();
+  const summaries = ctx.state.founderState.listConversations("all");
+  const boundedBatch = Math.max(1, Math.trunc(batchSize));
+  for (let i = 0; i < summaries.length; i += boundedBatch) {
+    const slice = summaries.slice(i, i + boundedBatch);
+    for (const summary of slice) {
+      const activeRuns = ctx.state.founderState
+        .listChatRuns(summary.conversationId)
+        .filter((run) => run.status === "active");
+      for (const indexed of activeRuns) {
+        recoveredConversations.add(indexed.conversationId);
+        recoverSingleActiveChatRun(ctx, taskEvents, loopRunStore, indexed);
+      }
+    }
+    if (i + boundedBatch < summaries.length) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
   }
   for (const conversationId of recoveredConversations) {
     rtReconcileOrphanedLoopRuns(ctx, conversationId, "restart_interrupted");

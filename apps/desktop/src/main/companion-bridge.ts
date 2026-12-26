@@ -655,6 +655,206 @@ export function createCompanionRuntimeBridge(
     }
   };
 
+  const conversationPreviewCache = new Map<
+    string,
+    {
+      readonly enriched: boolean;
+      readonly stamp: string;
+      readonly value: CompanionConversationSummaryV1;
+    }
+  >();
+  const pendingEnrichIds = new Set<string>();
+  let enrichTimer: ReturnType<typeof setTimeout> | undefined;
+  let inFlightListConversations:
+    Promise<readonly CompanionConversationSummaryV1[]> | undefined;
+  let lastListConversationsSnapshot:
+    | {
+        readonly at: number;
+        readonly value: readonly CompanionConversationSummaryV1[];
+      }
+    | undefined;
+  const LIST_CONVERSATIONS_COALESCE_MS = 150;
+  const MAX_IDLE_INLINE_PREVIEW_ENRICHMENTS = 4;
+  const INLINE_PREVIEW_BUDGET_MS = 35;
+
+  const summaryCacheStamp = (summary: FounderConversationView): string =>
+    [
+      summary.updatedAt,
+      summary.title,
+      summary.projectId ?? "",
+      summary.codeWorkspaceId ?? "",
+      summary.messages.length,
+      summary.runs.length,
+    ].join("\0");
+
+  const setCachedSummary = (
+    id: string,
+    entry: {
+      readonly enriched: boolean;
+      readonly stamp: string;
+      readonly value: CompanionConversationSummaryV1;
+    },
+  ): void => {
+    if (
+      !conversationPreviewCache.has(id) &&
+      conversationPreviewCache.size >= MAX_PHONE_CONVERSATIONS
+    ) {
+      const oldestKey = conversationPreviewCache.keys().next().value;
+      if (oldestKey) conversationPreviewCache.delete(oldestKey);
+    }
+    conversationPreviewCache.set(id, entry);
+  };
+
+  const scheduleBackgroundPreviewEnrichment = (): void => {
+    if (enrichTimer || pendingEnrichIds.size === 0) return;
+    enrichTimer = setTimeout(() => {
+      enrichTimer = undefined;
+      if (pendingEnrichIds.size === 0) return;
+      // Never compete with an active AI reply on the main event loop.
+      if (deps.hasActiveChatRuns?.()) {
+        scheduleBackgroundPreviewEnrichment();
+        return;
+      }
+      const nextId = pendingEnrichIds.values().next().value;
+      if (!nextId) return;
+      pendingEnrichIds.delete(nextId);
+      const runtime = deps.getFounderRuntime();
+      const summary = findSidebarSummary(runtime, nextId);
+      if (summary && typeof runtime.getConversation === "function") {
+        const stamp = summaryCacheStamp(summary);
+        const existing = conversationPreviewCache.get(nextId);
+        if (!existing?.enriched || existing.stamp !== stamp) {
+          void runtime
+            .getConversation(nextId)
+            .then((full) => {
+              const converted = toCompanionConversationSummary({
+                ...full,
+                projectId: summary.projectId ?? full.projectId ?? null,
+                ...(summary.codeWorkspaceId !== undefined
+                  ? { codeWorkspaceId: summary.codeWorkspaceId }
+                  : full.codeWorkspaceId !== undefined
+                    ? { codeWorkspaceId: full.codeWorkspaceId }
+                    : {}),
+              });
+              setCachedSummary(nextId, {
+                enriched: true,
+                stamp,
+                value: converted,
+              });
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              if (pendingEnrichIds.size > 0) {
+                scheduleBackgroundPreviewEnrichment();
+              }
+            });
+          return;
+        }
+      }
+      if (pendingEnrichIds.size > 0) {
+        scheduleBackgroundPreviewEnrichment();
+      }
+    }, 30);
+    enrichTimer.unref?.();
+  };
+
+  const buildConversationList = async (): Promise<
+    readonly CompanionConversationSummaryV1[]
+  > => {
+    const runtime = deps.getFounderRuntime();
+    const activeProjectId =
+      typeof runtime.getActiveProjectId === "function"
+        ? runtime.getActiveProjectId()
+        : undefined;
+    const summaries = readSidebarConversationSummaries(runtime).slice(
+      0,
+      MAX_PHONE_CONVERSATIONS,
+    );
+    const results: CompanionConversationSummaryV1[] = [];
+    const buildStartedAt = performance.now();
+    let inlineEnriched = 0;
+    let queuedEnrichments = 0;
+
+    for (const summary of summaries) {
+      const stamp = summaryCacheStamp(summary);
+      const cached = conversationPreviewCache.get(summary.id);
+      if (cached && cached.stamp === stamp) {
+        results.push(cached.value);
+        if (
+          !cached.enriched &&
+          (summary.projectId ?? undefined) === activeProjectId &&
+          queuedEnrichments < MAX_BOOTSTRAP_PREVIEW_ENRICHMENTS
+        ) {
+          queuedEnrichments += 1;
+          pendingEnrichIds.add(summary.id);
+        }
+        continue;
+      }
+
+      const alreadyHydrated =
+        summary.messages.length > 0 || summary.runs.length > 0;
+      const isActiveProject =
+        (summary.projectId ?? undefined) === activeProjectId;
+      let enriched = alreadyHydrated;
+      let candidate: FounderConversationView = summary;
+
+      // Only enrich a tiny time-bounded slice inline when the desktop is idle
+      // (zero active chat runs). During active runs, never open full encrypted
+      // transcripts inline — serve metadata immediately and enrich later.
+      if (
+        !alreadyHydrated &&
+        isActiveProject &&
+        !deps.hasActiveChatRuns?.() &&
+        inlineEnriched < MAX_IDLE_INLINE_PREVIEW_ENRICHMENTS &&
+        performance.now() - buildStartedAt < INLINE_PREVIEW_BUDGET_MS &&
+        typeof runtime.getConversation === "function"
+      ) {
+        inlineEnriched += 1;
+        try {
+          const full = await runtime.getConversation(summary.id);
+          candidate = {
+            ...full,
+            projectId: summary.projectId ?? full.projectId ?? null,
+            ...(summary.codeWorkspaceId !== undefined
+              ? { codeWorkspaceId: summary.codeWorkspaceId }
+              : full.codeWorkspaceId !== undefined
+                ? { codeWorkspaceId: full.codeWorkspaceId }
+                : {}),
+          };
+        } catch {
+          // Fall back to lightweight summary and do not retry corrupt transcripts until updated.
+        }
+        enriched = true;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+
+      try {
+        const converted = toCompanionConversationSummary(candidate);
+        setCachedSummary(summary.id, {
+          enriched,
+          stamp,
+          value: converted,
+        });
+        results.push(converted);
+        if (
+          !enriched &&
+          isActiveProject &&
+          queuedEnrichments < MAX_BOOTSTRAP_PREVIEW_ENRICHMENTS &&
+          typeof runtime.getConversation === "function"
+        ) {
+          queuedEnrichments += 1;
+          pendingEnrichIds.add(summary.id);
+        }
+      } catch {
+        // Skip malformed entries rather than failing the whole bootstrap response.
+      }
+    }
+    if (pendingEnrichIds.size > 0) {
+      scheduleBackgroundPreviewEnrichment();
+    }
+    return results;
+  };
+
   return {
     getHostName: () => hostname(),
     listModels: async () => {
@@ -666,54 +866,32 @@ export function createCompanionRuntimeBridge(
       return buildCompanionModelOptions(providerState, localClis);
     },
     listConversations: async () => {
-      const runtime = deps.getFounderRuntime();
-      const activeProjectId =
-        typeof runtime.getActiveProjectId === "function"
-          ? runtime.getActiveProjectId()
-          : undefined;
-      const summaries = readSidebarConversationSummaries(runtime).slice(
-        0,
-        MAX_PHONE_CONVERSATIONS,
-      );
-      const results: CompanionConversationSummaryV1[] = [];
-      let enrichedCount = 0;
-
-      for (const summary of summaries) {
-        const summaryProjectId = summary.projectId ?? undefined;
-        const alreadyHydrated =
-          summary.messages.length > 0 || summary.runs.length > 0;
-        if (
-          !alreadyHydrated &&
-          summaryProjectId === activeProjectId &&
-          enrichedCount < MAX_BOOTSTRAP_PREVIEW_ENRICHMENTS &&
-          typeof runtime.getConversation === "function"
-        ) {
-          enrichedCount += 1;
-          try {
-            const full = await runtime.getConversation(summary.id);
-            results.push(
-              toCompanionConversationSummary({
-                ...full,
-                projectId: summary.projectId ?? full.projectId ?? null,
-                ...(summary.codeWorkspaceId !== undefined
-                  ? { codeWorkspaceId: summary.codeWorkspaceId }
-                  : full.codeWorkspaceId !== undefined
-                    ? { codeWorkspaceId: full.codeWorkspaceId }
-                    : {}),
-              }),
-            );
-            continue;
-          } catch {
-            // A single corrupt or unreadable conversation must never break bootstrap.
-          }
-        }
-        try {
-          results.push(toCompanionConversationSummary(summary));
-        } catch {
-          // Skip malformed entries rather than failing the whole bootstrap response.
-        }
+      const nowMs = (deps.now ?? Date.now)();
+      if (
+        lastListConversationsSnapshot &&
+        nowMs - lastListConversationsSnapshot.at <
+          LIST_CONVERSATIONS_COALESCE_MS
+      ) {
+        return lastListConversationsSnapshot.value;
       }
-      return results;
+      if (inFlightListConversations) {
+        return inFlightListConversations;
+      }
+      const run = buildConversationList()
+        .then((list) => {
+          lastListConversationsSnapshot = {
+            at: (deps.now ?? Date.now)(),
+            value: list,
+          };
+          return list;
+        })
+        .finally(() => {
+          if (inFlightListConversations === run) {
+            inFlightListConversations = undefined;
+          }
+        });
+      inFlightListConversations = run;
+      return run;
     },
     getConversation: async (conversationId) => {
       if (isPrivateConversationId(conversationId)) {

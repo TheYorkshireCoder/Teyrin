@@ -1361,4 +1361,53 @@ test("0.10.14 Finding 6: 'Discount - painting done by client' pauses comparison,
   });
   assert.equal(uncertain.rankingBlocked, true);
   assert.ok(uncertain.exceptions.some((e) => e.kind === "missing_scope"));
+
+  // 4. Finding 2 (0.10.15): an AI label of "discount" must NEVER hide an explicit omission in the wording!
+  const mislabelledOmission = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Mislabelled Omission",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 2_000_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: -600_000n,
+            id: "omit_paint",
+            label: "Omit painting and decorating, by others",
+            negativeLineKind: "discount",
+            sourceRef: "A.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_900_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(mislabelledOmission.rankingBlocked, true);
+  assert.ok(
+    mislabelledOmission.exceptions.some((e) => e.kind === "missing_scope"),
+  );
+  assert.equal(mislabelledOmission.leaderIds.length, 0);
 });

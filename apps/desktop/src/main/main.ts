@@ -45,6 +45,7 @@ import { ApprovalBrokerV1 } from "./approval-broker.js";
 import { readStandingToolPermissions } from "./standing-tool-permissions.js";
 import { HIGH_RISK_ALWAYS_ALLOW_TOOLS_V1 } from "./autonomy-presets.js";
 import { setChatDiagnosticsDirectory } from "./chat-diagnostics.js";
+import { setStepTimingDirectory } from "./step-timing.js";
 import { CollabHostService } from "./collab-host.js";
 import { createReloadLimit, recordCrash } from "./crash-log.js";
 import { connectedServices } from "./connected-services.js";
@@ -1315,6 +1316,7 @@ if (ownsDesktopInstance) {
       },
     );
     setChatDiagnosticsDirectory(join(app.getPath("userData"), "logs"));
+    setStepTimingDirectory(join(app.getPath("userData"), "logs"));
     let storageSplash: BrowserWindow | undefined;
     try {
       // Before any store opens its database: the one-time bounded-storage

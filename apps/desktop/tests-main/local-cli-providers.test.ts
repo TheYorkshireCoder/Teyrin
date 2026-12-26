@@ -252,6 +252,30 @@ test("0.10.14 Finding 2: LocalCliDetectorCache keeps signed-in for 6h, retries s
   await cache.detect(false);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(detectCalls, 4);
+
+  // 4. Finding 3 (0.10.15): uninstalled tools (installed: false) do NOT force 1-minute polling when installed tools are signed in!
+  let partialCalls = 0;
+  let partialNow = 1_000;
+  const partialCache = new LocalCliDetectorCache({
+    detect: async () => {
+      partialCalls += 1;
+      return SAMPLE_CLIS.map((entry) =>
+        entry.id === "antigravity-cli"
+          ? { ...entry, authStatus: "authenticated" as const, installed: true }
+          : { ...entry, authStatus: "unavailable" as const, installed: false },
+      );
+    },
+    failureTtlMs: 60_000,
+    now: () => partialNow,
+    ttlMs: 6 * 60 * 60_000,
+  });
+  await partialCache.detect(false);
+  assert.equal(partialCalls, 1);
+  // 5 hours later: still cached (0 background probes) even though 3 other CLIs are not installed!
+  partialNow += 5 * 60 * 60_000;
+  await partialCache.detect(false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(partialCalls, 1);
 });
 
 test("FounderDesktopRuntime routes to claude-cli, codex-cli, and auto fallback without API keys and enforces confidential/restricted boundaries", async () => {

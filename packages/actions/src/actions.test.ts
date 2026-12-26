@@ -209,3 +209,33 @@ test("checked history follows another writer and never keeps a rolled back event
     close();
   }
 });
+
+test("0.10.15 Finding 1: warmVerifiedChain verifies multi-page history in yielded chunks and serves subsequent reads without rescanning", async () => {
+  const { close, repository, store } = fixture();
+  try {
+    for (let i = 1; i <= 18; i += 1) {
+      repository.propose(draft(`req_${i}`), authority);
+    }
+    const freshReader = new TrustedActionRepositoryV1(
+      store,
+      scope,
+      () => new Date("2026-08-14T09:00:00.000Z"),
+    );
+    let fullListCalls = 0;
+    const origList = store.list.bind(store);
+    store.list = ((...args: Parameters<typeof store.list>) => {
+      fullListCalls += 1;
+      return origList(...args);
+    }) as typeof store.list;
+
+    await freshReader.warmVerifiedChain(50);
+    assert.equal(freshReader.list().length, 18);
+    assert.equal(
+      fullListCalls,
+      0,
+      "After warmVerifiedChain, list() must use the incremental fast path instead of rescanning the whole table",
+    );
+  } finally {
+    close();
+  }
+});

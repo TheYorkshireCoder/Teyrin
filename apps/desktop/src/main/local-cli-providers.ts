@@ -662,7 +662,7 @@ export class LocalCliDetectorCache {
   #cached:
     | {
         readonly at: number;
-        readonly effectiveTtlMs: number;
+        readonly nextRefreshAt: number;
         readonly value: readonly ModelFabricModule.LocalCliDetectionV1[];
       }
     | undefined;
@@ -684,10 +684,18 @@ export class LocalCliDetectorCache {
     );
     const run = this.#detect()
       .then((fresh) => {
-        let hadTimeoutOrNonAuth = false;
+        const completedAt = this.#now();
+        let nextRefreshAt = completedAt + this.#ttlMs;
         const merged = fresh.map((entry) => {
+          // Tools that are not installed do not force 1-minute polling.
+          if (!entry.installed) {
+            return entry;
+          }
           if (entry.authStatus === "unknown") {
-            hadTimeoutOrNonAuth = true;
+            nextRefreshAt = Math.min(
+              nextRefreshAt,
+              completedAt + this.#failureTtlMs,
+            );
             const prev = previousById.get(entry.id);
             if (prev?.installed && prev.authStatus === "authenticated") {
               return prev;
@@ -695,14 +703,14 @@ export class LocalCliDetectorCache {
             return entry;
           }
           if (entry.authStatus !== "authenticated") {
-            hadTimeoutOrNonAuth = true;
+            nextRefreshAt = Math.min(
+              nextRefreshAt,
+              completedAt + this.#failureTtlMs,
+            );
           }
           return entry;
         });
-        const effectiveTtlMs = hadTimeoutOrNonAuth
-          ? this.#failureTtlMs
-          : this.#ttlMs;
-        this.#cached = { at: this.#now(), effectiveTtlMs, value: merged };
+        this.#cached = { at: completedAt, nextRefreshAt, value: merged };
         return merged;
       })
       .finally(() => {
@@ -719,10 +727,7 @@ export class LocalCliDetectorCache {
   ): Promise<readonly ModelFabricModule.LocalCliDetectionV1[]> {
     const now = this.#now();
     if (!refresh && this.#cached) {
-      if (
-        now - this.#cached.at >= this.#cached.effectiveTtlMs &&
-        !this.#inflight
-      ) {
+      if (now >= this.#cached.nextRefreshAt && !this.#inflight) {
         // Stale-while-revalidate: return cached result immediately and refresh
         // in the background so chat start never blocks on slow CLI probes.
         void this.#startRefresh().catch(() => undefined);

@@ -609,6 +609,22 @@ export class LocalStateStore {
     );
   }
 
+  public listHistoryPage<T>(
+    table: string,
+    scope: CanonicalScopeV2,
+    resourceId: string,
+    afterSequence: number,
+    limit: number,
+  ): LocalStateRead<T>[] {
+    return new LocalStateTransactionImpl(this).listHistoryPage(
+      table,
+      scope,
+      resourceId,
+      afterSequence,
+      limit,
+    );
+  }
+
   public readCurrent<T>(
     table: string,
     scope: CanonicalScopeV2,
@@ -1260,6 +1276,13 @@ export interface LocalStateTransaction {
     resourceId: string,
     limit: number,
   ): LocalStateRead<T>[];
+  listHistoryPage<T>(
+    table: string,
+    scope: CanonicalScopeV2,
+    resourceId: string,
+    afterSequence: number,
+    limit: number,
+  ): LocalStateRead<T>[];
   readCurrent<T>(
     table: string,
     scope: CanonicalScopeV2,
@@ -1645,6 +1668,44 @@ class LocalStateTransactionImpl implements LocalStateTransaction {
       ),
     );
     return reads.reverse();
+  }
+
+  public listHistoryPage<T>(
+    table: string,
+    scope: CanonicalScopeV2,
+    resourceId: string,
+    afterSequence: number,
+    limit: number,
+  ): LocalStateRead<T>[] {
+    this.store.internalAssertTable(table);
+    assertCanonicalScopeV2(scope, "Local state scope");
+    assertIdentifier(resourceId, "Local state resourceId");
+    if (!Number.isSafeInteger(afterSequence) || afterSequence < 0) {
+      throw new TypeError(
+        "Local state afterSequence must be a non-negative integer.",
+      );
+    }
+    assertSequence(limit);
+
+    const scopeKey = this.store.internalScopeKey(scope);
+    const resourceKey = this.store.internalResourceKey(scopeKey, resourceId);
+
+    const rows = this.store
+      .internalStatement(
+        `SELECT * FROM ${ROW_TABLE}
+         WHERE table_name = ? AND scope_key = ? AND resource_key = ? AND sequence > ?
+         ORDER BY sequence ASC LIMIT ?`,
+      )
+      .all(table, scopeKey, resourceKey, afterSequence, limit);
+
+    return rows.map((row) =>
+      this.#toRead<T>(
+        this.store.internalRowFrom(row),
+        table,
+        scope,
+        resourceId,
+      ),
+    );
   }
 
   public readCurrent<T>(

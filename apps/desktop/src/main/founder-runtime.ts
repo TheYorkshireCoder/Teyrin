@@ -1156,7 +1156,7 @@ export class FounderDesktopRuntime {
         ...(projectId ? { projectId } : {}),
         ...(principalState ? { principalState } : {}),
       });
-      runtime.recoverInterruptedChatRuns();
+      await runtime.recoverInterruptedChatRunsAsync();
       await Promise.all([
         runtime.reconcileOrchestrationOnStartup().catch(() => {
           console.warn(
@@ -1172,6 +1172,7 @@ export class FounderDesktopRuntime {
       runtime.startCatalogueRefresh();
       runtime.startWorktreeSweep();
       runtime.startResourceMonitoring();
+      runtime.startActionLedgerWarm();
       return runtime;
     } catch (error) {
       try {
@@ -1334,6 +1335,17 @@ export class FounderDesktopRuntime {
 
   public recoverInterruptedChatRuns(): void {
     return executionOps.recoverInterruptedChatRuns(this.#ctx);
+  }
+
+  public recoverInterruptedChatRunsAsync(): Promise<void> {
+    return executionOps.recoverInterruptedChatRunsAsync(this.#ctx);
+  }
+
+  public startActionLedgerWarm(): void {
+    const timer = setTimeout(() => {
+      void this.#ctx.state.actions.warmVerifiedChain().catch(() => undefined);
+    }, 50);
+    timer.unref?.();
   }
 
   public completeLocalChatExecution(

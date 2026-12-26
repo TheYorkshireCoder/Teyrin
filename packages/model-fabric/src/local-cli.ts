@@ -739,6 +739,7 @@ async function runSimpleCommand(
   readonly code: number | null;
   readonly stderr: string;
   readonly stdout: string;
+  readonly timedOut: boolean;
 }> {
   return new Promise((resolve) => {
     let stdout = "";
@@ -753,20 +754,20 @@ async function runSimpleCommand(
         windowsHide: true,
       });
     } catch {
-      resolve({ code: -1, stderr: "", stdout: "" });
+      resolve({ code: -1, stderr: "", stdout: "", timedOut: false });
       return;
     }
 
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, timedOut = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code, stderr, stdout });
+      resolve({ code, stderr, stdout, timedOut });
     };
 
     const timer = setTimeout(() => {
       killChildProcessTree(child, options.platform, options.useSystemTaskkill);
-      finish(-1);
+      finish(-1, true);
     }, options.timeoutMs);
     timer.unref?.();
 
@@ -796,7 +797,17 @@ export function classifyCliAuthProbeOutput(
   providerId: NativeCliSessionProviderIdV1,
   exitCode: number | null,
   stdout: string,
+  timedOut = false,
 ): CliAuthProbeResultV1 {
+  if (timedOut || exitCode === null) {
+    return {
+      authStatus: "unknown",
+      authSummary:
+        providerId === "antigravity-cli"
+          ? "Antigravity CLI check timed out; sign-in status could not be confirmed yet."
+          : "CLI check timed out; sign-in status could not be confirmed yet.",
+    };
+  }
   const lower = stdout.toLowerCase();
   if (
     /quota\s*(?:exceeded|exhausted|limit|reached)|rate\s*limit|usage\s*limit/iu.test(
@@ -964,6 +975,7 @@ export async function probeCliAuthStatus(
     readonly precomputedProbe?: {
       readonly code: number | null;
       readonly output: string;
+      readonly timedOut?: boolean;
     };
     readonly precomputedStdout?: string;
     readonly spawnImplementation: LocalCliSpawnImplementation;
@@ -976,6 +988,7 @@ export async function probeCliAuthStatus(
       providerId,
       options.precomputedProbe.code,
       options.precomputedProbe.output,
+      options.precomputedProbe.timedOut === true,
     );
   }
   if (options.precomputedStdout !== undefined) {
@@ -1003,7 +1016,12 @@ export async function probeCliAuthStatus(
   const combinedOutput = [result.stdout, result.stderr]
     .filter((part) => part.trim().length > 0)
     .join("\n");
-  return classifyCliAuthProbeOutput(providerId, result.code, combinedOutput);
+  return classifyCliAuthProbeOutput(
+    providerId,
+    result.code,
+    combinedOutput,
+    result.timedOut,
+  );
 }
 
 export interface ResolvedCliLocationV1 {
@@ -1231,7 +1249,12 @@ export async function detectInstalledLocalClis(
       let models: readonly LocalCliModelSpecV1[] = LOCAL_CLI_MODELS[id];
       let precomputedStdout: string | undefined;
       let precomputedProbe:
-        { readonly code: number | null; readonly output: string } | undefined;
+        | {
+            readonly code: number | null;
+            readonly output: string;
+            readonly timedOut?: boolean;
+          }
+        | undefined;
       if (id === "antigravity-cli") {
         const modelsInvocation = buildSpawnInvocation(
           resolvedPath,
@@ -1256,6 +1279,7 @@ export async function detectInstalledLocalClis(
           output: [modelsResult.stdout, modelsResult.stderr]
             .filter((part) => part.trim().length > 0)
             .join("\n"),
+          timedOut: modelsResult.timedOut,
         };
         if (modelsResult.code === 0 && modelsResult.stdout.includes("\t")) {
           models = parseAntigravityModelsOutput(

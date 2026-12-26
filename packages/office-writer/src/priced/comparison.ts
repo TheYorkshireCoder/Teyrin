@@ -261,6 +261,10 @@ export function evaluateQuoteComparison(
     if (item.amountMinor === undefined || item.amountMinor === null)
       return false;
     if (item.amountMinor >= 0n) return false;
+    const text = `${item.label} ${item.id}`;
+    // Supplier wording always wins over an AI label: explicit omissions or
+    // exclusions in the text can never be downgraded to an optional discount.
+    if (SCOPE_OMISSION_PATTERN.test(text)) return false;
     if (item.negativeLineKind === "discount") return true;
     if (
       item.negativeLineKind === "scope_omission" ||
@@ -268,10 +272,7 @@ export function evaluateQuoteComparison(
     ) {
       return false;
     }
-    const text = `${item.label} ${item.id}`;
-    return (
-      OPTIONAL_DISCOUNT_PATTERN.test(text) && !SCOPE_OMISSION_PATTERN.test(text)
-    );
+    return OPTIONAL_DISCOUNT_PATTERN.test(text);
   }
 
   // Detect conflicting units and collect expected scope item IDs across suppliers.
@@ -390,8 +391,7 @@ export function evaluateQuoteComparison(
           item.amountMinor < 0n &&
           (item.negativeLineKind === "scope_omission" ||
             item.negativeLineKind === "uncertain" ||
-            (item.negativeLineKind !== "discount" &&
-              SCOPE_OMISSION_PATTERN.test(`${item.label} ${item.id}`)))
+            SCOPE_OMISSION_PATTERN.test(`${item.label} ${item.id}`))
         ) {
           missingScopeCount += 1;
           unresolvedCount += 1;

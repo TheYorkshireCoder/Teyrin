@@ -153,6 +153,7 @@ export class TrustedActionRepositoryV1 {
   readonly #now: () => Date;
   readonly #scope: CanonicalScopeV2;
   readonly #store: LocalStateStore;
+  #warmPromise: Promise<void> | undefined;
   /**
    * The history this process has already checked, from the first event. It is
    * only used while its last event is still the one saved in that place, so a
@@ -751,6 +752,50 @@ export class TrustedActionRepositoryV1 {
       table: ACTION_TABLE,
     });
     return action;
+  }
+
+  /**
+   * Pre-warms and verifies the action audit chain in small yielded chunks so
+   * large histories (e.g. 28,000+ entries) never freeze the main event loop
+   * when the first command runs after launch.
+   */
+  public warmVerifiedChain(chunkSize = 400): Promise<void> {
+    if (this.#verified.length > 0) return Promise.resolve();
+    if (this.#warmPromise) return this.#warmPromise;
+    const boundedChunk = Math.max(50, Math.min(2_000, Math.trunc(chunkSize)));
+    this.#warmPromise = (async () => {
+      try {
+        const collected: ActionLedgerEventV1[] = [];
+        let afterSequence = 0;
+        let previousHash: string | undefined;
+        while (true) {
+          if (this.#verified.length > 0) return;
+          const page = this.#store.listHistoryPage<ActionLedgerEventV1>(
+            ACTION_TABLE,
+            this.#scope,
+            ACTION_LEDGER_RESOURCE,
+            afterSequence,
+            boundedChunk,
+          );
+          if (page.length === 0) break;
+          const payloads = page.map((row) => row.payload);
+          assertLedgerChain(payloads, previousHash);
+          previousHash = payloads.at(-1)?.eventHash;
+          collected.push(...payloads);
+          afterSequence = page.at(-1)!.sequence;
+          if (page.length < boundedChunk) break;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        if (this.#verified.length === 0 && collected.length > 0) {
+          this.#verified = collected;
+        }
+      } catch {
+        // Leave #verified empty so #rows() performs a full fail-closed check on demand.
+      } finally {
+        this.#warmPromise = undefined;
+      }
+    })();
+    return this.#warmPromise;
   }
 
   /**

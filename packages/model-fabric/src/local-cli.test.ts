@@ -2869,41 +2869,33 @@ test("0.10.13 Issue 7: detectInstalledLocalClis never calls `agy models` twice w
 });
 
 test("0.10.14 Finding 2: a slow Antigravity probe that times out reports 'unknown', never 'unauthenticated'", async () => {
-  const detected = await detectInstalledLocalClis({
-    env: { PATH: "/usr/local/bin" },
-    fileExists: (p) => p === "/usr/local/bin/agy",
-    platform: "darwin",
-    spawnImplementation: (cmd, args) => {
-      const child = new MockChildProcess();
-      queueMicrotask(() => {
-        if (cmd === "which" && args[0] === "agy") {
-          child.stdout.end("/usr/local/bin/agy\n");
-          child.emit("close", 0, null);
-          return;
-        }
-        if (cmd === "which") {
-          child.stdout.end();
-          child.emit("close", 1, null);
-          return;
-        }
-        if (cmd === "/usr/local/bin/agy" && args[0] === "--version") {
-          child.stdout.end("agy 1.2.3\n");
-          child.emit("close", 0, null);
-          return;
-        }
-        if (cmd === "/usr/local/bin/agy" && args[0] === "models") {
-          // Simulate timeout / killed without exit code (e.g. takes > 2.5s).
-          child.emit("close", null, "SIGTERM");
-          return;
-        }
-        child.emit("close", 1, null);
-      });
-      return child;
-    },
-    timeoutMs: 2_000,
-  });
-
-  const agy = detected.find((d) => d.id === "antigravity-cli");
-  assert.ok(agy?.installed);
-  assert.equal(agy.authStatus, "unknown");
+  // 0.10.15 Finding 3: exercise the REAL runSimpleCommand timeout path using a
+  // genuine slow Node subprocess (not a mocked null exit code!).
+  const { chmodSync, mkdtempSync, rmSync, writeFileSync } =
+    await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-slow-agy-"));
+  const fakeAgy = join(dir, "agy");
+  writeFileSync(
+    fakeAgy,
+    `#!${process.execPath}\n` +
+      `if (process.argv[2] === "--version") { console.log("agy 1.2.3"); process.exit(0); }\n` +
+      `setTimeout(() => { console.log("gemini-4\\tGemini 4"); process.exit(0); }, 3000);\n`,
+    "utf8",
+  );
+  chmodSync(fakeAgy, 0o755);
+  try {
+    const detected = await detectInstalledLocalClis({
+      env: { PATH: dir },
+      fileExists: (p) => p === fakeAgy,
+      platform: "darwin",
+      timeoutMs: 350,
+    });
+    const agy = detected.find((d) => d.id === "antigravity-cli");
+    assert.ok(agy?.installed);
+    assert.equal(agy.authStatus, "unknown");
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
 });

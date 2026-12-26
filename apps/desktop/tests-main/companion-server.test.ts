@@ -4154,3 +4154,97 @@ test("W1-1 companion token rotation grants 60s in-memory grace window and revoca
     await rm(tempDir, { force: true, recursive: true });
   }
 });
+
+test("0.10.15 Finding 1: companion listConversations with 30 long chats never freezes during active chat runs and coalesces bursts", async () => {
+  const { createCompanionRuntimeBridge } =
+    await import("../src/main/companion-bridge.js");
+  let activeChat = true;
+  let summaryReads = 0;
+  let fullChatReads = 0;
+  const summaries = Array.from({ length: 30 }, (_, idx) => ({
+    id: `conv_perf_${idx + 1}`,
+    messages: [],
+    pinned: false,
+    projectId: null,
+    runs: [],
+    title: `Long chat ${idx + 1}`,
+    updatedAt: `2026-12-26T22:${String(idx).padStart(2, "0")}:00.000Z`,
+  }));
+  const fakeRuntime = {
+    getActiveProjectId: () => undefined,
+    getConversation: async (id: string) => {
+      fullChatReads += 1;
+      // Simulate heavy decryption/verification of a long chat (40ms each -> 1,200ms for 30).
+      await new Promise((r) => setTimeout(r, 40));
+      return {
+        id,
+        messages: [
+          {
+            content: `Enriched preview for ${id}`,
+            createdAt: "2026-12-26T22:00:00.000Z",
+            id: `m_${id}`,
+            role: "assistant" as const,
+          },
+        ],
+        pinned: false,
+        projectId: null,
+        runs: [],
+        title: `Title ${id}`,
+        updatedAt: "2026-12-26T22:00:00.000Z",
+      };
+    },
+    getConversationSummaries: () => {
+      summaryReads += 1;
+      return summaries;
+    },
+  };
+
+  const bridge = createCompanionRuntimeBridge({
+    approvalBroker: {} as never,
+    cancelChat: () => false,
+    getFounderRuntime: () => fakeRuntime as never,
+    getScheduledTaskRuntime: () => ({}) as never,
+    getWorkspaceRuntime: () => ({}) as never,
+    hasActiveChatRuns: () => activeChat,
+    startChat: async () => {
+      throw new Error("unused");
+    },
+  });
+
+  const startedAt = performance.now();
+  const [a, b, c, d] = await Promise.all([
+    bridge.listConversations(),
+    bridge.listConversations(),
+    bridge.listConversations(),
+    bridge.listConversations(),
+  ]);
+  const elapsedMs = performance.now() - startedAt;
+
+  assert.equal(a.length, 30);
+  assert.equal(b.length, 30);
+  assert.equal(c.length, 30);
+  assert.equal(d.length, 30);
+  assert.ok(
+    elapsedMs < 200,
+    `listConversations must stay well under 200ms with 30 chats (took ${Math.round(elapsedMs)}ms)`,
+  );
+  assert.equal(
+    summaryReads,
+    1,
+    "Concurrent burst requests must coalesce into a single list build",
+  );
+  assert.equal(
+    fullChatReads,
+    0,
+    "Active chat runs must never synchronously open full conversation histories",
+  );
+
+  // Stop background timer cleanly once test completes.
+  activeChat = false;
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(
+    fullChatReads >= 1,
+    "Idle background enricher should quietly populate previews when no chat is running",
+  );
+  activeChat = true;
+});

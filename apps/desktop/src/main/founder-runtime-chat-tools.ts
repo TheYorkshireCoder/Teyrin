@@ -207,6 +207,7 @@ import {
   openCodeFolder,
   openCodeWorktree,
 } from "./founder-runtime-workspaces.js";
+import type { StepTimerV1 } from "./step-timing.js";
 
 export interface AssembleChatTurnToolsInput {
   readonly reviewOnly: boolean;
@@ -295,6 +296,7 @@ export interface AssembleChatTurnToolsInput {
   readonly toolsAvailable: boolean;
   readonly turnState: ChatTurnMutableState;
   readonly usageCostUsd: typeof ModelFabricModule.usageCostUsd;
+  readonly timing?: StepTimerV1;
   readonly webSession: WebResearchSessionV1 | undefined;
 }
 
@@ -777,6 +779,7 @@ export async function assembleChatTurnToolsAndContext(
     streamAdapterFor,
     taskEvents,
     taskId,
+    timing,
     toolsAvailable,
     turnState,
     usageCostUsd,
@@ -1970,6 +1973,7 @@ export async function assembleChatTurnToolsAndContext(
           : (options?.tools ?? [])),
       ]
     : [];
+  timing?.mark("add_ons_ready");
   const effectiveChatMode: FounderChatModeV1 =
     chat.chatMode === "auto" || !chat.chatMode ? "build" : chat.chatMode;
   const heavyWorkflow =
@@ -2238,6 +2242,7 @@ export async function assembleChatTurnToolsAndContext(
     modeFilteredBaseTools.every(
       ({ name }) => name === "web.fetch" || name === "web.search",
     );
+  timing?.mark("tools_built");
   const contextBudgetTokens = await rtContextBudget(ctx, chat, toolsAvailable, {
     isLocalModel: routeHint.isLocalModel,
   });
@@ -2689,6 +2694,7 @@ export async function assembleChatTurnToolsAndContext(
       ownerSkills.indexedSkillNames,
     );
   }
+  timing?.mark("skills_loaded");
   // Asking for something to happen at a time or on a repeat offers to set up
   // a scheduled task, approved on a card like any other change.
   const scheduleCreator = ctx.state.scheduleCreator;
