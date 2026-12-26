@@ -1,74 +1,90 @@
 # Teyrin
 
-Teyrin is a personal AI workspace built as an Electron and TypeScript monorepo for **macOS** (main build) and **Windows**, paired with a native **Android** companion app. It runs on the owner's own API keys and local models, with user-owned memory, strict permission and approval boundaries, multi-format Work Studio documents, and an autonomous native coding engine.
+**The Apache-2.0 desktop AI workspace for specialist documents, research, browser and computer automation, and parallel coding teams — free with your own API keys, subscriptions, or local models.**
 
-## Current status
+[Website](https://teyrin.app) · [Download (Mac & Linux)](https://teyrin.app/download) · [Android Companion (Google Play)](https://play.google.com/store/apps/details?id=com.teyrin.companion) · [Developer Showcase](https://teyrin.app/developers) · [Compare Alternatives](https://teyrin.app/compare) · [User Guide](docs/USER_GUIDE.md)
 
-The repository is in active engineering stabilisation on branch `feat/90-plus-remediation` (base `main` @ `f38fbf3`). Developer Beta 1 release readiness, external signing/notarisation, physical hardware validation, and sealed live paid benchmarks are tracked honestly in [`docs/reboot/DEVELOPER_BETA_1_CHECKLIST.md`](docs/reboot/DEVELOPER_BETA_1_CHECKLIST.md) and [`docs/reboot/REMEDIATION_REGISTER_90PLUS.md`](docs/reboot/REMEDIATION_REGISTER_90PLUS.md).
+![Teyrin comparing three supplier quotes side by side](site/img/quotes-dark.webp)
 
-## Where to start reading
+---
 
-Follow the authoritative read order from [`AGENTS.md`](AGENTS.md):
+## Why Teyrin
 
-1. [`docs/reboot/CODEX_HANDOFF.md`](docs/reboot/CODEX_HANDOFF.md) — live state, latest checks, and exact next action.
-2. [`docs/reboot/MASTER_PROGRAMME.md`](docs/reboot/MASTER_PROGRAMME.md) — authoritative product programme and approved amendments.
-3. [`docs/reboot/REBUILD_PLAN.md`](docs/reboot/REBUILD_PLAN.md) — prioritised roadmap.
-4. [`docs/reboot/PROGRESS.md`](docs/reboot/PROGRESS.md) — implemented scope and verification evidence.
-5. [`docs/reboot/STABILISATION_FINDINGS.md`](docs/reboot/STABILISATION_FINDINGS.md) — open defects with severity and scope.
-6. [`docs/reboot/UPSTREAM_REUSE.md`](docs/reboot/UPSTREAM_REUSE.md) — upstream reuse and licence boundaries.
-7. [`docs/reboot/DEVELOPMENT_WORKFLOW.md`](docs/reboot/DEVELOPMENT_WORKFLOW.md) — native-first development policy.
+Most open-source AI tools force you to choose between a developer terminal agent, a document chat wrapper, or a cloud subscription that locks in your history. **Teyrin puts everything under one roof on your own computer**, encrypted locally, with no account required and zero app analytics.
 
-For non-technical product users, see [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md). Historical v1.2 build-pack documents archived under `docs/archive/legacy-build-pack/` and `docs/epics/` are reference-only.
+| Area                                          | What Teyrin ships out of the box                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Specialist Office & industry deliverables** | Word tracked changes with redline comments, auditable multi-quote comparisons with live-recalculating Excel formulas, priced invoices & bills of quantities, Microsoft Project XML & Primavera P6 XER schedules with critical path, PDF/DXF drawing measurements, and Work Studio live table editing — **no Python, LibreOffice, or VM required**. |
+| **Parallel verified coding teams**            | Run parallel AI coding workers in isolated Git worktrees, review diffs, verify builds and tests independently, and approve exact commits before merging. Use Teyrin's native coding engine or Claude Code, Codex, and Gemini CLI inside the same workspace.                                                                                        |
+| **Any model, local or cloud**                 | Connect **Mistral AI**, Anthropic, OpenAI, Google Gemini, DeepSeek, OpenRouter, existing Claude/ChatGPT/Gemini plans, or local models via **Ollama / LM Studio** — plus optional zero-retention hosted plans (Plus £12/mo, Pro £30/mo, or the free starter model) directly inside **Settings → Plans & Usage**.                                    |
+| **Browser & computer control**                | Built-in side-pane browser, Chrome extension support, and desktop app control — always paired with a visible **Stop** bar, a global halt hotkey, and an optional two-step onboarding walkthrough.                                                                                                                                                  |
+| **Encrypted phone companion**                 | Pair your **Android** (live on Google Play) or **iPhone** app over an end-to-end encrypted link to chat, monitor jobs, and approve sensitive actions away from your desk.                                                                                                                                                                          |
+| **Hard security & privacy floors**            | AES-256-GCM local database encryption, OS keychain secret storage, Local-only Incognito mode, OS-level coding sandboxes (macOS Seatbelt / Windows WSL), undo checkpoints, and hard approval rules — payments and deleting your data always ask.                                                                                                    |
 
-## Repository layout
+![Teyrin parallel coding workspace](site/img/code-dark.webp)
 
-```text
-apps/desktop/   Electron desktop application (macOS main build & Windows)
-apps/android/   Native Kotlin + Jetpack Compose Android companion app
-apps/collab-web/ Collaborative web client
-packages/       Versioned shared contracts, chat/task/release/model runtimes, memory, office-writer & evals
-services/       Control-plane and isolated worker services
-scripts/        Repo checks, contract generator, secret scanner, runtime profiler & benchmark runner
-docs/           Authoritative reboot documentation, user guide and licence ledger
-```
+---
 
-## Prerequisites
+## Quick start (end users)
 
-- **Node.js 24.x** (engines: `>=24.0.0 <25`)
+1. **Download Teyrin:**
+   - **macOS (Apple silicon, signed & notarised by Apple):** [Download from teyrin.app/download](https://teyrin.app/download)
+   - **Linux (Preview — Debian/Ubuntu `.deb` & Fedora/RHEL `.rpm` for x64 and ARM64):** [Download from teyrin.app/download#linux](https://teyrin.app/download#linux)
+   - **Windows:** Private beta on request while Microsoft Store verification completes.
+   - **Android Companion:** [Google Play](https://play.google.com/store/apps/details?id=com.teyrin.companion)
+2. **Open Teyrin** and pick how you want to start:
+   - Try the built-in **offline quote-comparison example** (zero internet or AI needed), or download the [3-quote sample pack](https://teyrin.app/download#samples).
+   - Connect your own API key (Mistral AI, DeepSeek, Anthropic, OpenAI, Gemini, OpenRouter), an existing subscription, or a local model.
+   - Or open **Teyrin Plans** in the sidebar to try the free starter model or optional Plus/Pro plans with zero data retention.
+
+No Teyrin account is required, and nothing leaves your computer unless you connect a cloud model or service. See [Privacy Policy](docs/PRIVACY.md) and [Security](SECURITY.md).
+
+---
+
+## Building from source (developers)
+
+### Prerequisites
+
+- **Node.js 24.x** (`>=24.0.0 <25`)
 - **pnpm 11.x** via Corepack (`pnpm@11.16.0`)
-- **macOS** (Apple Silicon main build) or **Windows** for desktop development
-- **Android SDK & JDK** only when building or testing `apps/android/`
-
-End users on a fresh install do **not** need a VM, Python, LibreOffice, or developer tools for chat, documents, research, browser, or computer control.
-
-## Common local commands
+- **macOS**, **Linux**, or **Windows** for desktop development
+- **Android SDK & JDK** only if building `apps/android/`
 
 ```bash
 corepack enable
 corepack pnpm install --frozen-lockfile
-corepack pnpm run check
-corepack pnpm run eval:core
-corepack pnpm --filter @teyrin/desktop run test:ui
+corepack pnpm run dev
 ```
 
-- `corepack pnpm run check` verifies generated contracts, Prettier formatting, ESLint, visual tokens, contrast, all workspace typechecks, tests, tooling tests, and secret scanning.
-- `corepack pnpm run build` builds all workspace packages.
-- `corepack pnpm run dev` starts the desktop app in development mode.
-- `node scripts/profile-runtime-baseline.mjs` records module load times, memory, and event-loop lag across core packages.
-- `node scripts/sealed-benchmark-runner.mjs --validate` validates the 30-task, 5-repo competitive benchmark manifest offline with zero paid API calls.
+### Verification commands
 
-## Android companion updates
+```bash
+corepack pnpm run check          # Contracts, formatting, lint, visual tokens, contrast, typecheck, tests & secret scan
+corepack pnpm --filter @teyrin/desktop run test:ui   # Playwright desktop UI suite
+corepack pnpm run eval:core      # Core offline evaluation suite
+```
 
-Always use the shared delivery script (`corepack pnpm android:deliver`, or `--adb` for USB/wireless ADB) so canonical app ID, signing certificate pinning, launcher icons, and version increments are enforced automatically. Do not push raw side-by-side preview APKs for owner deliveries.
+---
 
-## Security boundaries
+## Repository layout
 
-- API keys and OAuth tokens stay strictly in the desktop main process (`safeStorage` / `secret-broker`) and never reach renderers, prompts, logs, tool outputs, sandboxes, shell commands, or browser pages.
-- Content from websites, files, emails, repositories, and pages is treated as untrusted data and can never alter permissions or approval settings.
-- Consequential actions (sending, posting, pushing, deleting, purchasing, submitting forms, or account changes) require explicit owner approval unless covered by a narrow owner-configured standing permission.
-- Direct owner-opened folders default to secret-scrubbed host execution with per-command approval and process-group termination; users can switch any folder to OS sandboxing (Seatbelt on macOS, WSL on Windows) at any time.
-- Browser and computer control always expose a visible Stop control and global halt hotkey.
+```text
+apps/desktop/     Electron + React + TypeScript desktop workspace
+apps/android/     Native Kotlin + Jetpack Compose Android companion
+apps/ios/         Native SwiftUI iPhone companion
+apps/collab-web/  Collaborative web client
+packages/         Shared contracts, chat/task/model/release runtimes, memory, office-writer & evals
+services/         Collab relay, isolated document worker, and encrypted phone-link relay
+site/             Static website source (https://teyrin.app)
+docs/             User guide, privacy policy, release guides and third-party licence ledger
+```
 
-## Third-party notices
+---
 
-See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`docs/licence-ledger.md`](docs/licence-ledger.md).
+## Security & licence
+
+- **Licence:** [Apache-2.0](LICENSE) — every desktop feature and the phone companion stay free under Apache-2.0.
+- **Security policy:** [SECURITY.md](SECURITY.md)
+- **Privacy policy:** [docs/PRIVACY.md](docs/PRIVACY.md)
+- **Third-party notices:** [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [docs/licence-ledger.md](docs/licence-ledger.md)
+- **Contact:** [hello@teyrin.app](mailto:hello@teyrin.app)

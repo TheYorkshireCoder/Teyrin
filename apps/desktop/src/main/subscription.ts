@@ -174,6 +174,7 @@ interface SavedV1 {
   readonly freeModelsEnabled?: boolean;
   readonly freePass?: string;
   readonly licence?: string;
+  readonly previousLicence?: string;
   readonly schemaVersion: 1;
 }
 
@@ -587,17 +588,46 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
       const claim = saved.claim ?? randomBytes(32).toString("base64url");
       const next = { ...saved, claim };
       await this.#save(next);
-      const url = this.#url("subscribe");
-      url.searchParams.set("plan", plan);
-      url.searchParams.set("seats", String(seats));
-      if (resolvedInterval === "annual") {
-        url.searchParams.set("interval", "annual");
+      const claimHash = createHash("sha256").update(claim).digest("hex");
+      const previousToken = saved.licence ?? saved.previousLicence;
+      let targetUrl: string | undefined;
+      if (previousToken) {
+        try {
+          const answer = await this.#ask("resubscribe-url", {
+            claim: claimHash,
+            interval: resolvedInterval,
+            licence: previousToken,
+            plan,
+            seats,
+          });
+          const expectedOrigin = new URL(this.#options.channel!.serviceUrl)
+            .origin;
+          const parsed =
+            typeof answer["url"] === "string"
+              ? new URL(answer["url"])
+              : undefined;
+          if (
+            parsed?.protocol === "https:" &&
+            parsed.origin === expectedOrigin &&
+            parsed.pathname === "/subscribe"
+          ) {
+            targetUrl = parsed.href;
+          }
+        } catch {
+          // Fall back cleanly to standard checkout when no previous customer is linked.
+        }
       }
-      url.searchParams.set(
-        "claim",
-        createHash("sha256").update(claim).digest("hex"),
-      );
-      await this.#options.openExternal(url.href);
+      if (!targetUrl) {
+        const url = this.#url("subscribe");
+        url.searchParams.set("plan", plan);
+        url.searchParams.set("seats", String(seats));
+        if (resolvedInterval === "annual") {
+          url.searchParams.set("interval", "annual");
+        }
+        url.searchParams.set("claim", claimHash);
+        targetUrl = url.href;
+      }
+      await this.#options.openExternal(targetUrl);
       return this.#view(next);
     });
   }
@@ -646,7 +676,28 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
       if (!force && !due && this.#now() < licence.paidThrough) {
         return this.#view(saved);
       }
-      return this.#accept(saved, await this.#ask("renew", { licence: token }));
+      try {
+        return await this.#accept(
+          saved,
+          await this.#ask("renew", { licence: token }),
+        );
+      } catch (error) {
+        if (
+          error instanceof BillingAnswerError &&
+          error.code === "subscription_ended"
+        ) {
+          const ended: SavedV1 = {
+            deviceId: saved.deviceId,
+            ...(saved.freeModelsEnabled ? { freeModelsEnabled: true } : {}),
+            ...(saved.freePass ? { freePass: saved.freePass } : {}),
+            previousLicence: token,
+            schemaVersion: 1,
+          };
+          await this.#save(ended);
+          return this.#view(ended);
+        }
+        throw error;
+      }
     });
   }
 
@@ -940,6 +991,7 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
         freeModelsEnabled,
         freePass,
         licence,
+        previousLicence,
         schemaVersion,
       } = value;
       if (schemaVersion === 1 && this.#licensing.isDeviceId(deviceId)) {
@@ -949,6 +1001,7 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
           ...(freeModelsEnabled === true ? { freeModelsEnabled: true } : {}),
           ...(typeof freePass === "string" ? { freePass } : {}),
           ...(typeof licence === "string" ? { licence } : {}),
+          ...(typeof previousLicence === "string" ? { previousLicence } : {}),
           schemaVersion: 1,
         };
       }

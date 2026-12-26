@@ -483,9 +483,10 @@ test("ask and plan modes strictly block host code, git, browser, connector, MCP,
 
   // Verify explicit artifact creation allowlist only covers Teyrin internal document tools.
   assert.deepEqual([...ARTIFACT_CREATION_SAFE_TOOL_NAMES_V1].sort(), [
+    "documents.compare_quotes",
     "documents.create",
     "documents.edit",
-    // These two also only ever make new files inside Teyrin.
+    // These also only ever make new files inside Teyrin.
     "documents.priced",
     "documents.programme",
     "documents.read",

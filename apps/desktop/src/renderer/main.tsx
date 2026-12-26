@@ -735,6 +735,10 @@ function App() {
           setSettingsTab("about");
           setDestination("settings");
         }}
+        onOpenPlans={() => {
+          setSettingsTab("plans");
+          setDestination("settings");
+        }}
         updateReady={updateReady}
         onSelectConversation={(id) => void openConversation(id)}
         onSelectDestination={(next) => {
@@ -975,7 +979,7 @@ function App() {
           }}
           onViewPlans={() => {
             setOnboardingState(null);
-            setSettingsTab("about");
+            setSettingsTab("plans");
             setDestination("settings");
           }}
         />

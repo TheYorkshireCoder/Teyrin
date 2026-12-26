@@ -61,6 +61,25 @@ test("offline quote example works from onboarding and handles ties, leads, unres
     "Harlow & Sons by £2,550",
   );
 
+  // £1,849.99 shows exact 1p winning margin (never £0)
+  await northgate.fill("1849.99");
+  await expect(page.getByTestId("quote-adjusted-northgate")).toHaveText(
+    "£18,749.99",
+  );
+  await expect(page.getByTestId("offline-quote-verdict")).toContainText(
+    "Northgate Builders by £0.01",
+  );
+
+  // Ambiguous comma grouping ("1,85") shows inline error and pauses ranking (never £185)
+  await northgate.fill("1,85");
+  await expect(page.getByTestId("quote-error-northgate")).toBeVisible();
+  await expect(page.getByTestId("quote-adjusted-northgate")).toHaveText(
+    "Unresolved",
+  );
+  await expect(page.getByTestId("offline-quote-verdict")).toContainText(
+    "ranking paused",
+  );
+
   // £1,850 produces an exact tie at £18,750
   await northgate.fill("1850");
   await expect(page.getByTestId("quote-adjusted-northgate")).toHaveText(
@@ -78,6 +97,13 @@ test("offline quote example works from onboarding and handles ties, leads, unres
   await expect(page.getByTestId("offline-quote-verdict")).toContainText(
     "Northgate Builders by £350",
   );
+
+  // On 1280x850 desktop viewport, generic welcome is collapsed and all 3 cards + actions sit cleanly above the fold
+  await page.setViewportSize({ height: 850, width: 1280 });
+  await expect(page.getByTestId("chat-welcome-emblem")).toBeHidden();
+  const cardBox = await card.boundingBox();
+  expect(cardBox).not.toBeNull();
+  expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(850);
 
   // Clearing an allowance marks Unresolved scope and pauses ranking (never £0)
   await northgate.fill("");
@@ -361,4 +387,128 @@ test("Work Studio preserves unsaved drafts across workbook switches and reload",
   await expect(page.getByTestId("work-studio-save-status")).toContainText(
     /unsaved/iu,
   );
+});
+
+test("Onboarding Step 2 walks through browser & computer setup, and Sidebar Plans button opens dedicated Plans & Usage tab", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    let browserSettings = { place: "pane" as "chrome" | "pane" | "window" };
+    let computerSettings = { autoApproveRoutine: false, enabled: true };
+    let onboardingState = {
+      apiKeysOptional: true as const,
+      approvedProviders: [] as string[],
+      billingAvailable: true,
+      completed: false,
+      configuredApiKeyProviders: [] as string[],
+      dismissed: false,
+      hasTeyrinPlan: false,
+      localModelsCount: 0,
+      providers: [],
+      shouldPrompt: true,
+      unattendedSubscriptionAllowed: false,
+    };
+    Object.defineProperty(window, "teyrin", {
+      configurable: true,
+      value: {
+        browserControl: {
+          getSettings: async () => browserSettings,
+          setSettings: async (next: {
+            place: "chrome" | "pane" | "window";
+          }) => {
+            browserSettings = next;
+            return browserSettings;
+          },
+        },
+        chat: { listConversations: async () => [] },
+        computerControl: {
+          getSettings: async () => computerSettings,
+          permissions: async () => ({
+            accessibility: "not_determined",
+            screenRecording: "not_determined",
+          }),
+          setSettings: async (next: {
+            autoApproveRoutine: boolean;
+            enabled: boolean;
+          }) => {
+            computerSettings = next;
+            return computerSettings;
+          },
+        },
+        onboarding: {
+          complete: async () => {
+            onboardingState = {
+              ...onboardingState,
+              dismissed: true,
+              shouldPrompt: false,
+            };
+            return onboardingState;
+          },
+          getState: async () => onboardingState,
+          refresh: async () => onboardingState,
+        },
+        provider: {
+          getState: async () => ({
+            configured: false,
+            endpoint: "",
+            model: "",
+            profiles: [],
+            provider: "",
+            researchConfigured: false,
+          }),
+        },
+        subscription: {
+          plans: async () => ({
+            freeModels: ["nemotron-3.5-lightning-free"],
+            freeModelsAvailable: true,
+            plans: [
+              {
+                computersPerSeat: 3,
+                id: "professional",
+                intervals: ["monthly"],
+                maxSeats: 1,
+                models: ["deepseek-v4.1-flash"],
+                name: "Plus",
+                summary: "Monthly zero-retention AI allowance.",
+              },
+              {
+                computersPerSeat: 5,
+                id: "pro",
+                intervals: ["monthly"],
+                maxSeats: 1,
+                models: ["deepseek-v4.1-flash"],
+                name: "Pro",
+                summary: "Larger monthly zero-retention AI allowance.",
+              },
+            ],
+            topUpAvailable: true,
+          }),
+          status: async () => ({
+            available: true,
+            planId: "personal",
+            planName: "Personal",
+            state: "none",
+          }),
+        },
+      },
+    });
+  });
+
+  await page.goto("/");
+  await page.getByTestId("onboarding-open-capabilities").click();
+  await expect(page.getByTestId("onboarding-capabilities-step")).toBeVisible();
+  await expect(page.getByTestId("computer-control-settings")).toBeVisible();
+  await page.getByLabel(/Separate window/u).check();
+  await page.getByRole("button", { name: "Start using Teyrin" }).click();
+
+  // Sidebar Plans shortcut opens dedicated Plans & Usage tab with Plus & Pro cards visible immediately
+  await expect(page.getByTestId("sidebar-plans-button")).toBeVisible();
+  await page.getByTestId("sidebar-plans-button").click();
+  await expect(page.getByTestId("plan-tiers-grid")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Get Plus — £12/mo" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Get Pro — £30/mo" }),
+  ).toBeVisible();
 });

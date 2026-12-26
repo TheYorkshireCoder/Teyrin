@@ -1436,6 +1436,20 @@ export async function assembleChatTurnToolsAndContext(
                   : {}),
                 ...(concernsPrices(chat.prompt, recentTurnMessages)
                   ? {
+                      compareQuotes: (
+                        plan: JsonObject,
+                        toolSignal?: AbortSignal,
+                      ) =>
+                        ctx.state.documentAuthoring.compareQuotes(
+                          plan,
+                          taskId,
+                          requestId,
+                          toolSignal,
+                          highestDataClassification([
+                            "internal",
+                            turnState.observedClassification,
+                          ]),
+                        ),
                       priced: async (
                         plan: JsonObject,
                         toolSignal?: AbortSignal,

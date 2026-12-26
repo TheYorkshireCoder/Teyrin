@@ -85,4 +85,5 @@ export async function buildOfficeFile(
       return { bytes: buildWorkbook(plan), format: "xlsx", title: plan.title };
   }
 }
+export { currencyDecimals } from "./locale.js";
 export * from "./preview/index.js";

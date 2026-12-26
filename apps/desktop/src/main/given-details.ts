@@ -15,6 +15,7 @@ const OWN_WORK = new Set([
   "documents.create",
   "documents.edit",
   "documents.priced",
+  "documents.compare_quotes",
   "documents.programme",
 ]);
 

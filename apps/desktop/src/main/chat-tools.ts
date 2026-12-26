@@ -679,6 +679,11 @@ export interface DocumentToolHandlersV1 {
     plan: JsonObject,
     signal: AbortSignal | undefined,
   ) => Promise<DocumentCreationResultV1>;
+  /** Left out unless the conversation is about comparing supplier quotes. */
+  readonly compareQuotes?: (
+    plan: JsonObject,
+    signal: AbortSignal | undefined,
+  ) => Promise<DocumentCreationResultV1>;
   readonly edit: (
     request: {
       readonly artifactId?: string;
@@ -1288,6 +1293,88 @@ const PRICED_TOOL = {
   name: "documents.priced",
 };
 
+const COMPARE_QUOTES_TOOL = {
+  description:
+    "Compare two or more supplier quotations with exact arithmetic. Produces a live-formula 4-tab Excel workbook (Comparison, Assumptions, Source Index, Exceptions & Questions), a Word decision brief, and draft-only clarification questions. Missing scope, empty quotes, VAT mismatches and unit mismatches automatically pause ranking rather than assuming zero.",
+  inputSchema: {
+    additionalProperties: false,
+    properties: {
+      currency: {
+        description: "3-letter ISO currency code such as GBP, USD or EUR.",
+        maxLength: 8,
+        type: "string",
+      },
+      expectedScopeItems: LIST(
+        {
+          additionalProperties: false,
+          properties: {
+            id: TEXT(80),
+            label: TEXT(200),
+          },
+          required: ["id", "label"],
+          type: "object",
+        },
+        100,
+      ),
+      projectTitle: TEXT(200),
+      saveTo: {
+        description:
+          "Optional file name or relative path in the open project folder.",
+        maxLength: 500,
+        minLength: 1,
+        type: "string",
+      },
+      suppliers: LIST(
+        {
+          additionalProperties: false,
+          properties: {
+            id: TEXT(80),
+            items: LIST(
+              {
+                additionalProperties: false,
+                properties: {
+                  amount: {
+                    description:
+                      "Exact price in major currency units (e.g. 18400 or 1849.99). Omit or set null when unresolved_scope.",
+                    type: ["number", "null"],
+                  },
+                  assumptionNote: TEXT(300),
+                  id: TEXT(80),
+                  label: TEXT(200),
+                  sourceRef: TEXT(200),
+                  status: {
+                    enum: [
+                      "confirmed",
+                      "inferred_allowance",
+                      "unresolved_scope",
+                    ],
+                    type: "string",
+                  },
+                  unit: TEXT(60),
+                },
+                required: ["id", "label", "status"],
+                type: "object",
+              },
+              200,
+            ),
+            name: TEXT(200),
+            vatBasis: {
+              enum: ["ex_vat", "inc_vat", "unspecified", "vat_exempt"],
+              type: "string",
+            },
+          },
+          required: ["id", "name", "vatBasis", "items"],
+          type: "object",
+        },
+        30,
+      ),
+    },
+    required: ["projectTitle", "suppliers"],
+    type: "object",
+  } satisfies JsonObject,
+  name: "documents.compare_quotes",
+};
+
 const SAVE_TO: JsonObject = {
   description:
     "File name, or path inside the open project folder, such as quote.docx. Give it whenever the person wants the file in their folder or names the file; without it the file is only in the chat.",
@@ -1317,7 +1404,7 @@ export function documentTools(
     maxResultBytes,
   };
   const MAX_DOCUMENT_TOOL_RESULT_CHARS = 1_200;
-  const { folder, priced, programme } = handlers;
+  const { compareQuotes, folder, priced, programme } = handlers;
   const run = async (
     action: () => Promise<DocumentCreationResultV1>,
     saveTo: string | undefined,
@@ -1734,6 +1821,17 @@ export function documentTools(
             label: "Working out the figures…",
             make: (args, signal) => priced(withLabels(args), signal),
             formats: ["pdf", "xlsx", "docx"],
+            maxChars: 9_000,
+          }),
+        ]
+      : []),
+    ...(compareQuotes
+      ? [
+          withSaving({
+            definition: COMPARE_QUOTES_TOOL,
+            label: "Comparing supplier quotes…",
+            make: (args, signal) => compareQuotes(args, signal),
+            formats: ["xlsx", "docx"],
             maxChars: 9_000,
           }),
         ]

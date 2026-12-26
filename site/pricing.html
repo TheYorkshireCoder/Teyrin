@@ -133,7 +133,7 @@
                 "name": "Are paid plans available inside today’s download?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Optional Plus (£12/month) and Pro (£30/month) plans and the optional free starter model are live now inside Teyrin 0.10.8 (under Settings → About), alongside the complete free Personal edition."
+                  "text": "Yes. Optional Plus (£12/month) and Pro (£30/month) plans and the optional free starter model are live now inside Teyrin 0.10.9 (under Settings → About), alongside the complete free Personal edition."
                 }
               },
               {
@@ -246,9 +246,12 @@
               <p>
                 Every desktop feature (parallel teams, Auto routing, Work
                 Studio, browser/app control, sandboxes) and companion apps with
-                your own keys, supported plans or local models — plus optional
-                free starter model when rolled out.
+                your own keys, supported plans or local models — plus an
+                optional free starter model.
               </p>
+              <div class="policy-actions">
+                <a class="button-secondary" href="/download">Download free</a>
+              </div>
             </li>
             <li class="bento-card pricing-card pricing-featured">
               <h3>Plus</h3>
@@ -262,6 +265,9 @@
                 that is never spent automatically — only when you set a
                 temporary limit in Settings.
               </p>
+              <div class="policy-actions">
+                <a class="button" href="/download#plans">Get Plus in Teyrin</a>
+              </div>
             </li>
             <li class="bento-card pricing-card">
               <h3>Pro</h3>
@@ -275,17 +281,30 @@
                 never spent automatically — only when you set a temporary limit
                 in Settings.
               </p>
+              <div class="policy-actions">
+                <a class="button-secondary" href="/download#plans"
+                  >Get Pro in Teyrin</a
+                >
+              </div>
             </li>
           </ul>
+          <p class="pricing-note">
+            <strong>How to start in 30 seconds (no account required):</strong>
+            1. <a href="/download">Download Teyrin</a> for Mac or Linux. 2.
+            Click <strong>Teyrin Plans</strong> in the sidebar (or Settings →
+            Plans &amp; Usage). 3. Choose Plus, Pro, or the free starter model —
+            Stripe Checkout opens in your browser and activates your computer
+            automatically with no login or password to manage.
+          </p>
           <p class="pricing-note">
             All paid plan prices include VAT. Paid plans launch monthly-only
             first while real-world usage margins are confirmed; annual plans may
             follow later. Paid plans and the optional free starter model are
-            live now inside Teyrin 0.10.8 (Settings → About), alongside the
-            complete free Personal edition. Optional paid plans are sold through
-            Onelink (Stripe Managed Payments) acting as Merchant of Record on
-            behalf of FIELDRADAR LTD (shown as “Sold through Onelink” at
-            checkout). Cancel any time — see our
+            live now inside Teyrin 0.10.9, alongside the complete free Personal
+            edition. Optional paid plans are sold through Onelink (Stripe
+            Managed Payments) acting as Merchant of Record on behalf of
+            FIELDRADAR LTD (shown as “Sold through Onelink” at checkout). Cancel
+            any time — see our
             <a href="/terms">Terms of service</a> and
             <a href="/refunds">Refund policy</a>.
           </p>
@@ -329,15 +348,27 @@
                 </tr>
                 <tr>
                   <th scope="row">Zero-retention hosted models</th>
-                  <td>Optional starter model (daily fair-use cap)</td>
+                  <td>Optional starter model (20 calls / $0.03 per UTC day)</td>
                   <td class="cell-yes">Included $6.50 monthly allowance</td>
                   <td class="cell-yes">Included $20 monthly allowance</td>
                 </tr>
                 <tr>
+                  <th scope="row">Fixed 5-hour pace limit (UTC blocks)</th>
+                  <td>—</td>
+                  <td>$1.625 per 5-hour block</td>
+                  <td>$5.00 per 5-hour block</td>
+                </tr>
+                <tr>
+                  <th scope="row">Fixed weekly pace limit (Mon 00:00 UTC)</th>
+                  <td>—</td>
+                  <td>$3.90 per week</td>
+                  <td>$12.00 per week</td>
+                </tr>
+                <tr>
                   <th scope="row">Always-on free overflow</th>
-                  <td>Daily fair-use cap</td>
-                  <td class="cell-yes">Included (separate cap)</td>
-                  <td class="cell-yes">Included (separate cap)</td>
+                  <td>Shared daily pool</td>
+                  <td class="cell-yes">Up to 40 calls / $0.05 per UTC day</td>
+                  <td class="cell-yes">Up to 40 calls / $0.05 per UTC day</td>
                 </tr>
                 <tr>
                   <th scope="row">Extra AI Credit top-ups</th>
@@ -361,7 +392,10 @@
             </table>
           </div>
           <p class="meta-note">
-            Comparing against OpenCode Go, OpenWork or Kilo Pass?
+            Fixed 5-hour and Monday 00:00 UTC weekly limits smooth burst demand
+            and show exact reset times in your local time zone inside Settings;
+            a short-window reset never refills your monthly allowance. Comparing
+            against OpenCode Go, LobsterAI, OpenWork or Kilo Pass?
             <a href="/compare">Browse all open-source comparisons</a>.
           </p>
         </div>
@@ -395,7 +429,7 @@
               </summary>
               <p>
                 Yes. Optional Plus (£12/month) and Pro (£30/month) plans and the
-                optional free starter model are live now inside Teyrin 0.10.8
+                optional free starter model are live now inside Teyrin 0.10.9
                 (under Settings → About), alongside the complete free Personal
                 edition.
               </p>
@@ -498,6 +532,7 @@
             <ul>
               <li><a href="/compare">All open-source comparisons</a></li>
               <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-lobsterai">Teyrin vs LobsterAI</a></li>
               <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
               <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
               <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>

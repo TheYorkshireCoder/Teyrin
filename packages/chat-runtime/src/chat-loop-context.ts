@@ -108,6 +108,7 @@ const WORKSPACE_MUTATION_TOOLS_V1 = new Set<string>([
   "documents.create",
   "documents.edit",
   "documents.priced",
+  "documents.compare_quotes",
   "documents.programme",
   "documents.save",
   "files.delete",

@@ -100,6 +100,7 @@ const DOCUMENT_ESSENTIAL_TOOLS: readonly string[] = [
   // Offered only in a conversation about a programme of work, or prices.
   "documents.programme",
   "documents.priced",
+  "documents.compare_quotes",
   "documents.edit",
   // Offered only while the chat has a folder it may write in.
   "documents.save",
@@ -133,6 +134,7 @@ const LOCAL_FULL_CORE_TOOLS: readonly string[] = [
   "documents.read",
   "documents.programme",
   "documents.priced",
+  "documents.compare_quotes",
   "documents.create",
   "documents.edit",
   "documents.save",
@@ -366,6 +368,7 @@ const MUTATING_TOOL_NAMES = new Set<string>([
   "documents.create",
   "documents.edit",
   "documents.priced",
+  "documents.compare_quotes",
   "documents.programme",
   "documents.save",
   "git.branch",
@@ -809,6 +812,7 @@ export const ARTIFACT_CREATION_SAFE_TOOL_NAMES_V1: ReadonlySet<string> =
     "documents.create",
     "documents.edit",
     "documents.priced",
+    "documents.compare_quotes",
     "documents.programme",
     "documents.read",
   ]);

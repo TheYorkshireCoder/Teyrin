@@ -28,6 +28,11 @@ export interface QuoteSupplierInputV1 {
 
 export interface QuoteComparisonInputV1 {
   readonly currency: string;
+  /** Optional canonical scope items every supplier is expected to cover. */
+  readonly expectedScopeItems?: readonly {
+    readonly id: string;
+    readonly label: string;
+  }[];
   readonly projectTitle: string;
   readonly suppliers: readonly QuoteSupplierInputV1[];
 }
@@ -50,7 +55,12 @@ export interface QuoteSourceIndexEntryV1 {
 }
 
 export interface QuoteExceptionEntryV1 {
-  readonly kind: "missing_scope" | "unit_conflict" | "vat_conflict";
+  readonly kind:
+    | "empty_quote"
+    | "insufficient_bids"
+    | "missing_scope"
+    | "unit_conflict"
+    | "vat_conflict";
   readonly message: string;
   readonly question: string;
   readonly supplierName: string;
@@ -60,6 +70,7 @@ export interface QuoteSupplierSummaryV1 {
   readonly adjustedTotalMinor: bigint | null;
   readonly confirmedTotalMinor: bigint;
   readonly inferredTotalMinor: bigint;
+  readonly isEmptyQuote: boolean;
   readonly statusLabel: string;
   readonly supplierId: string;
   readonly supplierName: string;
@@ -157,18 +168,38 @@ export function evaluateQuoteComparison(
     }
   }
 
-  // Detect conflicting units for matching line-item IDs across suppliers.
+  // Detect conflicting units and collect expected scope item IDs across suppliers.
   const unitsByItemId = new Map<string, Set<string>>();
   const labelByItemId = new Map<string, string>();
+  const scopeCountById = new Map<string, number>();
+  for (const expected of input.expectedScopeItems ?? []) {
+    labelByItemId.set(expected.id, expected.label);
+  }
   for (const supplier of input.suppliers) {
+    const seenInSupplier = new Set<string>();
     for (const item of supplier.items) {
       labelByItemId.set(item.id, item.label);
+      if (
+        !seenInSupplier.has(item.id) &&
+        item.status !== "unresolved_scope" &&
+        item.amountMinor !== undefined &&
+        item.amountMinor !== null
+      ) {
+        seenInSupplier.add(item.id);
+        scopeCountById.set(item.id, (scopeCountById.get(item.id) ?? 0) + 1);
+      }
       const normUnit = item.unit?.trim().toLowerCase();
       if (!normUnit) continue;
       const set = unitsByItemId.get(item.id) ?? new Set<string>();
       set.add(normUnit);
       unitsByItemId.set(item.id, set);
     }
+  }
+  const requiredScopeIds = new Set<string>(
+    (input.expectedScopeItems ?? []).map((entry) => entry.id),
+  );
+  for (const [itemId, count] of scopeCountById) {
+    if (count >= 2) requiredScopeIds.add(itemId);
   }
   let hasUnitConflict = false;
   for (const [itemId, unitSet] of unitsByItemId) {
@@ -191,11 +222,38 @@ export function evaluateQuoteComparison(
     }
   }
 
+  let emptyQuoteCount = 0;
   const suppliers: QuoteSupplierSummaryV1[] = input.suppliers.map(
     (supplier) => {
       let confirmedTotalMinor = 0n;
       let inferredTotalMinor = 0n;
       let unresolvedCount = 0;
+      const isEmptyQuote = supplier.items.length === 0;
+
+      if (isEmptyQuote) {
+        emptyQuoteCount += 1;
+        unresolvedCount += 1;
+        exceptions.push({
+          kind: "empty_quote",
+          message: `${supplier.name} has no extracted priced line items (empty or unreadable quote is never ranked as zero).`,
+          question: `We could not extract itemised pricing from your submitted document. Please provide a readable itemised quotation covering the full scope.`,
+          supplierName: supplier.name,
+        });
+      } else {
+        const presentItemIds = new Set(supplier.items.map((item) => item.id));
+        for (const expectedId of requiredScopeIds) {
+          if (!presentItemIds.has(expectedId)) {
+            const expectedLabel = labelByItemId.get(expectedId) ?? expectedId;
+            unresolvedCount += 1;
+            exceptions.push({
+              kind: "missing_scope",
+              message: `${supplier.name} omits expected scope item "${expectedLabel}" present in other quotes (not treated as zero).`,
+              question: `Please confirm whether "${expectedLabel}" is included in your price, or provide a fixed price or allowance for it.`,
+              supplierName: supplier.name,
+            });
+          }
+        }
+      }
 
       for (const item of supplier.items) {
         if (
@@ -238,8 +296,9 @@ export function evaluateQuoteComparison(
 
       const adjustedTotalMinor =
         unresolvedCount > 0 ? null : confirmedTotalMinor + inferredTotalMinor;
-      const statusLabel =
-        unresolvedCount > 0
+      const statusLabel = isEmptyQuote
+        ? "Empty or unextracted quote"
+        : unresolvedCount > 0
           ? `Unresolved scope (${unresolvedCount})`
           : hasVatConflict || hasUnitConflict
             ? "Ranking paused — resolve exceptions"
@@ -251,6 +310,7 @@ export function evaluateQuoteComparison(
         adjustedTotalMinor,
         confirmedTotalMinor,
         inferredTotalMinor,
+        isEmptyQuote,
         statusLabel,
         supplierId: supplier.id,
         supplierName: supplier.name,
@@ -260,18 +320,43 @@ export function evaluateQuoteComparison(
     },
   );
 
+  const evidencedBids = suppliers.filter((s) => !s.isEmptyQuote).length;
+  const hasInsufficientBids = evidencedBids < 2;
+  if (hasInsufficientBids) {
+    blockingReasons.push(
+      `At least two evidenced supplier quotes are required for a comparison recommendation (found ${evidencedBids}).`,
+    );
+    exceptions.push({
+      kind: "insufficient_bids",
+      message: `Only ${evidencedBids} evidenced supplier quote${evidencedBids === 1 ? "" : "s"} available; at least 2 comparable bids are required.`,
+      question:
+        "Obtain at least two readable, itemised supplier quotations before making an award recommendation.",
+      supplierName: "All suppliers",
+    });
+  }
+
+  if (emptyQuoteCount > 0) {
+    blockingReasons.push(
+      `${emptyQuoteCount} supplier quote${emptyQuoteCount === 1 ? "" : "s"} had no extracted line items (empty quotes are never ranked as zero).`,
+    );
+  }
+
   const totalUnresolved = suppliers.reduce(
     (sum, s) => sum + s.unresolvedCount,
     0,
   );
-  if (totalUnresolved > 0) {
+  if (totalUnresolved > 0 && totalUnresolved > emptyQuoteCount) {
+    const scopeUnresolved = totalUnresolved - emptyQuoteCount;
     blockingReasons.push(
-      `${totalUnresolved} unresolved scope item${totalUnresolved === 1 ? "" : "s"} must be clarified (missing prices are never assumed to be zero).`,
+      `${scopeUnresolved} unresolved scope item${scopeUnresolved === 1 ? "" : "s"} must be clarified (missing prices are never assumed to be zero).`,
     );
   }
 
   const rankingBlocked =
-    hasVatConflict || hasUnitConflict || totalUnresolved > 0;
+    hasVatConflict ||
+    hasUnitConflict ||
+    hasInsufficientBids ||
+    totalUnresolved > 0;
   let leaderIds: string[] = [];
   let isTie = false;
   let winningGapMinor: bigint | null = null;
@@ -318,29 +403,71 @@ function currencyFormatFor(currency: string): `currency_${string}` {
 }
 
 /**
- * Builds an auditable 4-tab Excel workbook with live formulas for confirmed,
- * inferred, and adjusted totals (leaving unresolved totals blank/text, never zero).
+ * Builds an auditable 4-tab Excel workbook with live formulas linking
+ * Comparison totals, unresolved checks, and winner/tie/paused status directly
+ * to the editable Assumptions and Source Index tabs.
  */
 export function buildQuoteComparisonWorkbook(
   result: QuoteComparisonResultV1,
 ): Uint8Array {
   const moneyFmt = currencyFormatFor(result.currency);
+  const assumptionRows =
+    result.assumptions.length > 0
+      ? result.assumptions.map((entry) => [
+          entry.supplierName,
+          entry.itemLabel,
+          minorToNumber(entry.amountMinor, result.decimals),
+          entry.note,
+        ])
+      : [["None", "No inferred allowances used", 0, "—"]];
+  const sourceRows =
+    result.sourceIndex.length > 0
+      ? result.sourceIndex.map((entry) => [
+          entry.supplierName,
+          entry.itemLabel,
+          minorToNumber(entry.amountMinor, result.decimals),
+          entry.sourceRef,
+        ])
+      : [["None", "No confirmed line items", 0, "—"]];
+
+  const assumpEndRow = assumptionRows.length + 1;
+  const sourceEndRow = sourceRows.length + 1;
+  const hasNonScopeBlockers = result.exceptions.some(
+    (ex) =>
+      ex.kind === "vat_conflict" ||
+      ex.kind === "unit_conflict" ||
+      ex.kind === "insufficient_bids" ||
+      ex.kind === "empty_quote",
+  );
+
   const comparisonRows = result.suppliers.map((supplier, idx) => {
     const excelRow = idx + 2;
+    const confirmedFormula = `=SUMIF('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow},'Source Index'!$C$2:$C$${sourceEndRow})`;
+    const inferredFormula = `=SUMIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$C$2:$C$${assumpEndRow})`;
+    const unresolvedFormula = `=COUNTIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow})-COUNTIFS(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$C$2:$C$${assumpEndRow},">=0")+${supplier.unresolvedCount}`;
+    const adjustedFormula = `=IF(E${excelRow}>0,"Unresolved",B${excelRow}+C${excelRow})`;
+    const statusFormula = supplier.isEmptyQuote
+      ? "Empty or unextracted quote"
+      : hasNonScopeBlockers
+        ? "Ranking paused — resolve exceptions"
+        : `=IF(E${excelRow}>0,"Unresolved scope",IF(C${excelRow}>0,"Includes inferred allowance","Confirmed scope"))`;
     return [
       supplier.supplierName,
-      minorToNumber(supplier.confirmedTotalMinor, result.decimals),
-      minorToNumber(supplier.inferredTotalMinor, result.decimals),
-      supplier.unresolvedCount > 0
-        ? "Unresolved"
-        : `=B${excelRow}+C${excelRow}`,
-      supplier.unresolvedCount,
+      confirmedFormula,
+      inferredFormula,
+      adjustedFormula,
+      unresolvedFormula,
       supplier.vatBasis,
-      supplier.statusLabel,
+      statusFormula,
     ];
   });
   const lastRow = result.suppliers.length + 1;
+  const summaryRow = lastRow + 1;
   if (result.suppliers.length > 0) {
+    const decisionFormula =
+      hasNonScopeBlockers || result.suppliers.length < 2
+        ? `Ranking paused (${result.blockingReasons.length} blocker${result.blockingReasons.length === 1 ? "" : "s"})`
+        : `=IF(E${summaryRow}>0,"Ranking paused — unresolved allowance",IF(COUNTIF(D2:D${lastRow},MIN(D2:D${lastRow}))>1,"Tie on adjusted total","Lowest adjusted: "&INDEX(A2:A${lastRow},MATCH(MIN(D2:D${lastRow}),D2:D${lastRow},0))&" (leads by "&TEXT(SMALL(D2:D${lastRow},2)-MIN(D2:D${lastRow}),"0.00")&")"))`;
     comparisonRows.push([
       "Total across suppliers",
       `=SUM(B2:B${lastRow})`,
@@ -348,14 +475,7 @@ export function buildQuoteComparisonWorkbook(
       "",
       `=SUM(E2:E${lastRow})`,
       "",
-      result.rankingBlocked
-        ? `Ranking paused (${result.blockingReasons.length} blocker${result.blockingReasons.length === 1 ? "" : "s"})`
-        : result.isTie
-          ? "Tie on adjusted total"
-          : `Lowest adjusted: ${
-              result.suppliers.find((s) => s.supplierId === result.leaderIds[0])
-                ?.supplierName ?? ""
-            }`,
+      decisionFormula,
     ]);
   }
 
@@ -392,15 +512,7 @@ export function buildQuoteComparisonWorkbook(
           "Basis / Assumption",
         ],
         name: "Assumptions",
-        rows:
-          result.assumptions.length > 0
-            ? result.assumptions.map((entry) => [
-                entry.supplierName,
-                entry.itemLabel,
-                minorToNumber(entry.amountMinor, result.decimals),
-                entry.note,
-              ])
-            : [["None", "No inferred allowances used", 0, "—"]],
+        rows: assumptionRows,
       },
       {
         columnFormats: ["auto", "auto", moneyFmt, "auto"],
@@ -411,15 +523,7 @@ export function buildQuoteComparisonWorkbook(
           "Source Reference",
         ],
         name: "Source Index",
-        rows:
-          result.sourceIndex.length > 0
-            ? result.sourceIndex.map((entry) => [
-                entry.supplierName,
-                entry.itemLabel,
-                minorToNumber(entry.amountMinor, result.decimals),
-                entry.sourceRef,
-              ])
-            : [["None", "No confirmed line items", 0, "—"]],
+        rows: sourceRows,
       },
       {
         columns: [

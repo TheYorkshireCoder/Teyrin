@@ -400,11 +400,11 @@ test("U6: Settings tabs implement WAI-ARIA roving tabindex, Arrow/Home/End navig
   await expect(tablist).toHaveAttribute("aria-orientation", "vertical");
 
   const modelsTab = page.getByRole("tab", { name: "Models & Keys" });
-  const connectionsTab = page.getByRole("tab", { name: "Connections" });
+  const plansTab = page.getByRole("tab", { name: "Plans & Usage" });
   const aboutTab = page.getByRole("tab", { name: "About" });
 
   await expect(modelsTab).toHaveAttribute("tabindex", "0");
-  await expect(connectionsTab).toHaveAttribute("tabindex", "-1");
+  await expect(plansTab).toHaveAttribute("tabindex", "-1");
   await expect(modelsTab).toHaveAttribute(
     "aria-controls",
     "settings-tabpanel-models",
@@ -412,9 +412,9 @@ test("U6: Settings tabs implement WAI-ARIA roving tabindex, Arrow/Home/End navig
 
   await modelsTab.focus();
   await page.keyboard.press("ArrowDown");
-  await expect(connectionsTab).toBeFocused();
-  await expect(connectionsTab).toHaveAttribute("aria-selected", "true");
-  await expect(connectionsTab).toHaveAttribute("tabindex", "0");
+  await expect(plansTab).toBeFocused();
+  await expect(plansTab).toHaveAttribute("aria-selected", "true");
+  await expect(plansTab).toHaveAttribute("tabindex", "0");
   await expect(modelsTab).toHaveAttribute("tabindex", "-1");
 
   await page.keyboard.press("End");

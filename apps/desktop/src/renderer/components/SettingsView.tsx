@@ -200,6 +200,13 @@ const SETTINGS_TABS: readonly {
       "api provider ollama local routing subscription budget architect worker",
   },
   {
+    id: "plans",
+    label: "Plans & Usage",
+    icon: "spark",
+    keywords:
+      "plan plans plus pro personal billing subscription extra credit topup top-up usage allowance free starter model licence upgrade",
+  },
+  {
     id: "connections",
     label: "Connections",
     icon: "plug",
@@ -644,6 +651,19 @@ export function SettingsView({
                   </SettingRow>
                 </section>
                 <QuickCaptureSettingsCard />
+              </div>
+            )}
+            {effectiveTab === "plans" && (
+              <div className="settings-stack">
+                <PlanCard
+                  autoLoadPlans
+                  onPlanChanged={() => {
+                    void window.teyrin?.provider
+                      ?.getState()
+                      .then(onProviderStateChanged)
+                      .catch(() => undefined);
+                  }}
+                />
               </div>
             )}
             {effectiveTab === "about" && (

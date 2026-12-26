@@ -29,11 +29,12 @@ import {
 function editWorkbookCell(
   bytes: Uint8Array,
   cellRef: string,
-  newValue: string | number,
+  newValue: string | number | null,
+  sheetFile = "xl/worksheets/sheet1.xml",
 ): Uint8Array {
   const files = unzipSync(bytes);
   const doc = new DOMParser().parseFromString(
-    strFromU8(files["xl/worksheets/sheet1.xml"]!),
+    strFromU8(files[sheetFile]!),
     "application/xml",
   );
   const cells = doc.getElementsByTagName("c");
@@ -44,9 +45,11 @@ function editWorkbookCell(
       break;
     }
   }
-  assert.ok(target, `cell ${cellRef} must exist`);
+  assert.ok(target, `cell ${cellRef} must exist in ${sheetFile}`);
   while (target.firstChild) target.removeChild(target.firstChild);
-  if (typeof newValue === "number") {
+  if (newValue === null) {
+    target.removeAttribute("t");
+  } else if (typeof newValue === "number") {
     target.removeAttribute("t");
     const v = doc.createElement("v");
     v.appendChild(doc.createTextNode(String(newValue)));
@@ -60,9 +63,7 @@ function editWorkbookCell(
     isEl.appendChild(tEl);
     target.appendChild(isEl);
   }
-  files["xl/worksheets/sheet1.xml"] = strToU8(
-    new XMLSerializer().serializeToString(doc),
-  );
+  files[sheetFile] = strToU8(new XMLSerializer().serializeToString(doc));
   return zipSync(files, { level: 6, mtime: new Date("2026-01-01T00:00:00Z") });
 }
 
@@ -120,8 +121,14 @@ test("quote comparison uses exact BigInt minor-unit arithmetic and builds verifi
           { amountMinor: 20n, id: "p2", label: "Bolt B", status: "confirmed" },
           {
             amountMinor: 1_839_971n,
-            id: "p3",
-            label: "Rest",
+            id: "build",
+            label: "Main build",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 0n,
+            id: "skip",
+            label: "Skip hire (confirmed included)",
             status: "confirmed",
           },
         ],
@@ -216,7 +223,7 @@ test("unresolved scope, conflicting VAT basis, and unit mismatches pause ranking
 
   const xlsx = parseWorkbookDataV1(buildQuoteComparisonWorkbook(result));
   const rowA = xlsx.sheets[0]!.rows[1]!;
-  assert.equal(rowA[3]?.raw, "Unresolved");
+  assert.equal(rowA[3]?.computed, "Unresolved");
 });
 
 test("readPricedWorkbookState and mergePricedRevision preserve unrelated manual edits and flag same-cell conflicts", () => {
@@ -299,5 +306,301 @@ test("readPricedWorkbookState and mergePricedRevision preserve unrelated manual 
   assert.equal(
     conflictMerge.conflicts[0]!.incomingValue,
     "Widget B (incoming)",
+  );
+});
+
+test("W01: empty supplier quotation never wins at £0, omitted expected scope pauses ranking, and confirmed £0 line alongside priced scope stays valid", () => {
+  // 1. Empty supplier (e.g. blank scan) alongside two valid suppliers -> must block ranking!
+  const withEmpty = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Loft Conversion",
+    suppliers: [
+      {
+        id: "harlow",
+        items: [
+          {
+            amountMinor: 1_840_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "Harlow.pdf#page=1",
+            status: "confirmed",
+          },
+        ],
+        name: "Harlow & Sons",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "northgate",
+        items: [
+          {
+            amountMinor: 1_950_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "Northgate.pdf#page=1",
+            status: "confirmed",
+          },
+        ],
+        name: "Northgate Builders",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "blank_scan",
+        items: [],
+        name: "Blank Scan Ltd",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(withEmpty.rankingBlocked, true);
+  assert.deepEqual(withEmpty.leaderIds, []);
+  const blankSummary = withEmpty.suppliers.find(
+    (s) => s.supplierId === "blank_scan",
+  );
+  assert.equal(blankSummary?.isEmptyQuote, true);
+  assert.equal(blankSummary?.adjustedTotalMinor, null);
+  assert.ok(withEmpty.exceptions.some((e) => e.kind === "empty_quote"));
+
+  // 2. Only one evidenced bid -> insufficient_bids pauses ranking
+  const singleBid = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Single Bid",
+    suppliers: [
+      {
+        id: "harlow",
+        items: [
+          {
+            amountMinor: 1_840_000n,
+            id: "build",
+            label: "Main build",
+            status: "confirmed",
+          },
+        ],
+        name: "Harlow & Sons",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(singleBid.rankingBlocked, true);
+  assert.ok(singleBid.exceptions.some((e) => e.kind === "insufficient_bids"));
+
+  // 3. Supplier omitting an expected scope item present in other quotes pauses ranking
+  const omittedScope = evaluateQuoteComparison({
+    currency: "GBP",
+    expectedScopeItems: [
+      { id: "build", label: "Main build" },
+      { id: "skip", label: "Skip hire" },
+    ],
+    projectTitle: "Omitted Scope",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_840_000n,
+            id: "build",
+            label: "Main build",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 35_000n,
+            id: "skip",
+            label: "Skip hire",
+            status: "confirmed",
+          },
+        ],
+        name: "Harlow & Sons",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_700_000n,
+            id: "build",
+            label: "Main build",
+            status: "confirmed",
+          },
+        ],
+        name: "Northgate Builders",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(omittedScope.rankingBlocked, true);
+  assert.ok(omittedScope.exceptions.some((e) => e.kind === "missing_scope"));
+
+  // 4. Genuine confirmed £0 line item (included at no extra charge) alongside priced scope works!
+  const confirmedZero = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Confirmed Zero",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_840_000n,
+            id: "build",
+            label: "Main build",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 0n,
+            id: "skip",
+            label: "Skip hire (included free)",
+            sourceRef: "A.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Harlow & Sons",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_820_000n,
+            id: "build",
+            label: "Main build",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 35_000n,
+            id: "skip",
+            label: "Skip hire",
+            status: "confirmed",
+          },
+        ],
+        name: "Northgate Builders",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(confirmedZero.rankingBlocked, false);
+  assert.deepEqual(confirmedZero.leaderIds, ["a"]);
+  assert.equal(confirmedZero.winningGapMinor, 15_000n);
+});
+
+test("W03: exported 4-tab comparison workbook recalculates leader, tie, flip, and paused state live when Assumptions cells change", () => {
+  const result = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Extension Quotes",
+    suppliers: [
+      {
+        id: "harlow",
+        items: [
+          {
+            amountMinor: 1_840_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "Harlow.pdf#page=1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 35_000n,
+            assumptionNote: "Skip hire estimate",
+            id: "allowance",
+            label: "Skip hire",
+            status: "inferred_allowance",
+          },
+        ],
+        name: "Harlow & Sons",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "northgate",
+        items: [
+          {
+            amountMinor: 1_690_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "Northgate.pdf#page=1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 440_000n,
+            assumptionNote: "Electrics & plastering estimate",
+            id: "allowance",
+            label: "Electrics & plastering",
+            status: "inferred_allowance",
+          },
+        ],
+        name: "Northgate Builders",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "carter",
+        items: [
+          {
+            amountMinor: 2_210_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "Carter.pdf#page=1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 0n,
+            id: "allowance",
+            label: "Complete scope",
+            sourceRef: "Carter.pdf#page=1",
+            status: "confirmed",
+          },
+        ],
+        name: "Carter Construction",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+
+  const baseBytes = buildQuoteComparisonWorkbook(result);
+  assert.deepEqual(verifyWorkbookFormulas(baseBytes).mismatches, []);
+
+  // Baseline: Harlow £18,750 vs Northgate £21,300 -> Harlow leads by £2,550.00
+  const initialParsed = parseWorkbookDataV1(baseBytes);
+  const verdictCell = (parsed: ReturnType<typeof parseWorkbookDataV1>) =>
+    parsed.sheets[0]!.rows[4]![6]!.computed;
+  const northgateTotalCell = (parsed: ReturnType<typeof parseWorkbookDataV1>) =>
+    parsed.sheets[0]!.rows[2]![3]!.computed;
+  assert.equal(
+    verdictCell(initialParsed),
+    "Lowest adjusted: Harlow & Sons (leads by 2550.00)",
+  );
+
+  // Edit Assumptions!C3 (Northgate allowance) from 4400 -> 1850 => exact Tie at £18,750
+  const tieBytes = editWorkbookCell(
+    baseBytes,
+    "C3",
+    1850,
+    "xl/worksheets/sheet2.xml",
+  );
+  const tieParsed = parseWorkbookDataV1(tieBytes);
+  assert.equal(northgateTotalCell(tieParsed), 18750);
+  assert.equal(verdictCell(tieParsed), "Tie on adjusted total");
+
+  // Edit Assumptions!C3 from 1850 -> 1500 => Northgate leads by £350.00
+  const flipBytes = editWorkbookCell(
+    baseBytes,
+    "C3",
+    1500,
+    "xl/worksheets/sheet2.xml",
+  );
+  const flipParsed = parseWorkbookDataV1(flipBytes);
+  assert.equal(northgateTotalCell(flipParsed), 18400);
+  assert.equal(
+    verdictCell(flipParsed),
+    "Lowest adjusted: Northgate Builders (leads by 350.00)",
+  );
+
+  // Clear Assumptions!C3 => Northgate becomes Unresolved and ranking pauses!
+  const blankBytes = editWorkbookCell(
+    baseBytes,
+    "C3",
+    null,
+    "xl/worksheets/sheet2.xml",
+  );
+  const blankParsed = parseWorkbookDataV1(blankBytes);
+  assert.equal(northgateTotalCell(blankParsed), "Unresolved");
+  assert.equal(
+    verdictCell(blankParsed),
+    "Ranking paused — unresolved allowance",
   );
 });

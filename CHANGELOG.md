@@ -12,6 +12,42 @@ All notable changes are recorded here using the Keep a Changelog structure.
   it or put words around it. On Android, one button pastes the link and pairs, and
   the boxes asking for details the computer never showed are gone.
 
+## 0.10.9 (26 December 2026)
+
+### Added
+
+- **Dedicated Plans & Usage tab and sidebar shortcut:** Teyrin Plans now live
+  in their own top-level **Settings → Plans & Usage** section with clear
+  side-by-side Plus (£12/mo) and Pro (£30/mo) cards, plus a subtle
+  **Teyrin Plans** shortcut in the left sidebar (zero background network traffic
+  on startup).
+- **Guided two-step onboarding walkthrough:** First-launch setup now includes an
+  optional Step 2 walkthrough for **Browser control** and **Computer control**
+  (including live macOS Accessibility and Screen Recording status with one-click
+  System Settings buttons) so users never have to dig through Settings.
+- **Wired `documents.compare_quotes` desktop tool with live Excel formulas:**
+  Comparing two or more supplier quotes now runs directly through the audited
+  exact-arithmetic comparison engine, producing a 4-tab Excel workbook whose
+  confirmed totals, inferred allowances, unresolved checks, and winner/tie/paused
+  verdict recalculate live when Assumptions cells are edited.
+
+### Fixed
+
+- **Returning-subscriber Extra AI Credit carryover:** Resubscribing from a Teyrin
+  installation linked to an ended subscription now passes a signed verification
+  token so Stripe Checkout reuses your verified Stripe Customer record and moves
+  unused Extra AI Credit over automatically once (with full late-refund clawback).
+- **Empty supplier quote protection:** Empty or unextracted supplier quotations
+  and omitted expected scope lines are flagged as blocking exceptions and can
+  never win at £0; at least two evidenced comparable bids are required.
+- **Offline quote example precision and layout:** Currency parsing now uses
+  exact integer pennies (showing 1p margins cleanly instead of £0), rejects
+  ambiguous comma grouping with an inline explanation, and collapses the generic
+  welcome header when open so all three supplier cards sit above the fold on
+  1280×850 displays.
+- **Exact pace-window disclosure:** Pricing and Terms now clearly publish fixed
+  5-hour UTC and Monday 00:00 UTC weekly limits alongside monthly budgets.
+
 ## 0.10.8 (26 December 2026)
 
 ### Added

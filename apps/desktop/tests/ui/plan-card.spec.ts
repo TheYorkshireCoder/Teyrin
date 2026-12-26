@@ -164,7 +164,7 @@ test("choosing a plan opens payment, then waits for it", async ({ page }) => {
   const card = page.getByRole("region", { name: "Plan: Personal" });
   await expect(card).toContainText("complete desktop application");
   await card.getByRole("button", { name: "View plans" }).click();
-  await card.getByRole("button", { name: "View price" }).last().click();
+  await card.getByRole("button", { name: "Get Pro — £30/mo" }).click();
   await expect(card).toContainText("Finish the payment in your browser");
   await card.getByRole("button", { name: "Check payment" }).click();
   await expect(card.getByRole("status")).toContainText(
@@ -262,7 +262,7 @@ test("hides unconfigured plans, supports Plus/Pro yearly toggle, and offers top-
   await expect(card).toContainText("Pro");
   await expect(card).not.toContainText("Business");
   await card.getByRole("button", { name: "Yearly" }).click();
-  await card.getByRole("button", { name: "View price" }).nth(1).click();
+  await card.getByRole("button", { name: "Get Pro — £30/mo" }).click();
   expect(
     await page.evaluate(
       () => (window as unknown as { __calls: unknown[] }).__calls,

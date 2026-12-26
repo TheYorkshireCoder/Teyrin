@@ -56,6 +56,7 @@ export function vaultConversationToSummary(record: {
 
 export type SettingsTabId =
   | "models"
+  | "plans"
   | "connections"
   | "plugins"
   | "skills"

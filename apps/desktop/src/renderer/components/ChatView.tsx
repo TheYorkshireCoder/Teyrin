@@ -1340,104 +1340,106 @@ export function ChatView({
         >
           {isEmptyChat ? (
             <div className="chat-empty-stage">
-              <section
-                className="chat-welcome"
-                aria-labelledby="welcome-heading"
-              >
-                <div
-                  aria-hidden="true"
-                  className="chat-welcome__emblem"
-                  data-testid="chat-welcome-emblem"
+              {!showOfflineExample && (
+                <section
+                  className="chat-welcome"
+                  aria-labelledby="welcome-heading"
                 >
-                  <TeyrinRibbonMark size={40} />
-                </div>
-                <h1 className="chat-welcome__heading" id="welcome-heading">
-                  What are we working on?
-                </h1>
-                <p className="chat-welcome__sub">
-                  {privacyMode === "incognito"
-                    ? "Private session — nothing here is saved to chat history, search, or memory."
-                    : "Ask anything. Build anything."}
-                </p>
-                {preflight?.noAiConnected && onConnectAi ? (
-                  <div className="chat-welcome__prompts">
-                    <button
-                      className="primary-button"
-                      onClick={onConnectAi}
-                      type="button"
-                    >
-                      <Icon name="spark" /> Connect an AI to get started
-                    </button>
-                    <button
-                      className="secondary-button"
-                      data-testid="try-offline-example"
-                      onClick={() => setShowOfflineExample(true)}
-                      type="button"
-                    >
-                      Try an offline example
-                    </button>
+                  <div
+                    aria-hidden="true"
+                    className="chat-welcome__emblem"
+                    data-testid="chat-welcome-emblem"
+                  >
+                    <TeyrinRibbonMark size={40} />
                   </div>
-                ) : privacyMode === "incognito" ? (
-                  <div className="chat-welcome__prompts">
-                    {INCOGNITO_STARTER_PROMPTS.map((starter) => (
+                  <h1 className="chat-welcome__heading" id="welcome-heading">
+                    What are we working on?
+                  </h1>
+                  <p className="chat-welcome__sub">
+                    {privacyMode === "incognito"
+                      ? "Private session — nothing here is saved to chat history, search, or memory."
+                      : "Ask anything. Build anything."}
+                  </p>
+                  {preflight?.noAiConnected && onConnectAi ? (
+                    <div className="chat-welcome__prompts">
                       <button
-                        className="chat-starter-chip"
-                        key={starter}
-                        onClick={() => onComposerChange(starter)}
+                        className="primary-button"
+                        onClick={onConnectAi}
                         type="button"
                       >
-                        {starter}
+                        <Icon name="spark" /> Connect an AI to get started
                       </button>
-                    ))}
-                  </div>
-                ) : activeCodeWorkspace ? (
-                  <div className="chat-welcome__prompts">
-                    {(
-                      [
-                        `Review ${activeCodeWorkspace.name}`,
-                        "Look for bugs",
-                        "Run the tests and fix what fails",
-                        "Explain how it works",
-                      ] as const
-                    ).map((starter) => (
                       <button
-                        className="chat-starter-chip"
-                        key={starter}
-                        onClick={() => onComposerChange(starter)}
+                        className="secondary-button"
+                        data-testid="try-offline-example"
+                        onClick={() => setShowOfflineExample(true)}
                         type="button"
                       >
-                        {starter}
+                        Try an offline example
                       </button>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="chat-welcome__prompts">
-                    {UNIFIED_STARTER_ACTIONS.map((starter) => (
-                      <button
-                        className="chat-starter-chip"
-                        data-starter-id={starter.id}
-                        key={starter.id}
-                        onClick={() => {
-                          if (starter.id === "open-project") {
-                            if (codeApi?.openFolder) {
-                              void chooseCodingFolder();
-                            } else if (onOpenProjects) {
-                              onOpenProjects();
+                    </div>
+                  ) : privacyMode === "incognito" ? (
+                    <div className="chat-welcome__prompts">
+                      {INCOGNITO_STARTER_PROMPTS.map((starter) => (
+                        <button
+                          className="chat-starter-chip"
+                          key={starter}
+                          onClick={() => onComposerChange(starter)}
+                          type="button"
+                        >
+                          {starter}
+                        </button>
+                      ))}
+                    </div>
+                  ) : activeCodeWorkspace ? (
+                    <div className="chat-welcome__prompts">
+                      {(
+                        [
+                          `Review ${activeCodeWorkspace.name}`,
+                          "Look for bugs",
+                          "Run the tests and fix what fails",
+                          "Explain how it works",
+                        ] as const
+                      ).map((starter) => (
+                        <button
+                          className="chat-starter-chip"
+                          key={starter}
+                          onClick={() => onComposerChange(starter)}
+                          type="button"
+                        >
+                          {starter}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="chat-welcome__prompts">
+                      {UNIFIED_STARTER_ACTIONS.map((starter) => (
+                        <button
+                          className="chat-starter-chip"
+                          data-starter-id={starter.id}
+                          key={starter.id}
+                          onClick={() => {
+                            if (starter.id === "open-project") {
+                              if (codeApi?.openFolder) {
+                                void chooseCodingFolder();
+                              } else if (onOpenProjects) {
+                                onOpenProjects();
+                              } else {
+                                onCreateChatProject?.();
+                              }
                             } else {
-                              onCreateChatProject?.();
+                              onComposerChange(starter.prompt);
                             }
-                          } else {
-                            onComposerChange(starter.prompt);
-                          }
-                        }}
-                        type="button"
-                      >
-                        {starter.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
+                          }}
+                          type="button"
+                        >
+                          {starter.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
               {showOfflineExample && (
                 <div
                   style={{

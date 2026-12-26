@@ -119,6 +119,7 @@ export interface SidebarProps {
   /** A newer released version is waiting to be installed. */
   readonly updateReady?: UpdateReadyView | null;
   readonly onOpenUpdate?: () => void;
+  readonly onOpenPlans?: () => void;
   readonly onSelectDestination: (destination: NavDestination) => void;
   readonly onToggleCollapse: () => void;
   readonly onNewChat: () => void;
@@ -192,6 +193,7 @@ export function Sidebar({
   customTitles,
   updateReady = null,
   onOpenUpdate,
+  onOpenPlans,
   onSelectDestination,
   onToggleCollapse,
   onNewChat,
@@ -287,6 +289,49 @@ export function Sidebar({
   const [quickCaptureConflict, setQuickCaptureConflict] = useState<{
     readonly hotkey: string;
   } | null>(null);
+  const [planBadge, setPlanBadge] = useState<{
+    readonly label: string;
+    readonly sublabel: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const sub = (
+      window.teyrin as
+        | {
+            readonly subscription?: {
+              readonly status?: () => Promise<{
+                readonly available: boolean;
+                readonly planName?: string;
+                readonly state?: string;
+              }>;
+            };
+          }
+        | undefined
+    )?.subscription;
+    if (!sub?.status) return;
+    let alive = true;
+    void sub
+      .status()
+      .then((view) => {
+        if (!alive || !view.available) return;
+        const active = view.state === "active" || view.state === "grace";
+        setPlanBadge(
+          active
+            ? {
+                label: `Teyrin ${view.planName ?? "Plan"}`,
+                sublabel: "Usage & billing",
+              }
+            : {
+                label: "Teyrin Plans",
+                sublabel: "Plus £12 · Pro £30",
+              },
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [dismissedQcHotkey, setDismissedQcHotkey] = useState<string | null>(
     () => {
       try {
@@ -1326,6 +1371,51 @@ export function Sidebar({
           onOpenSettings={() => onOpenUpdate?.()}
           version={updateReady.version}
         />
+      )}
+      {planBadge !== null && onOpenPlans && (
+        <div
+          style={{
+            padding: collapsed ? "0 6px 4px" : "0 10px 6px",
+          }}
+        >
+          <button
+            aria-label={`${planBadge.label} — ${planBadge.sublabel}`}
+            className="sidebar__nav-item"
+            data-testid="sidebar-plans-button"
+            onClick={onOpenPlans}
+            style={{
+              border: "1px solid var(--teyrin-border)",
+              borderRadius: "10px",
+              justifyContent: collapsed ? "center" : "space-between",
+              width: "100%",
+            }}
+            title={
+              collapsed
+                ? `${planBadge.label} (${planBadge.sublabel})`
+                : undefined
+            }
+            type="button"
+          >
+            <span
+              style={{
+                alignItems: "center",
+                display: "inline-flex",
+                gap: "8px",
+              }}
+            >
+              <Icon name="spark" />
+              {!collapsed && <span>{planBadge.label}</span>}
+            </span>
+            {!collapsed && (
+              <span
+                className="muted"
+                style={{ fontSize: "var(--teyrin-text-xs)" }}
+              >
+                {planBadge.sublabel}
+              </span>
+            )}
+          </button>
+        </div>
       )}
       <div className="sidebar__footer">
         <button

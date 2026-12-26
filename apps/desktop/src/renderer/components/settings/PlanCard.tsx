@@ -119,14 +119,16 @@ function describe(view: PlanView): string {
 
 /** Shown only in a build that has a billing service. */
 export function PlanCard({
+  autoLoadPlans = false,
   onPlanChanged,
 }: {
+  readonly autoLoadPlans?: boolean;
   readonly onPlanChanged?: () => void;
 }) {
   const bridge = planBridge();
   const [view, setView] = useState<PlanView | null>(null);
   const [catalog, setCatalog] = useState<PlanCatalog | null>(null);
-  const [plansRequested, setPlansRequested] = useState(false);
+  const [plansRequested, setPlansRequested] = useState(autoLoadPlans);
   const [interval, setInterval] = useState<BillingInterval>("monthly");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -155,7 +157,8 @@ export function PlanCard({
   }, [bridge]);
 
   const shouldLoadCatalog =
-    view !== null && (view.state !== "none" || view.freeModelsEnabled === true);
+    view !== null &&
+    (autoLoadPlans || view.state !== "none" || view.freeModelsEnabled === true);
 
   useEffect(() => {
     if (!shouldLoadCatalog || catalog || !bridge?.plans) return;
@@ -433,65 +436,144 @@ export function PlanCard({
                   />
                 </SettingRow>
               )}
-              {visiblePlans.map((entry) =>
-                entry.id === "business" ? (
-                  <SettingRow
-                    detail={entry.summary}
-                    key={entry.id}
-                    title={entry.name}
-                  >
-                    <input
-                      aria-label="Seats"
-                      className="amount-input"
-                      max={entry.maxSeats}
-                      min={1}
-                      onChange={(event) => setSeats(event.target.valueAsNumber)}
-                      type="number"
-                      value={Number.isNaN(seats) ? "" : seats}
-                    />
-                    <span>seats</span>
-                    <button
-                      className="secondary-button"
-                      disabled={busy || !Number.isInteger(seats) || seats < 1}
-                      onClick={() =>
-                        void run(() =>
-                          bridge.subscribe({
-                            ...(hasAnnualOption ? { interval } : {}),
-                            plan: entry.id,
-                            seats,
-                          }),
-                        )
-                      }
-                      type="button"
+              <div
+                data-testid="plan-tiers-grid"
+                style={{
+                  display: "grid",
+                  gap: "0.75rem",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))",
+                  padding: "0.5rem 0",
+                }}
+              >
+                {visiblePlans.map((entry) => {
+                  const isPlus = entry.id === "professional";
+                  const isPro = entry.id === "pro";
+                  const priceLabel = isPlus
+                    ? "£12 / month"
+                    : isPro
+                      ? "£30 / month"
+                      : "Per seat";
+                  const allowanceDetail = isPlus
+                    ? "$6.50 monthly wholesale AI ($1.625 / 5h · $3.90 / week fixed UTC) + always-on free overflow"
+                    : isPro
+                      ? "$20 monthly wholesale AI ($5 / 5h · $12 / week fixed UTC) + always-on free overflow"
+                      : entry.summary;
+                  const ctaLabel = isPlus
+                    ? "Get Plus — £12/mo"
+                    : isPro
+                      ? "Get Pro — £30/mo"
+                      : "View price";
+                  return (
+                    <article
+                      data-plan-card={entry.id}
+                      key={entry.id}
+                      style={{
+                        border: isPlus
+                          ? "1px solid var(--teyrin-accent)"
+                          : "1px solid var(--teyrin-border)",
+                        borderRadius: "12px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "0.5rem",
+                        justifyContent: "space-between",
+                        padding: "0.95rem",
+                      }}
                     >
-                      View price
-                    </button>
-                  </SettingRow>
-                ) : (
-                  <SettingRow
-                    detail={entry.summary}
-                    key={entry.id}
-                    title={entry.name}
-                  >
-                    <button
-                      className="secondary-button"
-                      disabled={busy}
-                      onClick={() =>
-                        void run(() =>
-                          bridge.subscribe({
-                            ...(hasAnnualOption ? { interval } : {}),
-                            plan: entry.id,
-                            seats: 1,
-                          }),
-                        )
-                      }
-                      type="button"
-                    >
-                      View price
-                    </button>
-                  </SettingRow>
-                ),
-              )}
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "0.35rem",
+                        }}
+                      >
+                        <div
+                          style={{
+                            alignItems: "center",
+                            display: "flex",
+                            gap: "0.5rem",
+                            justifyContent: "space-between",
+                          }}
+                        >
+                          <strong>{entry.name}</strong>
+                          {isPlus ? (
+                            <span className="pill">Most popular</span>
+                          ) : (
+                            <span className="pill">
+                              Up to {entry.computersPerSeat} computers
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: "1.25rem", fontWeight: 700 }}>
+                          {priceLabel}{" "}
+                          <span
+                            className="muted"
+                            style={{ fontSize: "0.8rem", fontWeight: 400 }}
+                          >
+                            inc. VAT
+                          </span>
+                        </div>
+                        <p
+                          className="muted"
+                          style={{ fontSize: "0.86rem", margin: 0 }}
+                        >
+                          {allowanceDetail}
+                        </p>
+                        <p
+                          className="muted"
+                          style={{ fontSize: "0.82rem", margin: 0 }}
+                        >
+                          Zero-retention DeepSeek V4.1 Flash, GLM-5.3 &amp; Kimi
+                          K3.1 Pro · Up to {entry.computersPerSeat} computers ·
+                          Cancel any time.
+                        </p>
+                      </div>
+                      <div
+                        className="action-row"
+                        style={{ marginTop: "0.4rem" }}
+                      >
+                        {entry.id === "business" && (
+                          <>
+                            <input
+                              aria-label="Seats"
+                              className="amount-input"
+                              max={entry.maxSeats}
+                              min={1}
+                              onChange={(event) =>
+                                setSeats(event.target.valueAsNumber)
+                              }
+                              type="number"
+                              value={Number.isNaN(seats) ? "" : seats}
+                            />
+                            <span>seats</span>
+                          </>
+                        )}
+                        <button
+                          className={
+                            isPlus ? "primary-button" : "secondary-button"
+                          }
+                          disabled={
+                            busy ||
+                            (entry.id === "business" &&
+                              (!Number.isInteger(seats) || seats < 1))
+                          }
+                          onClick={() =>
+                            void run(() =>
+                              bridge.subscribe({
+                                ...(hasAnnualOption ? { interval } : {}),
+                                plan: entry.id,
+                                seats: entry.id === "business" ? seats : 1,
+                              }),
+                            )
+                          }
+                          type="button"
+                        >
+                          {ctaLabel}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             </>
           )}
           <SettingRow

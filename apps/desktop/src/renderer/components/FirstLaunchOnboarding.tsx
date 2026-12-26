@@ -1,8 +1,36 @@
 import { useEffect, useEffectEvent, useState } from "react";
 
 import { Icon } from "../components";
+import { ComputerControlSettingsCard } from "./settings/ComputerControlSettingsCard";
 import { errorMessage } from "../types/app";
 import { THIS_COMPUTER } from "../utils/platform-copy";
+
+type OnboardingStep = "ai" | "capabilities";
+type BrowserPlace = "chrome" | "pane" | "window";
+
+const ONBOARDING_BROWSER_PLACES: readonly {
+  readonly detail: string;
+  readonly label: string;
+  readonly place: BrowserPlace;
+}[] = [
+  {
+    detail:
+      "Opens beside your chat. Works straight away with nothing else to install.",
+    label: "Inside Teyrin (recommended)",
+    place: "pane",
+  },
+  {
+    detail: "Opens a separate browser window dedicated to Teyrin.",
+    label: "Separate window",
+    place: "window",
+  },
+  {
+    detail:
+      "Connects to your own Chrome via the extension so you can use existing sign-ins.",
+    label: "Your own Chrome",
+    place: "chrome",
+  },
+];
 
 export interface FirstLaunchOnboardingProps {
   readonly initialState: OnboardingStateView;
@@ -54,12 +82,59 @@ export function FirstLaunchOnboarding({
   const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [step, setStep] = useState<OnboardingStep>("ai");
+  const [browserPlace, setBrowserPlace] = useState<BrowserPlace>("pane");
+  const [browserSaving, setBrowserSaving] = useState(false);
   /** The account being signed in to, or fetched, in another window. */
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
 
   useEffect(() => {
     setState(initialState);
   }, [initialState]);
+
+  useEffect(() => {
+    if (step !== "capabilities") return;
+    const browserApi = (
+      window.teyrin as
+        | {
+            readonly browserControl?: {
+              readonly getSettings?: () => Promise<{
+                readonly place: BrowserPlace;
+              }>;
+            };
+          }
+        | undefined
+    )?.browserControl;
+    void browserApi
+      ?.getSettings?.()
+      .then((loaded) => setBrowserPlace(loaded.place))
+      .catch(() => undefined);
+  }, [step]);
+
+  async function selectBrowserPlace(place: BrowserPlace) {
+    setBrowserPlace(place);
+    const browserApi = (
+      window.teyrin as
+        | {
+            readonly browserControl?: {
+              readonly setSettings?: (next: {
+                readonly place: BrowserPlace;
+              }) => Promise<{ readonly place: BrowserPlace }>;
+            };
+          }
+        | undefined
+    )?.browserControl;
+    if (!browserApi?.setSettings) return;
+    setBrowserSaving(true);
+    try {
+      const saved = await browserApi.setSettings({ place });
+      setBrowserPlace(saved.place);
+    } catch {
+      // Keep UI responsive even if bridge is unavailable in preview mode.
+    } finally {
+      setBrowserSaving(false);
+    }
+  }
 
   // Coming back from signing in shows the result without a button to press.
   const checkAgain = useEffectEvent(() => void handleRefresh());
@@ -237,10 +312,11 @@ export function FirstLaunchOnboarding({
         <li className="onboarding-provider">
           <div className="onboarding-provider__top">
             <span className="onboarding-provider__name">
-              <strong>Teyrin Free Models</strong>
+              <strong>Teyrin Hosted AI (Free Starter, Plus &amp; Pro)</strong>
               <span className="onboarding-provider__summary">
-                Start immediately with no API key or card. Zero data retention,
-                daily fair-use limit.
+                Start immediately with no API key or card using the free starter
+                model, or choose Plus (£12/mo) or Pro (£30/mo) with zero data
+                retention.
               </span>
             </span>
             <div className="action-row">
@@ -259,7 +335,7 @@ export function FirstLaunchOnboarding({
                   onClick={() => void handleSkip(onViewPlans)}
                   type="button"
                 >
-                  View Plus &amp; Pro
+                  See Plus &amp; Pro
                 </button>
               )}
             </div>
@@ -332,14 +408,25 @@ export function FirstLaunchOnboarding({
       <div className="onboarding-card">
         <div className="onboarding-card__header">
           <div>
-            <p className="onboarding-card__eyebrow">Welcome to Teyrin</p>
+            <p className="onboarding-card__eyebrow">
+              Welcome to Teyrin · Step {step === "ai" ? "1" : "2"} of 2
+            </p>
             <h1 id="first-launch-onboarding-title">
-              {ready.length > 0
-                ? "You’re ready to go"
-                : "Choose an AI to get started"}
+              {step === "capabilities"
+                ? "Browser & computer setup (optional)"
+                : ready.length > 0
+                  ? "You’re ready to go"
+                  : "Choose an AI to get started"}
             </h1>
             <p className="onboarding-card__subtitle">
-              {ready.length > 0 && ready.every((it) => it.kind === "local") ? (
+              {step === "capabilities" ? (
+                <>
+                  Turn on optional browser and desktop control now so you never
+                  have to hunt through Settings later. Every consequential
+                  action asks first, and you can change these any time.
+                </>
+              ) : ready.length > 0 &&
+                ready.every((it) => it.kind === "local") ? (
                 <>
                   Teyrin found AI models on {THIS_COMPUTER}. They are free and
                   private, but slower than a paid plan. You can connect one of
@@ -371,88 +458,189 @@ export function FirstLaunchOnboarding({
           </button>
         </div>
 
-        {ready.length > 0 ? (
-          <>
-            <ul className="onboarding-provider-list">
-              {ready.map((provider) => (
-                <li
-                  className="onboarding-provider onboarding-provider--ready"
-                  key={provider.id}
+        {step === "capabilities" ? (
+          <div
+            data-testid="onboarding-capabilities-step"
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "0.85rem",
+            }}
+          >
+            <section className="state-card">
+              <div style={{ marginBottom: "0.5rem" }}>
+                <h2 style={{ fontSize: "1rem", margin: 0 }}>
+                  1. Browser control
+                </h2>
+                <p
+                  className="muted"
+                  style={{ fontSize: "0.88rem", margin: "0.2rem 0 0" }}
                 >
-                  <div className="onboarding-provider__top">
-                    <label className="onboarding-provider__select">
-                      <input
-                        aria-label={`Use ${provider.displayName}`}
-                        checked={approvedIds.includes(provider.id)}
-                        disabled={submitting}
-                        onChange={() => toggleProvider(provider.id)}
-                        type="checkbox"
-                      />
-                      <span>
-                        <strong>{provider.displayName}</strong>
-                        <span className="onboarding-provider__summary">
-                          {provider.authSummary}
-                        </span>
-                      </span>
-                    </label>
-                    <span className="pill pill--success">
-                      {provider.statusLabel}
-                    </span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-            <details className="settings-advanced">
-              <summary>Connect another AI</summary>
-              {connectList}
-            </details>
-          </>
-        ) : (
-          connectList
-        )}
-
-        {confidentialEligibleProviders.length > 0 && (
-          <details className="settings-advanced onboarding-privacy-details">
-            <summary>
-              {confidentialCount > 0
-                ? `Confidential files: allowed for ${confidentialCount} of these`
-                : "Confidential files: kept on this computer"}
-            </summary>
-            <div className="onboarding-privacy-details__list">
-              {confidentialEligibleProviders.map((provider) => {
-                const checked = approvedIds.includes(provider.id);
-                const confidentialChecked = confidentialIds.includes(
-                  provider.id,
-                );
-                return (
+                  Choose where Teyrin opens pages when researching or filling
+                  forms for you.
+                </p>
+              </div>
+              <div
+                aria-label="Browser control mode"
+                role="radiogroup"
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.45rem",
+                }}
+              >
+                {ONBOARDING_BROWSER_PLACES.map((option) => (
                   <label
-                    className="onboarding-provider__confidential"
-                    key={provider.id}
+                    key={option.place}
+                    style={{
+                      alignItems: "flex-start",
+                      border:
+                        browserPlace === option.place
+                          ? "1px solid var(--teyrin-accent)"
+                          : "1px solid var(--teyrin-border)",
+                      borderRadius: "10px",
+                      cursor: "pointer",
+                      display: "flex",
+                      gap: "0.6rem",
+                      padding: "0.6rem 0.75rem",
+                    }}
                   >
                     <input
-                      aria-label={`Allow confidential files via ${provider.displayName}`}
-                      checked={confidentialChecked}
-                      disabled={!checked || submitting}
-                      onChange={() => toggleConfidential(provider.id)}
-                      type="checkbox"
+                      checked={browserPlace === option.place}
+                      disabled={browserSaving}
+                      name="onboarding-browser-place"
+                      onChange={() => void selectBrowserPlace(option.place)}
+                      type="radio"
                     />
                     <span>
-                      Allow confidential work to be sent to{" "}
-                      {provider.displayName}. Untick to keep it on this
-                      computer. Passwords and other restricted material never
-                      leave it either way.
+                      <strong>{option.label}</strong>
+                      <span
+                        className="muted"
+                        style={{ display: "block", fontSize: "0.84rem" }}
+                      >
+                        {option.detail}
+                      </span>
                     </span>
                   </label>
-                );
-              })}
-            </div>
-          </details>
+                ))}
+              </div>
+            </section>
+            <ComputerControlSettingsCard />
+          </div>
+        ) : (
+          <>
+            {ready.length > 0 ? (
+              <>
+                <ul className="onboarding-provider-list">
+                  {ready.map((provider) => (
+                    <li
+                      className="onboarding-provider onboarding-provider--ready"
+                      key={provider.id}
+                    >
+                      <div className="onboarding-provider__top">
+                        <label className="onboarding-provider__select">
+                          <input
+                            aria-label={`Use ${provider.displayName}`}
+                            checked={approvedIds.includes(provider.id)}
+                            disabled={submitting}
+                            onChange={() => toggleProvider(provider.id)}
+                            type="checkbox"
+                          />
+                          <span>
+                            <strong>{provider.displayName}</strong>
+                            <span className="onboarding-provider__summary">
+                              {provider.authSummary}
+                            </span>
+                          </span>
+                        </label>
+                        <span className="pill pill--success">
+                          {provider.statusLabel}
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+                <details className="settings-advanced">
+                  <summary>Connect another AI</summary>
+                  {connectList}
+                </details>
+              </>
+            ) : (
+              connectList
+            )}
+
+            {step === "ai" && confidentialEligibleProviders.length > 0 && (
+              <details className="settings-advanced onboarding-privacy-details">
+                <summary>
+                  {confidentialCount > 0
+                    ? `Confidential files: allowed for ${confidentialCount} of these`
+                    : "Confidential files: kept on this computer"}
+                </summary>
+                <div className="onboarding-privacy-details__list">
+                  {confidentialEligibleProviders.map((provider) => {
+                    const checked = approvedIds.includes(provider.id);
+                    const confidentialChecked = confidentialIds.includes(
+                      provider.id,
+                    );
+                    return (
+                      <label
+                        className="onboarding-provider__confidential"
+                        key={provider.id}
+                      >
+                        <input
+                          aria-label={`Allow confidential files via ${provider.displayName}`}
+                          checked={confidentialChecked}
+                          disabled={!checked || submitting}
+                          onChange={() => toggleConfidential(provider.id)}
+                          type="checkbox"
+                        />
+                        <span>
+                          Allow confidential work to be sent to{" "}
+                          {provider.displayName}. Untick to keep it on this
+                          computer. Passwords and other restricted material
+                          never leave it either way.
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </details>
+            )}
+          </>
         )}
 
-        <div className="onboarding-safety-note">
-          Teyrin always asks before it buys anything or deletes your files.
-          Background checks stay paused until you turn them on in Automations.
-        </div>
+        {step === "ai" && (
+          <>
+            <div className="onboarding-safety-note">
+              Teyrin always asks before it buys anything or deletes your files.
+              Background checks stay paused until you turn them on in
+              Automations.
+            </div>
+
+            <div
+              style={{
+                alignItems: "center",
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "0.75rem",
+                justifyContent: "space-between",
+              }}
+            >
+              <span className="muted" style={{ fontSize: "0.86rem" }}>
+                Want browser &amp; computer control ready straight away?
+              </span>
+              <button
+                className="secondary-button"
+                data-testid="onboarding-open-capabilities"
+                disabled={submitting}
+                onClick={() => setStep("capabilities")}
+                type="button"
+              >
+                Set up browser &amp; computer control
+              </button>
+            </div>
+          </>
+        )}
 
         {errorText && (
           <p className="memory-feedback" role="alert">
@@ -461,7 +649,17 @@ export function FirstLaunchOnboarding({
         )}
 
         <div className="onboarding-card__footer">
-          {onTryExample && (
+          {step === "capabilities" && (
+            <button
+              className="secondary-button"
+              disabled={submitting}
+              onClick={() => setStep("ai")}
+              type="button"
+            >
+              Back to AI setup
+            </button>
+          )}
+          {step === "ai" && onTryExample && (
             <button
               className="text-button"
               disabled={submitting}
@@ -471,7 +669,7 @@ export function FirstLaunchOnboarding({
               Try an offline example
             </button>
           )}
-          {chosen && (
+          {step === "ai" && chosen && (
             <button
               className="text-button"
               disabled={submitting}
@@ -490,7 +688,7 @@ export function FirstLaunchOnboarding({
           >
             {submitting
               ? "Setting up…"
-              : chosen
+              : chosen || step === "capabilities"
                 ? "Start using Teyrin"
                 : "Look around first"}
           </button>

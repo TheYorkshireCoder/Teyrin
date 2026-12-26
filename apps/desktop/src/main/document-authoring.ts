@@ -2127,6 +2127,240 @@ export class DocumentAuthoring {
     };
   }
 
+  /**
+   * Compares multiple supplier quotations using exact BigInt minor-unit
+   * arithmetic, producing a live-formula 4-tab Excel workbook, a Word decision
+   * brief, and draft-only clarification questions.
+   */
+  public async compareQuotes(
+    given: JsonObject,
+    taskId: string,
+    requestId: string,
+    signal: AbortSignal | undefined,
+    classification: DataClassification = "internal",
+  ): Promise<DocumentOutcomeV1> {
+    const writer = await import("@teyrin/office-writer");
+    const projectTitle =
+      typeof given["projectTitle"] === "string" &&
+      given["projectTitle"].trim().length > 0
+        ? given["projectTitle"].trim().slice(0, 200)
+        : "Supplier Quote Comparison";
+    const currency =
+      typeof given["currency"] === "string" && given["currency"].trim()
+        ? given["currency"].trim().toUpperCase().slice(0, 8)
+        : "GBP";
+    const decimals = writer.currencyDecimals(currency);
+    const scale = 10 ** Math.max(0, decimals);
+    const rawSuppliers = Array.isArray(given["suppliers"])
+      ? given["suppliers"]
+      : [];
+    if (rawSuppliers.length === 0) {
+      throw new DocumentRequestError(
+        "Give at least two supplier quotes in suppliers[].",
+      );
+    }
+    const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+      typeof value === "object" && value !== null && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : undefined;
+    const rawExpected: readonly unknown[] = Array.isArray(
+      given["expectedScopeItems"],
+    )
+      ? given["expectedScopeItems"]
+      : [];
+    const expectedScopeItems = rawExpected
+      .map(asRecord)
+      .filter((entry): entry is Record<string, unknown> => entry !== undefined)
+      .map((entry, idx) => ({
+        id:
+          typeof entry["id"] === "string" && entry["id"].trim()
+            ? entry["id"].trim()
+            : `scope_${idx + 1}`,
+        label:
+          typeof entry["label"] === "string" && entry["label"].trim()
+            ? entry["label"].trim()
+            : `Scope item ${idx + 1}`,
+      }));
+
+    const validVat = new Set([
+      "ex_vat",
+      "inc_vat",
+      "unspecified",
+      "vat_exempt",
+    ]);
+    const validStatus = new Set([
+      "confirmed",
+      "inferred_allowance",
+      "unresolved_scope",
+    ]);
+    const suppliers = (rawSuppliers as readonly unknown[])
+      .map(asRecord)
+      .filter((entry): entry is Record<string, unknown> => entry !== undefined)
+      .map((entry, sIdx) => {
+        const name =
+          typeof entry["name"] === "string" && entry["name"].trim()
+            ? entry["name"].trim()
+            : `Supplier ${sIdx + 1}`;
+        const id =
+          typeof entry["id"] === "string" && entry["id"].trim()
+            ? entry["id"].trim()
+            : `supplier_${sIdx + 1}`;
+        const rawVat =
+          typeof entry["vatBasis"] === "string" ? entry["vatBasis"].trim() : "";
+        const vatBasis = (
+          validVat.has(rawVat) ? rawVat : "unspecified"
+        ) as OfficeWriterModule.QuoteVatBasisV1;
+        const rawItems: readonly unknown[] = Array.isArray(entry["items"])
+          ? entry["items"]
+          : [];
+        const items: OfficeWriterModule.QuoteLineItemInputV1[] = rawItems
+          .map(asRecord)
+          .filter((item): item is Record<string, unknown> => item !== undefined)
+          .map((item, iIdx) => {
+            const rawStatus =
+              typeof item["status"] === "string" ? item["status"].trim() : "";
+            const status = (
+              validStatus.has(rawStatus) ? rawStatus : "confirmed"
+            ) as OfficeWriterModule.QuoteComparisonStatusV1;
+            const rawAmount = item["amount"];
+            const amountMinor =
+              status === "unresolved_scope" ||
+              rawAmount === null ||
+              rawAmount === undefined
+                ? null
+                : typeof rawAmount === "number" && Number.isFinite(rawAmount)
+                  ? BigInt(Math.round(rawAmount * scale))
+                  : null;
+            return {
+              amountMinor,
+              ...(typeof item["assumptionNote"] === "string" &&
+              item["assumptionNote"].trim()
+                ? { assumptionNote: item["assumptionNote"].trim() }
+                : {}),
+              id:
+                typeof item["id"] === "string" && item["id"].trim()
+                  ? item["id"].trim()
+                  : `item_${iIdx + 1}`,
+              label:
+                typeof item["label"] === "string" && item["label"].trim()
+                  ? item["label"].trim()
+                  : `Line item ${iIdx + 1}`,
+              ...(typeof item["sourceRef"] === "string" &&
+              item["sourceRef"].trim()
+                ? { sourceRef: item["sourceRef"].trim() }
+                : {}),
+              status,
+              ...(typeof item["unit"] === "string" && item["unit"].trim()
+                ? { unit: item["unit"].trim() }
+                : {}),
+            };
+          });
+        return { id, items, name, vatBasis };
+      });
+
+    const result = writer.evaluateQuoteComparison({
+      currency,
+      ...(expectedScopeItems.length > 0 ? { expectedScopeItems } : {}),
+      projectTitle,
+      suppliers,
+    });
+    const hash = createHash("sha256")
+      .update(JSON.stringify(given))
+      .digest("hex");
+    const locators: ChatRunArtifactLocatorV1[] = [];
+    const made: string[] = [];
+
+    const xlsxBytes = writer.buildQuoteComparisonWorkbook(result);
+    const keptWorkbook = await this.#store(
+      {
+        bytes: xlsxBytes,
+        format: "xlsx",
+        title: `${projectTitle} — Quote Comparison`,
+      },
+      taskId,
+      requestId,
+      [hash],
+      "Created",
+      signal,
+      classification,
+    );
+    locators.push(...keptWorkbook.artifactLocators);
+    made.push(
+      `Live-formula 4-tab Excel comparison workbook (artifactId: ${keptWorkbook.artifactId})`,
+    );
+
+    const briefDoc = await writer.buildOfficeFile(
+      writer.parseDocumentPlan(writer.buildQuoteComparisonBriefPlan(result)),
+    );
+    const keptBrief = await this.#store(
+      {
+        bytes: briefDoc.bytes,
+        format: "docx",
+        title: `${projectTitle} — Quote Comparison Brief`,
+      },
+      taskId,
+      requestId,
+      [hash],
+      "Created",
+      signal,
+      classification,
+    );
+    locators.push(...keptBrief.artifactLocators);
+    made.push(`Word decision brief (artifactId: ${keptBrief.artifactId})`);
+
+    const questionsText = writer.buildDraftClarificationQuestions(result);
+    const leaderNames = result.leaderIds
+      .map(
+        (id) => result.suppliers.find((s) => s.supplierId === id)?.supplierName,
+      )
+      .filter(Boolean);
+    const verdictLine = result.rankingBlocked
+      ? `Ranking paused: ${result.blockingReasons.join(" ")}`
+      : result.isTie
+        ? `Tie on adjusted total between ${leaderNames.join(" and ")}.`
+        : `Lowest adjusted total: ${leaderNames[0] ?? "Unknown"}${
+            result.winningGapMinor !== null
+              ? ` (leads by ${writer.formatMinorMoney(result.winningGapMinor, result.currency, result.decimals)}).`
+              : "."
+          }`;
+    const summaryLines = result.suppliers.map(
+      (s) =>
+        `- ${s.supplierName}: confirmed ${writer.formatMinorMoney(s.confirmedTotalMinor, result.currency, result.decimals)}, inferred ${writer.formatMinorMoney(s.inferredTotalMinor, result.currency, result.decimals)}, adjusted ${
+          s.adjustedTotalMinor === null
+            ? "Unresolved"
+            : writer.formatMinorMoney(
+                s.adjustedTotalMinor,
+                result.currency,
+                result.decimals,
+              )
+        } (${s.statusLabel})`,
+    );
+    const message = [
+      `Made "${projectTitle}": ${made.join("; ")}.`,
+      verdictLine,
+      ...summaryLines,
+      ...(result.draftClarificationQuestions.length > 0
+        ? ["", questionsText]
+        : []),
+    ].join("\n");
+
+    return {
+      ...(keptWorkbook.artifactId
+        ? { artifactId: keptWorkbook.artifactId }
+        : {}),
+      artifactLocators: locators,
+      bytes: xlsxBytes,
+      checks: ["totals_calculated", "quote_comparison_verified"],
+      classification,
+      fileName: safeArtifactFileName(
+        `${projectTitle} — Quote Comparison`,
+        "xlsx",
+      ),
+      kind: "spreadsheet",
+      message,
+    };
+  }
+
   /** Stores a finished PDF and draws its first pages. */
   async #keepPdf(
     file: {
