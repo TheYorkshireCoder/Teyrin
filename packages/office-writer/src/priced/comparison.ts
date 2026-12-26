@@ -51,6 +51,7 @@ export interface QuoteSourceIndexEntryV1 {
   readonly itemId: string;
   readonly itemLabel: string;
   readonly sourceRef: string;
+  readonly supplierId: string;
   readonly supplierName: string;
 }
 
@@ -59,6 +60,8 @@ export interface QuoteExceptionEntryV1 {
     | "empty_quote"
     | "insufficient_bids"
     | "missing_scope"
+    | "missing_source_ref"
+    | "unconfirmed_quote"
     | "unit_conflict"
     | "vat_conflict";
   readonly message: string;
@@ -68,7 +71,10 @@ export interface QuoteExceptionEntryV1 {
 
 export interface QuoteSupplierSummaryV1 {
   readonly adjustedTotalMinor: bigint | null;
+  readonly assumptionItemCount: number;
+  readonly confirmedItemCount: number;
   readonly confirmedTotalMinor: bigint;
+  readonly evidencedConfirmedCount: number;
   readonly inferredTotalMinor: bigint;
   readonly isEmptyQuote: boolean;
   readonly statusLabel: string;
@@ -148,7 +154,35 @@ export function evaluateQuoteComparison(
   const exceptions: QuoteExceptionEntryV1[] = [];
   const blockingReasons: string[] = [];
 
-  const vatBases = new Set(input.suppliers.map((s) => s.vatBasis));
+  // Enforce unique non-empty supplier IDs and disambiguate duplicate display names.
+  const seenIds = new Set<string>();
+  const nameCounts = new Map<string, number>();
+  for (const supplier of input.suppliers) {
+    const trimmedId = supplier.id.trim();
+    if (!trimmedId) {
+      throw new Error("Every supplier must have a non-empty unique id.");
+    }
+    const normId = trimmedId.toLowerCase();
+    if (seenIds.has(normId)) {
+      throw new Error(
+        `Duplicate supplier ID "${trimmedId}". Every supplier must have a unique id.`,
+      );
+    }
+    seenIds.add(normId);
+    const normName = (supplier.name.trim() || trimmedId).toLowerCase();
+    nameCounts.set(normName, (nameCounts.get(normName) ?? 0) + 1);
+  }
+  const normalizedSuppliers = input.suppliers.map((supplier) => {
+    const trimmedId = supplier.id.trim();
+    const trimmedName = supplier.name.trim() || trimmedId;
+    const displayName =
+      (nameCounts.get(trimmedName.toLowerCase()) ?? 0) > 1
+        ? `${trimmedName} [${trimmedId}]`
+        : trimmedName;
+    return { ...supplier, displayName, id: trimmedId };
+  });
+
+  const vatBases = new Set(normalizedSuppliers.map((s) => s.vatBasis));
   const hasVatConflict = vatBases.size > 1 || vatBases.has("unspecified");
   if (hasVatConflict) {
     blockingReasons.push(
@@ -156,13 +190,13 @@ export function evaluateQuoteComparison(
         ? "One or more quotes do not state whether prices include or exclude VAT."
         : "Suppliers use conflicting VAT bases across quotes (for example ex-VAT vs inc-VAT).",
     );
-    for (const supplier of input.suppliers) {
+    for (const supplier of normalizedSuppliers) {
       if (supplier.vatBasis === "unspecified" || vatBases.size > 1) {
         exceptions.push({
           kind: "vat_conflict",
-          message: `VAT basis for ${supplier.name} is "${supplier.vatBasis}".`,
+          message: `VAT basis for ${supplier.displayName} is "${supplier.vatBasis}".`,
           question: `Please confirm in writing whether your quoted prices are excluding VAT, including VAT (and at what rate), or VAT-exempt.`,
-          supplierName: supplier.name,
+          supplierName: supplier.displayName,
         });
       }
     }
@@ -175,7 +209,7 @@ export function evaluateQuoteComparison(
   for (const expected of input.expectedScopeItems ?? []) {
     labelByItemId.set(expected.id, expected.label);
   }
-  for (const supplier of input.suppliers) {
+  for (const supplier of normalizedSuppliers) {
     const seenInSupplier = new Set<string>();
     for (const item of supplier.items) {
       labelByItemId.set(item.id, item.label);
@@ -209,24 +243,31 @@ export function evaluateQuoteComparison(
     blockingReasons.push(
       `Scope item "${itemLabel}" uses conflicting units (${[...unitSet].join(" vs ")}).`,
     );
-    for (const supplier of input.suppliers) {
+    for (const supplier of normalizedSuppliers) {
       const item = supplier.items.find((entry) => entry.id === itemId);
       if (item?.unit) {
         exceptions.push({
           kind: "unit_conflict",
-          message: `${supplier.name} priced "${itemLabel}" per "${item.unit}".`,
+          message: `${supplier.displayName} priced "${itemLabel}" per "${item.unit}".`,
           question: `Please re-price "${itemLabel}" on a comparable basis (consistent unit or confirmed lump sum) so quotes can be compared directly.`,
-          supplierName: supplier.name,
+          supplierName: supplier.displayName,
         });
       }
     }
   }
 
   let emptyQuoteCount = 0;
-  const suppliers: QuoteSupplierSummaryV1[] = input.suppliers.map(
+  let missingScopeCount = 0;
+  let missingSourceRefTotal = 0;
+  let unconfirmedQuoteCount = 0;
+  const suppliers: QuoteSupplierSummaryV1[] = normalizedSuppliers.map(
     (supplier) => {
       let confirmedTotalMinor = 0n;
       let inferredTotalMinor = 0n;
+      let confirmedItemCount = 0;
+      let evidencedConfirmedCount = 0;
+      let assumptionItemCount = 0;
+      let missingSourceRefCount = 0;
       let unresolvedCount = 0;
       const isEmptyQuote = supplier.items.length === 0;
 
@@ -235,21 +276,22 @@ export function evaluateQuoteComparison(
         unresolvedCount += 1;
         exceptions.push({
           kind: "empty_quote",
-          message: `${supplier.name} has no extracted priced line items (empty or unreadable quote is never ranked as zero).`,
+          message: `${supplier.displayName} has no extracted priced line items (empty or unreadable quote is never ranked as zero).`,
           question: `We could not extract itemised pricing from your submitted document. Please provide a readable itemised quotation covering the full scope.`,
-          supplierName: supplier.name,
+          supplierName: supplier.displayName,
         });
       } else {
         const presentItemIds = new Set(supplier.items.map((item) => item.id));
         for (const expectedId of requiredScopeIds) {
           if (!presentItemIds.has(expectedId)) {
             const expectedLabel = labelByItemId.get(expectedId) ?? expectedId;
+            missingScopeCount += 1;
             unresolvedCount += 1;
             exceptions.push({
               kind: "missing_scope",
-              message: `${supplier.name} omits expected scope item "${expectedLabel}" present in other quotes (not treated as zero).`,
+              message: `${supplier.displayName} omits expected scope item "${expectedLabel}" present in other quotes (not treated as zero).`,
               question: `Please confirm whether "${expectedLabel}" is included in your price, or provide a fixed price or allowance for it.`,
-              supplierName: supplier.name,
+              supplierName: supplier.displayName,
             });
           }
         }
@@ -261,25 +303,43 @@ export function evaluateQuoteComparison(
           item.amountMinor === undefined ||
           item.amountMinor === null
         ) {
+          missingScopeCount += 1;
           unresolvedCount += 1;
           exceptions.push({
             kind: "missing_scope",
-            message: `${supplier.name} has unresolved scope for "${item.label}" (not treated as zero).`,
+            message: `${supplier.displayName} has unresolved scope for "${item.label}" (not treated as zero).`,
             question: `Please confirm whether "${item.label}" is included in your quote, and if excluded, provide a fixed price or clear allowance.`,
-            supplierName: supplier.name,
+            supplierName: supplier.displayName,
           });
           continue;
         }
         if (item.status === "confirmed") {
+          confirmedItemCount += 1;
           confirmedTotalMinor += item.amountMinor;
+          const ref = item.sourceRef?.trim() ?? "";
+          if (!ref) {
+            missingSourceRefCount += 1;
+            missingSourceRefTotal += 1;
+            unresolvedCount += 1;
+            exceptions.push({
+              kind: "missing_source_ref",
+              message: `${supplier.displayName} has a confirmed price for "${item.label}" without a source reference (every confirmed price must cite a source document or page).`,
+              question: `Please confirm the source quotation document and page for "${item.label}".`,
+              supplierName: supplier.displayName,
+            });
+          } else {
+            evidencedConfirmedCount += 1;
+          }
           sourceIndex.push({
             amountMinor: item.amountMinor,
             itemId: item.id,
             itemLabel: item.label,
-            sourceRef: item.sourceRef?.trim() || "Source reference missing",
-            supplierName: supplier.name,
+            sourceRef: ref || "Source reference missing",
+            supplierId: supplier.id,
+            supplierName: supplier.displayName,
           });
         } else {
+          assumptionItemCount += 1;
           inferredTotalMinor += item.amountMinor;
           assumptions.push({
             amountMinor: item.amountMinor,
@@ -289,38 +349,60 @@ export function evaluateQuoteComparison(
               item.assumptionNote?.trim() ||
               "Inferred allowance — confirm with supplier before award.",
             supplierId: supplier.id,
-            supplierName: supplier.name,
+            supplierName: supplier.displayName,
           });
         }
+      }
+
+      if (!isEmptyQuote && evidencedConfirmedCount === 0) {
+        unconfirmedQuoteCount += 1;
+        if (missingSourceRefCount === 0) {
+          unresolvedCount += 1;
+        }
+        exceptions.push({
+          kind: "unconfirmed_quote",
+          message: `${supplier.displayName} has no confirmed, source-referenced quoted prices (estimates alone cannot be ranked).`,
+          question: `Please provide a written, itemised supplier quotation with confirmed prices before we can include this bid in the ranking.`,
+          supplierName: supplier.displayName,
+        });
       }
 
       const adjustedTotalMinor =
         unresolvedCount > 0 ? null : confirmedTotalMinor + inferredTotalMinor;
       const statusLabel = isEmptyQuote
         ? "Empty or unextracted quote"
-        : unresolvedCount > 0
-          ? `Unresolved scope (${unresolvedCount})`
-          : hasVatConflict || hasUnitConflict
-            ? "Ranking paused — resolve exceptions"
-            : inferredTotalMinor > 0n
-              ? "Includes inferred allowance"
-              : "Confirmed scope";
+        : confirmedItemCount === 0
+          ? "Estimates only — no confirmed quote"
+          : missingSourceRefCount > 0
+            ? "Missing source reference"
+            : unresolvedCount > 0
+              ? `Unresolved scope (${unresolvedCount})`
+              : hasVatConflict || hasUnitConflict
+                ? "Ranking paused — resolve exceptions"
+                : inferredTotalMinor > 0n
+                  ? "Includes inferred allowance"
+                  : "Confirmed scope";
 
       return {
         adjustedTotalMinor,
+        assumptionItemCount,
+        confirmedItemCount,
         confirmedTotalMinor,
+        evidencedConfirmedCount,
         inferredTotalMinor,
         isEmptyQuote,
         statusLabel,
         supplierId: supplier.id,
-        supplierName: supplier.name,
+        supplierName: supplier.displayName,
         unresolvedCount,
         vatBasis: supplier.vatBasis,
       };
     },
   );
 
-  const evidencedBids = suppliers.filter((s) => !s.isEmptyQuote).length;
+  const evidencedBids = suppliers.filter(
+    (s) => !s.isEmptyQuote && s.evidencedConfirmedCount > 0,
+  ).length;
   const hasInsufficientBids = evidencedBids < 2;
   if (hasInsufficientBids) {
     blockingReasons.push(
@@ -341,14 +423,25 @@ export function evaluateQuoteComparison(
     );
   }
 
+  if (unconfirmedQuoteCount > 0) {
+    blockingReasons.push(
+      `${unconfirmedQuoteCount} supplier quote${unconfirmedQuoteCount === 1 ? "" : "s"} had no confirmed, source-referenced prices (estimates alone are never ranked).`,
+    );
+  }
+
+  if (missingSourceRefTotal > 0) {
+    blockingReasons.push(
+      `${missingSourceRefTotal} confirmed line item${missingSourceRefTotal === 1 ? "" : "s"} lacked a traceable source reference.`,
+    );
+  }
+
   const totalUnresolved = suppliers.reduce(
     (sum, s) => sum + s.unresolvedCount,
     0,
   );
-  if (totalUnresolved > 0 && totalUnresolved > emptyQuoteCount) {
-    const scopeUnresolved = totalUnresolved - emptyQuoteCount;
+  if (missingScopeCount > 0) {
     blockingReasons.push(
-      `${scopeUnresolved} unresolved scope item${scopeUnresolved === 1 ? "" : "s"} must be clarified (missing prices are never assumed to be zero).`,
+      `${missingScopeCount} unresolved scope item${missingScopeCount === 1 ? "" : "s"} must be clarified (missing prices are never assumed to be zero).`,
     );
   }
 
@@ -405,7 +498,7 @@ function currencyFormatFor(currency: string): `currency_${string}` {
 /**
  * Builds an auditable 4-tab Excel workbook with live formulas linking
  * Comparison totals, unresolved checks, and winner/tie/paused status directly
- * to the editable Assumptions and Source Index tabs.
+ * to the editable Assumptions and Source Index tabs via immutable Supplier IDs.
  */
 export function buildQuoteComparisonWorkbook(
   result: QuoteComparisonResultV1,
@@ -414,21 +507,23 @@ export function buildQuoteComparisonWorkbook(
   const assumptionRows =
     result.assumptions.length > 0
       ? result.assumptions.map((entry) => [
+          entry.supplierId,
           entry.supplierName,
           entry.itemLabel,
           minorToNumber(entry.amountMinor, result.decimals),
           entry.note,
         ])
-      : [["None", "No inferred allowances used", 0, "—"]];
+      : [["", "None", "No inferred allowances used", 0, "—"]];
   const sourceRows =
     result.sourceIndex.length > 0
       ? result.sourceIndex.map((entry) => [
+          entry.supplierId,
           entry.supplierName,
           entry.itemLabel,
           minorToNumber(entry.amountMinor, result.decimals),
           entry.sourceRef,
         ])
-      : [["None", "No confirmed line items", 0, "—"]];
+      : [["", "None", "No confirmed line items", 0, "—"]];
 
   const assumpEndRow = assumptionRows.length + 1;
   const sourceEndRow = sourceRows.length + 1;
@@ -437,21 +532,26 @@ export function buildQuoteComparisonWorkbook(
       ex.kind === "vat_conflict" ||
       ex.kind === "unit_conflict" ||
       ex.kind === "insufficient_bids" ||
-      ex.kind === "empty_quote",
+      ex.kind === "empty_quote" ||
+      ex.kind === "unconfirmed_quote" ||
+      ex.kind === "missing_source_ref",
   );
 
   const comparisonRows = result.suppliers.map((supplier, idx) => {
     const excelRow = idx + 2;
-    const confirmedFormula = `=SUMIF('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow},'Source Index'!$C$2:$C$${sourceEndRow})`;
-    const inferredFormula = `=SUMIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$C$2:$C$${assumpEndRow})`;
-    const unresolvedFormula = `=COUNTIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow})-COUNTIFS(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$C$2:$C$${assumpEndRow},">=0")+${supplier.unresolvedCount}`;
-    const adjustedFormula = `=IF(E${excelRow}>0,"Unresolved",B${excelRow}+C${excelRow})`;
+    const confirmedFormula = `=SUMIF('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow},'Source Index'!$D$2:$D$${sourceEndRow})`;
+    const inferredFormula = `=SUMIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$D$2:$D$${assumpEndRow})`;
+    const unresolvedFormula = `=MAX(COUNTIF('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow}),${supplier.confirmedItemCount})-COUNTIFS('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow},'Source Index'!$D$2:$D$${sourceEndRow},">=0")+MAX(COUNTIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow}),${supplier.assumptionItemCount})-COUNTIFS(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$D$2:$D$${assumpEndRow},">=0")+${supplier.unresolvedCount}`;
+    const adjustedFormula = `=IF(F${excelRow}>0,"Unresolved",C${excelRow}+D${excelRow})`;
     const statusFormula = supplier.isEmptyQuote
       ? "Empty or unextracted quote"
-      : hasNonScopeBlockers
-        ? "Ranking paused — resolve exceptions"
-        : `=IF(E${excelRow}>0,"Unresolved scope",IF(C${excelRow}>0,"Includes inferred allowance","Confirmed scope"))`;
+      : supplier.confirmedItemCount === 0
+        ? "Estimates only — no confirmed quote"
+        : hasNonScopeBlockers
+          ? "Ranking paused — resolve exceptions"
+          : `=IF(F${excelRow}>0,"Unresolved scope",IF(D${excelRow}>0,"Includes inferred allowance","Confirmed scope"))`;
     return [
+      supplier.supplierId,
       supplier.supplierName,
       confirmedFormula,
       inferredFormula,
@@ -467,13 +567,14 @@ export function buildQuoteComparisonWorkbook(
     const decisionFormula =
       hasNonScopeBlockers || result.suppliers.length < 2
         ? `Ranking paused (${result.blockingReasons.length} blocker${result.blockingReasons.length === 1 ? "" : "s"})`
-        : `=IF(E${summaryRow}>0,"Ranking paused — unresolved allowance",IF(COUNTIF(D2:D${lastRow},MIN(D2:D${lastRow}))>1,"Tie on adjusted total","Lowest adjusted: "&INDEX(A2:A${lastRow},MATCH(MIN(D2:D${lastRow}),D2:D${lastRow},0))&" (leads by "&TEXT(SMALL(D2:D${lastRow},2)-MIN(D2:D${lastRow}),"0.00")&")"))`;
+        : `=IF(F${summaryRow}>0,"Ranking paused — unresolved price or allowance",IF(COUNTIF(E2:E${lastRow},MIN(E2:E${lastRow}))>1,"Tie on adjusted total","Lowest adjusted: "&INDEX(B2:B${lastRow},MATCH(MIN(E2:E${lastRow}),E2:E${lastRow},0))&" (leads by "&TEXT(SMALL(E2:E${lastRow},2)-MIN(E2:E${lastRow}),"0.00")&")"))`;
     comparisonRows.push([
-      "Total across suppliers",
-      `=SUM(B2:B${lastRow})`,
-      `=SUM(C2:C${lastRow})`,
       "",
-      `=SUM(E2:E${lastRow})`,
+      "Total across suppliers",
+      `=SUM(C2:C${lastRow})`,
+      `=SUM(D2:D${lastRow})`,
+      "",
+      `=SUM(F2:F${lastRow})`,
       "",
       decisionFormula,
     ]);
@@ -484,6 +585,7 @@ export function buildQuoteComparisonWorkbook(
       {
         columnFormats: [
           "auto",
+          "auto",
           moneyFmt,
           moneyFmt,
           moneyFmt,
@@ -492,6 +594,7 @@ export function buildQuoteComparisonWorkbook(
           "auto",
         ],
         columns: [
+          "Supplier ID",
           "Supplier",
           "Confirmed Quoted",
           "Inferred Allowances",
@@ -504,8 +607,9 @@ export function buildQuoteComparisonWorkbook(
         rows: comparisonRows,
       },
       {
-        columnFormats: ["auto", "auto", moneyFmt, "auto"],
+        columnFormats: ["auto", "auto", "auto", moneyFmt, "auto"],
         columns: [
+          "Supplier ID",
           "Supplier",
           "Scope Item",
           "Inferred Allowance",
@@ -515,8 +619,9 @@ export function buildQuoteComparisonWorkbook(
         rows: assumptionRows,
       },
       {
-        columnFormats: ["auto", "auto", moneyFmt, "auto"],
+        columnFormats: ["auto", "auto", "auto", moneyFmt, "auto"],
         columns: [
+          "Supplier ID",
           "Supplier",
           "Scope Item",
           "Quoted Amount",

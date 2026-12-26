@@ -483,3 +483,38 @@ export function useConversationMutations(options: {
     handleDeleteConversations,
   };
 }
+
+export async function recordModelComparisonPreference(event: {
+  readonly replyA: {
+    readonly costUsd?: number;
+    readonly latencyMs?: number;
+    readonly modelLabel?: string;
+  };
+  readonly replyB: {
+    readonly costUsd?: number;
+    readonly latencyMs?: number;
+    readonly modelLabel?: string;
+  };
+  readonly winner: "a" | "b";
+  readonly winnerModelValue: string;
+}): Promise<void> {
+  const parsed = parseModelOptionValue(event.winnerModelValue);
+  const winningReply = event.winner === "a" ? event.replyA : event.replyB;
+  await window.teyrin?.models
+    ?.recordComparison?.({
+      ...(winningReply.costUsd !== undefined
+        ? { costUsd: winningReply.costUsd }
+        : {}),
+      ...(winningReply.latencyMs !== undefined
+        ? { latencyMs: winningReply.latencyMs }
+        : {}),
+      ...(parsed.modelId ? { modelId: parsed.modelId } : {}),
+      ...(winningReply.modelLabel
+        ? { modelLabel: winningReply.modelLabel }
+        : {}),
+      providerId: parsed.routeId,
+      taskKind: "comparison",
+      winnerModelValue: event.winnerModelValue,
+    })
+    .catch(() => undefined);
+}

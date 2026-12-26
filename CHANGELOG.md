@@ -12,6 +12,36 @@ All notable changes are recorded here using the Keep a Changelog structure.
   it or put words around it. On Android, one button pastes the link and pairs, and
   the boxes asking for details the computer never showed are gone.
 
+## 0.10.10 (26 December 2026)
+
+### Fixed
+
+- **Fail-closed returning-subscriber checkout (B03):** If verifying a previous
+  ended subscription returns an active-plan conflict (`409`), temporary outage
+  (`503`), or unrecognised record (`404`), Teyrin no longer falls back silently
+  to an unlinked checkout that could strand Extra AI Credit. Active conflicts
+  refresh your plan and direct you to Manage billing; temporary outages preserve
+  your local state for a clean retry; unrecognised records point to support
+  recovery first.
+- **Hardened live quote-comparison workbooks (W01 & W03):**
+  - Every `Comparison`, `Assumptions`, and `Source Index` sheet now joins by an
+    immutable `Supplier ID` column (rejecting duplicate IDs and disambiguating
+    duplicate supplier display names) so two suppliers with the same name never
+    double-count.
+  - Clearing, deleting, or invalidating a quoted price in `Source Index` now
+    increments `Unresolved Items` and pauses ranking immediately, matching the
+    existing `Assumptions` guard.
+  - Suppliers made solely of estimates (`inferred_allowance`) or confirmed
+    figures without a traceable `sourceRef` can no longer be ranked as winners;
+    genuine confirmed £0 lines with a source reference remain valid.
+- **Single clear home for Plans & Usage and clearer overflow terms:** Removed
+  the duplicate plan card from **Settings → About** (replacing it with a direct
+  **Open Plans & Usage** button), aligned Plus and Pro computer-count badges
+  (**Up to 3 computers** / **Up to 5 computers**), stated the exact daily free
+  overflow cap (`40 calls or $0.05 per UTC day, whichever comes first`) directly
+  on plan cards, and aligned supplier card alignment in the offline quote
+  example.
+
 ## 0.10.9 (26 December 2026)
 
 ### Added

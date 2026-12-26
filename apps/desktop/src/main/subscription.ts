@@ -562,9 +562,10 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
     readonly interval?: unknown;
     readonly plan: unknown;
     readonly seats: unknown;
+    readonly startFresh?: unknown;
   }): Promise<SubscriptionViewV1> {
     return this.#inTurn(async () => {
-      const { interval, plan, seats } = input;
+      const { interval, plan, seats, startFresh } = input;
       const resolvedInterval: BillingIntervalV1 =
         interval === "annual" ? "annual" : "monthly";
       if (
@@ -587,35 +588,65 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
       // Kept from an earlier try, so a payment made then is still found.
       const claim = saved.claim ?? randomBytes(32).toString("base64url");
       const next = { ...saved, claim };
-      await this.#save(next);
       const claimHash = createHash("sha256").update(claim).digest("hex");
       const previousToken = saved.licence ?? saved.previousLicence;
       let targetUrl: string | undefined;
-      if (previousToken) {
+      if (previousToken && startFresh !== true) {
+        let answer: Record<string, unknown>;
         try {
-          const answer = await this.#ask("resubscribe-url", {
+          answer = await this.#ask("resubscribe-url", {
             claim: claimHash,
             interval: resolvedInterval,
             licence: previousToken,
             plan,
             seats,
           });
-          const expectedOrigin = new URL(this.#options.channel!.serviceUrl)
-            .origin;
-          const parsed =
-            typeof answer["url"] === "string"
-              ? new URL(answer["url"])
-              : undefined;
+        } catch (error) {
           if (
-            parsed?.protocol === "https:" &&
-            parsed.origin === expectedOrigin &&
-            parsed.pathname === "/subscribe"
+            error instanceof BillingAnswerError &&
+            error.code === "already_active"
           ) {
-            targetUrl = parsed.href;
+            try {
+              await this.#accept(
+                saved,
+                await this.#ask("renew", { licence: previousToken }),
+              );
+            } catch {
+              // Keep the clear active-subscription message below even if refresh fails.
+            }
+            throw new Error(
+              "Your subscription is still active. Open Manage billing in Settings → Plans & Usage instead of starting a new subscription.",
+              { cause: error },
+            );
           }
-        } catch {
-          // Fall back cleanly to standard checkout when no previous customer is linked.
+          if (
+            error instanceof BillingAnswerError &&
+            (error.code === "not_recognised" || error.code === "bad_licence")
+          ) {
+            throw new Error(
+              "Teyrin could not verify your previous subscription automatically, so checkout was not opened (to avoid stranding any prepaid credit). Contact hello@teyrin.app with your Stripe receipt before subscribing again.",
+              { cause: error },
+            );
+          }
+          throw new Error(
+            "Teyrin couldn't reach the billing service to verify your previous subscription, so checkout was not opened. Your local state is unchanged — try again in a moment.",
+            { cause: error },
+          );
         }
+        const expectedOrigin = new URL(this.#options.channel!.serviceUrl)
+          .origin;
+        const parsed =
+          typeof answer["url"] === "string"
+            ? new URL(answer["url"])
+            : undefined;
+        if (
+          parsed?.protocol !== "https:" ||
+          parsed.origin !== expectedOrigin ||
+          parsed.pathname !== "/subscribe"
+        ) {
+          throw new Error("The payment address was not one Teyrin trusts.");
+        }
+        targetUrl = parsed.href;
       }
       if (!targetUrl) {
         const url = this.#url("subscribe");
@@ -627,6 +658,7 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
         url.searchParams.set("claim", claimHash);
         targetUrl = url.href;
       }
+      await this.#save(next);
       await this.#options.openExternal(targetUrl);
       return this.#view(next);
     });

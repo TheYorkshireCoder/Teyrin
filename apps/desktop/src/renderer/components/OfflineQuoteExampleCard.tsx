@@ -268,11 +268,10 @@ export function OfflineQuoteExampleCard({
           >
             <div
               style={{
-                alignItems: "center",
+                alignItems: "flex-start",
                 display: "flex",
-                flexWrap: "wrap",
-                gap: "0.35rem",
-                justifyContent: "space-between",
+                flexDirection: "column",
+                gap: "0.3rem",
               }}
             >
               <strong>{row.supplier}</strong>
@@ -351,6 +350,7 @@ export function OfflineQuoteExampleCard({
                 borderTop: "1px solid var(--teyrin-border)",
                 display: "flex",
                 justifyContent: "space-between",
+                marginTop: "auto",
                 paddingTop: "0.4rem",
                 gap: "0.5rem",
               }}

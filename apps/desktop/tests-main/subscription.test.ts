@@ -120,7 +120,7 @@ test("a build without billing has no plans and contacts nobody", async () => {
         /no paid plans/u,
       );
       assert.deepEqual(asked, []);
-      assert.equal(existsSync(file), true);
+      assert.equal(existsSync(file), false);
     },
     false,
   );
@@ -430,6 +430,133 @@ test("top-up only opens trusted addresses on the billing service origin", async 
       url = "https://evil.example/top-up?sub=sub_1";
       await assert.rejects(runtime.topUp(), /not one Teyrin trusts/u);
       assert.equal(opened.length, 1);
+    },
+  );
+});
+
+test("B03: returning subscriber uses signed resubscribe URL and fails closed on 409, 503, and 404", async () => {
+  let resubscribeMode:
+    "active_409" | "not_recognised_404" | "ok" | "unavailable_503" =
+    "unavailable_503";
+  let renewed = false;
+  await withRuntime(
+    {
+      activate: (body) => ({ body: licenceFor(body["deviceId"]!) }),
+      renew: (body) => {
+        if (resubscribeMode === "active_409") {
+          renewed = true;
+          return {
+            body: {
+              licence: signLicence(
+                {
+                  deviceId: body["deviceId"] ?? "dev",
+                  expiresAt: START + 140 * DAY,
+                  issuedAt: START + 100 * DAY,
+                  paidThrough: START + 130 * DAY,
+                  plan: "professional",
+                  seats: 1,
+                  subscriptionId: "sub_1",
+                  v: 1,
+                },
+                privateKey,
+              ),
+            },
+          };
+        }
+        return {
+          body: {
+            error: {
+              code: "subscription_ended",
+              message: "Subscription ended.",
+            },
+          },
+          status: 403,
+        };
+      },
+      "resubscribe-url": (body) => {
+        if (resubscribeMode === "unavailable_503") {
+          return {
+            body: {
+              error: {
+                code: "provider_unavailable",
+                message: "Temporarily unavailable.",
+              },
+            },
+            status: 503,
+          };
+        }
+        if (resubscribeMode === "not_recognised_404") {
+          return {
+            body: {
+              error: {
+                code: "not_recognised",
+                message: "Previous subscription not found.",
+              },
+            },
+            status: 404,
+          };
+        }
+        if (resubscribeMode === "active_409") {
+          return {
+            body: {
+              error: {
+                code: "already_active",
+                message: "Still active.",
+              },
+            },
+            status: 409,
+          };
+        }
+        return {
+          body: {
+            url: `https://billing.example/subscribe?plan=${body["plan"]}&seats=${body["seats"]}&claim=${body["claim"]}&prev=sub_1&exp=9999999999&sig=valid`,
+          },
+        };
+      },
+    },
+    async ({ clock, opened, runtime }) => {
+      await runtime.activateWithCode("ABCDE");
+      // Move clock past paidThrough and confirm ended so previousLicence is saved.
+      clock.now = START + 60 * DAY;
+      const ended = await runtime.refresh(true);
+      assert.equal(ended.state, "none");
+
+      // 1. 503 unavailable -> fails closed, does NOT open ordinary /subscribe, state stays "none"
+      resubscribeMode = "unavailable_503";
+      await assert.rejects(
+        runtime.subscribe({ plan: "professional", seats: 1 }),
+        /couldn't reach the billing service.*not opened/u,
+      );
+      assert.equal(opened.length, 0);
+      assert.equal((await runtime.status()).state, "none");
+
+      // 2. 404 not_recognised -> fails closed with support guidance, does NOT open /subscribe
+      resubscribeMode = "not_recognised_404";
+      await assert.rejects(
+        runtime.subscribe({ plan: "professional", seats: 1 }),
+        /hello@teyrin\.app/u,
+      );
+      assert.equal(opened.length, 0);
+      assert.equal((await runtime.status()).state, "none");
+
+      // 3. 200 signed URL -> opens signed returning-subscriber URL with prev/sig
+      resubscribeMode = "ok";
+      const waiting = await runtime.subscribe({
+        plan: "professional",
+        seats: 1,
+      });
+      assert.equal(waiting.state, "waiting");
+      assert.equal(opened.length, 1);
+      assert.match(opened[0]!, /prev=sub_1.*sig=valid/u);
+
+      // 4. 409 already_active -> does NOT open checkout, refreshes active licence
+      resubscribeMode = "active_409";
+      await assert.rejects(
+        runtime.subscribe({ plan: "professional", seats: 1 }),
+        /still active.*Manage billing/u,
+      );
+      assert.equal(opened.length, 1);
+      assert.equal(renewed, true);
     },
   );
 });

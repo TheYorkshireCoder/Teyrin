@@ -668,14 +668,20 @@ export function SettingsView({
             )}
             {effectiveTab === "about" && (
               <div className="settings-stack">
-                <PlanCard
-                  onPlanChanged={() => {
-                    void window.teyrin?.provider
-                      ?.getState()
-                      .then(onProviderStateChanged)
-                      .catch(() => undefined);
-                  }}
-                />
+                <section className="state-card">
+                  <SettingRow
+                    detail="View optional Plus and Pro plans, check usage, activate another computer, or manage billing."
+                    title="Plans & Usage"
+                  >
+                    <button
+                      className="secondary-button"
+                      onClick={() => onSelectTab("plans")}
+                      type="button"
+                    >
+                      Open Plans &amp; Usage
+                    </button>
+                  </SettingRow>
+                </section>
                 <DeveloperPreviewCard providerState={providerState} />
                 <AppUpdateCard />
               </div>

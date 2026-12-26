@@ -117,18 +117,32 @@ test("quote comparison uses exact BigInt minor-unit arithmetic and builds verifi
       {
         id: "penny_test",
         items: [
-          { amountMinor: 10n, id: "p1", label: "Bolt A", status: "confirmed" },
-          { amountMinor: 20n, id: "p2", label: "Bolt B", status: "confirmed" },
+          {
+            amountMinor: 10n,
+            id: "p1",
+            label: "Bolt A",
+            sourceRef: "ExactPence.pdf#page=1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20n,
+            id: "p2",
+            label: "Bolt B",
+            sourceRef: "ExactPence.pdf#page=1",
+            status: "confirmed",
+          },
           {
             amountMinor: 1_839_971n,
             id: "build",
             label: "Main build",
+            sourceRef: "ExactPence.pdf#page=1",
             status: "confirmed",
           },
           {
             amountMinor: 0n,
             id: "skip",
             label: "Skip hire (confirmed included)",
+            sourceRef: "ExactPence.pdf#page=2",
             status: "confirmed",
           },
         ],
@@ -223,7 +237,7 @@ test("unresolved scope, conflicting VAT basis, and unit mismatches pause ranking
 
   const xlsx = parseWorkbookDataV1(buildQuoteComparisonWorkbook(result));
   const rowA = xlsx.sheets[0]!.rows[1]!;
-  assert.equal(rowA[3]?.computed, "Unresolved");
+  assert.equal(rowA[4]?.computed, "Unresolved");
 });
 
 test("readPricedWorkbookState and mergePricedRevision preserve unrelated manual edits and flag same-cell conflicts", () => {
@@ -441,6 +455,7 @@ test("W01: empty supplier quotation never wins at £0, omitted expected scope pa
             amountMinor: 1_840_000n,
             id: "build",
             label: "Main build",
+            sourceRef: "A.pdf#p1",
             status: "confirmed",
           },
           {
@@ -461,12 +476,14 @@ test("W01: empty supplier quotation never wins at £0, omitted expected scope pa
             amountMinor: 1_820_000n,
             id: "build",
             label: "Main build",
+            sourceRef: "B.pdf#p1",
             status: "confirmed",
           },
           {
             amountMinor: 35_000n,
             id: "skip",
             label: "Skip hire",
+            sourceRef: "B.pdf#p1",
             status: "confirmed",
           },
         ],
@@ -478,6 +495,89 @@ test("W01: empty supplier quotation never wins at £0, omitted expected scope pa
   assert.equal(confirmedZero.rankingBlocked, false);
   assert.deepEqual(confirmedZero.leaderIds, ["a"]);
   assert.equal(confirmedZero.winningGapMinor, 15_000n);
+
+  // 5. All-estimates-only (zero confirmed source-referenced items) MUST pause ranking and never win!
+  const estimatesOnly = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Estimates Only",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            assumptionNote: "Rough ballpark guess",
+            id: "build",
+            label: "Main build",
+            status: "inferred_allowance",
+          },
+        ],
+        name: "Guesswork Ltd",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_200_000n,
+            assumptionNote: "Another rough guess",
+            id: "build",
+            label: "Main build",
+            status: "inferred_allowance",
+          },
+        ],
+        name: "Ballpark Co",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(estimatesOnly.rankingBlocked, true);
+  assert.deepEqual(estimatesOnly.leaderIds, []);
+  assert.ok(
+    estimatesOnly.exceptions.some((e) => e.kind === "unconfirmed_quote"),
+  );
+  assert.ok(
+    estimatesOnly.exceptions.some((e) => e.kind === "insufficient_bids"),
+  );
+
+  // 6. Confirmed price missing sourceRef MUST pause ranking!
+  const missingSource = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Missing Source Ref",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_840_000n,
+            id: "build",
+            label: "Main build",
+            status: "confirmed",
+          },
+        ],
+        name: "Unsourced Builders",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_900_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Sourced Builders",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(missingSource.rankingBlocked, true);
+  assert.ok(
+    missingSource.exceptions.some((e) => e.kind === "missing_source_ref"),
+  );
 });
 
 test("W03: exported 4-tab comparison workbook recalculates leader, tie, flip, and paused state live when Assumptions cells change", () => {
@@ -557,18 +657,21 @@ test("W03: exported 4-tab comparison workbook recalculates leader, tie, flip, an
   // Baseline: Harlow £18,750 vs Northgate £21,300 -> Harlow leads by £2,550.00
   const initialParsed = parseWorkbookDataV1(baseBytes);
   const verdictCell = (parsed: ReturnType<typeof parseWorkbookDataV1>) =>
-    parsed.sheets[0]!.rows[4]![6]!.computed;
+    parsed.sheets[0]!.rows[4]![7]!.computed;
   const northgateTotalCell = (parsed: ReturnType<typeof parseWorkbookDataV1>) =>
-    parsed.sheets[0]!.rows[2]![3]!.computed;
+    parsed.sheets[0]!.rows[2]![4]!.computed;
+  const northgateUnresolvedCell = (
+    parsed: ReturnType<typeof parseWorkbookDataV1>,
+  ) => parsed.sheets[0]!.rows[2]![5]!.computed;
   assert.equal(
     verdictCell(initialParsed),
     "Lowest adjusted: Harlow & Sons (leads by 2550.00)",
   );
 
-  // Edit Assumptions!C3 (Northgate allowance) from 4400 -> 1850 => exact Tie at £18,750
+  // Edit Assumptions!D3 (Northgate allowance) from 4400 -> 1850 => exact Tie at £18,750
   const tieBytes = editWorkbookCell(
     baseBytes,
-    "C3",
+    "D3",
     1850,
     "xl/worksheets/sheet2.xml",
   );
@@ -576,10 +679,10 @@ test("W03: exported 4-tab comparison workbook recalculates leader, tie, flip, an
   assert.equal(northgateTotalCell(tieParsed), 18750);
   assert.equal(verdictCell(tieParsed), "Tie on adjusted total");
 
-  // Edit Assumptions!C3 from 1850 -> 1500 => Northgate leads by £350.00
+  // Edit Assumptions!D3 from 1850 -> 1500 => Northgate leads by £350.00
   const flipBytes = editWorkbookCell(
     baseBytes,
-    "C3",
+    "D3",
     1500,
     "xl/worksheets/sheet2.xml",
   );
@@ -590,17 +693,176 @@ test("W03: exported 4-tab comparison workbook recalculates leader, tie, flip, an
     "Lowest adjusted: Northgate Builders (leads by 350.00)",
   );
 
-  // Clear Assumptions!C3 => Northgate becomes Unresolved and ranking pauses!
+  // Edit Assumptions!D3 -> 1849.99 => penny margin (0.01) preserved exactly
+  const pennyBytes = editWorkbookCell(
+    baseBytes,
+    "D3",
+    1849.99,
+    "xl/worksheets/sheet2.xml",
+  );
+  const pennyParsed = parseWorkbookDataV1(pennyBytes);
+  assert.equal(
+    verdictCell(pennyParsed),
+    "Lowest adjusted: Northgate Builders (leads by 0.01)",
+  );
+
+  // Clear Assumptions!D3 => Northgate becomes Unresolved and ranking pauses!
   const blankBytes = editWorkbookCell(
     baseBytes,
-    "C3",
+    "D3",
     null,
     "xl/worksheets/sheet2.xml",
   );
   const blankParsed = parseWorkbookDataV1(blankBytes);
   assert.equal(northgateTotalCell(blankParsed), "Unresolved");
+  assert.equal(northgateUnresolvedCell(blankParsed), 1);
   assert.equal(
     verdictCell(blankParsed),
-    "Ranking paused — unresolved allowance",
+    "Ranking paused — unresolved price or allowance",
+  );
+
+  // Clear Source Index!D3 (Northgate quoted £16,900) => MUST NOT drop to £0; pauses ranking!
+  const blankSourceBytes = editWorkbookCell(
+    baseBytes,
+    "D3",
+    null,
+    "xl/worksheets/sheet3.xml",
+  );
+  const blankSourceParsed = parseWorkbookDataV1(blankSourceBytes);
+  assert.equal(northgateTotalCell(blankSourceParsed), "Unresolved");
+  assert.equal(northgateUnresolvedCell(blankSourceParsed), 1);
+  assert.equal(
+    verdictCell(blankSourceParsed),
+    "Ranking paused — unresolved price or allowance",
+  );
+});
+
+test("W03: duplicate supplier display names join by immutable Supplier ID without double-counting, and duplicate IDs are rejected", () => {
+  // Duplicate supplier ID must be rejected immediately.
+  assert.throws(
+    () =>
+      evaluateQuoteComparison({
+        currency: "GBP",
+        projectTitle: "Duplicate ID",
+        suppliers: [
+          {
+            id: "northgate",
+            items: [
+              {
+                amountMinor: 1_000_000n,
+                id: "build",
+                label: "Main build",
+                sourceRef: "A.pdf#p1",
+                status: "confirmed",
+              },
+            ],
+            name: "Northgate Builders",
+            vatBasis: "ex_vat",
+          },
+          {
+            id: "NORTHGATE",
+            items: [
+              {
+                amountMinor: 1_100_000n,
+                id: "build",
+                label: "Main build",
+                sourceRef: "B.pdf#p1",
+                status: "confirmed",
+              },
+            ],
+            name: "Northgate Other",
+            vatBasis: "ex_vat",
+          },
+        ],
+      }),
+    /Duplicate supplier ID/u,
+  );
+
+  // Two distinct suppliers sharing the same display name must NOT double-count!
+  const dupNames = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Shared Display Name",
+    suppliers: [
+      {
+        id: "harlow",
+        items: [
+          {
+            amountMinor: 1_840_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "Harlow.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 35_000n,
+            assumptionNote: "Skip hire",
+            id: "allowance",
+            label: "Skip hire",
+            status: "inferred_allowance",
+          },
+        ],
+        name: "Harlow & Sons",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "northgate",
+        items: [
+          {
+            amountMinor: 1_690_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "NorthgateA.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 150_000n,
+            assumptionNote: "Electrics",
+            id: "allowance",
+            label: "Electrics",
+            status: "inferred_allowance",
+          },
+        ],
+        name: "Northgate Builders",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "carter",
+        items: [
+          {
+            amountMinor: 2_210_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "NorthgateB.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 0n,
+            id: "allowance",
+            label: "Complete scope",
+            sourceRef: "NorthgateB.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Northgate Builders",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+
+  assert.equal(dupNames.rankingBlocked, false);
+  assert.deepEqual(dupNames.leaderIds, ["northgate"]);
+  assert.equal(dupNames.winningGapMinor, 35_000n);
+  const workbookBytes = buildQuoteComparisonWorkbook(dupNames);
+  assert.deepEqual(verifyWorkbookFormulas(workbookBytes).mismatches, []);
+  const parsed = parseWorkbookDataV1(workbookBytes);
+  // Confirmed Quoted column (index 2): Harlow 18400, Northgate 16900, Carter 22100 -> Total 57400 (NO double-counting!)
+  assert.equal(parsed.sheets[0]!.rows[1]![2]!.computed, 18400);
+  assert.equal(parsed.sheets[0]!.rows[2]![2]!.computed, 16900);
+  assert.equal(parsed.sheets[0]!.rows[3]![2]!.computed, 22100);
+  assert.equal(parsed.sheets[0]!.rows[4]![2]!.computed, 57400);
+  // Disambiguated display name wins cleanly by 350.00!
+  assert.equal(
+    parsed.sheets[0]!.rows[4]![7]!.computed,
+    "Lowest adjusted: Northgate Builders [northgate] (leads by 350.00)",
   );
 });

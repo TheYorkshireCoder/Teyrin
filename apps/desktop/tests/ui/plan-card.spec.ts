@@ -150,20 +150,47 @@ async function openAbout(
   );
   await page.goto("/");
   await page.getByRole("button", { exact: true, name: "Settings" }).click();
-  await page.getByRole("tab", { name: "About" }).click();
+  await page.getByRole("tab", { name: "Plans & Usage" }).click();
 }
 
 test("a build without billing shows no plan at all", async ({ page }) => {
   await openAbout(page, false, "none");
+  await page.getByRole("tab", { name: "About" }).click();
   await expect(page.getByRole("tabpanel")).toContainText("0.9.0");
   await expect(page.getByRole("region", { name: /^Plan/u })).toHaveCount(0);
+});
+
+test("Settings About links to Plans & Usage without duplicating the full plan card", async ({
+  page,
+}) => {
+  await openAbout(page, true, "none", 40, {
+    plans: [
+      {
+        computersPerSeat: 3,
+        id: "professional",
+        intervals: ["monthly"],
+        maxSeats: 1,
+        models: [],
+        name: "Plus",
+        summary: "Plus summary",
+      },
+    ],
+  });
+  await page.getByRole("tab", { name: "About" }).click();
+  await expect(page.getByRole("region", { name: /^Plan/u })).toHaveCount(0);
+  await page.getByRole("button", { name: "Open Plans & Usage" }).click();
+  const card = page.getByRole("region", { name: "Plan: Personal" });
+  await expect(card).toContainText("Up to 3 computers");
+  await expect(card).not.toContainText("Most popular");
+  await expect(card).toContainText(
+    "After the main limit, the free model stops at 40 calls or $0.05 per UTC day, whichever comes first.",
+  );
 });
 
 test("choosing a plan opens payment, then waits for it", async ({ page }) => {
   await openAbout(page, true, "none");
   const card = page.getByRole("region", { name: "Plan: Personal" });
   await expect(card).toContainText("complete desktop application");
-  await card.getByRole("button", { name: "View plans" }).click();
   await card.getByRole("button", { name: "Get Pro — £30/mo" }).click();
   await expect(card).toContainText("Finish the payment in your browser");
   await card.getByRole("button", { name: "Check payment" }).click();
@@ -194,7 +221,6 @@ test("Business seat selector works when Business is configured in the catalogue"
     ],
   });
   const card = page.getByRole("region", { name: "Plan: Personal" });
-  await card.getByRole("button", { name: "View plans" }).click();
   await card.getByRole("spinbutton", { name: "Seats" }).fill("5");
   await card.getByRole("button", { name: "View price" }).last().click();
   expect(
@@ -252,12 +278,6 @@ test("hides unconfigured plans, supports Plus/Pro yearly toggle, and offers top-
     ],
   });
   const card = page.getByRole("region", { name: "Plan: Personal" });
-  expect(
-    await page.evaluate(
-      () => (window as unknown as { __calls: unknown[] }).__calls,
-    ),
-  ).not.toContain("subscription:plans");
-  await card.getByRole("button", { name: "View plans" }).click();
   await expect(card).toContainText("Plus");
   await expect(card).toContainText("Pro");
   await expect(card).not.toContainText("Business");
@@ -471,7 +491,7 @@ test("B01 & B02: small positive balance never reads Used up, and extra credit co
   });
   await page.goto("/");
   await page.getByRole("button", { exact: true, name: "Settings" }).click();
-  await page.getByRole("tab", { name: "About" }).click();
+  await page.getByRole("tab", { name: "Plans & Usage" }).click();
   const card = page.getByRole("region", { name: "Plan: Plus" });
   await expect(card).toContainText("<$0.01 left");
   await expect(card).not.toContainText("Used up.");

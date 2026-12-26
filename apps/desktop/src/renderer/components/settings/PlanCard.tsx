@@ -495,13 +495,9 @@ export function PlanCard({
                           }}
                         >
                           <strong>{entry.name}</strong>
-                          {isPlus ? (
-                            <span className="pill">Most popular</span>
-                          ) : (
-                            <span className="pill">
-                              Up to {entry.computersPerSeat} computers
-                            </span>
-                          )}
+                          <span className="pill">
+                            Up to {entry.computersPerSeat} computers
+                          </span>
                         </div>
                         <div style={{ fontSize: "1.25rem", fontWeight: 700 }}>
                           {priceLabel}{" "}
@@ -518,13 +514,21 @@ export function PlanCard({
                         >
                           {allowanceDetail}
                         </p>
+                        {(isPlus || isPro) && (
+                          <p
+                            className="muted"
+                            style={{ fontSize: "0.8rem", margin: 0 }}
+                          >
+                            After the main limit, the free model stops at 40
+                            calls or $0.05 per UTC day, whichever comes first.
+                          </p>
+                        )}
                         <p
                           className="muted"
                           style={{ fontSize: "0.82rem", margin: 0 }}
                         >
                           Zero-retention DeepSeek V4.1 Flash, GLM-5.3 &amp; Kimi
-                          K3.1 Pro · Up to {entry.computersPerSeat} computers ·
-                          Cancel any time.
+                          K3.1 Pro · Cancel any time.
                         </p>
                       </div>
                       <div
@@ -577,7 +581,7 @@ export function PlanCard({
             </>
           )}
           <SettingRow
-            detail="From Settings, About on a computer that already has the plan."
+            detail="From Settings → Plans & Usage on a computer that already has the plan."
             title="Activation code"
           >
             <input

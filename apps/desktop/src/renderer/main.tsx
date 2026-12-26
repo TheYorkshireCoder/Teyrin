@@ -49,6 +49,7 @@ import {
 } from "./services/use-active-code-pane";
 import {
   openSafeExternalUrl,
+  recordModelComparisonPreference,
   useChatFileHandlers,
   useChatPreflight,
   useConversationMutations,
@@ -66,7 +67,6 @@ import {
 import {
   errorMessage,
   buildModelOptions,
-  parseModelOptionValue,
   type AppearancePreference,
   type ConversationSummary,
   type InputSensitivity,
@@ -918,28 +918,7 @@ function App() {
           handleOpenArtifact(artifact);
         }}
         onOpenLink={openSafeExternalUrl}
-        onRecordPreference={async (event) => {
-          const parsed = parseModelOptionValue(event.winnerModelValue);
-          const winningReply =
-            event.winner === "a" ? event.replyA : event.replyB;
-          await window.teyrin?.models
-            ?.recordComparison?.({
-              ...(winningReply.costUsd !== undefined
-                ? { costUsd: winningReply.costUsd }
-                : {}),
-              ...(winningReply.latencyMs !== undefined
-                ? { latencyMs: winningReply.latencyMs }
-                : {}),
-              ...(parsed.modelId ? { modelId: parsed.modelId } : {}),
-              ...(winningReply.modelLabel
-                ? { modelLabel: winningReply.modelLabel }
-                : {}),
-              providerId: parsed.routeId,
-              taskKind: "comparison",
-              winnerModelValue: event.winnerModelValue,
-            })
-            .catch(() => undefined);
-        }}
+        onRecordPreference={recordModelComparisonPreference}
         open={compareModalOpen}
         sensitivity={sensitivity}
       />
