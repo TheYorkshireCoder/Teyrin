@@ -224,10 +224,10 @@
                   OpenCode Go ($10/mo) or Go Plus ($40/mo).
                 </li>
                 <li>
-                  A lighter desktop footprint: OpenCode 2.6 rebuilt its desktop
-                  app off Electron onto Rune (a native Rust GPU-accelerated UI
-                  framework) with roughly 40&nbsp;MB CPU / 90&nbsp;MB GPU memory
-                  and no Chromium process at launch.
+                  A lighter cold-launch memory footprint: OpenCode 2.6.7 rebuilt
+                  its desktop app off Electron onto Rune (a native Rust
+                  GPU-accelerated UI framework) with ~154&nbsp;MB measured idle
+                  memory on macOS and no Chromium process at launch.
                 </li>
                 <li>
                   Deep terminal UI customisation, plugins and public GitHub
@@ -237,10 +237,11 @@
             </div>
           </div>
           <p class="meta-note">
-            Reviewed 26 December 2026 (including OpenCode 2.6’s native Rust/Rune
-            desktop rebuild). OpenCode Go ($10/mo), Go Plus ($40/mo) and Teams
-            ($20/member) are quoted in USD from published OpenCode pages before
-            local taxes; Teyrin Plus (£12/mo) and Pro (£30/mo) include UK VAT.
+            Reviewed 26 December 2026 against OpenCode 2.6.7 (native Rust/Rune
+            desktop rebuild) and Teyrin 0.10.13 on macOS Apple silicon. OpenCode
+            Go ($10/mo), Go Plus ($40/mo) and Teams ($20/member) are quoted in
+            USD from published OpenCode pages before local taxes; Teyrin Plus
+            (£12/mo) and Pro (£30/mo) include UK VAT.
           </p>
         </div>
       </section>
@@ -291,13 +292,32 @@
                 <tr>
                   <th scope="row">Desktop runtime &amp; footprint</th>
                   <td>
-                    Electron (richer built-in browser, Office Work Studio &amp;
-                    app control; higher idle RAM)
+                    Electron · <strong>137&nbsp;MB</strong> Mac DMG (richer
+                    built-in browser, Office Work Studio &amp; app control;
+                    ~840&nbsp;MB cold launch settling to ~165&nbsp;MB idle)
                   </td>
                   <td class="cell-yes">
-                    OpenCode 2.6+: native Rust/Rune desktop UI (~40&nbsp;MB CPU
-                    / ~90&nbsp;MB GPU RAM, ~40% smaller installer, zero Chromium
-                    at launch)
+                    OpenCode 2.6.7: native Rust/Rune UI · 169&nbsp;MB Mac DMG
+                    (~154&nbsp;MB measured macOS idle RAM, zero Chromium at
+                    launch)
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">
+                    Measured DeepSeek Flash rematch (3 alternating rounds)
+                  </th>
+                  <td>
+                    <strong>13% fewer</strong> coding prompt tokens &amp;
+                    <strong>34% fewer</strong> 12-turn compaction prompt tokens
+                    (3.14M vs 4.77M); cheaper on 2 of 3 coding tasks ($0.035 vs
+                    $0.030 total across 9 runs) with isolated Git worktrees per
+                    task; 100% compaction recall ($0.092)
+                  </td>
+                  <td class="cell-yes">
+                    Faster wall clock across 9 coding runs (139&nbsp;s vs
+                    239&nbsp;s) and 12-turn compaction (40&nbsp;s vs 54&nbsp;s),
+                    100% vs 97.8% coding score, and lower compaction spend
+                    ($0.057); edits directly in checkout
                   </td>
                 </tr>
                 <tr>
