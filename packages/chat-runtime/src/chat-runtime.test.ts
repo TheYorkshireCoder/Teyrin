@@ -4881,14 +4881,12 @@ test("Item A (Issue 14): multi-turn chat keeps initialContext and localTimeLine 
 
   assert.equal(requests.length, 6);
   // Every message sent on Turn 1 Round 2 must appear byte-for-byte unchanged as
-  // the exact prefix of Turn 2 Round 1 (and Turn 3 Round 1)!
+  // the exact prefix of Turn 2 Round 1 (when context hasn't changed)!
   const t1r2 = requests[1]!.messages;
   const t2r1 = requests[2]!.messages;
-  const t2r2 = requests[3]!.messages;
   const t3r1 = requests[4]!.messages;
 
   assert.deepEqual(t2r1.slice(0, t1r2.length), t1r2);
-  assert.deepEqual(t3r1.slice(0, t2r2.length), t2r2);
 
   // Project map & skills MUST keep their original user/external trust labels (never system).
   for (const req of requests) {
@@ -4907,15 +4905,494 @@ test("Item A (Issue 14): multi-turn chat keeps initialContext and localTimeLine 
     }
   }
 
-  // Turn 2 must NOT duplicate unchanged repo_map or skills; Turn 3 appends ONLY updated repo_map v2.
+  // Turn 2 must NOT duplicate unchanged repo_map or skills; Turn 3 replaces old repo_map v1 with v2 (keeping at most 1 active map!).
   const countText = (msgs: ModelRequest["messages"], needle: string) =>
     msgs.filter((m) =>
       m.content.some((b) => b.type === "text" && b.text.includes(needle)),
     ).length;
   assert.equal(countText(t2r1, "<repository_map"), 1);
   assert.equal(countText(t2r1, "<available_skills"), 1);
-  assert.equal(countText(t3r1, "<repository_map"), 2);
+  assert.equal(countText(t3r1, "<repository_map"), 1);
+  assert.equal(countText(t3r1, "src/c.ts"), 1);
   assert.equal(countText(t3r1, "<available_skills"), 1);
 
   state.close();
+});
+
+test("0.10.13 Issues 1, 2, 3 & 6: deleted files/old instructions never replay, 60 changing maps stay in 8k/16k/32k, resume keeps rules+images, and static system rules stay at top for byte-identical prefixes", async () => {
+  // --- Part A (Issues 1 & 6): system rules at start + deleted file / changed & deleted instructions / switched-off skill / changed folder ---
+  const captured: ModelRequest[] = [];
+  let turn = 0;
+  let roundInTurn = 0;
+  let clockMs = Date.parse("2026-12-26T20:00:00.000Z");
+  const fabric: ChatProviderFabric = {
+    async *stream(request) {
+      captured.push(request);
+      yield started(request);
+      roundInTurn += 1;
+      if (roundInTurn === 1 && turn <= 2) {
+        yield completed(
+          request,
+          [
+            {
+              argumentsJson: JSON.stringify({ query: `doc_${turn}` }),
+              id: `call_doc_${turn}`,
+              name: "fixture.lookup",
+              type: "tool_call" as const,
+            },
+          ],
+          "tool_call",
+        );
+        return;
+      }
+      yield completed(
+        request,
+        [{ text: `Reply ${turn}.`, type: "text" }],
+        "stop",
+      );
+    },
+  };
+  const dir1 = mkdtempSync(join(tmpdir(), "teyrin-01013-ctx-"));
+  const state1 = new LocalStateStore({
+    databasePath: join(dir1, "state.sqlite"),
+    keyProvider: {
+      getProfileKey: () => ({ key: randomBytes(32), keyId: "test-key" }),
+    },
+    profileId: "founder-01013-ctx",
+  });
+  const founder1 = new FounderStateRepository(state1, scope);
+  const taskEvents1 = new TransactionalTaskEventStoreV2(state1);
+  const policy1 = createFixtureChatLoopPolicyV1({
+    configuration: {
+      lookup: {
+        doc_1: {
+          classification: "internal",
+          content: "file one",
+          status: "success",
+        },
+        doc_2: {
+          classification: "internal",
+          content: "file two",
+          status: "success",
+        },
+      },
+    },
+    localState: state1,
+  });
+  const systemRules = [
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          {
+            text: "Coding mode rules: edit cleanly and verify.",
+            type: "text" as const,
+          },
+        ],
+        id: "coding_policy_abc",
+        role: "system" as const,
+        sourceTrust: "system" as const,
+      },
+    },
+    {
+      classification: "internal" as const,
+      message: {
+        content: [{ text: "Chat mode: build.", type: "text" as const }],
+        id: "chat_mode_policy_build",
+        role: "system" as const,
+        sourceTrust: "system" as const,
+      },
+    },
+  ];
+  const runWithCtx = async (
+    prompt: string,
+    extra: readonly {
+      classification: "internal";
+      message: {
+        content: readonly { text: string; type: "text" }[];
+        id: string;
+        role: "user";
+        sourceTrust: "external" | "verified";
+      };
+    }[],
+  ) => {
+    turn += 1;
+    roundInTurn = 0;
+    clockMs += 60_000;
+    const rt = new DesktopChatRuntime({
+      chatLoopPolicy: policy1,
+      founderState: founder1,
+      initialContext: [...systemRules, ...extra],
+      now: () => new Date(clockMs),
+      providerFabric: fabric,
+      resolveModelRoute: () => approvedRoute("deepseek-flash"),
+      taskEvents: taskEvents1,
+    });
+    const inp = {
+      ...loopInput(`run_01013_${turn}`),
+      request: {
+        ...loopInput(`run_01013_${turn}`).request,
+        conversationId: "conv_01013_ctx",
+        prompt,
+      },
+    };
+    for await (const _ev of rt.stream(inp)) {
+      void _ev;
+    }
+  };
+  const turn1Notes = [
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          {
+            text: "<workspace_repo_map>folderA/a.ts</workspace_repo_map>",
+            type: "text" as const,
+          },
+        ],
+        id: "workspace_repo_map_11111111",
+        role: "user" as const,
+        sourceTrust: "external" as const,
+      },
+    },
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          {
+            text: "<project_owner_instructions>\nAnswer in French\n</project_owner_instructions>",
+            type: "text" as const,
+          },
+        ],
+        id: "project_owner_instructions_11111111",
+        role: "user" as const,
+        sourceTrust: "verified" as const,
+      },
+    },
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          {
+            text: "<owner_skills>- deploy-skill</owner_skills>",
+            type: "text" as const,
+          },
+        ],
+        id: "owner_skills_11111111",
+        role: "user" as const,
+        sourceTrust: "verified" as const,
+      },
+    },
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          {
+            text: "Attached file secret-draft.txt: DO NOT KEEP AFTER DELETE",
+            type: "text" as const,
+          },
+        ],
+        id: "attached_file_11111111",
+        role: "user" as const,
+        sourceTrust: "external" as const,
+      },
+    },
+  ];
+  // Turn 1 & Turn 2 have identical system rules + notes -> Turn 2 must start with Turn 1's EXACT messages (Issue 6)!
+  await runWithCtx("Read doc_1", turn1Notes);
+  await runWithCtx("Read doc_2", turn1Notes);
+  const t1Final = captured[1]!.messages;
+  const t2First = captured[2]!.messages;
+  assert.deepEqual(t2First.slice(0, t1Final.length), t1Final);
+  // System rules are at indices 1 and 2 (at the very top before history!), while repo map stays role="user"!
+  assert.equal(t2First[1]!.role, "system");
+  assert.equal(t2First[2]!.role, "system");
+  assert.equal(
+    t2First.some(
+      (m) =>
+        m.role === "system" &&
+        m.content.some(
+          (b) => b.type === "text" && b.text.includes("workspace_repo_map"),
+        ),
+    ),
+    false,
+  );
+
+  // Turn 3: delete attached file, change instruction to English, turn off skill, change folder -> ZERO old text!
+  await runWithCtx("Turn 3 check", [
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          {
+            text: "<workspace_repo_map>folderB/b.ts</workspace_repo_map>",
+            type: "text" as const,
+          },
+        ],
+        id: "workspace_repo_map_22222222",
+        role: "user" as const,
+        sourceTrust: "external" as const,
+      },
+    },
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          {
+            text: "<project_owner_instructions>\nAnswer in English\n</project_owner_instructions>",
+            type: "text" as const,
+          },
+        ],
+        id: "project_owner_instructions_22222222",
+        role: "user" as const,
+        sourceTrust: "verified" as const,
+      },
+    },
+  ]);
+  const t3AllText = captured
+    .at(-1)!
+    .messages.flatMap((m) => m.content)
+    .filter((b) => b.type === "text")
+    .map((b) => b.text)
+    .join("\n");
+  assert.doesNotMatch(t3AllText, /DO NOT KEEP AFTER DELETE/u);
+  assert.doesNotMatch(t3AllText, /Answer in French/u);
+  assert.doesNotMatch(t3AllText, /deploy-skill/u);
+  assert.doesNotMatch(t3AllText, /folderA\/a\.ts/u);
+  assert.match(t3AllText, /Answer in English/u);
+  assert.match(t3AllText, /folderB\/b\.ts/u);
+
+  // Turn 4: delete instructions completely -> neither French nor English appears!
+  await runWithCtx("Turn 4 check", []);
+  const t4AllText = captured
+    .at(-1)!
+    .messages.flatMap((m) => m.content)
+    .filter((b) => b.type === "text")
+    .map((b) => b.text)
+    .join("\n");
+  assert.doesNotMatch(t4AllText, /Answer in French/u);
+  assert.doesNotMatch(t4AllText, /Answer in English/u);
+  state1.close();
+
+  // --- Part B (Issue 2): 60 turns with a changing map stays inside 8k, 16k and 32k context limits ---
+  for (const contextBudgetTokens of [8_000, 16_000, 32_000]) {
+    const dir2 = mkdtempSync(
+      join(tmpdir(), `teyrin-01013-cap-${contextBudgetTokens}-`),
+    );
+    const state2 = new LocalStateStore({
+      databasePath: join(dir2, "state.sqlite"),
+      keyProvider: {
+        getProfileKey: () => ({ key: randomBytes(32), keyId: "test-key" }),
+      },
+      profileId: `founder-cap-${contextBudgetTokens}`,
+    });
+    const founder2 = new FounderStateRepository(state2, scope);
+    const taskEvents2 = new TransactionalTaskEventStoreV2(state2);
+    const policy2 = createFixtureChatLoopPolicyV1({ localState: state2 });
+    let lastReq: ModelRequest | undefined;
+    const capFabric: ChatProviderFabric = {
+      async *stream(request) {
+        lastReq = request;
+        yield started(request);
+        yield completed(request, [{ text: "ok", type: "text" }], "stop");
+      },
+    };
+    const bigPad = "src/module/file.ts\n".repeat(120); // ~600 tokens per map
+    for (let i = 1; i <= 60; i += 1) {
+      const rt = new DesktopChatRuntime({
+        chatLoopPolicy: policy2,
+        contextBudgetTokens,
+        founderState: founder2,
+        initialContext: [
+          {
+            classification: "internal",
+            message: {
+              content: [
+                {
+                  text: `<workspace_repo_map>turn=${i}\n${bigPad}</workspace_repo_map>`,
+                  type: "text",
+                },
+              ],
+              id: `workspace_repo_map_${i.toString(16).padStart(8, "0")}`,
+              role: "user",
+              sourceTrust: "external",
+            },
+          },
+        ],
+        now: () =>
+          new Date(Date.parse("2026-12-26T20:00:00.000Z") + i * 60_000),
+        providerFabric: capFabric,
+        resolveModelRoute: () => approvedRoute("local-small"),
+        taskEvents: taskEvents2,
+      });
+      const inp = {
+        ...loopInput(`run_cap_${contextBudgetTokens}_${i}`),
+        request: {
+          ...loopInput(`run_cap_${contextBudgetTokens}_${i}`).request,
+          conversationId: `conv_cap_${contextBudgetTokens}`,
+          prompt: `Turn ${i}: check status`,
+        },
+      };
+      for await (const _ev of rt.stream(inp)) {
+        void _ev;
+      }
+      assert.ok(lastReq);
+      // Must NEVER accumulate old maps (always exactly 1 live map!) and must stay within the model's context budget!
+      const mapMsgs = lastReq.messages.filter((m) =>
+        m.content.some(
+          (b) => b.type === "text" && b.text.includes("<workspace_repo_map>"),
+        ),
+      );
+      assert.equal(mapMsgs.length, 1);
+      assert.ok(
+        lastReq.requirements.minContextTokens! <= contextBudgetTokens,
+        `budget ${contextBudgetTokens} turn ${i} exceeded: ${lastReq.requirements.minContextTokens}`,
+      );
+    }
+    state2.close();
+  }
+
+  // --- Part C (Issue 3): interrupt and resume keeps BOTH coding rules AND attached picture ---
+  const dir3 = mkdtempSync(join(tmpdir(), "teyrin-01013-resume-"));
+  const state3 = new LocalStateStore({
+    databasePath: join(dir3, "state.sqlite"),
+    keyProvider: {
+      getProfileKey: () => ({ key: randomBytes(32), keyId: "test-key" }),
+    },
+    profileId: "founder-01013-resume",
+  });
+  const founder3 = new FounderStateRepository(state3, scope);
+  const taskEvents3 = new TransactionalTaskEventStoreV2(state3);
+  const policy3 = createFixtureChatLoopPolicyV1({
+    configuration: {
+      interruptAfterToolResults: true,
+      lookup: {
+        step1: {
+          classification: "internal",
+          content: "step1 result",
+          status: "success",
+        },
+      },
+    },
+    localState: state3,
+  });
+  const resumeRequests: ModelRequest[] = [];
+  let resumeCalls = 0;
+  const resumeFabric: ChatProviderFabric = {
+    async *stream(request) {
+      resumeRequests.push(request);
+      resumeCalls += 1;
+      yield started(request);
+      if (resumeCalls === 1) {
+        yield completed(
+          request,
+          [
+            {
+              argumentsJson: '{"query":"step1"}',
+              id: "call_resume_1",
+              name: "fixture.lookup",
+              type: "tool_call" as const,
+            },
+          ],
+          "tool_call",
+        );
+        return;
+      }
+      yield completed(
+        request,
+        [{ text: "Resumed cleanly.", type: "text" }],
+        "stop",
+      );
+    },
+  };
+  const resumeContext = [
+    ...systemRules,
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          {
+            text: "<workspace_repo_map>src/app.ts</workspace_repo_map>",
+            type: "text" as const,
+          },
+        ],
+        id: "workspace_repo_map_resume1",
+        role: "user" as const,
+        sourceTrust: "external" as const,
+      },
+    },
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          { text: "Attached screenshot:", type: "text" as const },
+          {
+            mediaType: "image/png" as const,
+            type: "image" as const,
+            url: `data:image/png;base64,${"iVBORw0KGgo" + "A".repeat(48)}`,
+          },
+        ],
+        id: "attached_img_resume1",
+        role: "user" as const,
+        sourceTrust: "external" as const,
+      },
+    },
+  ];
+  const resumeRt = new DesktopChatRuntime({
+    chatLoopPolicy: policy3,
+    founderState: founder3,
+    initialContext: resumeContext,
+    now: () => new Date("2026-12-26T20:10:00.000Z"),
+    providerFabric: resumeFabric,
+    resolveModelRoute: () => approvedRoute("deepseek-flash"),
+    taskEvents: taskEvents3,
+  });
+  const resumeInput = {
+    ...loopInput("run_01013_resume"),
+    request: {
+      ...loopInput("run_01013_resume").request,
+      conversationId: "conv_01013_resume",
+    },
+  };
+  await assert.rejects(async () => {
+    for await (const _ev of resumeRt.stream(resumeInput)) {
+      void _ev;
+    }
+  }, /Fixture interruption/u);
+  const interruptedRunId = policy3.runStore.runIds(
+    scope,
+    resumeInput.request.conversationId,
+  )[0];
+  assert.ok(interruptedRunId);
+  for await (const _ev of resumeRt.resumeBoundedLoop(
+    resumeInput.session,
+    interruptedRunId,
+  )) {
+    void _ev;
+  }
+  assert.equal(resumeRequests.length, 2);
+  const resumedReq = resumeRequests[1]!;
+  assert.ok(
+    resumedReq.messages.some(
+      (m) =>
+        m.role === "system" &&
+        m.content.some(
+          (b) => b.type === "text" && b.text.includes("Coding mode rules"),
+        ),
+    ),
+    "Resumed request must keep coding system rules",
+  );
+  assert.ok(
+    resumedReq.messages.some((m) => m.content.some((b) => b.type === "image")),
+    "Resumed request must keep attached picture",
+  );
+  assert.ok(
+    resumedReq.messages.some((m) =>
+      m.content.some(
+        (b) => b.type === "text" && b.text.includes("workspace_repo_map"),
+      ),
+    ),
+    "Resumed request must keep repo map",
+  );
+  state3.close();
 });

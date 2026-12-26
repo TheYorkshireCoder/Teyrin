@@ -38,6 +38,7 @@ import {
   type ParsedDiffFileV1,
 } from "./code-diff.js";
 import {
+  cleanupHostGitTeyrinArtifacts,
   deleteHostPath,
   detectHostTestCommand,
   globHostFiles,
@@ -51,6 +52,7 @@ import {
   hostGitCreatePushBundle,
   hostGitDiff,
   hostGitFastForwardPull,
+  hostGitHasChangesSinceCheckpoint,
   hostGitImportFetchBundle,
   hostGitLog,
   hostGitMerge,
@@ -68,6 +70,7 @@ import {
   moveHostPath,
   NON_GIT_BASE_COMMIT,
   NonGitHostTracker,
+  pruneHostGitRawPreStepBytes,
   readHostFile,
   readHostProjectRuleFiles,
   replaceHostFile,
@@ -589,7 +592,20 @@ export class CodeWorkspaces {
           ? { allowedBranches: [...options.allowedBranches] }
           : {}),
       };
-      this.store.save([...this.store.load(), workspace]);
+      const allAfterOpen = [...this.store.load(), workspace];
+      this.store.save(allAfterOpen);
+      if (inspection.isGit) {
+        const keep = this.#activePreStepCommitsForHost(
+          resolvedHost,
+          allAfterOpen,
+        );
+        void pruneHostGitRawPreStepBytes(
+          resolvedHost,
+          keep,
+          this.#hostGitLocal(),
+          [resolvedHost],
+        ).catch(() => undefined);
+      }
       return workspace;
     }
 
@@ -695,7 +711,18 @@ export class CodeWorkspaces {
           ? { allowedBranches: [...options.allowedBranches] }
           : {}),
       };
-      this.store.save([...this.store.load(), workspace]);
+      const allAfterOpen = [...this.store.load(), workspace];
+      this.store.save(allAfterOpen);
+      const keep = this.#activePreStepCommitsForHost(
+        created.worktreePath,
+        allAfterOpen,
+      );
+      void pruneHostGitRawPreStepBytes(
+        created.worktreePath,
+        keep,
+        this.#hostGitLocal(),
+        [created.worktreePath, resolvedRepo],
+      ).catch(() => undefined);
       return workspace;
     }
 
@@ -919,7 +946,47 @@ export class CodeWorkspaces {
         // Ignore cleanup failure if the host worktree was already deleted.
       }
     }
-    this.store.save(this.store.load().filter((entry) => entry.id !== id));
+    const remainingWorkspaces = this.store
+      .load()
+      .filter((entry) => entry.id !== id);
+    if (direct?.isGit) {
+      const stillReferenced = remainingWorkspaces.some(
+        (entry) => this.#directHost(entry)?.hostPath === direct.hostPath,
+      );
+      if (!stillReferenced) {
+        await cleanupHostGitTeyrinArtifacts(
+          direct.hostPath,
+          this.#hostGitLocal(),
+          direct.safeDirectories,
+        );
+      } else {
+        const keep = this.#activePreStepCommitsForHost(
+          direct.hostPath,
+          remainingWorkspaces,
+        );
+        await pruneHostGitRawPreStepBytes(
+          direct.hostPath,
+          keep,
+          this.#hostGitLocal(),
+          direct.safeDirectories,
+        );
+      }
+    }
+    this.store.save(remainingWorkspaces);
+  }
+
+  #activePreStepCommitsForHost(
+    hostPath: string,
+    workspaces: readonly CodeWorkspaceV1[],
+  ): Set<string> {
+    const keep = new Set<string>();
+    for (const ws of workspaces) {
+      if (this.#directHost(ws)?.hostPath !== hostPath) continue;
+      for (const cp of ws.checkpoints) {
+        if (cp.preStepCommit) keep.add(cp.preStepCommit);
+      }
+    }
+    return keep;
   }
 
   /** Lines of a file, numbered, from a starting line. */
@@ -3025,18 +3092,31 @@ export class CodeWorkspaces {
     const last = workspace.checkpoints.at(-1);
     const prevHeadCommit = last?.headCommit ?? workspace.baseCommit;
     const prevHeadBranch = last?.headBranch ?? workspace.baseBranch ?? "";
-    const pre = await this.#wrapHost(() =>
-      hostGitCheckpoint(
+    const latestCommit = last?.commit ?? workspace.baseCommit;
+    const hasExternalChanges = await this.#wrapHost(() =>
+      hostGitHasChangesSinceCheckpoint(
         direct.hostPath,
-        `Pre-step: ${label.slice(0, 160)}`,
+        latestCommit,
         prevHeadCommit,
         prevHeadBranch,
-        workspace.baseCommit,
         this.#hostGitLocal(),
         direct.safeDirectories,
       ),
     );
-    const preCommit = pre?.commit ?? last?.commit ?? workspace.baseCommit;
+    const pre = hasExternalChanges
+      ? await this.#wrapHost(() =>
+          hostGitCheckpoint(
+            direct.hostPath,
+            `Pre-step: ${label.slice(0, 160)}`,
+            prevHeadCommit,
+            prevHeadBranch,
+            workspace.baseCommit,
+            this.#hostGitLocal(),
+            direct.safeDirectories,
+          ),
+        )
+      : undefined;
+    const preCommit = pre?.commit ?? latestCommit;
     if (relPaths.length > 0 && preCommit) {
       await this.#wrapHost(() =>
         saveHostGitRawPreStepBytes(
@@ -3107,12 +3187,24 @@ export class CodeWorkspaces {
           ? { preStepCommit: options.preStepCommit }
           : {}),
       };
+      const nextCheckpoints = [...workspace.checkpoints, checkpoint];
+      const trimmedCheckpoints = nextCheckpoints.slice(-MAX_CHECKPOINTS);
       this.#update(id, {
         ...workspace,
-        checkpoints: [...workspace.checkpoints, checkpoint].slice(
-          -MAX_CHECKPOINTS,
-        ),
+        checkpoints: trimmedCheckpoints,
       });
+      if (nextCheckpoints.length > MAX_CHECKPOINTS) {
+        const keep = this.#activePreStepCommitsForHost(
+          direct.hostPath,
+          this.store.load(),
+        );
+        void pruneHostGitRawPreStepBytes(
+          direct.hostPath,
+          keep,
+          this.#hostGitLocal(),
+          direct.safeDirectories,
+        ).catch(() => undefined);
+      }
       return checkpoint;
     }
     const result = await this.sandbox.run(
@@ -3202,10 +3294,23 @@ export class CodeWorkspaces {
             ? { preStepCommit: entry.preStepCommit }
             : {}),
         }));
+        const retainedCheckpoints = workspace.checkpoints.slice(0, index + 1);
+        const simulatedAll = this.store
+          .load()
+          .map((entry) =>
+            entry.id === id
+              ? { ...entry, checkpoints: retainedCheckpoints }
+              : entry,
+          );
+        const keepPreStepCommits = this.#activePreStepCommitsForHost(
+          direct.hostPath,
+          simulatedAll,
+        );
         await this.#wrapHost(() =>
           hostGitUndoTo(direct.hostPath, target, {
             fromCommit,
             hostGit: this.#hostGitLocal(),
+            keepPreStepCommits,
             safeDirectories: direct.safeDirectories,
             ...(targetHeadBranch ? { targetHeadBranch } : {}),
             ...(targetHeadCommit ? { targetHeadCommit } : {}),

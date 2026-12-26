@@ -2485,15 +2485,27 @@
 }
 
 .chat-message-search-wrap[data-chat-search="match"] {
+  padding: 6px 10px;
   border-radius: var(--teyrin-radius-md);
   outline: 1px solid var(--teyrin-border-strong);
   outline-offset: 2px;
 }
 
 .chat-message-search-wrap[data-chat-search="current"] {
+  padding: 6px 10px;
   border-radius: var(--teyrin-radius-md);
   outline: 2px solid var(--teyrin-accent);
   outline-offset: 3px;
+}
+
+::highlight(chat-find-match) {
+  background-color: var(--teyrin-accent-soft);
+  color: var(--teyrin-ink);
+}
+
+::highlight(chat-find-current) {
+  background-color: var(--teyrin-accent);
+  color: var(--teyrin-surface);
 }
 
 /* ── Quieter run details (8 December 2026 polish) ─────────────────────────

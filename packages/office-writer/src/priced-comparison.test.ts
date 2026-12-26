@@ -1164,3 +1164,54 @@ test("Item F: a one-sided negative discount offered by only one supplier is trea
     "Lowest adjusted: Supplier A (leads by 1000.00)",
   );
 });
+
+test("0.10.13 Issue 4: a negative scope omission ('Omit painting, by others: -£6,000') pauses comparison instead of ranking as a discount", () => {
+  const scopeOmission = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Scope Omission Deduction",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 2_000_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: -600_000n,
+            id: "omit_painting",
+            label: "Omit painting, by others",
+            sourceRef: "A.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_900_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+
+  assert.equal(scopeOmission.rankingBlocked, true);
+  assert.ok(
+    scopeOmission.exceptions.some((e) => e.kind === "missing_scope"),
+    "Scope omission deduction must raise a missing_scope exception",
+  );
+  assert.equal(scopeOmission.leaderIds.length, 0);
+});

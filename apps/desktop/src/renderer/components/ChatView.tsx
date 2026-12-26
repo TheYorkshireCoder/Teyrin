@@ -413,11 +413,14 @@ export function ChatView({
     setChatSearchIndex(0);
   }, [conversationId]);
 
-  // Global Cmd+F / Ctrl+F opens Search in chat; Escape closes it from anywhere.
+  // Global Cmd+F / Ctrl+F opens Search in chat; Escape closes it in capture
+  // phase so pressing Escape never also stops an active streaming reply.
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape" && chatSearchOpen) {
         event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
         setChatSearchOpen(false);
         return;
       }
@@ -436,9 +439,83 @@ export function ChatView({
         });
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [chatSearchOpen, messages.length]);
+
+  // Highlight matched words inside messages using the native CSS Custom
+  // Highlight API so markdown DOM and selection stay untouched.
+  useEffect(() => {
+    type HighlightRegistryLike = {
+      delete: (name: string) => void;
+      set: (name: string, value: unknown) => void;
+    };
+    type HighlightCtor = new (...ranges: Range[]) => unknown;
+    const cssObj = globalThis.CSS as
+      (typeof CSS & { highlights?: HighlightRegistryLike }) | undefined;
+    const HighlightClass = (
+      globalThis as unknown as { Highlight?: HighlightCtor }
+    ).Highlight;
+    const registry = cssObj?.highlights;
+    if (!registry || typeof HighlightClass !== "function") return;
+    const clear = () => {
+      registry.delete("chat-find-match");
+      registry.delete("chat-find-current");
+    };
+    if (!chatSearchOpen || !normalizedChatSearch || !scrollRef.current) {
+      clear();
+      return;
+    }
+    const allRanges: Range[] = [];
+    const currentRanges: Range[] = [];
+    const containers = scrollRef.current.querySelectorAll<HTMLElement>(
+      "[data-chat-message-id]",
+    );
+    const needleLen = normalizedChatSearch.length;
+    for (const container of containers) {
+      const msgId = container.getAttribute("data-chat-message-id");
+      if (!msgId || !matchedMessageIdSet.has(msgId)) continue;
+      const isCurrent = msgId === activeMatchedMessageId;
+      const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node) {
+        const text = node.textContent;
+        if (text) {
+          const lower = text.toLowerCase();
+          let offset = lower.indexOf(normalizedChatSearch);
+          while (offset >= 0 && allRanges.length < 500) {
+            const range = document.createRange();
+            range.setStart(node, offset);
+            range.setEnd(node, offset + needleLen);
+            if (isCurrent) {
+              currentRanges.push(range);
+            } else {
+              allRanges.push(range);
+            }
+            offset = lower.indexOf(normalizedChatSearch, offset + needleLen);
+          }
+        }
+        node = walker.nextNode();
+      }
+    }
+    if (allRanges.length > 0) {
+      registry.set("chat-find-match", new HighlightClass(...allRanges));
+    } else {
+      registry.delete("chat-find-match");
+    }
+    if (currentRanges.length > 0) {
+      registry.set("chat-find-current", new HighlightClass(...currentRanges));
+    } else {
+      registry.delete("chat-find-current");
+    }
+    return clear;
+  }, [
+    activeMatchedMessageId,
+    chatSearchOpen,
+    matchedMessageIdSet,
+    messages,
+    normalizedChatSearch,
+  ]);
 
   useEffect(() => {
     if (!activeMatchedMessageId || !scrollRef.current) return;

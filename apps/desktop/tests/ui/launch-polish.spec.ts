@@ -419,3 +419,73 @@ test("favouriting a model pins it under Favourites in the chat picker, and Find 
   await page.keyboard.press("Escape");
   await expect(findBar).toBeHidden();
 });
+
+test("0.10.13 Issue 9: pressing Escape while Find in chat is open closes Find without stopping a streaming reply", async ({
+  page,
+}) => {
+  await stubTeyrin(page);
+  await page.addInitScript(() => {
+    (window as unknown as { __stopCalls?: number }).__stopCalls = 0;
+    const saved = {
+      id: "conv_find_escape_stream",
+      messages: [
+        {
+          content: "Please check the alpha report while I search.",
+          role: "user",
+        },
+        {
+          content: "Alpha details are ready.",
+          role: "assistant",
+        },
+      ],
+      pinned: false,
+      runs: [],
+      title: "Streaming find chat",
+      updatedAt: "2026-12-26T20:00:02.000Z",
+    };
+    const teyrin = (window as unknown as { teyrin?: Record<string, unknown> })
+      .teyrin;
+    if (teyrin) {
+      teyrin.chat = {
+        getConversation: async () => saved,
+        listConversations: async () => [saved],
+        // Keep the stream open so Escape would cancel it if Find did not stop propagation.
+        start: async () => ({
+          dispose: () => undefined,
+          identity: {
+            attemptId: "att_live_1",
+            conversationId: saved.id,
+            runId: "run_live_1",
+            streamId: "stream_live_1",
+          },
+          stop: async () => {
+            (window as unknown as { __stopCalls: number }).__stopCalls += 1;
+            return true;
+          },
+        }),
+      };
+    }
+  });
+  await page.goto("/");
+  await page
+    .getByRole("button", { exact: true, name: "Streaming find chat" })
+    .click();
+  // Trigger a live streaming turn (never finishes on its own).
+  const composer = page.getByLabel("Message Teyrin");
+  await composer.fill("Keep streaming");
+  await composer.press("Enter");
+  await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+
+  // Open Find in chat, type a query, then press Escape -> Find closes AND Stop stays visible (stream NOT cancelled)!
+  await page.getByTestId("chat-header-find-btn").click();
+  const findBar = page.getByTestId("chat-find-bar");
+  await expect(findBar).toBeVisible();
+  await findBar.getByLabel("Search in chat").fill("alpha");
+  await page.keyboard.press("Escape");
+  await expect(findBar).toBeHidden();
+  await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+  const stopCalls = await page.evaluate(
+    () => (window as unknown as { __stopCalls?: number }).__stopCalls ?? 0,
+  );
+  expect(stopCalls).toBe(0);
+});

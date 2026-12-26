@@ -1348,6 +1348,37 @@ export function buildModelMessages(
   ];
   const scope = context.input.session.scope;
   const conversationId = context.input.request.conversationId;
+  // Static Teyrin system rules (coding rules, chat mode, worktree guidance)
+  // belong at the very start of the prompt — right after the base system
+  // policy and BEFORE history — so they never shift forward on later turns and
+  // are always rebuilt fresh on resume. Non-system notes (project map,
+  // instructions, skills, files) stay role="user" and NEVER enter system.
+  const leadingSystemRules: MessageWithClassification[] = context.initialContext
+    .filter((entry) => entry.message.role === "system")
+    .map((entry) => ({
+      classification: entry.classification,
+      message: entry.message,
+    }));
+  const activeNonSystemContext: MessageWithClassification[] =
+    context.initialContext
+      .filter((entry) => entry.message.role !== "system")
+      .map((entry) => ({
+        classification: entry.classification,
+        message: entry.message,
+      }));
+  const activeNonSystemSignatures = new Set(
+    activeNonSystemContext.map(contextMessageSignature),
+  );
+  if (leadingSystemRules.length > 0) {
+    const usedTopIds = new Set(messages.map((entry) => entry.message.id));
+    messages.push(
+      ...deduplicateContextMessageIds(
+        leadingSystemRules,
+        usedTopIds,
+        context.runId,
+      ),
+    );
+  }
   const projection = context.conversation.project(scope, conversationId);
   const history = selectHistory(dependencies, context, projection);
   const checkpoints = buildCheckpointContext(
@@ -1403,10 +1434,15 @@ export function buildModelMessages(
     { excludeRunId: context.runId },
   );
   const emittedPriorContextMessages: MessageWithClassification[] = [];
+  const replayedPriorSignatures = new Set<string>();
+  const usedIdsBeforeCurrent = new Set(
+    messages.map((entry) => entry.message.id),
+  );
   for (const entry of priorHistory) {
     const priorPrepared = priorPreparedByAnchor.get(entry.eventId);
     if (priorPrepared?.contextMessages) {
       for (const ctxEntry of priorPrepared.contextMessages) {
+        if (ctxEntry.message.role === "system") continue;
         const replayed: MessageWithClassification = {
           classification: ctxEntry.classification,
           message: {
@@ -1414,10 +1450,31 @@ export function buildModelMessages(
             sourceTrust: replayedTrust(ctxEntry.message),
           },
         };
-        messages.push(replayed);
-        emittedPriorContextMessages.push(replayed);
+        const sig = contextMessageSignature(replayed);
+        // Only replay earlier notes that STILL exist unchanged in the current
+        // chat (drops deleted files, replaced/removed instructions, disabled
+        // skills, changed folders, and superseded repo maps immediately).
+        if (
+          !activeNonSystemSignatures.has(sig) ||
+          replayedPriorSignatures.has(sig)
+        ) {
+          continue;
+        }
+        replayedPriorSignatures.add(sig);
+        const [deduped] = deduplicateContextMessageIds(
+          [replayed],
+          usedIdsBeforeCurrent,
+          entry.eventId,
+        );
+        if (deduped) {
+          usedIdsBeforeCurrent.add(deduped.message.id);
+          messages.push(deduped);
+          emittedPriorContextMessages.push(deduped);
+        }
       }
     }
+    const historyId = "history_" + entry.eventId;
+    usedIdsBeforeCurrent.add(historyId);
     messages.push({
       classification: entry.message.sensitivity,
       message: {
@@ -1428,7 +1485,7 @@ export function buildModelMessages(
                 { text: priorPrepared.localTimeLine, type: "text" },
               ]
             : [{ text: entry.message.content, type: "text" }],
-        id: "history_" + entry.eventId,
+        id: historyId,
         role: entry.message.role,
         sourceTrust: replayedTrust(entry.message),
       },
@@ -1437,11 +1494,11 @@ export function buildModelMessages(
       ? undefined
       : transcripts.get(entry.eventId);
     if (after) {
-      messages.push(
-        ...(prunedHistoricalAnchors.has(entry.eventId)
-          ? after.map((item) => pruneLargeToolResultMessage(item, undefined))
-          : after),
-      );
+      const items = prunedHistoricalAnchors.has(entry.eventId)
+        ? after.map((item) => pruneLargeToolResultMessage(item, undefined))
+        : after;
+      for (const item of items) usedIdsBeforeCurrent.add(item.message.id);
+      messages.push(...items);
     }
   }
 
@@ -1458,22 +1515,21 @@ export function buildModelMessages(
     context.frozenRecallCaptured = true;
   }
   const recalled = context.frozenRecallMessage;
-  if (recalled) messages.push(recalled);
-  // Private context (memory, workspace notes, project map, skills, attached
-  // files) stays anchored to the turn where it was first sent and is only
-  // appended again on later turns when its content changes or scrolled out of
-  // the active history window. Trust labels stay unchanged (never system).
+  if (recalled) {
+    usedIdsBeforeCurrent.add(recalled.message.id);
+    messages.push(recalled);
+  }
+  // Private non-system context (memory, workspace notes, project map, skills,
+  // attached files, images) stays anchored to the turn where it was first sent
+  // while unchanged and still active; anything new, changed, or non-persisted
+  // (such as pictures on resume) is appended once here and frozen for Rounds 2..N.
   if (context.frozenTurnContextMessages === undefined) {
-    const usedIds = new Set(messages.map((entry) => entry.message.id));
     context.frozenTurnContextMessages = deduplicateContextMessageIds(
       selectUnsentContextMessages(
-        context.initialContext.map((entry) => ({
-          classification: entry.classification,
-          message: entry.message,
-        })),
+        activeNonSystemContext,
         emittedPriorContextMessages,
       ),
-      usedIds,
+      usedIdsBeforeCurrent,
       context.runId,
     );
   }
@@ -1869,10 +1925,21 @@ function selectHistory(
   const budget =
     dependencies.contextBudgetTokens ??
     contextBudgetForWindow(undefined, { toolCalling: true });
+  // Account for active context notes (system rules + repo map/notes) when
+  // sizing the conversation window so smaller local models (8k/16k/32k)
+  // never overflow on long chats.
+  const contextTokens = estimateCanonicalTokens(
+    context.initialContext.map((entry) => entry.message),
+  );
+  const rawHistoryBudget = Math.floor(budget * HISTORY_BUDGET_SHARE);
+  const adjustedHistoryBudget = Math.max(
+    Math.min(rawHistoryBudget, 512),
+    rawHistoryBudget - contextTokens,
+  );
   return selectConversationWindow(
     projectionOverride ?? context.conversation.project(scope, conversationId),
     context.conversation.checkpoints(scope, conversationId),
-    Math.floor(budget * HISTORY_BUDGET_SHARE),
+    adjustedHistoryBudget,
   );
 }
 
@@ -2160,10 +2227,24 @@ export function prepareTurnContextSnapshot(
     input.scope,
     input.conversationId,
   );
+  const activeNonSystem = input.initialContext.filter(
+    (entry) => entry.message.role !== "system",
+  );
+  const activeSignatures = new Set(
+    activeNonSystem.map(contextMessageSignature),
+  );
+  const contextTokens = estimateCanonicalTokens(
+    input.initialContext.map((entry) => entry.message),
+  );
+  const rawHistoryBudget = Math.floor(budget * HISTORY_BUDGET_SHARE);
+  const adjustedHistoryBudget = Math.max(
+    Math.min(rawHistoryBudget, 512),
+    rawHistoryBudget - contextTokens,
+  );
   const history = selectConversationWindow(
     projection,
     input.conversation.checkpoints(input.scope, input.conversationId),
-    Math.floor(budget * HISTORY_BUDGET_SHARE),
+    adjustedHistoryBudget,
   );
   const anchorIndex = history.messages.findIndex(
     (entry) => entry.eventId === input.anchorEventId,
@@ -2181,23 +2262,39 @@ export function prepareTurnContextSnapshot(
     { excludeRunId: input.runId },
   );
   const emittedPrior: MessageWithClassification[] = [];
+  const replayedSignatures = new Set<string>();
+  const usedPriorIds = new Set<string>();
   for (const entry of priorHistory) {
     const priorPrepared = priorPreparedByAnchor.get(entry.eventId);
     if (priorPrepared?.contextMessages) {
       for (const ctxEntry of priorPrepared.contextMessages) {
-        emittedPrior.push({
+        if (ctxEntry.message.role === "system") continue;
+        const replayed: MessageWithClassification = {
           classification: ctxEntry.classification,
           message: {
             ...ctxEntry.message,
             sourceTrust: replayedTrust(ctxEntry.message),
           },
-        });
+        };
+        const sig = contextMessageSignature(replayed);
+        if (!activeSignatures.has(sig) || replayedSignatures.has(sig)) {
+          continue;
+        }
+        replayedSignatures.add(sig);
+        const [deduped] = deduplicateContextMessageIds(
+          [replayed],
+          usedPriorIds,
+          entry.eventId,
+        );
+        if (deduped) {
+          usedPriorIds.add(deduped.message.id);
+          emittedPrior.push(deduped);
+        }
       }
     }
   }
-  const usedPriorIds = new Set(emittedPrior.map((entry) => entry.message.id));
   const frozenTurnContextMessages = deduplicateContextMessageIds(
-    selectUnsentContextMessages(input.initialContext, emittedPrior),
+    selectUnsentContextMessages(activeNonSystem, emittedPrior),
     usedPriorIds,
     input.runId,
   );

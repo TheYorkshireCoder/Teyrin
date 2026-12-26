@@ -242,6 +242,25 @@ export function evaluateQuoteComparison(
     }
   }
 
+  const OPTIONAL_DISCOUNT_PATTERN =
+    /\b(discount|rebate|promo|promotional|loyalty|early[- ]?booking|goodwill|trade[- ]?in|cashback|credit\s+note|price\s+reduction)\b/iu;
+  const SCOPE_OMISSION_PATTERN =
+    /\b(omit|omitted|omission|exclude|excluded|exclusion|by\s+others|client\s+supplied|not\s+included|remove|deduct\s+scope|provisional)\b/iu;
+
+  function isOptionalOneSidedDiscount(item: {
+    readonly amountMinor?: bigint | null;
+    readonly id: string;
+    readonly label: string;
+  }): boolean {
+    if (item.amountMinor === undefined || item.amountMinor === null)
+      return false;
+    if (item.amountMinor >= 0n) return false;
+    const text = `${item.label} ${item.id}`;
+    return (
+      OPTIONAL_DISCOUNT_PATTERN.test(text) && !SCOPE_OMISSION_PATTERN.test(text)
+    );
+  }
+
   // Detect conflicting units and collect expected scope item IDs across suppliers.
   const unitsByItemId = new Map<string, Set<string>>();
   const labelByItemId = new Map<string, string>();
@@ -258,7 +277,7 @@ export function evaluateQuoteComparison(
         item.status !== "unresolved_scope" &&
         item.amountMinor !== undefined &&
         item.amountMinor !== null &&
-        item.amountMinor >= 0n
+        !isOptionalOneSidedDiscount(item)
       ) {
         seenInSupplier.add(item.id);
         scopeCountById.set(item.id, (scopeCountById.get(item.id) ?? 0) + 1);
@@ -353,6 +372,19 @@ export function evaluateQuoteComparison(
             supplierName: supplier.displayName,
           });
           continue;
+        }
+        if (
+          item.amountMinor < 0n &&
+          SCOPE_OMISSION_PATTERN.test(`${item.label} ${item.id}`)
+        ) {
+          missingScopeCount += 1;
+          unresolvedCount += 1;
+          exceptions.push({
+            kind: "missing_scope",
+            message: `${supplier.displayName} deducts "${item.label}" as a scope omission or exclusion (not a comparable like-for-like discount).`,
+            question: `Please confirm whether "${item.label}" should be included in scope on a like-for-like basis across all quotes.`,
+            supplierName: supplier.displayName,
+          });
         }
         if (item.status === "confirmed") {
           confirmedItemCount += 1;

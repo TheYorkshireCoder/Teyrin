@@ -652,9 +652,9 @@ export class BoundedDesktopChatLoopV1 {
       ],
       classification: recoveredClassification,
       conversation,
-      ...(preparedPayload.contextMessages !== undefined
-        ? { frozenTurnContextMessages: preparedPayload.contextMessages }
-        : {}),
+      // Leave `frozenTurnContextMessages` unset on resume so Round 1 rebuilds
+      // active non-system context (including pictures and any non-persisted
+      // notes) cleanly while system rules stay anchored at the top.
       ...(handoverMessage ? { handoverMessage } : {}),
       initialContext,
       input,

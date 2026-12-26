@@ -2824,3 +2824,46 @@ test("text-only CLIs keep screenshots out of the prompt", () => {
   assert.equal(prompt.includes("iVBORw0KGgo"), false);
   assert.equal(prompt.includes("attached with this prompt"), false);
 });
+
+test("0.10.13 Issue 7: detectInstalledLocalClis never calls `agy models` twice when the first probe fails or times out", async () => {
+  let agyModelsCalls = 0;
+  const detected = await detectInstalledLocalClis({
+    env: { PATH: "/usr/local/bin" },
+    fileExists: (p) => p === "/usr/local/bin/agy",
+    platform: "darwin",
+    spawnImplementation: (cmd, args) => {
+      const child = new MockChildProcess();
+      queueMicrotask(() => {
+        if (cmd === "which" && args[0] === "agy") {
+          child.stdout.end("/usr/local/bin/agy\n");
+          child.emit("close", 0, null);
+          return;
+        }
+        if (cmd === "which") {
+          child.stdout.end();
+          child.emit("close", 1, null);
+          return;
+        }
+        if (cmd === "/usr/local/bin/agy" && args[0] === "--version") {
+          child.stdout.end("agy 1.2.3\n");
+          child.emit("close", 0, null);
+          return;
+        }
+        if (cmd === "/usr/local/bin/agy" && args[0] === "models") {
+          agyModelsCalls += 1;
+          child.stderr.end("Please sign in first");
+          child.emit("close", 1, null);
+          return;
+        }
+        child.emit("close", 1, null);
+      });
+      return child;
+    },
+    timeoutMs: 2_000,
+  });
+
+  assert.equal(agyModelsCalls, 1, "agy models must only be called once");
+  const agy = detected.find((d) => d.id === "antigravity-cli");
+  assert.ok(agy?.installed);
+  assert.equal(agy.authStatus, "unauthenticated");
+});

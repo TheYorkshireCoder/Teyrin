@@ -2290,10 +2290,134 @@ export async function hostGitOutgoing(
   return lines.slice(-50).join("\n");
 }
 
+const WARM_CHECKPOINT_INDEX_NAME = "teyrin-checkpoint-warm-index";
+const WARM_CHECKPOINT_META_NAME = "teyrin-checkpoint-warm-index.meta";
+
+interface WarmCheckpointMetaV1 {
+  readonly commit: string;
+  readonly headBranch: string;
+  readonly headCommit: string;
+  readonly ignoreMtimeMs: number;
+}
+
+async function gitIgnoreMtimeMs(hostPath: string): Promise<number> {
+  try {
+    const info = await stat(join(hostPath, ".gitignore"));
+    return Math.trunc(info.mtimeMs);
+  } catch {
+    return -1;
+  }
+}
+
+async function readWarmCheckpointMeta(
+  gitDir: string,
+): Promise<WarmCheckpointMetaV1 | undefined> {
+  try {
+    const raw = await readFile(join(gitDir, WARM_CHECKPOINT_META_NAME), "utf8");
+    const parsed = JSON.parse(raw) as Partial<WarmCheckpointMetaV1>;
+    if (
+      typeof parsed.commit === "string" &&
+      /^[0-9a-f]{40}$/iu.test(parsed.commit) &&
+      typeof parsed.headCommit === "string" &&
+      typeof parsed.headBranch === "string" &&
+      typeof parsed.ignoreMtimeMs === "number"
+    ) {
+      return parsed as WarmCheckpointMetaV1;
+    }
+  } catch {
+    // Missing or unreadable meta.
+  }
+  return undefined;
+}
+
 /**
- * Records the working tree and HEAD state on `refs/teyrin/checkpoint` using a
- * private temporary index inside `.git/teyrin-checkpoint-index-*` so the
- * owner's staging area and commits are never touched.
+ * Fast pre-step check for `#prepareDirectMutation`: when the warm checkpoint
+ * index matches `expectedCommit` and Git reports zero modified/deleted tracked
+ * files, zero untracked files, and an unchanged HEAD/branch, nothing changed
+ * outside Teyrin since the last checkpoint so we can skip taking a full
+ * pre-step snapshot.
+ */
+export async function hostGitHasChangesSinceCheckpoint(
+  hostPath: string,
+  expectedCommit: string | undefined,
+  prevHeadCommit: string,
+  prevHeadBranch: string,
+  hostGit: HostLocalGitV1,
+  safeDirectories: readonly string[],
+): Promise<boolean> {
+  if (!expectedCommit || !/^[0-9a-f]{40}$/iu.test(expectedCommit)) return true;
+  try {
+    const run = requireLocalGit(hostGit);
+    const gitDir = await resolveGitDir(hostPath, hostGit, safeDirectories);
+    const warmIndex = join(gitDir, WARM_CHECKPOINT_INDEX_NAME);
+    const [indexStat, meta, currentIgnoreMtime] = await Promise.all([
+      stat(warmIndex).catch(() => undefined),
+      readWarmCheckpointMeta(gitDir),
+      gitIgnoreMtimeMs(hostPath),
+    ]);
+    if (
+      !indexStat?.isFile() ||
+      !meta ||
+      meta.commit !== expectedCommit ||
+      meta.headCommit !== prevHeadCommit ||
+      meta.headBranch !== prevHeadBranch ||
+      meta.ignoreMtimeMs !== currentIgnoreMtime
+    ) {
+      return true;
+    }
+    const [headRes, branchRes, diffRes, untrackedRes] = await Promise.all([
+      run(hostPath, ["rev-parse", "--verify", "-q", "HEAD"], {
+        safeDirectories,
+        timeoutMs: 10_000,
+      }),
+      run(hostPath, ["symbolic-ref", "--short", "HEAD"], {
+        safeDirectories,
+        timeoutMs: 10_000,
+      }),
+      run(hostPath, ["diff-files", "--quiet"], {
+        indexFile: warmIndex,
+        safeDirectories,
+        timeoutMs: 10_000,
+      }),
+      run(
+        hostPath,
+        [
+          "ls-files",
+          "--others",
+          "--exclude-standard",
+          "--directory",
+          "--no-empty-directory",
+        ],
+        {
+          indexFile: warmIndex,
+          safeDirectories,
+          timeoutMs: 10_000,
+        },
+      ),
+    ]);
+    const headCommit =
+      headRes.exitCode === 0 && /^[a-f0-9]{40}$/u.test(headRes.output.trim())
+        ? headRes.output.trim()
+        : "";
+    const headBranch = branchRes.exitCode === 0 ? branchRes.output.trim() : "";
+    if (headCommit !== prevHeadCommit || headBranch !== prevHeadBranch) {
+      return true;
+    }
+    if (diffRes.exitCode !== 0) return true;
+    if (untrackedRes.exitCode !== 0 || untrackedRes.output.trim().length > 0) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Records a checkpoint commit on `refs/teyrin/checkpoint` using a warm private
+ * index inside `.git/teyrin-checkpoint-warm-index` so the owner's staging area
+ * and commits are never touched while avoiding re-hashing thousands of
+ * unchanged files on every edit.
  */
 export async function hostGitCheckpoint(
   hostPath: string,
@@ -2313,101 +2437,153 @@ export async function hostGitCheckpoint(
 > {
   const run = requireLocalGit(hostGit);
   const gitDir = await resolveGitDir(hostPath, hostGit, safeDirectories);
-  const indexPath = join(gitDir, "teyrin-checkpoint-index");
-  await rm(indexPath, { force: true }).catch(() => undefined);
-  try {
-    await run(hostPath, ["read-tree", "HEAD"], {
-      indexFile: indexPath,
+  const indexPath = join(gitDir, WARM_CHECKPOINT_INDEX_NAME);
+  const metaPath = join(gitDir, WARM_CHECKPOINT_META_NAME);
+
+  const [
+    cpRefRes,
+    headRes,
+    branchRes,
+    existingIndexStat,
+    existingMeta,
+    currentIgnoreMtime,
+  ] = await Promise.all([
+    run(hostPath, ["rev-parse", "--verify", "-q", CHECKPOINT_REF], {
       safeDirectories,
-      timeoutMs: 15_000,
-    });
-    await run(hostPath, ["add", "-A"], {
+      timeoutMs: 10_000,
+    }),
+    run(hostPath, ["rev-parse", "--verify", "-q", "HEAD"], {
+      safeDirectories,
+      timeoutMs: 10_000,
+    }),
+    run(hostPath, ["symbolic-ref", "--short", "HEAD"], {
+      safeDirectories,
+      timeoutMs: 10_000,
+    }),
+    stat(indexPath).catch(() => undefined),
+    readWarmCheckpointMeta(gitDir),
+    gitIgnoreMtimeMs(hostPath),
+  ]);
+
+  const headCommit =
+    headRes.exitCode === 0 && /^[a-f0-9]{40}$/u.test(headRes.output.trim())
+      ? headRes.output.trim()
+      : "";
+  const headBranch = branchRes.exitCode === 0 ? branchRes.output.trim() : "";
+  const parent =
+    cpRefRes.exitCode === 0 && /^[a-f0-9]{40}$/u.test(cpRefRes.output.trim())
+      ? cpRefRes.output.trim()
+      : /^[a-f0-9]{40}$/u.test(baseCommit) && baseCommit !== NON_GIT_BASE_COMMIT
+        ? baseCommit
+        : headCommit;
+
+  const canReuseWarmIndex =
+    Boolean(existingIndexStat?.isFile()) &&
+    existingMeta !== undefined &&
+    existingMeta.commit === parent &&
+    existingMeta.headCommit === headCommit &&
+    existingMeta.headBranch === headBranch &&
+    existingMeta.ignoreMtimeMs === currentIgnoreMtime;
+
+  const buildTree = async (fresh: boolean): Promise<string | undefined> => {
+    if (fresh) {
+      await rm(indexPath, { force: true }).catch(() => undefined);
+      await run(hostPath, ["read-tree", "HEAD"], {
+        indexFile: indexPath,
+        safeDirectories,
+        timeoutMs: 15_000,
+      });
+    }
+    const addRes = await run(hostPath, ["add", "-A"], {
       indexFile: indexPath,
       safeDirectories,
       timeoutMs: 30_000,
     });
+    if (addRes.exitCode !== 0) return undefined;
     const treeRes = await run(hostPath, ["write-tree"], {
       indexFile: indexPath,
       safeDirectories,
       timeoutMs: 15_000,
     });
-    const tree = treeRes.output.trim();
-    if (treeRes.exitCode !== 0 || !/^[a-f0-9]{40}$/u.test(tree)) {
-      return undefined;
-    }
+    const out = treeRes.output.trim();
+    return treeRes.exitCode === 0 && /^[a-f0-9]{40}$/u.test(out)
+      ? out
+      : undefined;
+  };
 
-    const [cpRefRes, headRes, branchRes] = await Promise.all([
-      run(hostPath, ["rev-parse", "--verify", "-q", CHECKPOINT_REF], {
-        safeDirectories,
-        timeoutMs: 10_000,
-      }),
-      run(hostPath, ["rev-parse", "--verify", "-q", "HEAD"], {
-        safeDirectories,
-        timeoutMs: 10_000,
-      }),
-      run(hostPath, ["symbolic-ref", "--short", "HEAD"], {
-        safeDirectories,
-        timeoutMs: 10_000,
-      }),
-    ]);
-
-    const headCommit =
-      headRes.exitCode === 0 && /^[a-f0-9]{40}$/u.test(headRes.output.trim())
-        ? headRes.output.trim()
-        : "";
-    const headBranch = branchRes.exitCode === 0 ? branchRes.output.trim() : "";
-    const parent =
-      cpRefRes.exitCode === 0 && /^[a-f0-9]{40}$/u.test(cpRefRes.output.trim())
-        ? cpRefRes.output.trim()
-        : /^[a-f0-9]{40}$/u.test(baseCommit) &&
-            baseCommit !== NON_GIT_BASE_COMMIT
-          ? baseCommit
-          : headCommit;
-
-    if (parent) {
-      const parentTreeRes = await run(
-        hostPath,
-        ["rev-parse", `${parent}^{tree}`],
-        { safeDirectories, timeoutMs: 10_000 },
-      );
-      if (
-        parentTreeRes.exitCode === 0 &&
-        parentTreeRes.output.trim() === tree &&
-        headCommit === prevHeadCommit &&
-        headBranch === prevHeadBranch
-      ) {
-        return undefined;
-      }
-    }
-
-    const commitArgs = [
-      "commit-tree",
-      tree,
-      ...(parent ? ["-p", parent] : []),
-      "-m",
-      label.slice(0, 200),
-    ];
-    const commitRes = await run(hostPath, commitArgs, {
-      fallbackAuthor: DEFAULT_CHECKPOINT_AUTHOR,
-      safeDirectories,
-      timeoutMs: 15_000,
-    });
-    const commit = commitRes.output.trim();
-    if (commitRes.exitCode !== 0 || !/^[a-f0-9]{40}$/u.test(commit)) {
-      return undefined;
-    }
-    await run(hostPath, ["update-ref", CHECKPOINT_REF, commit], {
-      safeDirectories,
-      timeoutMs: 10_000,
-    });
-    return {
-      commit,
-      ...(headBranch ? { headBranch } : {}),
-      ...(headCommit ? { headCommit } : {}),
-    };
-  } finally {
-    await rm(indexPath, { force: true }).catch(() => undefined);
+  let tree = await buildTree(!canReuseWarmIndex);
+  if (!tree && canReuseWarmIndex) {
+    // Fallback to a clean rebuild if the warm index was stale or corrupt.
+    tree = await buildTree(true);
   }
+  if (!tree) {
+    await Promise.all([
+      rm(indexPath, { force: true }).catch(() => undefined),
+      rm(metaPath, { force: true }).catch(() => undefined),
+    ]);
+    return undefined;
+  }
+
+  const writeMeta = async (commitSha: string): Promise<void> => {
+    if (!/^[a-f0-9]{40}$/u.test(commitSha)) return;
+    await writeFile(
+      metaPath,
+      JSON.stringify({
+        commit: commitSha,
+        headBranch,
+        headCommit,
+        ignoreMtimeMs: currentIgnoreMtime,
+      } satisfies WarmCheckpointMetaV1),
+      "utf8",
+    ).catch(() => undefined);
+  };
+
+  if (parent) {
+    const parentTreeRes = await run(
+      hostPath,
+      ["rev-parse", `${parent}^{tree}`],
+      {
+        safeDirectories,
+        timeoutMs: 10_000,
+      },
+    );
+    if (
+      parentTreeRes.exitCode === 0 &&
+      parentTreeRes.output.trim() === tree &&
+      headCommit === prevHeadCommit &&
+      headBranch === prevHeadBranch
+    ) {
+      await writeMeta(parent);
+      return undefined;
+    }
+  }
+
+  const commitArgs = [
+    "commit-tree",
+    tree,
+    ...(parent ? ["-p", parent] : []),
+    "-m",
+    label.slice(0, 200),
+  ];
+  const commitRes = await run(hostPath, commitArgs, {
+    fallbackAuthor: DEFAULT_CHECKPOINT_AUTHOR,
+    safeDirectories,
+    timeoutMs: 15_000,
+  });
+  const commit = commitRes.output.trim();
+  if (commitRes.exitCode !== 0 || !/^[a-f0-9]{40}$/u.test(commit)) {
+    return undefined;
+  }
+  await run(hostPath, ["update-ref", CHECKPOINT_REF, commit], {
+    safeDirectories,
+    timeoutMs: 10_000,
+  });
+  await writeMeta(commit);
+  return {
+    commit,
+    ...(headBranch ? { headBranch } : {}),
+    ...(headCommit ? { headCommit } : {}),
+  };
 }
 
 /**
@@ -2746,10 +2922,54 @@ function rawPreStepPath(
   return join(gitDir, "teyrin-prestep-raw", preStepCommit, key);
 }
 
+function rawPreStepModePath(backupFile: string): string {
+  return `${backupFile}.mode`;
+}
+
+async function listPreStepTreeEntriesForPaths(
+  hostPath: string,
+  preStepCommit: string,
+  relPaths: readonly string[],
+  hostGit: HostLocalGitV1,
+  safeDirectories: readonly string[],
+): Promise<Map<string, { readonly mode: string; readonly oid: string }>> {
+  const run = requireLocalGit(hostGit);
+  const result = new Map<
+    string,
+    { readonly mode: string; readonly oid: string }
+  >();
+  const CHUNK = 100;
+  for (let i = 0; i < relPaths.length; i += CHUNK) {
+    const chunk = relPaths.slice(i, i + CHUNK);
+    const res = await run(
+      hostPath,
+      ["ls-tree", "-r", "-z", preStepCommit, "--", ...chunk],
+      { safeDirectories, timeoutMs: 10_000 },
+    );
+    if (res.exitCode !== 0 || !res.output) continue;
+    for (const entry of res.output.split("\0")) {
+      if (!entry) continue;
+      const tab = entry.indexOf("\t");
+      if (tab < 0) continue;
+      const header = entry.slice(0, tab).trim().split(/\s+/u);
+      const path = entry.slice(tab + 1);
+      if (header.length >= 3 && header[1] === "blob" && path) {
+        result.set(path, { mode: header[0]!, oid: header[2]! });
+      }
+    }
+  }
+  return result;
+}
+
 /**
- * Captures the exact raw on-disk bytes of `relPaths` right before a Teyrin
- * edit in a Git direct folder so Undo can restore the original line endings
- * (CRLF/LF/mixed) byte-for-byte without Git checkout re-normalising them.
+ * Captures the exact raw on-disk bytes (and POSIX mode) of `relPaths` right
+ * before a Teyrin edit in a Git direct folder ONLY when:
+ *   1. The path is tracked in `preStepCommit` (never `.gitignore`-ignored files
+ *      such as `.env` secrets), AND
+ *   2. The raw disk blob SHA-1 differs from Git's stored blob OID (e.g.
+ *      `core.autocrlf` / `.gitattributes` normalized line endings).
+ * Normal LF/binary files whose raw bytes match Git's stored blob take 0 bytes
+ * on disk and rely on Git's own object store + executable mode bits.
  */
 export async function saveHostGitRawPreStepBytes(
   hostPath: string,
@@ -2759,10 +2979,41 @@ export async function saveHostGitRawPreStepBytes(
   safeDirectories: readonly string[],
 ): Promise<void> {
   if (relPaths.length === 0 || !/^[0-9a-f]{40}$/iu.test(preStepCommit)) return;
+  const uniquePaths = [
+    ...new Set(
+      relPaths
+        .map((p) => p.replace(/\\/gu, "/").replace(/^\.\/+/u, ""))
+        .filter((p) => p.length > 0),
+    ),
+  ];
+  if (uniquePaths.length === 0) return;
+
+  const treeEntries = await listPreStepTreeEntriesForPaths(
+    hostPath,
+    preStepCommit,
+    uniquePaths,
+    hostGit,
+    safeDirectories,
+  );
+  if (treeEntries.size === 0) return;
+
   const gitDir = await resolveGitDir(hostPath, hostGit, safeDirectories);
+  const run = requireLocalGit(hostGit);
+  const [autocrlfRes, hasGitAttributes] = await Promise.all([
+    run(hostPath, ["config", "--get", "core.autocrlf"], {
+      safeDirectories,
+      timeoutMs: 5_000,
+    }),
+    stat(join(hostPath, ".gitattributes"))
+      .then((s) => s.isFile())
+      .catch(() => false),
+  ]);
+  const maySmudgeOnCheckout =
+    hasGitAttributes || autocrlfRes.output.trim().toLowerCase() === "true";
+
   const dir = join(gitDir, "teyrin-prestep-raw", preStepCommit);
   let createdDir = false;
-  for (const rel of new Set(relPaths)) {
+  for (const [rel, entry] of treeEntries) {
     try {
       const resolved = await resolveHostFilePath(hostPath, rel);
       const info = await lstat(resolved.fullPath);
@@ -2774,14 +3025,101 @@ export async function saveHostGitRawPreStepBytes(
         continue;
       }
       const raw = await readFile(resolved.fullPath);
+      // Skip saving raw copy when Git already holds the exact raw bytes AND
+      // checkout-index will not smudge LF -> CRLF.
+      const matchesGitBlob = gitBlobSha1(raw) === entry.oid;
+      const isTextWithLf =
+        maySmudgeOnCheckout && raw.includes(0x0a) && !raw.includes(0x00);
+      if (matchesGitBlob && !isTextWithLf) {
+        continue;
+      }
       if (!createdDir) {
         await mkdir(dir, { recursive: true });
         createdDir = true;
       }
-      await writeFile(rawPreStepPath(gitDir, preStepCommit, rel), raw);
+      const backupFile = rawPreStepPath(gitDir, preStepCommit, rel);
+      await writeFile(backupFile, raw);
+      if (process.platform !== "win32") {
+        await writeFile(
+          rawPreStepModePath(backupFile),
+          (info.mode & 0o777).toString(8),
+          "utf8",
+        );
+      }
     } catch {
-      // Missing files (e.g. newly created in this step) need no raw backup.
+      // Missing files need no raw backup.
     }
+  }
+}
+
+/**
+ * Removes `.git/teyrin-prestep-raw/<commit>` subdirectories not in
+ * `keepCommits`, and removes `.git/teyrin-prestep-raw` itself if empty.
+ */
+export async function pruneHostGitRawPreStepBytes(
+  hostPath: string,
+  keepCommits: ReadonlySet<string>,
+  hostGit: HostLocalGitV1,
+  safeDirectories: readonly string[],
+): Promise<void> {
+  try {
+    const gitDir = await resolveGitDir(hostPath, hostGit, safeDirectories);
+    const rawRoot = join(gitDir, "teyrin-prestep-raw");
+    const entries = await readdir(rawRoot).catch(() => [] as string[]);
+    if (entries.length === 0) {
+      await rm(rawRoot, { force: true, recursive: true }).catch(
+        () => undefined,
+      );
+      return;
+    }
+    let remaining = 0;
+    for (const name of entries) {
+      if (keepCommits.has(name)) {
+        remaining += 1;
+        continue;
+      }
+      await rm(join(rawRoot, name), { force: true, recursive: true }).catch(
+        () => undefined,
+      );
+    }
+    if (remaining === 0) {
+      await rm(rawRoot, { force: true, recursive: true }).catch(
+        () => undefined,
+      );
+    }
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+/**
+ * Removes all Teyrin-owned helper files under `.git` when a direct Git folder
+ * is unlinked from Teyrin (raw pre-step copies + temporary checkpoint indexes).
+ */
+export async function cleanupHostGitTeyrinArtifacts(
+  hostPath: string,
+  hostGit: HostLocalGitV1,
+  safeDirectories: readonly string[],
+): Promise<void> {
+  try {
+    const gitDir = await resolveGitDir(hostPath, hostGit, safeDirectories);
+    await Promise.all([
+      rm(join(gitDir, "teyrin-prestep-raw"), {
+        force: true,
+        recursive: true,
+      }).catch(() => undefined),
+      rm(join(gitDir, WARM_CHECKPOINT_INDEX_NAME), { force: true }).catch(
+        () => undefined,
+      ),
+      rm(join(gitDir, WARM_CHECKPOINT_META_NAME), { force: true }).catch(
+        () => undefined,
+      ),
+      rm(join(gitDir, "teyrin-checkpoint-index"), { force: true }).catch(
+        () => undefined,
+      ),
+    ]);
+  } catch {
+    // Best-effort cleanup.
   }
 }
 
@@ -2791,6 +3129,7 @@ export async function hostGitUndoTo(
   options: {
     readonly fromCommit?: string;
     readonly hostGit: HostLocalGitV1;
+    readonly keepPreStepCommits?: ReadonlySet<string>;
     readonly safeDirectories: readonly string[];
     readonly targetHeadBranch?: string;
     readonly targetHeadCommit?: string;
@@ -3186,6 +3525,7 @@ export async function hostGitUndoTo(
   for (const [sourceCommit, pathsToRestore] of pathsBySourceCommit) {
     const rawRestored = new Set<string>();
     const remainingForCheckout: string[] = [];
+    const sourceTree = await getTree(sourceCommit);
     for (const rel of pathsToRestore) {
       const backupFile = rawPreStepPath(gitDir, sourceCommit, rel);
       try {
@@ -3195,6 +3535,21 @@ export async function hostGitUndoTo(
         });
         await mkdir(dirname(resolved.fullPath), { recursive: true });
         await writeFile(resolved.fullPath, rawBytes);
+        if (process.platform !== "win32") {
+          const savedModeRaw = await readFile(
+            rawPreStepModePath(backupFile),
+            "utf8",
+          ).catch(() => undefined);
+          const parsedMode =
+            savedModeRaw !== undefined
+              ? Number.parseInt(savedModeRaw.trim(), 8)
+              : Number.NaN;
+          if (Number.isFinite(parsedMode) && parsedMode > 0) {
+            await chmod(resolved.fullPath, parsedMode).catch(() => undefined);
+          } else if (sourceTree.get(rel)?.mode === "100755") {
+            await chmod(resolved.fullPath, 0o755).catch(() => undefined);
+          }
+        }
         rawRestored.add(rel);
       } catch {
         remainingForCheckout.push(rel);
@@ -3249,6 +3604,43 @@ export async function hostGitUndoTo(
     safeDirectories: dirs,
     timeoutMs: 10_000,
   });
+  // Invalidate warm checkpoint index after undo so the next checkpoint starts clean.
+  await Promise.all([
+    rm(join(gitDir, WARM_CHECKPOINT_INDEX_NAME), { force: true }).catch(
+      () => undefined,
+    ),
+    rm(join(gitDir, WARM_CHECKPOINT_META_NAME), { force: true }).catch(
+      () => undefined,
+    ),
+  ]);
+
+  // Remove raw pre-step backups for undone steps that are no longer referenced
+  // by any retained checkpoint.
+  const keepSet = options.keepPreStepCommits;
+  if (keepSet) {
+    await pruneHostGitRawPreStepBytes(hostPath, keepSet, options.hostGit, dirs);
+  } else {
+    const toRemove = new Set<string>();
+    for (const step of options.undoneSteps ?? []) {
+      if (step.preStepCommit) toRemove.add(step.preStepCommit);
+      toRemove.add(step.commit);
+    }
+    for (const commit of options.undoneCommits ?? []) {
+      toRemove.add(commit);
+    }
+    const rawRoot = join(gitDir, "teyrin-prestep-raw");
+    for (const commit of toRemove) {
+      await rm(join(rawRoot, commit), { force: true, recursive: true }).catch(
+        () => undefined,
+      );
+    }
+    const leftover = await readdir(rawRoot).catch(() => [] as string[]);
+    if (leftover.length === 0) {
+      await rm(rawRoot, { force: true, recursive: true }).catch(
+        () => undefined,
+      );
+    }
+  }
 }
 
 export async function hostGitProbeHead(

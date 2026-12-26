@@ -288,3 +288,101 @@ test("Findings 12 & 13: HostGit respects user core.autocrlf and personal core.ex
     await rm(root, { force: true, recursive: true });
   }
 });
+
+test("0.10.13 Issues 5 & 8: executable permissions survive delete+undo, normal LF & ignored .env write zero raw copies, unlink cleans .git artifacts, and fast pre-step still preserves manual edits", async () => {
+  const root = await mkdtemp(join(tmpdir(), "teyrin-01013-undo-"));
+  const repo = join(root, "repo");
+  const { chmod, mkdir, readdir, stat } = await import("node:fs/promises");
+  try {
+    await mkdir(repo, { recursive: true });
+    git(repo, ["init", "-b", "main"]);
+    git(repo, ["config", "user.name", "Test"]);
+    git(repo, ["config", "user.email", "test@example.com"]);
+    await writeFile(join(repo, ".gitignore"), ".env\n");
+    await writeFile(join(repo, "app.ts"), "export const v = 1;\n");
+    await writeFile(join(repo, "manual.ts"), "export const m = 1;\n");
+    await writeFile(join(repo, "run.sh"), "#!/bin/sh\necho ok\n");
+    if (process.platform !== "win32") {
+      await chmod(join(repo, "run.sh"), 0o755);
+    }
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-m", "initial"]);
+
+    // Ignored secret file MUST NEVER be copied into .git/teyrin-prestep-raw!
+    await writeFile(join(repo, ".env"), "SECRET_API_KEY=do-not-copy\n");
+
+    const workspaces = makeWorkspaces(join(root, "state"));
+    const ws = await workspaces.openFolder(repo, { mode: "direct" });
+
+    // Edit normal LF file + edit ignored .env -> ZERO raw pre-step files should be created!
+    await workspaces.write(
+      ws.id,
+      "app.ts",
+      "export const v = 2;\n",
+      "Edit app.ts",
+    );
+    await workspaces.write(
+      ws.id,
+      ".env",
+      "SECRET_API_KEY=changed\n",
+      "Edit .env",
+    );
+    const rawDir = join(repo, ".git", "teyrin-prestep-raw");
+    const rawEntries = await readdir(rawDir).catch(() => [] as string[]);
+    assert.equal(
+      rawEntries.length,
+      0,
+      "Normal LF edits and .gitignore-ignored files must write zero raw pre-step copies",
+    );
+
+    // Manual edit between Teyrin steps must still be detected by fast pre-step check and preserved across Undo!
+    await writeFile(join(repo, "manual.ts"), "export const m = 999;\n");
+    await workspaces.write(
+      ws.id,
+      "app.ts",
+      "export const v = 3;\n",
+      "Edit app.ts again",
+    );
+    const afterManual = workspaces.get(ws.id);
+    const secondAppCp = afterManual.checkpoints.at(-2)!;
+    await workspaces.undoTo(ws.id, secondAppCp.commit);
+    assert.equal(
+      await readFile(join(repo, "app.ts"), "utf8"),
+      "export const v = 2;\n",
+    );
+    assert.equal(
+      await readFile(join(repo, "manual.ts"), "utf8"),
+      "export const m = 999;\n",
+      "Manual edit made outside Teyrin must survive Undo even with warm checkpoint fast-path",
+    );
+
+    // Delete executable script then Undo -> executable permission (0o755) must survive!
+    await workspaces.deletePath(ws.id, "run.sh", "Delete run.sh");
+    await workspaces.undoTo(ws.id, secondAppCp.commit);
+    const restoredScript = await readFile(join(repo, "run.sh"), "utf8");
+    assert.equal(restoredScript, "#!/bin/sh\necho ok\n");
+    if (process.platform !== "win32") {
+      const info = await stat(join(repo, "run.sh"));
+      assert.equal(
+        info.mode & 0o111,
+        0o111,
+        "Executable script must keep 0o755 execute bits after delete + undo",
+      );
+    }
+
+    // Unlinking the workspace cleans up all Teyrin helper files under .git!
+    await workspaces.remove(ws.id);
+    const warmExists = await stat(
+      join(repo, ".git", "teyrin-checkpoint-warm-index"),
+    )
+      .then(() => true)
+      .catch(() => false);
+    const rawExists = await stat(rawDir)
+      .then(() => true)
+      .catch(() => false);
+    assert.equal(warmExists, false);
+    assert.equal(rawExists, false);
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});

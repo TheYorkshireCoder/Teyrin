@@ -735,6 +735,19 @@ importers:
         specifier: 26.2.0
         version: 26.2.0
 
+  services/billing:
+    dependencies:
+      '@teyrin/licensing':
+        specifier: workspace:*
+        version: link:../../packages/licensing
+    devDependencies:
+      '@types/node':
+        specifier: 26.2.0
+        version: 26.2.0
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+
   services/collab-relay:
     dependencies:
       '@teyrin/collab-protocol':

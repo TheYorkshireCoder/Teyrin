@@ -140,12 +140,19 @@ async function collectChat(
   return { routedModel, routedProvider, text };
 }
 
-test("LocalCliDetectorCache caches detections for TTL and supports manual refresh", async () => {
+test("LocalCliDetectorCache caches detections for TTL, serves stale-while-revalidate without blocking, and supports manual refresh", async () => {
   let nowMs = 1_000;
   let calls = 0;
+  let resolveStaleRefresh: (() => void) | undefined;
   const cache = new LocalCliDetectorCache({
     detect: async () => {
       calls += 1;
+      if (calls === 3) {
+        // Simulate a slow CLI probe during stale background refresh.
+        await new Promise<void>((resolve) => {
+          resolveStaleRefresh = resolve;
+        });
+      }
       return SAMPLE_CLIS;
     },
     now: () => nowMs,
@@ -158,7 +165,7 @@ test("LocalCliDetectorCache caches detections for TTL and supports manual refres
   assert.equal(first.length, 4);
   assert.equal(second.length, 4);
 
-  // Manual refresh bypasses TTL.
+  // Manual refresh bypasses TTL and awaits fresh detection.
   await cache.detect(true);
   assert.equal(calls, 2);
 
@@ -167,10 +174,13 @@ test("LocalCliDetectorCache caches detections for TTL and supports manual refres
   await cache.detect(false);
   assert.equal(calls, 2);
 
-  // Past TTL: re-runs detection.
+  // Past TTL: returns cached value IMMEDIATELY (0ms block) while refreshing in background!
   nowMs += 31_000;
-  await cache.detect(false);
+  const staleImmediate = await cache.detect(false);
+  assert.equal(staleImmediate.length, 4);
   assert.equal(calls, 3);
+  resolveStaleRefresh?.();
+  await new Promise((r) => setTimeout(r, 10));
 });
 
 test("FounderDesktopRuntime routes to claude-cli, codex-cli, and auto fallback without API keys and enforces confidential/restricted boundaries", async () => {

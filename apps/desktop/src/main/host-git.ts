@@ -976,11 +976,39 @@ export class HostGit {
     }
   }
 
+  #safeGlobalCoreCache:
+    | {
+        readonly at: number;
+        readonly key: string;
+        readonly value: {
+          readonly autocrlf?: string;
+          readonly eol?: string;
+          readonly excludesFile?: string;
+        };
+      }
+    | undefined;
+
   async #readSafeGlobalCoreSettings(scratch: string): Promise<{
     readonly autocrlf?: string;
     readonly eol?: string;
     readonly excludesFile?: string;
   }> {
+    const cacheKey = [
+      process.env.GIT_CONFIG_GLOBAL ?? "",
+      process.env.GIT_CONFIG_SYSTEM ?? "",
+      process.env.GIT_CONFIG_NOSYSTEM ?? "",
+      process.env.XDG_CONFIG_HOME ?? "",
+      process.env.HOME ?? "",
+      process.env.USERPROFILE ?? "",
+    ].join("\0");
+    const now = Date.now();
+    if (
+      this.#safeGlobalCoreCache &&
+      this.#safeGlobalCoreCache.key === cacheKey &&
+      now - this.#safeGlobalCoreCache.at < 30_000
+    ) {
+      return this.#safeGlobalCoreCache.value;
+    }
     const env = readOnlyConfigEnvironment(scratch);
     const readKey = async (
       args: readonly string[],
@@ -1043,11 +1071,13 @@ export class HostGit {
         // Ignore missing default ignore files.
       }
     }
-    return {
+    const resolved = {
       ...(autocrlf ? { autocrlf } : {}),
       ...(eol ? { eol } : {}),
       ...(excludesFile ? { excludesFile } : {}),
     };
+    this.#safeGlobalCoreCache = { at: now, key: cacheKey, value: resolved };
+    return resolved;
   }
 
   async #scratch(

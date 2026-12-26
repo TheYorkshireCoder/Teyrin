@@ -55,7 +55,7 @@ export type RuntimeProviderDefinition = Omit<
   readonly accounting?: ExternalCodingEngineAccountingV1;
 };
 
-export const LOCAL_CLI_DETECTION_TTL_MS = 60_000;
+export const LOCAL_CLI_DETECTION_TTL_MS = 6 * 60 * 60_000;
 
 export function isLocalCliProviderId(
   value: unknown,
@@ -642,8 +642,9 @@ export interface LocalCliDetectorCacheOptions {
 }
 
 /**
- * Caches official local CLI PATH detection (default 60s TTL) with manual
- * refresh and in-flight deduplication so Settings and routing stay responsive.
+ * Caches official local CLI PATH detection (default 6-hour TTL) with
+ * stale-while-revalidate, manual refresh, and in-flight deduplication so chat
+ * start never stalls waiting for CLI health probes.
  */
 export class LocalCliDetectorCache {
   readonly #detect: () => Promise<
@@ -666,16 +667,7 @@ export class LocalCliDetectorCache {
     this.#ttlMs = options?.ttlMs ?? LOCAL_CLI_DETECTION_TTL_MS;
   }
 
-  public async detect(
-    refresh = false,
-  ): Promise<readonly ModelFabricModule.LocalCliDetectionV1[]> {
-    const now = this.#now();
-    if (!refresh && this.#cached && now - this.#cached.at < this.#ttlMs) {
-      return this.#cached.value;
-    }
-    if (this.#inflight && !refresh) {
-      return this.#inflight;
-    }
+  #startRefresh(): Promise<readonly ModelFabricModule.LocalCliDetectionV1[]> {
     const run = this.#detect()
       .then((value) => {
         this.#cached = { at: this.#now(), value };
@@ -688,5 +680,23 @@ export class LocalCliDetectorCache {
       });
     this.#inflight = run;
     return run;
+  }
+
+  public async detect(
+    refresh = false,
+  ): Promise<readonly ModelFabricModule.LocalCliDetectionV1[]> {
+    const now = this.#now();
+    if (!refresh && this.#cached) {
+      if (now - this.#cached.at >= this.#ttlMs && !this.#inflight) {
+        // Stale-while-revalidate: return cached result immediately and refresh
+        // in the background so chat start never blocks on slow CLI probes.
+        void this.#startRefresh().catch(() => undefined);
+      }
+      return this.#cached.value;
+    }
+    if (this.#inflight && !refresh) {
+      return this.#inflight;
+    }
+    return this.#startRefresh();
   }
 }

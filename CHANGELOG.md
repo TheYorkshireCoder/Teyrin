@@ -12,6 +12,50 @@ All notable changes are recorded here using the Keep a Changelog structure.
   it or put words around it. On Android, one button pastes the link and pairs, and
   the boxes asking for details the computer never showed are gone.
 
+## 0.10.13 (26 December 2026)
+
+### Fixed
+
+- **Long-chat prompt caching & live context hygiene (`chat-runtime`):**
+  - Static system rules (`coding_policy_*`, `chat_mode_policy_*`, worktree rules)
+    now sit at the very start of the prompt before conversation history so
+    follow-up turns keep byte-identical prefixes for maximum DeepSeek / Anthropic
+    cache savings.
+  - Deleted attached files, changed or deleted project instructions, switched-off
+    skills, switched folders, and superseded project maps no longer replay from
+    earlier turns.
+  - History budgeting now accounts for workspace context notes and keeps at most
+    one live project map so 60-turn sessions fit comfortably inside 8k, 16k, and
+    32k local models.
+  - Interrupting and resuming a run now preserves both coding system rules and
+    attached pictures cleanly.
+- **Faster chat start (`model-fabric` & local CLI detection):** Raised local CLI
+  detection cache TTL to 6 hours with stale-while-revalidate (zero chat-start
+  blocking on cache expiry) and stopped `agy models` from being called twice when
+  a probe times out or exits non-zero.
+- **Faster direct-folder code edits & cleaner Git Undo:**
+  - Cached safe global Git core settings (`core.autocrlf`, `core.eol`,
+    `core.excludesFile`) across local Git calls and added a warm checkpoint
+    index with a fast unchanged-tree pre-step check (while still capturing manual
+    edits made outside Teyrin).
+  - Pre-step raw byte backups now skip `.gitignore`-ignored files (such as `.env`
+    secrets) and normal files whose bytes match Git's stored blob, preserve POSIX
+    executable permissions (`0o755`) across delete + undo, and clean up
+    automatically on undo, checkpoint pruning, workspace unlink, and reopen.
+- **Quote comparison safety (`office-writer`):** Narrowed the one-sided negative
+  line rule so genuine discounts rank cleanly while negative scope omissions
+  (such as `"Omit painting, by others: -£6,000"`) pause comparison and ask for
+  clarification.
+- **Find in chat keyboard & highlight polish:** Pressing `Escape` while the Find
+  bar is open now closes only Find and never stops an active streaming reply;
+  added word-level match highlighting and breathing room around matched message
+  boxes.
+- **Billing Stripe Basil & fail-safe legacy lookups (`services/billing`):**
+  Treated network errors and `AbortError`/`TimeoutError` as transient, added
+  Stripe Basil `/v1/invoice_payments` lookup before legacy `/charges` and
+  `/payment_intents` fallbacks, and ensured an undetermined legacy `period_end`
+  on an active subscription always returns HTTP 503 instead of revoking access.
+
 ## 0.10.12 (26 December 2026)
 
 ### Added

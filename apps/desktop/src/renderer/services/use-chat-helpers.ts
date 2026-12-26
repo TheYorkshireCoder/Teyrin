@@ -80,7 +80,9 @@ export function useGlobalShortcuts(options: {
       }
       if (
         event.key === "Escape" &&
+        !event.defaultPrevented &&
         !commandPaletteOpen &&
+        !document.querySelector('[data-testid="chat-find-bar"]') &&
         activeConversationId &&
         isStreaming
       ) {

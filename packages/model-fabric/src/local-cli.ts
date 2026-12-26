@@ -946,12 +946,23 @@ export async function probeCliAuthStatus(
   options: {
     readonly env?: NodeJS.ProcessEnv;
     readonly platform: NodeJS.Platform;
+    readonly precomputedProbe?: {
+      readonly code: number | null;
+      readonly output: string;
+    };
     readonly precomputedStdout?: string;
     readonly spawnImplementation: LocalCliSpawnImplementation;
     readonly timeoutMs: number;
     readonly useSystemTaskkill: boolean;
   },
 ): Promise<CliAuthProbeResultV1> {
+  if (options.precomputedProbe !== undefined) {
+    return classifyCliAuthProbeOutput(
+      providerId,
+      options.precomputedProbe.code,
+      options.precomputedProbe.output,
+    );
+  }
   if (options.precomputedStdout !== undefined) {
     return classifyCliAuthProbeOutput(providerId, 0, options.precomputedStdout);
   }
@@ -1204,6 +1215,8 @@ export async function detectInstalledLocalClis(
 
       let models: readonly LocalCliModelSpecV1[] = LOCAL_CLI_MODELS[id];
       let precomputedStdout: string | undefined;
+      let precomputedProbe:
+        { readonly code: number | null; readonly output: string } | undefined;
       if (id === "antigravity-cli") {
         const modelsInvocation = buildSpawnInvocation(
           resolvedPath,
@@ -1221,14 +1234,19 @@ export async function detectInstalledLocalClis(
             useSystemTaskkill,
           },
         );
-        if (modelsResult.code === 0) {
-          precomputedStdout = modelsResult.stdout;
-          if (modelsResult.stdout.includes("\t")) {
-            models = parseAntigravityModelsOutput(
-              modelsResult.stdout,
-              LOCAL_CLI_MODELS[id],
-            );
-          }
+        // Never invoke `agy models` a second time inside probeCliAuthStatus
+        // when the first call already finished or timed out.
+        precomputedProbe = {
+          code: modelsResult.code,
+          output: [modelsResult.stdout, modelsResult.stderr]
+            .filter((part) => part.trim().length > 0)
+            .join("\n"),
+        };
+        if (modelsResult.code === 0 && modelsResult.stdout.includes("\t")) {
+          models = parseAntigravityModelsOutput(
+            modelsResult.stdout,
+            LOCAL_CLI_MODELS[id],
+          );
         }
       } else if (id === "gemini-cli") {
         precomputedStdout =
@@ -1240,6 +1258,7 @@ export async function detectInstalledLocalClis(
           ? await probeCliAuthStatus(id, resolvedPath, {
               ...(options?.env ? { env: options.env } : {}),
               platform,
+              ...(precomputedProbe !== undefined ? { precomputedProbe } : {}),
               ...(precomputedStdout !== undefined ? { precomputedStdout } : {}),
               spawnImplementation,
               timeoutMs,
