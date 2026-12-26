@@ -183,6 +183,77 @@ test("LocalCliDetectorCache caches detections for TTL, serves stale-while-revali
   await new Promise((r) => setTimeout(r, 10));
 });
 
+test("0.10.14 Finding 2: LocalCliDetectorCache keeps signed-in for 6h, retries signed-out/timeout after 1m, and preserves last good auth on timeout", async () => {
+  let nowMs = 1_000;
+  let phase: "signed_out" | "signed_in" | "timeout" = "signed_out";
+  let detectCalls = 0;
+  const makeEntry = (
+    authStatus: "authenticated" | "unauthenticated" | "unknown",
+  ) =>
+    SAMPLE_CLIS.map((entry) =>
+      entry.id === "antigravity-cli"
+        ? { ...entry, authStatus, installed: true }
+        : { ...entry, authStatus: "authenticated" as const, installed: true },
+    );
+
+  const cache = new LocalCliDetectorCache({
+    detect: async () => {
+      detectCalls += 1;
+      if (phase === "signed_out") return makeEntry("unauthenticated");
+      if (phase === "signed_in") return makeEntry("authenticated");
+      return makeEntry("unknown");
+    },
+    failureTtlMs: 60_000,
+    now: () => nowMs,
+    ttlMs: 6 * 60 * 60_000,
+  });
+
+  // 1. Signed out initially -> cached only for 1 minute (NOT 6 hours)!
+  const r1 = await cache.detect(false);
+  assert.equal(
+    r1.find((c) => c.id === "antigravity-cli")?.authStatus,
+    "unauthenticated",
+  );
+  assert.equal(detectCalls, 1);
+
+  // User signs in outside Teyrin -> after 61s, background refresh runs and picks up "authenticated"!
+  phase = "signed_in";
+  nowMs += 61_000;
+  await cache.detect(false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(detectCalls, 2);
+  const r2 = await cache.detect(false);
+  assert.equal(
+    r2.find((c) => c.id === "antigravity-cli")?.authStatus,
+    "authenticated",
+  );
+
+  // 2. Now all installed CLIs are authenticated -> stays cached for 5 hours without re-probing!
+  nowMs += 5 * 60 * 60_000;
+  await cache.detect(false);
+  assert.equal(detectCalls, 2);
+
+  // 3. Past 6 hours, probe times out ("unknown") -> keeps previous "authenticated" status and schedules 1-minute retry!
+  phase = "timeout";
+  nowMs += 2 * 60 * 60_000;
+  await cache.detect(false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(detectCalls, 3);
+  const r3 = await cache.detect(false);
+  assert.equal(
+    r3.find((c) => c.id === "antigravity-cli")?.authStatus,
+    "authenticated",
+    "A timed-out check must preserve the last good signed-in status",
+  );
+
+  // Because it timed out, it retries again after 1 minute (not 6 hours)!
+  phase = "signed_in";
+  nowMs += 61_000;
+  await cache.detect(false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(detectCalls, 4);
+});
+
 test("FounderDesktopRuntime routes to claude-cli, codex-cli, and auto fallback without API keys and enforces confidential/restricted boundaries", async () => {
   const dir = mkdtempSync(join(tmpdir(), "teyrin-local-cli-runtime-"));
   const cliCalls: {

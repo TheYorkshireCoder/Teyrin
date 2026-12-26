@@ -2867,3 +2867,43 @@ test("0.10.13 Issue 7: detectInstalledLocalClis never calls `agy models` twice w
   assert.ok(agy?.installed);
   assert.equal(agy.authStatus, "unauthenticated");
 });
+
+test("0.10.14 Finding 2: a slow Antigravity probe that times out reports 'unknown', never 'unauthenticated'", async () => {
+  const detected = await detectInstalledLocalClis({
+    env: { PATH: "/usr/local/bin" },
+    fileExists: (p) => p === "/usr/local/bin/agy",
+    platform: "darwin",
+    spawnImplementation: (cmd, args) => {
+      const child = new MockChildProcess();
+      queueMicrotask(() => {
+        if (cmd === "which" && args[0] === "agy") {
+          child.stdout.end("/usr/local/bin/agy\n");
+          child.emit("close", 0, null);
+          return;
+        }
+        if (cmd === "which") {
+          child.stdout.end();
+          child.emit("close", 1, null);
+          return;
+        }
+        if (cmd === "/usr/local/bin/agy" && args[0] === "--version") {
+          child.stdout.end("agy 1.2.3\n");
+          child.emit("close", 0, null);
+          return;
+        }
+        if (cmd === "/usr/local/bin/agy" && args[0] === "models") {
+          // Simulate timeout / killed without exit code (e.g. takes > 2.5s).
+          child.emit("close", null, "SIGTERM");
+          return;
+        }
+        child.emit("close", 1, null);
+      });
+      return child;
+    },
+    timeoutMs: 2_000,
+  });
+
+  const agy = detected.find((d) => d.id === "antigravity-cli");
+  assert.ok(agy?.installed);
+  assert.equal(agy.authStatus, "unknown");
+});

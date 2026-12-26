@@ -1215,3 +1215,150 @@ test("0.10.13 Issue 4: a negative scope omission ('Omit painting, by others: -£
   );
   assert.equal(scopeOmission.leaderIds.length, 0);
 });
+
+test("0.10.14 Finding 6: 'Discount - painting done by client' pauses comparison, while non-English discounts ('Rabatt') and 'Special offer, 5% off' or explicit negativeLineKind rank cleanly", () => {
+  // 1. Disguised scope omission ("Discount - painting done by client") MUST pause!
+  const disguisedOmission = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Client Supplied Work",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 2_000_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: -600_000n,
+            id: "client_painting",
+            label: "Discount - painting done by client",
+            sourceRef: "A.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_900_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(disguisedOmission.rankingBlocked, true);
+  assert.ok(
+    disguisedOmission.exceptions.some((e) => e.kind === "missing_scope"),
+  );
+
+  // 2. Non-English discount ("Rabatt") & "Special offer, 5% off" rank cleanly!
+  const intlDiscounts = evaluateQuoteComparison({
+    currency: "EUR",
+    projectTitle: "EU Quote Comparison",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "build",
+            label: "Hauptbau",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: -50_000n,
+            id: "rabatt_1",
+            label: "Rabatt",
+            sourceRef: "A.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Firma A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: -25_000n,
+            id: "offer_1",
+            label: "Special offer, 5% off",
+            sourceRef: "B.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Firma B",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(intlDiscounts.rankingBlocked, false);
+  assert.deepEqual(intlDiscounts.leaderIds, ["a"]);
+
+  // 3. Explicit negativeLineKind: "uncertain" pauses ranking, while "discount" allows any phrasing!
+  const uncertain = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Uncertain Reduction",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: -100_000n,
+            id: "adj_1",
+            label: "Adjustment",
+            negativeLineKind: "uncertain",
+            sourceRef: "A.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 950_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(uncertain.rankingBlocked, true);
+  assert.ok(uncertain.exceptions.some((e) => e.kind === "missing_scope"));
+});

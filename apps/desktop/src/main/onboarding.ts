@@ -77,6 +77,8 @@ function statusLabelFor(status: OnboardingProviderAuthStatusV1): string {
       return "Quota exhausted";
     case "unavailable":
       return "Not installed";
+    case "unknown":
+      return "Checking status";
   }
 }
 

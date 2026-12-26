@@ -120,7 +120,8 @@ export type CliAuthStatusV1 =
   | "unauthenticated"
   | "expired"
   | "quota_exhausted"
-  | "unavailable";
+  | "unavailable"
+  | "unknown";
 
 export interface LocalCliDetectionV1 {
   readonly authStatus?: CliAuthStatusV1;
@@ -903,6 +904,13 @@ export function classifyCliAuthProbeOutput(
         authSummary: "Authenticated via Google Antigravity.",
       };
     }
+    if (exitCode === null) {
+      return {
+        authStatus: "unknown",
+        authSummary:
+          "Antigravity CLI check timed out; sign-in status could not be confirmed yet.",
+      };
+    }
     return exitCode === 0
       ? {
           authStatus: "unauthenticated",
@@ -913,6 +921,13 @@ export function classifyCliAuthProbeOutput(
           authStatus: "unauthenticated",
           authSummary: "Antigravity CLI installed; authentication needed.",
         };
+  }
+
+  if (exitCode === null) {
+    return {
+      authStatus: "unknown",
+      authSummary: "CLI check timed out; sign-in status not confirmed yet.",
+    };
   }
 
   if (providerId === "opencode-cli") {

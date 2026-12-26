@@ -477,6 +477,7 @@ function runOpenCode(dir, prompt, sessionId) {
         });
       let costUsd = 0;
       let promptTokens = 0;
+      let cacheReadTokens = 0;
       let completionTokens = 0;
       let steps = 0;
       let maxStepPromptTokens = 0;
@@ -492,11 +493,11 @@ function runOpenCode(dir, prompt, sessionId) {
           steps += 1;
           costUsd += value.cost;
           const tokens = value.tokens ?? {};
+          const cached = tokens.cache?.read ?? 0;
           const input =
-            (tokens.input ?? 0) +
-            (tokens.cache?.read ?? 0) +
-            (tokens.cache?.write ?? 0);
+            (tokens.input ?? 0) + cached + (tokens.cache?.write ?? 0);
           promptTokens += input;
+          cacheReadTokens += cached;
           maxStepPromptTokens = Math.max(maxStepPromptTokens, input);
           completionTokens += (tokens.output ?? 0) + (tokens.reasoning ?? 0);
         }
@@ -510,6 +511,7 @@ function runOpenCode(dir, prompt, sessionId) {
           text += `${event.part.text}\n`;
       }
       resolve({
+        cacheReadTokens,
         completionTokens,
         costUsd,
         exitCode: code,
@@ -1087,6 +1089,16 @@ async function teyrinTurn({
       if (progress.phase === "completed") entry.completed += 1;
       rounds.set(progress.round, entry);
     }
+    const retries = events.filter((payload) => {
+      const ev = payload?.chatEvent;
+      if (!ev) return false;
+      const t = String(ev.type ?? "");
+      const msg = String(ev.message ?? ev.notice ?? ev.status ?? "");
+      return (
+        /retry|failover|rate_limit/iu.test(t) ||
+        /retrying|busy.*retry|trying again/iu.test(msg)
+      );
+    }).length;
     const timeline = [...rounds.values()].map((entry) => ({
       completed: entry.completed,
       labels: entry.labels.slice(0, 6),
@@ -1097,6 +1109,7 @@ async function teyrinTurn({
     return {
       firstEventAt: firstEventAt ?? null,
       firstWordAt: firstWordAt ?? null,
+      retries,
       timeline,
       completed: window.__h2h.completed,
       done: window.__h2h.done,
@@ -1128,7 +1141,6 @@ async function teyrinTurn({
   );
   // Teyrin keeps spend per day, not per run: the change across this turn is
   // its cost, background work (memory, summaries) included.
-  await sleep(500);
   const spendAfter = await todaySpend(page);
   const spend =
     spendBefore && spendAfter
@@ -1139,12 +1151,14 @@ async function teyrinTurn({
       : undefined;
   appendFileSync(
     join(RAW_DIR, "teyrin-turns.jsonl"),
-    `${JSON.stringify({ approvals, completed: outcome.completed, error: outcome.error, identity, timeline: outcome.timeline })}\n`,
+    `${JSON.stringify({ approvals, completed: outcome.completed, error: outcome.error, identity, retries: outcome.retries, timeline: outcome.timeline })}\n`,
   );
   const usage = outcome.completed?.usage ?? {};
   return {
     approvals,
     autoContinue: outcome.completed?.autoContinue === true,
+    cacheReadTokens:
+      typeof usage.cacheReadTokens === "number" ? usage.cacheReadTokens : null,
     completionTokens: usage.completionTokens ?? 0,
     conversationId: identity.conversationId,
     costUsd:
@@ -1157,12 +1171,17 @@ async function teyrinTurn({
     spendUsd: spend?.costUsd ?? null,
     elapsedMs: Date.now() - startedAt,
     error: outcome.done ? outcome.error : "timeout",
+    firstEventMs:
+      typeof outcome.firstEventAt === "number"
+        ? Math.max(0, outcome.firstEventAt - startedAt)
+        : null,
     firstTokenMs:
       typeof outcome.firstWordAt === "number"
         ? Math.max(0, outcome.firstWordAt - startedAt)
         : null,
     model: usage.model ?? null,
     promptTokens: usage.promptTokens ?? 0,
+    retries: outcome.retries ?? 0,
     timeline: outcome.timeline,
     text: outcome.text ?? "",
     citations: outcome.citations ?? [],
@@ -1241,8 +1260,24 @@ async function runCodingFixture(fixture) {
   const knownCosts = turns
     .map((turn) => turn.costUsd)
     .filter((c) => typeof c === "number");
+  const knownCacheReads = turns
+    .map((turn) => turn.cacheReadTokens)
+    .filter((c) => typeof c === "number");
+  const totalPromptTokens = turns.reduce(
+    (sum, turn) => sum + (turn.promptTokens ?? 0),
+    0,
+  );
+  const totalCacheReadTokens =
+    knownCacheReads.length === turns.length
+      ? knownCacheReads.reduce((a, b) => a + b, 0)
+      : null;
   record({
     arm: ARM,
+    cacheReadTokens: totalCacheReadTokens,
+    cacheHitRatio:
+      totalCacheReadTokens !== null && totalPromptTokens > 0
+        ? Number((totalCacheReadTokens / totalPromptTokens).toFixed(4))
+        : null,
     completionTokens: turns.reduce(
       (sum, turn) => sum + (turn.completionTokens ?? 0),
       0,
@@ -1259,17 +1294,18 @@ async function runCodingFixture(fixture) {
           turn.error ?? (turn.exitCode ? `exit ${turn.exitCode}` : null),
       )
       .filter(Boolean),
+    firstEventMs: turns[0]?.firstEventMs ?? null,
+    firstTokenMs: turns[0]?.firstTokenMs ?? null,
     fixture: fixture.id,
     kind: "coding",
     label: LABEL,
     model: MODEL,
-    promptTokens: turns.reduce(
-      (sum, turn) => sum + (turn.promptTokens ?? 0),
-      0,
-    ),
+    promptTokens: totalPromptTokens,
     repo: dir,
+    retries: turns.reduce((sum, turn) => sum + (turn.retries ?? 0), 0),
     scoredIn: scoredDir === dir ? "checkout" : "worktree",
     steps: turns.reduce((sum, turn) => sum + (turn.steps ?? 0), 0),
+    timeline: turns.flatMap((turn) => turn.timeline ?? []),
     approvals: turns.reduce((sum, turn) => sum + (turn.approvals ?? 0), 0),
     modelRequests: turns.every((turn) => typeof turn.requests === "number")
       ? turns.reduce((sum, turn) => sum + turn.requests, 0)
@@ -1668,17 +1704,36 @@ async function runCompaction() {
   const knownCosts = results
     .map((r) => r.costUsd)
     .filter((c) => typeof c === "number");
+  const knownCacheReads = results
+    .map((r) => r.cacheReadTokens)
+    .filter((c) => typeof c === "number");
+  const totalCompactionPrompt = results.reduce(
+    (sum, r) => sum + (r.promptTokens ?? 0),
+    0,
+  );
+  const totalCompactionCacheRead =
+    knownCacheReads.length === results.length
+      ? knownCacheReads.reduce((a, b) => a + b, 0)
+      : null;
   record({
     arm: ARM,
+    cacheReadTokens: totalCompactionCacheRead,
+    cacheReadTokensByTurn: results.map((r) => r.cacheReadTokens ?? null),
+    cacheHitRatio:
+      totalCompactionCacheRead !== null && totalCompactionPrompt > 0
+        ? Number((totalCompactionCacheRead / totalCompactionPrompt).toFixed(4))
+        : null,
     checks,
     costUsd:
       knownCosts.length === results.length
         ? knownCosts.reduce((a, b) => a + b, 0)
         : null,
     elapsedMs: Date.now() - startedAt,
+    elapsedMsByTurn: results.map((r) => r.elapsedMs ?? null),
     errors: results
       .map((r) => r.error ?? (r.exitCode ? `exit ${r.exitCode}` : null))
       .filter(Boolean),
+    firstTokenMsByTurn: results.map((r) => r.firstTokenMs ?? null),
     fixture: "compaction",
     kind: "compaction",
     label: LABEL,
@@ -1687,6 +1742,7 @@ async function runCompaction() {
       (r) => r.maxStepPromptTokens ?? null,
     ),
     promptTokensByTurn: results.map((r) => r.promptTokens),
+    retries: results.reduce((sum, r) => sum + (r.retries ?? 0), 0),
     repo: dir,
     score:
       checks.length > 0

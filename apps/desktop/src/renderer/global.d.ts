@@ -1576,7 +1576,8 @@ declare global {
       | "expired"
       | "quota_exhausted"
       | "unauthenticated"
-      | "unavailable";
+      | "unavailable"
+      | "unknown";
     readonly authSummary?: string;
     readonly command: string;
     readonly configuredDefaultModel?: string;
@@ -1606,7 +1607,8 @@ declare global {
       | "expired"
       | "quota_exhausted"
       | "unauthenticated"
-      | "unavailable";
+      | "unavailable"
+      | "unknown";
     readonly authSummary: string;
     readonly canSignIn?: boolean;
     readonly command: string;

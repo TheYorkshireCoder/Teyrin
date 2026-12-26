@@ -2235,6 +2235,16 @@ export class DocumentAuthoring {
                 : typeof rawAmount === "number" && Number.isFinite(rawAmount)
                   ? BigInt(Math.round(rawAmount * scale))
                   : null;
+            const rawNegKind =
+              typeof item["negativeLineKind"] === "string"
+                ? item["negativeLineKind"].trim()
+                : "";
+            const negativeLineKind =
+              rawNegKind === "discount" ||
+              rawNegKind === "scope_omission" ||
+              rawNegKind === "uncertain"
+                ? (rawNegKind as OfficeWriterModule.QuoteNegativeLineKindV1)
+                : undefined;
             return {
               amountMinor,
               ...(typeof item["assumptionNote"] === "string" &&
@@ -2249,6 +2259,7 @@ export class DocumentAuthoring {
                 typeof item["label"] === "string" && item["label"].trim()
                   ? item["label"].trim()
                   : `Line item ${iIdx + 1}`,
+              ...(negativeLineKind ? { negativeLineKind } : {}),
               ...(typeof item["sourceRef"] === "string" &&
               item["sourceRef"].trim()
                 ? { sourceRef: item["sourceRef"].trim() }

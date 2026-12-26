@@ -12,6 +12,36 @@ All notable changes are recorded here using the Keep a Changelog structure.
   it or put words around it. On Android, one button pastes the link and pairs, and
   the boxes asking for details the computer never showed are gone.
 
+## 0.10.14 (26 December 2026)
+
+### Fixed
+
+- **Long-chat prompt caching across topic changes (`skill-tools`):** Saved owner
+  skills are now listed in a fixed alphabetical order (and pinned once per
+  conversation when a library has more than 40 skills) instead of re-sorting on
+  each new message, eliminating mid-chat cache invalidations when switching
+  subjects.
+- **Local CLI detection reliability (`model-fabric` & `local-cli-providers`):**
+  - Slow or timed-out CLI probes (such as a 3-second Antigravity response) now
+    report `"unknown"` instead of `"unauthenticated"` and preserve the last
+    confirmed signed-in status while retrying quietly in the background.
+  - Confirmed sign-ins stay cached for 6 hours while signed-out, missing, or
+    timed-out states refresh in the background after 1 minute so signing in
+    outside Teyrin is picked up promptly without delaying chat start.
+- **Quote comparison negative-line classification (`office-writer` &
+  `document-authoring`):** Added explicit `negativeLineKind`
+  (`"discount" | "scope_omission" | "uncertain"`) support in
+  `documents.compare_quotes` and expanded fallback wording to catch client-side
+  omissions disguised as discounts (such as `"Discount - painting done by
+client"`) while recognising non-English discounts (`"Rabatt"`, `"Special offer,
+5% off"`).
+- **Billing legacy charge lookup (`services/billing`):** When Stripe rejects
+  legacy `charge.invoice` expansion (`400`/`404`), the lookup now carries on to
+  the `payment_intent` fallback instead of stopping halfway.
+- **Benchmark telemetry (`head-to-head.mjs`):** Removed the artificial 500 ms
+  sleep on Teyrin turns and saved per-run `firstEventMs`, `firstTokenMs`,
+  `cacheReadTokens`, `cacheHitRatio`, `retries`, and per-round `timeline`.
+
 ## 0.10.13 (26 December 2026)
 
 ### Fixed

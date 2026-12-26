@@ -1341,6 +1341,12 @@ const COMPARE_QUOTES_TOOL = {
                   assumptionNote: TEXT(300),
                   id: TEXT(80),
                   label: TEXT(200),
+                  negativeLineKind: {
+                    description:
+                      "Required when amount is negative: 'discount' for a commercial discount/rebate in any language, 'scope_omission' when work is omitted/excluded/by client, or 'uncertain' if unclear (pauses ranking).",
+                    enum: ["discount", "scope_omission", "uncertain"],
+                    type: "string",
+                  },
                   sourceRef: TEXT(200),
                   status: {
                     enum: [

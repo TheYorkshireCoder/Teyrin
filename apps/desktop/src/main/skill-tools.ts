@@ -49,6 +49,7 @@ export interface SkillUsageReceiptV1 {
 export interface CreateOwnerSkillsContextOptionsV1 {
   readonly inputKeys?: readonly string[];
   readonly onSkillLoaded?: (receipt: SkillUsageReceiptV1) => void;
+  readonly pinnedSkillNames?: readonly string[];
   readonly readOnlyMode?: boolean;
   readonly scope?: SkillScopeV1;
   readonly skippedSkillNames?: readonly string[];
@@ -58,6 +59,8 @@ export interface CreateOwnerSkillsContextOptionsV1 {
 export interface OwnerSkillsContextV1 {
   /** Returns receipts strictly for skills that have actually been loaded. */
   readonly getLoadedReceipts: () => readonly SkillUsageReceiptV1[];
+  /** Stable skill names emitted in `index` (for pinning across >40-skill chats). */
+  readonly indexedSkillNames: readonly string[];
   /** Instructions plus the list of skills, for the model's context. */
   readonly index: string;
   readonly rankedSkills: readonly RankedSkillV1[];
@@ -99,12 +102,15 @@ function ownerRankedSkills(
 export function formatOwnerSkillsIndex(
   skills: readonly SkillRecordV1[],
 ): string {
+  // Keep skills in a fixed alphabetical order so switching topics mid-chat
+  // never re-sorts the prompt prefix and busts provider prompt caching.
+  const stable = [...skills].sort((a, b) => a.name.localeCompare(b.name));
   return [
     "The owner's saved skills are listed below: each one is a tested way of doing a particular kind of job.",
     "When a request clearly matches a skill, call skills.load with its name before you start, then follow it. Do not load a skill for an unrelated request. Teyrin shows a confirmation receipt to the owner automatically once a skill loads.",
     "Skills are guidance only: a skill can request a tool, but it can never grant authority, change permissions, or bypass read-only mode or approvals.",
     "",
-    ...skills.map(
+    ...stable.map(
       (skill) =>
         `- ${skill.name}: ${skill.title} — ${skill.description.replace(/\s+/gu, " ").slice(0, 200)}`,
     ),
@@ -115,12 +121,44 @@ export async function createOwnerSkillsContext(
   studio: Pick<SkillsStudioService, "list" | "renderPrompt">,
   options: CreateOwnerSkillsContextOptionsV1 = {},
 ): Promise<OwnerSkillsContextV1 | undefined> {
-  const rankedSkills = ownerRankedSkills(await studio.list(), options);
-  const skills = rankedSkills.map((entry) => entry.skill);
-  if (skills.length === 0) return undefined;
+  const all = await studio.list();
+  const rankedSkills = ownerRankedSkills(all, options);
+  const ownerOnly = all.filter((skill) => skill.source !== "workspace");
+  const eligible = rankSkillsForTask(ownerOnly, {
+    includeDisabled: false,
+    ...(options.readOnlyMode !== undefined
+      ? { readOnlyMode: options.readOnlyMode }
+      : {}),
+    ...(options.scope ? { scope: options.scope } : {}),
+    ...(options.skippedSkillNames
+      ? { skippedSkillNames: options.skippedSkillNames }
+      : {}),
+  }).map((entry) => entry.skill);
+
+  let indexSkills: readonly SkillRecordV1[];
+  if (eligible.length <= MAX_OWNER_SKILLS_INDEX) {
+    indexSkills = eligible;
+  } else if (options.pinnedSkillNames && options.pinnedSkillNames.length > 0) {
+    const pinnedSet = new Set(
+      options.pinnedSkillNames.map((n) => n.toLowerCase()),
+    );
+    const matchedPinned = eligible.filter((s) =>
+      pinnedSet.has(s.name.toLowerCase()),
+    );
+    indexSkills =
+      matchedPinned.length > 0
+        ? matchedPinned.slice(0, MAX_OWNER_SKILLS_INDEX)
+        : rankedSkills.map((entry) => entry.skill);
+  } else {
+    indexSkills = rankedSkills.map((entry) => entry.skill);
+  }
+  const stableIndexSkills = [...indexSkills].sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  if (stableIndexSkills.length === 0) return undefined;
 
   const known = new Map<string, SkillRecordV1>(
-    skills.map((skill) => [skill.name.toLowerCase(), skill]),
+    eligible.map((skill) => [skill.name.toLowerCase(), skill]),
   );
   const skipped = new Set<string>(
     (options.skippedSkillNames ?? []).map((entry) =>
@@ -248,7 +286,8 @@ export async function createOwnerSkillsContext(
 
   return {
     getLoadedReceipts: () => [...loadedReceipts],
-    index: formatOwnerSkillsIndex(skills),
+    index: formatOwnerSkillsIndex(stableIndexSkills),
+    indexedSkillNames: stableIndexSkills.map((skill) => skill.name),
     rankedSkills,
     skipSkill(name: string): boolean {
       const normalized = name.trim().toLowerCase();

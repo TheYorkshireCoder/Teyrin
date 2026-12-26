@@ -263,3 +263,88 @@ test("skills ranking, 'Using · <skill> v<n>' receipts only after real load, ski
     rmSync(root, { force: true, recursive: true });
   }
 });
+
+test("0.10.14 Finding 1: skills index stays byte-for-byte identical across 8 different subjects (both <=40 and >40 skills)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "teyrin-skill-stable-"));
+  try {
+    const studio = new SkillsStudioService({ userDataDir: root });
+    for (const [name, title, desc] of [
+      ["invoice-check", "Invoice check", "Verify VAT and totals on invoices"],
+      ["travel-plan", "Travel planner", "Plan train routes and hotels"],
+      ["code-audit", "Code audit", "Review TypeScript security and tests"],
+      ["quote-compare", "Quote compare", "Compare supplier builder quotes"],
+      ["email-triage", "Email triage", "Summarise inbox replies"],
+      ["release-notes", "Release notes", "Draft changelog summaries"],
+    ] as const) {
+      await studio.save({
+        body: `Run ${name}.`,
+        category: "General",
+        description: desc,
+        name,
+        title,
+      });
+    }
+    const prompts = [
+      "Check this builder invoice VAT",
+      "Plan a train journey to Leeds",
+      "Audit this TypeScript auth file",
+      "Compare three painting quotes",
+      "Summarise my unread emails",
+      "Write release notes for 0.10.14",
+      "Explain quantum tunnelling",
+      "What is the capital of France?",
+    ];
+    const indices: string[] = [];
+    for (const task of prompts) {
+      const ctx = await createOwnerSkillsContext(studio, { task });
+      assert.ok(ctx);
+      indices.push(ctx.index);
+    }
+    for (let i = 1; i < indices.length; i += 1) {
+      assert.equal(
+        indices[i],
+        indices[0],
+        `Skills index changed on prompt ${i + 1} ("${prompts[i]}") — breaks prompt caching`,
+      );
+    }
+
+    // >40 skills: pinnedSkillNames chosen once on Turn 1 stays byte-identical on later subjects!
+    const many = Array.from({ length: 48 }, (_, i) => ({
+      body: `Body ${i}`,
+      canModifyPermissions: false as const,
+      category: "Custom",
+      description:
+        i === 45
+          ? "Invoices and VAT"
+          : i === 46
+            ? "Trains and hotels"
+            : `Helper ${i}`,
+      inputs: [],
+      name: `s-${String(i).padStart(2, "0")}`,
+      readOnly: false,
+      slashCommand: `/s-${String(i).padStart(2, "0")}`,
+      source: "custom" as const,
+      title: `Skill ${i}`,
+      trust: "owner_configured" as const,
+    }));
+    const fakeStudio = {
+      list: async () => many,
+      renderPrompt: async () => {
+        throw new Error("unused");
+      },
+    };
+    const turn1 = await createOwnerSkillsContext(fakeStudio, {
+      task: "Check my VAT invoice",
+    });
+    assert.ok(turn1);
+    assert.equal(turn1.indexedSkillNames.length, 40);
+    const turn2 = await createOwnerSkillsContext(fakeStudio, {
+      pinnedSkillNames: turn1.indexedSkillNames,
+      task: "Book a train and hotel",
+    });
+    assert.ok(turn2);
+    assert.equal(turn2.index, turn1.index);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});

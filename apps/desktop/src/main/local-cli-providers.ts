@@ -56,6 +56,7 @@ export type RuntimeProviderDefinition = Omit<
 };
 
 export const LOCAL_CLI_DETECTION_TTL_MS = 6 * 60 * 60_000;
+export const LOCAL_CLI_DETECTION_FAILURE_TTL_MS = 60_000;
 
 export function isLocalCliProviderId(
   value: unknown,
@@ -637,24 +638,31 @@ export interface LocalCliDetectorCacheOptions {
   readonly detect?: () => Promise<
     readonly ModelFabricModule.LocalCliDetectionV1[]
   >;
+  readonly failureTtlMs?: number;
   readonly now?: () => number;
   readonly ttlMs?: number;
 }
 
 /**
- * Caches official local CLI PATH detection (default 6-hour TTL) with
- * stale-while-revalidate, manual refresh, and in-flight deduplication so chat
- * start never stalls waiting for CLI health probes.
+ * Caches official local CLI PATH detection with stale-while-revalidate:
+ * - Confirmed "authenticated" states are cached for 6 hours (`ttlMs`).
+ * - Any non-authenticated, unavailable, or timed-out ("unknown") state is
+ *   re-checked in the background after 1 minute (`failureTtlMs`) so signing in
+ *   outside Teyrin is noticed promptly.
+ * - A timed-out probe ("unknown") preserves the previous "authenticated" entry
+ *   so a slow check never hides a signed-in tool.
  */
 export class LocalCliDetectorCache {
   readonly #detect: () => Promise<
     readonly ModelFabricModule.LocalCliDetectionV1[]
   >;
+  readonly #failureTtlMs: number;
   readonly #now: () => number;
   readonly #ttlMs: number;
   #cached:
     | {
         readonly at: number;
+        readonly effectiveTtlMs: number;
         readonly value: readonly ModelFabricModule.LocalCliDetectionV1[];
       }
     | undefined;
@@ -665,13 +673,37 @@ export class LocalCliDetectorCache {
     this.#detect = options?.detect ?? (async () => detectAllLocalClis());
     this.#now = options?.now ?? (() => Date.now());
     this.#ttlMs = options?.ttlMs ?? LOCAL_CLI_DETECTION_TTL_MS;
+    this.#failureTtlMs =
+      options?.failureTtlMs ??
+      Math.min(this.#ttlMs, LOCAL_CLI_DETECTION_FAILURE_TTL_MS);
   }
 
   #startRefresh(): Promise<readonly ModelFabricModule.LocalCliDetectionV1[]> {
+    const previousById = new Map(
+      (this.#cached?.value ?? []).map((entry) => [entry.id, entry]),
+    );
     const run = this.#detect()
-      .then((value) => {
-        this.#cached = { at: this.#now(), value };
-        return value;
+      .then((fresh) => {
+        let hadTimeoutOrNonAuth = false;
+        const merged = fresh.map((entry) => {
+          if (entry.authStatus === "unknown") {
+            hadTimeoutOrNonAuth = true;
+            const prev = previousById.get(entry.id);
+            if (prev?.installed && prev.authStatus === "authenticated") {
+              return prev;
+            }
+            return entry;
+          }
+          if (entry.authStatus !== "authenticated") {
+            hadTimeoutOrNonAuth = true;
+          }
+          return entry;
+        });
+        const effectiveTtlMs = hadTimeoutOrNonAuth
+          ? this.#failureTtlMs
+          : this.#ttlMs;
+        this.#cached = { at: this.#now(), effectiveTtlMs, value: merged };
+        return merged;
       })
       .finally(() => {
         if (this.#inflight === run) {
@@ -687,7 +719,10 @@ export class LocalCliDetectorCache {
   ): Promise<readonly ModelFabricModule.LocalCliDetectionV1[]> {
     const now = this.#now();
     if (!refresh && this.#cached) {
-      if (now - this.#cached.at >= this.#ttlMs && !this.#inflight) {
+      if (
+        now - this.#cached.at >= this.#cached.effectiveTtlMs &&
+        !this.#inflight
+      ) {
         // Stale-while-revalidate: return cached result immediately and refresh
         // in the background so chat start never blocks on slow CLI probes.
         void this.#startRefresh().catch(() => undefined);

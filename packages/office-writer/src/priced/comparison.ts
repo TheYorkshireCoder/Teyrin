@@ -8,12 +8,17 @@ export type QuoteComparisonStatusV1 =
 export type QuoteVatBasisV1 =
   "ex_vat" | "inc_vat" | "unspecified" | "vat_exempt";
 
+export type QuoteNegativeLineKindV1 =
+  "discount" | "scope_omission" | "uncertain";
+
 export interface QuoteLineItemInputV1 {
   /** Exact price in major currency units (e.g. pounds/dollars). Omit or set null when unresolved. */
   readonly amountMinor?: bigint | null;
   readonly assumptionNote?: string;
   readonly id: string;
   readonly label: string;
+  /** Optional explicit classification for negative lines ("discount", "scope_omission", or "uncertain"). */
+  readonly negativeLineKind?: QuoteNegativeLineKindV1;
   readonly sourceRef?: string;
   readonly status: QuoteComparisonStatusV1;
   readonly unit?: string;
@@ -243,18 +248,26 @@ export function evaluateQuoteComparison(
   }
 
   const OPTIONAL_DISCOUNT_PATTERN =
-    /\b(discount|rebate|promo|promotional|loyalty|early[- ]?booking|goodwill|trade[- ]?in|cashback|credit\s+note|price\s+reduction)\b/iu;
+    /\b(discount|rebate|promo|promotional|loyalty|early[- ]?booking|goodwill|trade[- ]?in|cashback|credit\s+note|price\s+reduction|special\s+offer|rabatt|remise|descuento|sconto|korting)\b|\b\d+(?:\.\d+)?\s*%\s*off\b/iu;
   const SCOPE_OMISSION_PATTERN =
-    /\b(omit|omitted|omission|exclude|excluded|exclusion|by\s+others|client\s+supplied|not\s+included|remove|deduct\s+scope|provisional)\b/iu;
+    /\b(omit|omitted|omission|exclude|excluded|exclusion|by\s+others|by\s+client|done\s+by\s+client|supplied\s+by\s+client|client\s+supplied|client\s+to\s+supply|owner\s+supplied|not\s+included|remove|deduct\s+scope|provisional)\b/iu;
 
   function isOptionalOneSidedDiscount(item: {
     readonly amountMinor?: bigint | null;
     readonly id: string;
     readonly label: string;
+    readonly negativeLineKind?: QuoteNegativeLineKindV1;
   }): boolean {
     if (item.amountMinor === undefined || item.amountMinor === null)
       return false;
     if (item.amountMinor >= 0n) return false;
+    if (item.negativeLineKind === "discount") return true;
+    if (
+      item.negativeLineKind === "scope_omission" ||
+      item.negativeLineKind === "uncertain"
+    ) {
+      return false;
+    }
     const text = `${item.label} ${item.id}`;
     return (
       OPTIONAL_DISCOUNT_PATTERN.test(text) && !SCOPE_OMISSION_PATTERN.test(text)
@@ -375,14 +388,20 @@ export function evaluateQuoteComparison(
         }
         if (
           item.amountMinor < 0n &&
-          SCOPE_OMISSION_PATTERN.test(`${item.label} ${item.id}`)
+          (item.negativeLineKind === "scope_omission" ||
+            item.negativeLineKind === "uncertain" ||
+            (item.negativeLineKind !== "discount" &&
+              SCOPE_OMISSION_PATTERN.test(`${item.label} ${item.id}`)))
         ) {
           missingScopeCount += 1;
           unresolvedCount += 1;
           exceptions.push({
             kind: "missing_scope",
-            message: `${supplier.displayName} deducts "${item.label}" as a scope omission or exclusion (not a comparable like-for-like discount).`,
-            question: `Please confirm whether "${item.label}" should be included in scope on a like-for-like basis across all quotes.`,
+            message:
+              item.negativeLineKind === "uncertain"
+                ? `${supplier.displayName} has an unconfirmed negative reduction "${item.label}" that needs clarification before ranking.`
+                : `${supplier.displayName} deducts "${item.label}" as a scope omission or exclusion (not a comparable like-for-like discount).`,
+            question: `Please confirm whether "${item.label}" is a commercial discount or a scope exclusion so quotes can be compared like-for-like.`,
             supplierName: supplier.displayName,
           });
         }

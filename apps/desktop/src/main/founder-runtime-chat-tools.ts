@@ -55,6 +55,12 @@ import type { CodingVerificationTracker } from "./coding-verification.js";
 import type { CommandOutputBufferStoreV1 } from "./command-output-evidence.js";
 import { planUpdateTool } from "./plan-tool.js";
 import { createOwnerSkillsContext } from "./skill-tools.js";
+
+/**
+ * Remembers the 40 indexed skill names chosen on Turn 1 of each conversation
+ * so >40-skill libraries keep a byte-identical skills prefix across turns.
+ */
+const pinnedOwnerSkillsByConversation = new Map<string, readonly string[]>();
 import {
   asksToBuildSomethingNew,
   checkOpenableFolder,
@@ -2653,16 +2659,36 @@ export async function assembleChatTurnToolsAndContext(
       : [];
   // The owner's skills come to every chat that has tools, so a matching
   // request uses its skill without the owner typing the slash command.
+  // Pin the indexed skill names once per conversation so >40-skill libraries
+  // keep a byte-identical skills prefix across turns.
+  const pinnedSkillNames = chat.conversationId
+    ? pinnedOwnerSkillsByConversation.get(chat.conversationId)
+    : undefined;
   const ownerSkills =
     toolsAvailable && !websiteOnly
       ? await createOwnerSkillsContext(
           new SkillsStudioService({ userDataDir: ctx.state.userDataDirectory }),
           {
+            ...(pinnedSkillNames ? { pinnedSkillNames } : {}),
             readOnlyMode: reviewOnly,
             task: chat.prompt,
           },
         ).catch(() => undefined)
       : undefined;
+  if (
+    ownerSkills &&
+    chat.conversationId &&
+    !pinnedOwnerSkillsByConversation.has(chat.conversationId)
+  ) {
+    if (pinnedOwnerSkillsByConversation.size >= 500) {
+      const oldestKey = pinnedOwnerSkillsByConversation.keys().next().value;
+      if (oldestKey) pinnedOwnerSkillsByConversation.delete(oldestKey);
+    }
+    pinnedOwnerSkillsByConversation.set(
+      chat.conversationId,
+      ownerSkills.indexedSkillNames,
+    );
+  }
   // Asking for something to happen at a time or on a repeat offers to set up
   // a scheduled task, approved on a card like any other change.
   const scheduleCreator = ctx.state.scheduleCreator;
