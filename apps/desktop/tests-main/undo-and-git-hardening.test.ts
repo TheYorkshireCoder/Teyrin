@@ -1,0 +1,272 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import {
+  hostGitCommit,
+  hostGitStatus,
+} from "../src/main/code-host-workspace.js";
+import {
+  CodeWorkspaces,
+  type CodeWorkspaceV1,
+} from "../src/main/code-workspaces.js";
+import { HostGit } from "../src/main/host-git.js";
+import type { CodeSandboxV1 } from "../src/main/code-sandbox.js";
+
+function git(cwd: string, args: readonly string[], env?: NodeJS.ProcessEnv) {
+  return execFileSync("git", [...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+}
+
+function unusedSandbox(): CodeSandboxV1 {
+  return {
+    available: async () => ({ available: false, reason: "test" }),
+    create: async () => {
+      throw new Error("unused");
+    },
+    destroy: async () => undefined,
+    exec: async () => {
+      throw new Error("unused");
+    },
+    run: async () => {
+      throw new Error("unused");
+    },
+  } as unknown as CodeSandboxV1;
+}
+
+function makeWorkspaces(stateDir: string): CodeWorkspaces {
+  let saved: readonly CodeWorkspaceV1[] = [];
+  return new CodeWorkspaces(
+    unusedSandbox(),
+    { load: () => saved, save: (next) => (saved = next) },
+    new HostGit(),
+    () => new Date(),
+    { snapshotRootDir: stateDir },
+  );
+}
+
+test("Finding 1 (Git direct folder): Undo Step 2 preserves manual edits made between steps, and Undo Step 1 stops on hand-edited file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "teyrin-f1-git-"));
+  const repo = join(root, "repo");
+  const stateDir = join(root, "state");
+  try {
+    await import("node:fs/promises").then((fs) =>
+      fs.mkdir(repo, { recursive: true }),
+    );
+    git(repo, ["init", "-b", "main"]);
+    git(repo, ["config", "user.name", "Test"]);
+    git(repo, ["config", "user.email", "test@example.com"]);
+    await writeFile(join(repo, "a.txt"), "a-orig\n");
+    await writeFile(join(repo, "b.txt"), "b-orig\n");
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-m", "initial"]);
+
+    const workspaces = makeWorkspaces(stateDir);
+    const ws = await workspaces.openFolder(repo, { mode: "direct" });
+
+    // Step 1: Teyrin edits a.txt
+    await workspaces.write(ws.id, "a.txt", "a-teyrin\n", "Edit a.txt");
+    const afterStep1 = workspaces.get(ws.id);
+    const c1 = afterStep1.checkpoints.at(-1)!.commit;
+
+    // Manual work between Step 1 and Step 2:
+    await writeFile(join(repo, "b.txt"), "b-hand-edited\n");
+    await writeFile(join(repo, "hand.txt"), "hand-created\n");
+    await writeFile(join(repo, "a.txt"), "a-teyrin\nhand-added-line\n");
+
+    // Step 2: Teyrin creates c.txt
+    await workspaces.write(ws.id, "c.txt", "c-teyrin\n", "Create c.txt");
+
+    // Undo Step 2 back to C1: ONLY c.txt should be removed; ALL manual work MUST survive!
+    await workspaces.undoTo(ws.id, c1);
+    assert.equal(
+      await readFile(join(repo, "b.txt"), "utf8"),
+      "b-hand-edited\n",
+    );
+    assert.equal(
+      await readFile(join(repo, "hand.txt"), "utf8"),
+      "hand-created\n",
+    );
+    assert.equal(
+      await readFile(join(repo, "a.txt"), "utf8"),
+      "a-teyrin\nhand-added-line\n",
+    );
+    await assert.rejects(readFile(join(repo, "c.txt"), "utf8"), /ENOENT/u);
+
+    // Undo Step 1 back to baseCommit: a.txt has a hand-added line -> MUST stop & warn!
+    await assert.rejects(
+      workspaces.undoTo(ws.id, ws.baseCommit),
+      /a\.txt.*changed outside Teyrin/u,
+    );
+    assert.equal(
+      await readFile(join(repo, "a.txt"), "utf8"),
+      "a-teyrin\nhand-added-line\n",
+    );
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("Finding 1 (Non-Git folder): Undo Step 2 preserves manual edits on tracked and untracked files, and Undo Step 1 stops on hand-edited file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "teyrin-f1-nongit-"));
+  const folder = join(root, "folder");
+  const stateDir = join(root, "state");
+  try {
+    await import("node:fs/promises").then((fs) =>
+      fs.mkdir(folder, { recursive: true }),
+    );
+    await writeFile(join(folder, "a.txt"), "a-orig\n");
+    await writeFile(join(folder, "b.txt"), "b-orig\n");
+
+    const workspaces = makeWorkspaces(stateDir);
+    const ws = await workspaces.openFolder(folder, { mode: "direct" });
+
+    // Step 1: Teyrin edits a.txt
+    await workspaces.write(ws.id, "a.txt", "a-teyrin\n", "Edit a.txt");
+    const c1 = workspaces.get(ws.id).checkpoints.at(-1)!.commit;
+
+    // Manual work between Step 1 and Step 2:
+    await writeFile(join(folder, "b.txt"), "b-hand-edited\n");
+    await writeFile(join(folder, "hand.txt"), "hand-created\n");
+    await writeFile(join(folder, "a.txt"), "a-teyrin\nhand-added-line\n");
+
+    // Step 2: Teyrin creates c.txt
+    await workspaces.write(ws.id, "c.txt", "c-teyrin\n", "Create c.txt");
+
+    // Undo Step 2 back to C1: ONLY c.txt removed; a.txt's hand line, b.txt, and hand.txt preserved!
+    await workspaces.undoTo(ws.id, c1);
+    assert.equal(
+      await readFile(join(folder, "b.txt"), "utf8"),
+      "b-hand-edited\n",
+    );
+    assert.equal(
+      await readFile(join(folder, "hand.txt"), "utf8"),
+      "hand-created\n",
+    );
+    assert.equal(
+      await readFile(join(folder, "a.txt"), "utf8"),
+      "a-teyrin\nhand-added-line\n",
+    );
+    await assert.rejects(readFile(join(folder, "c.txt"), "utf8"), /ENOENT/u);
+
+    // Undo Step 1 back to baseCommit: stops because a.txt was edited by hand!
+    await assert.rejects(
+      workspaces.undoTo(ws.id, ws.baseCommit),
+      /a\.txt.*changed outside Teyrin/u,
+    );
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("Finding 6: Undo works cleanly in Git repos with * text=auto, eol=crlf, and core.autocrlf=true", async () => {
+  for (const scenario of ["text-auto", "eol-crlf", "autocrlf-true"] as const) {
+    const root = await mkdtemp(join(tmpdir(), `teyrin-f6-${scenario}-`));
+    const repo = join(root, "repo");
+    const stateDir = join(root, "state");
+    try {
+      await import("node:fs/promises").then((fs) =>
+        fs.mkdir(repo, { recursive: true }),
+      );
+      git(repo, ["init", "-b", "main"]);
+      git(repo, ["config", "user.name", "Test"]);
+      git(repo, ["config", "user.email", "test@example.com"]);
+      if (scenario === "text-auto") {
+        await writeFile(join(repo, ".gitattributes"), "* text=auto\n");
+      } else if (scenario === "eol-crlf") {
+        await writeFile(join(repo, ".gitattributes"), "*.txt text eol=crlf\n");
+      } else {
+        git(repo, ["config", "core.autocrlf", "true"]);
+      }
+      await writeFile(join(repo, "note.txt"), "line1\r\nline2\r\n");
+      git(repo, ["add", "-A"]);
+      git(repo, ["commit", "-m", "initial"]);
+
+      const workspaces = makeWorkspaces(stateDir);
+      const ws = await workspaces.openFolder(repo, { mode: "direct" });
+      await workspaces.write(
+        ws.id,
+        "note.txt",
+        "line1\r\nline2\r\nline3\r\n",
+        "Update note",
+      );
+      await workspaces.undoTo(ws.id, ws.baseCommit);
+      const restored = await readFile(join(repo, "note.txt"), "utf8");
+      assert.equal(restored.replaceAll("\r\n", "\n"), "line1\nline2\n");
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  }
+});
+
+test("Findings 12 & 13: HostGit respects user core.autocrlf and personal core.excludesFile without leaking other global settings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "teyrin-f12-f13-"));
+  const repo = join(root, "repo");
+  const globalCfg = join(root, "global.gitconfig");
+  const personalIgnore = join(root, "personal.gitignore");
+  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const prevSystem = process.env.GIT_CONFIG_SYSTEM;
+  try {
+    await import("node:fs/promises").then((fs) =>
+      fs.mkdir(repo, { recursive: true }),
+    );
+    await writeFile(personalIgnore, "private-notes.txt\n");
+    await writeFile(
+      globalCfg,
+      `[core]\n\tautocrlf = true\n\texcludesFile = ${personalIgnore.replace(/\\/gu, "/")}\n`,
+    );
+
+    const cfgEnv = {
+      GIT_CONFIG_GLOBAL: globalCfg,
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
+    git(repo, ["init", "-b", "main"], cfgEnv);
+    git(repo, ["config", "user.name", "Test"], cfgEnv);
+    git(repo, ["config", "user.email", "test@example.com"], cfgEnv);
+    await writeFile(join(repo, "one.txt"), "hello\r\nworld\r\n");
+    await writeFile(join(repo, "two.txt"), "foo\r\nbar\r\n");
+    git(repo, ["add", "-A"], cfgEnv);
+    git(repo, ["commit", "-m", "initial"], cfgEnv);
+
+    // Create a private file ignored by the personal excludesFile.
+    await writeFile(join(repo, "private-notes.txt"), "secret personal note\n");
+
+    process.env.GIT_CONFIG_GLOBAL = globalCfg;
+    process.env.GIT_CONFIG_SYSTEM = "/dev/null";
+    const hostGit = new HostGit();
+    const local = {
+      isGitRepository: hostGit.isGitRepository.bind(hostGit),
+      runLocalGit: hostGit.runLocalGit.bind(hostGit),
+    };
+
+    // Unchanged CRLF files + personally ignored file should show clean status!
+    const status = await hostGitStatus(repo, local, [repo]);
+    assert.doesNotMatch(status, /one\.txt/u);
+    assert.doesNotMatch(status, /two\.txt/u);
+    assert.doesNotMatch(status, /private-notes\.txt/u);
+
+    // Edit ONLY one.txt and commit -> commit must include ONLY one.txt (never two.txt or private-notes.txt)!
+    await writeFile(join(repo, "one.txt"), "hello\r\nworld\r\nedited\r\n");
+    await hostGitCommit(repo, "edit one", local, [repo]);
+    const committedFiles = git(
+      repo,
+      ["show", "--pretty=", "--name-only", "HEAD"],
+      cfgEnv,
+    )
+      .trim()
+      .split(/\r?\n/u);
+    assert.deepEqual(committedFiles, ["one.txt"]);
+  } finally {
+    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+    if (prevSystem === undefined) delete process.env.GIT_CONFIG_SYSTEM;
+    else process.env.GIT_CONFIG_SYSTEM = prevSystem;
+    await rm(root, { force: true, recursive: true });
+  }
+});

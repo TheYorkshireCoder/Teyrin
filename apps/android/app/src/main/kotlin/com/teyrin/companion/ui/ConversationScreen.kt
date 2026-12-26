@@ -175,6 +175,11 @@ fun ConversationScreen(
         val remaining = submittingApprovalIds.intersect(activeIds)
         if (remaining != submittingApprovalIds) submittingApprovalIds = remaining
     }
+    LaunchedEffect(state.errorMessage, state.connectionState) {
+        if (state.errorMessage != null && submittingApprovalIds.isNotEmpty()) {
+            submittingApprovalIds = emptySet()
+        }
+    }
     val dismissedDraftId = pendingDismissDraftId
     if (dismissedDraftId != null) {
         AlertDialog(

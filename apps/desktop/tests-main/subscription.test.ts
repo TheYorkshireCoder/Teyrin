@@ -560,3 +560,56 @@ test("B03: returning subscriber uses signed resubscribe URL and fails closed on 
     },
   );
 });
+
+test("Finding 9: toggling free starter models on and off after a plan ends preserves previousLicence for resubscription", async () => {
+  let resubscribeCalled = 0;
+  await withRuntime(
+    {
+      activate: (body) => ({ body: licenceFor(body["deviceId"]!) }),
+      "free-pass": (body) => ({
+        body: {
+          freePass: signFreePass(
+            {
+              deviceId: body["deviceId"]!,
+              expiresAt: START + 100 * DAY,
+              issuedAt: START + 60 * DAY,
+              v: 1,
+            },
+            privateKey,
+          ),
+        },
+      }),
+      renew: () => ({
+        body: {
+          error: {
+            code: "subscription_ended",
+            message: "Subscription ended.",
+          },
+        },
+        status: 403,
+      }),
+      "resubscribe-url": (body) => {
+        resubscribeCalled += 1;
+        return {
+          body: {
+            url: `https://billing.example/subscribe?plan=${body["plan"]}&seats=${body["seats"]}&claim=${body["claim"]}&prev=sub_1&exp=9999999999&sig=kept`,
+          },
+        };
+      },
+    },
+    async ({ clock, opened, runtime }) => {
+      await runtime.activateWithCode("ABCDE");
+      clock.now = START + 60 * DAY;
+      await runtime.refresh(true);
+
+      // Toggle free starter models ON, then OFF
+      await runtime.setFreeModelsEnabled(true);
+      await runtime.setFreeModelsEnabled(false);
+
+      // Resubscribing MUST still use resubscribe-url with previousLicence intact!
+      await runtime.subscribe({ plan: "professional", seats: 1 });
+      assert.equal(resubscribeCalled, 1);
+      assert.match(opened[0]!, /prev=sub_1.*sig=kept/u);
+    },
+  );
+});

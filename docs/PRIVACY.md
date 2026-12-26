@@ -30,6 +30,12 @@ advertising and no automatic crash reports.
   Android phone also keeps recent chats, encrypted with a key held by Android; an
   iPhone does not. Files you open from either are saved in the app's private
   storage. Unpairing clears them.
+- **Local Undo snapshots and Work Studio drafts.** When you let Teyrin edit an
+  ordinary folder that does not use Git, Teyrin keeps private Undo snapshots on
+  your computer (inside Teyrin's `code-snapshots` folder with owner-only
+  permissions, capped at about 50 MB per folder) so changes can be reversed
+  safely. Unsaved edits in Work Studio are also kept locally in the app's
+  storage on your computer so work is not lost if you switch tabs.
 - **Diagnostic and crash records** are plain text files in Teyrin's `logs`
   folder. They say what failed and where in Teyrin's code. Keys, e-mail addresses
   and home folder names are removed, but an error message can occasionally quote

@@ -316,6 +316,9 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
           ...(saved.claim ? { claim: saved.claim } : {}),
           deviceId: saved.deviceId,
           ...(saved.licence ? { licence: saved.licence } : {}),
+          ...(saved.previousLicence
+            ? { previousLicence: saved.previousLicence }
+            : {}),
           schemaVersion: 1,
         };
         await this.#save(next);

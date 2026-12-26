@@ -249,7 +249,7 @@ export class HostGit {
     } = {},
   ): Promise<HostGitRunResultV1> {
     const resolved = resolve(hostPath);
-    const scratch = await this.#scratch(options.fallbackAuthor);
+    const scratch = await this.#scratch(options.fallbackAuthor, true);
     try {
       const baseEnv = localGitEnvironment(
         scratch.path,
@@ -743,7 +743,7 @@ export class HostGit {
         "Worktree path must be distinct from the repository root.",
       );
     await mkdir(dirname(resolvedWorktree), { recursive: true });
-    const scratch = await this.#scratch();
+    const scratch = await this.#scratch(undefined, true);
     try {
       const safeDirectories = [resolvedRepo, resolvedWorktree];
       if (isTeyrinWorktreePath(resolvedWorktree)) {
@@ -862,7 +862,7 @@ export class HostGit {
     const resolved = resolve(hostPath);
     if (!(await this.isGitRepository(resolved)))
       throw new HostGitError(`"${resolved}" is not a git repository.`);
-    const scratch = await this.#scratch();
+    const scratch = await this.#scratch(undefined, true);
     const safeDirectories = options.safeDirectories ?? [resolved];
     const baseArgs = [
       "-c",
@@ -976,16 +976,108 @@ export class HostGit {
     }
   }
 
-  async #scratch(fallbackAuthor?: HostGitAuthorV1): Promise<{
+  async #readSafeGlobalCoreSettings(scratch: string): Promise<{
+    readonly autocrlf?: string;
+    readonly eol?: string;
+    readonly excludesFile?: string;
+  }> {
+    const env = readOnlyConfigEnvironment(scratch);
+    const readKey = async (
+      args: readonly string[],
+    ): Promise<string | undefined> => {
+      try {
+        const res = await this.#gitRaw(scratch, args, {
+          env,
+          maxOutputBytes: 4_096,
+          timeoutMs: AUTHOR_TIMEOUT_MS,
+        });
+        if (res.exitCode !== 0) return undefined;
+        const val = res.output.trim();
+        return val.length > 0 ? val : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const [rawAutocrlf, rawEol, rawExcludes] = await Promise.all([
+      readKey(["config", "--get", "core.autocrlf"]),
+      readKey(["config", "--get", "core.eol"]),
+      readKey(["config", "--path", "--get", "core.excludesFile"]),
+    ]);
+    const autocrlfNorm = rawAutocrlf?.toLowerCase();
+    const autocrlf =
+      autocrlfNorm === "true" ||
+      autocrlfNorm === "false" ||
+      autocrlfNorm === "input"
+        ? autocrlfNorm
+        : undefined;
+    const eolNorm = rawEol?.toLowerCase();
+    const eol =
+      eolNorm === "lf" || eolNorm === "crlf" || eolNorm === "native"
+        ? eolNorm
+        : undefined;
+
+    const candidateExcludes: string[] = [];
+    if (rawExcludes && !/[\r\n\0]/u.test(rawExcludes)) {
+      candidateExcludes.push(rawExcludes);
+    } else {
+      if (process.env.XDG_CONFIG_HOME) {
+        candidateExcludes.push(
+          join(process.env.XDG_CONFIG_HOME, "git", "ignore"),
+        );
+      }
+      const home = process.env.HOME ?? process.env.USERPROFILE;
+      if (home) {
+        candidateExcludes.push(join(home, ".config", "git", "ignore"));
+      }
+    }
+    let excludesFile: string | undefined;
+    for (const candidate of candidateExcludes) {
+      if (/[\r\n\0]/u.test(candidate)) continue;
+      try {
+        const info = await stat(candidate);
+        if (info.isFile()) {
+          excludesFile = candidate.replace(/\\/gu, "/");
+          break;
+        }
+      } catch {
+        // Ignore missing default ignore files.
+      }
+    }
+    return {
+      ...(autocrlf ? { autocrlf } : {}),
+      ...(eol ? { eol } : {}),
+      ...(excludesFile ? { excludesFile } : {}),
+    };
+  }
+
+  async #scratch(
+    fallbackAuthor?: HostGitAuthorV1,
+    includeSafeCore = false,
+  ): Promise<{
     readonly dispose: () => Promise<void>;
     readonly path: string;
   }> {
     const path = await mkdtemp(join(tmpdir(), "teyrin-git-"));
     await mkdir(join(path, "hooks"));
-    const gitconfig = fallbackAuthor
-      ? `[user]\n\tname = ${fallbackAuthor.name.replace(/[\r\n\0]/gu, " ")}\n\temail = ${fallbackAuthor.email.replace(/[\r\n\0\s]/gu, "")}\n`
-      : "";
-    await writeFile(join(path, "gitconfig"), gitconfig);
+    const safeCore = includeSafeCore
+      ? await this.#readSafeGlobalCoreSettings(path)
+      : {};
+    const sections: string[] = [];
+    if (fallbackAuthor) {
+      sections.push(
+        `[user]\n\tname = ${fallbackAuthor.name.replace(/[\r\n\0]/gu, " ")}\n\temail = ${fallbackAuthor.email.replace(/[\r\n\0\s]/gu, "")}\n`,
+      );
+    }
+    const coreLines: string[] = [];
+    if (safeCore.autocrlf) coreLines.push(`\tautocrlf = ${safeCore.autocrlf}`);
+    if (safeCore.eol) coreLines.push(`\teol = ${safeCore.eol}`);
+    if (safeCore.excludesFile) {
+      coreLines.push(`\texcludesFile = ${safeCore.excludesFile}`);
+    }
+    if (coreLines.length > 0) {
+      sections.push(`[core]\n${coreLines.join("\n")}\n`);
+    }
+    await writeFile(join(path, "gitconfig"), sections.join(""));
     return { dispose: () => rm(path, { force: true, recursive: true }), path };
   }
 
@@ -1246,6 +1338,15 @@ function readOnlyConfigEnvironment(
       : {}),
     TEMP: scratch,
     TMP: scratch,
+    ...(process.env.GIT_CONFIG_GLOBAL
+      ? { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL }
+      : {}),
+    ...(process.env.GIT_CONFIG_SYSTEM
+      ? { GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM }
+      : {}),
+    ...(process.env.GIT_CONFIG_NOSYSTEM
+      ? { GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM }
+      : {}),
     ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
     ...(process.env.USERPROFILE
       ? { USERPROFILE: process.env.USERPROFILE }

@@ -1,6 +1,6 @@
 {
   "name": "@teyrin/desktop",
-  "version": "0.10.10",
+  "version": "0.10.11",
   "private": true,
   "description": "Teyrin desktop application",
   "desktopName": "teyrin.desktop",
@@ -79,7 +79,7 @@
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.4",
     "@vitejs/plugin-react": "6.0.5",
-    "electron": "43.9.1",
+    "electron": "43.10.1",
     "electron-builder": "26.15.3",
     "fflate": "0.8.3",
     "highlight.js": "11.12.0",

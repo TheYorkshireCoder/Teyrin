@@ -51,6 +51,7 @@ interface PlanBridge {
     readonly interval?: BillingInterval;
     readonly plan: PaidPlanId;
     readonly seats: number;
+    readonly startFresh?: boolean;
   }) => Promise<PlanView>;
   readonly topUp?: () => Promise<unknown>;
   readonly setTopUpConsent?: (input: {
@@ -132,6 +133,11 @@ export function PlanCard({
   const [interval, setInterval] = useState<BillingInterval>("monthly");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [freshSubscribeOffer, setFreshSubscribeOffer] = useState<{
+    readonly interval?: BillingInterval;
+    readonly plan: PaidPlanId;
+    readonly seats: number;
+  } | null>(null);
   const [code, setCode] = useState("");
   const [seats, setSeats] = useState(2);
   const [consentCapUsd, setConsentCapUsd] = useState("1.00");
@@ -561,13 +567,26 @@ export function PlanCard({
                               (!Number.isInteger(seats) || seats < 1))
                           }
                           onClick={() =>
-                            void run(() =>
-                              bridge.subscribe({
+                            void run(async () => {
+                              const req = {
                                 ...(hasAnnualOption ? { interval } : {}),
                                 plan: entry.id,
                                 seats: entry.id === "business" ? seats : 1,
-                              }),
-                            )
+                              };
+                              setFreshSubscribeOffer(null);
+                              try {
+                                return await bridge.subscribe(req);
+                              } catch (err) {
+                                const msg = errorMessage(
+                                  err,
+                                  "That didn't work. Try again.",
+                                );
+                                if (/hello@teyrin\.app/u.test(msg)) {
+                                  setFreshSubscribeOffer(req);
+                                }
+                                throw err;
+                              }
+                            })
                           }
                           type="button"
                         >
@@ -611,9 +630,27 @@ export function PlanCard({
         </>
       )}
       {notice && (
-        <p className="notice" role="status">
-          {notice}
-        </p>
+        <div className="notice" role="status">
+          <p style={{ margin: 0 }}>{notice}</p>
+          {freshSubscribeOffer && (
+            <div style={{ marginTop: "0.5rem" }}>
+              <button
+                className="secondary-button"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const req = freshSubscribeOffer;
+                    setFreshSubscribeOffer(null);
+                    return bridge.subscribe({ ...req, startFresh: true });
+                  })
+                }
+                type="button"
+              >
+                Start a fresh subscription instead
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </section>
   );

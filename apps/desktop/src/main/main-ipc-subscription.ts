@@ -63,11 +63,13 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
         interval?: unknown;
         plan?: unknown;
         seats?: unknown;
+        startFresh?: unknown;
       };
       return (await loading).subscribe({
         interval: input.interval,
         plan: input.plan,
         seats: input.seats,
+        ...(input.startFresh === true ? { startFresh: true } : {}),
       });
     },
   );

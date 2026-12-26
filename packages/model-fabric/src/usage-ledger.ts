@@ -90,6 +90,16 @@ export function usageCostUsd(
   );
 }
 
+/**
+ * DeepSeek API offers 50% off-peak pricing daily from 16:30 to 00:30 UTC
+ * for direct API-key requests.
+ */
+export function isDeepSeekOffPeakUtc(nowMs = Date.now()): boolean {
+  const date = new Date(nowMs);
+  const utcMinutes = date.getUTCHours() * 60 + date.getUTCMinutes();
+  return utcMinutes >= 16 * 60 + 30 || utcMinutes < 30;
+}
+
 export class UsageLedger {
   private readonly records: UsageRecord[] = [];
 
@@ -97,7 +107,10 @@ export class UsageLedger {
     request: ModelRequest,
     completion: ModelCompletedEvent,
     capability: ModelCapability,
-    options?: { readonly providerReportedCostUsd?: number },
+    options?: {
+      readonly nowMs?: number;
+      readonly providerReportedCostUsd?: number;
+    },
   ): UsageRecord {
     const rawReported =
       options?.providerReportedCostUsd ??
@@ -114,11 +127,17 @@ export class UsageLedger {
         : capability.pricing
           ? "token_estimated"
           : "unknown_reserved";
+    const offPeakMultiplier =
+      completion.provider === "deepseek" &&
+      isDeepSeekOffPeakUtc(options?.nowMs ?? Date.now())
+        ? 0.5
+        : 1;
     const costUsd =
       spendProvenance === "provider_reported"
         ? providerReportedCostUsd
         : spendProvenance === "token_estimated" && capability.pricing
-          ? usageCostUsd(completion.usage, capability.pricing)
+          ? usageCostUsd(completion.usage, capability.pricing) *
+            offPeakMultiplier
           : undefined;
     const record: UsageRecord = {
       ...(costUsd !== undefined ? { costUsd } : {}),

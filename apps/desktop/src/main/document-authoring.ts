@@ -2148,8 +2148,8 @@ export class DocumentAuthoring {
     const currency =
       typeof given["currency"] === "string" && given["currency"].trim()
         ? given["currency"].trim().toUpperCase().slice(0, 8)
-        : "GBP";
-    const decimals = writer.currencyDecimals(currency);
+        : "";
+    const decimals = writer.currencyDecimals(currency || "GBP");
     const scale = 10 ** Math.max(0, decimals);
     const rawSuppliers = Array.isArray(given["suppliers"])
       ? given["suppliers"]
@@ -2205,6 +2205,10 @@ export class DocumentAuthoring {
           typeof entry["id"] === "string" && entry["id"].trim()
             ? entry["id"].trim()
             : `supplier_${sIdx + 1}`;
+        const supplierCurrency =
+          typeof entry["currency"] === "string" && entry["currency"].trim()
+            ? entry["currency"].trim().toUpperCase().slice(0, 8)
+            : undefined;
         const rawVat =
           typeof entry["vatBasis"] === "string" ? entry["vatBasis"].trim() : "";
         const vatBasis = (
@@ -2220,7 +2224,7 @@ export class DocumentAuthoring {
             const rawStatus =
               typeof item["status"] === "string" ? item["status"].trim() : "";
             const status = (
-              validStatus.has(rawStatus) ? rawStatus : "confirmed"
+              validStatus.has(rawStatus) ? rawStatus : "unresolved_scope"
             ) as OfficeWriterModule.QuoteComparisonStatusV1;
             const rawAmount = item["amount"];
             const amountMinor =
@@ -2255,7 +2259,13 @@ export class DocumentAuthoring {
                 : {}),
             };
           });
-        return { id, items, name, vatBasis };
+        return {
+          ...(supplierCurrency ? { currency: supplierCurrency } : {}),
+          id,
+          items,
+          name,
+          vatBasis,
+        };
       });
 
     const result = writer.evaluateQuoteComparison({

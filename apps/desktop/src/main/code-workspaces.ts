@@ -141,6 +141,7 @@ export interface CheckpointV1 {
   readonly actor?: CheckpointActorV1;
   readonly headBranch?: string;
   readonly headCommit?: string;
+  readonly preStepCommit?: string;
 }
 
 export type CodeWorkspaceSourceV1 =
@@ -1253,16 +1254,19 @@ export class CodeWorkspaces {
       throw new CodeWorkspaceError("A file can be at most 1 MB.");
     const direct = this.#directHost(workspace);
     if (direct) {
-      if (!direct.isGit) {
-        await this.#wrapHost(() =>
-          this.#nonGitTracker(id, direct.hostPath).recordBeforeMutation([file]),
-        );
-      }
+      const preStepCommit = await this.#prepareDirectMutation(
+        id,
+        direct,
+        label,
+        [file],
+      );
       const message = await this.#wrapHost(() =>
         writeHostFile(direct.hostPath, file, content, options?.createOnly),
       );
       this.#markHostDirty(id);
-      await this.checkpoint(id, label, actor);
+      await this.checkpoint(id, label, actor, {
+        ...(preStepCommit ? { preStepCommit } : {}),
+      });
       return message;
     }
     const result = await this.sandbox.run(
@@ -1365,10 +1369,9 @@ export class CodeWorkspaces {
         (await this.#wrapHost(() => hostEntryKind(direct.hostPath, path)))
       )
         continue;
-      if (direct && !direct.isGit)
-        await this.#wrapHost(() =>
-          this.#nonGitTracker(id, direct.hostPath).recordBeforeMutation([path]),
-        );
+      const preStepCommit = direct
+        ? await this.#prepareDirectMutation(id, direct, `Save ${path}`, [path])
+        : undefined;
       const outcome = direct
         ? await this.#wrapHost(() =>
             placeHostDocument(direct.hostPath, path, bytes, ownSha256),
@@ -1380,7 +1383,9 @@ export class CodeWorkspaces {
         sha256: createHash("sha256").update(bytes).digest("hex"),
       });
       if (direct) this.#markHostDirty(id);
-      await this.checkpoint(id, `Save ${path}`, actor);
+      await this.checkpoint(id, `Save ${path}`, actor, {
+        ...(preStepCommit ? { preStepCommit } : {}),
+      });
       return {
         path,
         replaced: outcome === "replaced",
@@ -1467,16 +1472,19 @@ export class CodeWorkspaces {
     }
     const direct = this.#directHost(workspace);
     if (direct) {
-      if (!direct.isGit) {
-        await this.#wrapHost(() =>
-          this.#nonGitTracker(id, direct.hostPath).recordBeforeMutation([file]),
-        );
-      }
+      const preStepCommit = await this.#prepareDirectMutation(
+        id,
+        direct,
+        label,
+        [file],
+      );
       const message = await this.#wrapHost(() =>
         replaceHostFile(direct.hostPath, file, edits),
       );
       this.#markHostDirty(id);
-      await this.checkpoint(id, label, actor);
+      await this.checkpoint(id, label, actor, {
+        ...(preStepCommit ? { preStepCommit } : {}),
+      });
       return message;
     }
     const payload = Buffer.from(
@@ -1525,16 +1533,19 @@ export class CodeWorkspaces {
     const file = assertNotGitPath(assertRelativePath(path));
     const direct = this.#directHost(workspace);
     if (direct) {
-      if (!direct.isGit) {
-        await this.#wrapHost(() =>
-          this.#nonGitTracker(id, direct.hostPath).recordBeforeMutation([file]),
-        );
-      }
+      const preStepCommit = await this.#prepareDirectMutation(
+        id,
+        direct,
+        label,
+        [file],
+      );
       const message = await this.#wrapHost(() =>
         deleteHostPath(direct.hostPath, file),
       );
       this.#markHostDirty(id, file);
-      await this.checkpoint(id, label, actor);
+      await this.checkpoint(id, label, actor, {
+        ...(preStepCommit ? { preStepCommit } : {}),
+      });
       return message;
     }
     const result = await this.sandbox.run(
@@ -1572,14 +1583,12 @@ export class CodeWorkspaces {
       );
     const direct = this.#directHost(workspace);
     if (direct) {
-      if (!direct.isGit) {
-        await this.#wrapHost(() =>
-          this.#nonGitTracker(id, direct.hostPath).recordBeforeMutation([
-            src,
-            dst,
-          ]),
-        );
-      }
+      const preStepCommit = await this.#prepareDirectMutation(
+        id,
+        direct,
+        label,
+        [src, dst],
+      );
       const message = await this.#wrapHost(() =>
         moveHostPath(direct.hostPath, src, dst, {
           hostGit: this.#hostGitLocal(),
@@ -1588,7 +1597,9 @@ export class CodeWorkspaces {
         }),
       );
       this.#markHostDirty(id, src);
-      await this.checkpoint(id, label, actor);
+      await this.checkpoint(id, label, actor, {
+        ...(preStepCommit ? { preStepCommit } : {}),
+      });
       return message;
     }
     const result = await this.sandbox.run(
@@ -1634,6 +1645,13 @@ export class CodeWorkspaces {
       throw new CodeWorkspaceError("A patch can be at most 2 MB.");
     const direct = this.#directHost(workspace);
     if (direct) {
+      const patchPaths = extractPatchTargetPaths(patch);
+      const preStepCommit = await this.#prepareDirectMutation(
+        id,
+        direct,
+        label,
+        patchPaths,
+      );
       if (!direct.isGit || !this.hostGit.applyPatchToHost) {
         try {
           const applied = await applyUnifiedPatchToDirectory(
@@ -1641,7 +1659,9 @@ export class CodeWorkspaces {
             patch,
           );
           this.#markHostDirty(id);
-          await this.checkpoint(id, label, actor);
+          await this.checkpoint(id, label, actor, {
+            ...(preStepCommit ? { preStepCommit } : {}),
+          });
           return applied.summary;
         } catch (error) {
           const detail =
@@ -1666,7 +1686,9 @@ export class CodeWorkspaces {
         );
       }
       this.#markHostDirty(id);
-      await this.checkpoint(id, label, actor);
+      await this.checkpoint(id, label, actor, {
+        ...(preStepCommit ? { preStepCommit } : {}),
+      });
       return message || "Patch applied.";
     }
     const result = await this.sandbox.run(
@@ -1953,6 +1975,12 @@ export class CodeWorkspaces {
     const file = assertNotGitPath(assertRelativePath(filePath));
     const direct = this.#directHost(workspace);
     if (direct) {
+      const preStepCommit = await this.#prepareDirectMutation(
+        id,
+        direct,
+        `Reverted ${file}`,
+        [file],
+      );
       const diffBase = this.#diffBaseCommit(workspace);
       const message = direct.isGit
         ? await this.#wrapHost(() =>
@@ -1968,7 +1996,9 @@ export class CodeWorkspaces {
             this.#nonGitTracker(id, direct.hostPath).revertFile(file),
           );
       this.#markHostDirty(id);
-      await this.checkpoint(id, `Reverted ${file}`, actor);
+      await this.checkpoint(id, `Reverted ${file}`, actor, {
+        ...(preStepCommit ? { preStepCommit } : {}),
+      });
       return message;
     }
     const diffFiles = await this.parsedDiff(id);
@@ -2052,6 +2082,12 @@ export class CodeWorkspaces {
           "Hunk-level revert requires a git repository; use revertFile or Undo instead.",
         );
       }
+      const preStepCommit = await this.#prepareDirectMutation(
+        id,
+        direct,
+        `Reverted hunk in ${file}`,
+        [file],
+      );
       const diffBase = this.#diffBaseCommit(workspace);
       const message = await this.#wrapHost(() =>
         hostGitRevertHunk(
@@ -2064,7 +2100,9 @@ export class CodeWorkspaces {
         ),
       );
       this.#markHostDirty(id);
-      await this.checkpoint(id, `Reverted hunk in ${file}`, actor);
+      await this.checkpoint(id, `Reverted hunk in ${file}`, actor, {
+        ...(preStepCommit ? { preStepCommit } : {}),
+      });
       return message;
     }
     const files = await this.parsedDiff(id);
@@ -2909,6 +2947,12 @@ export class CodeWorkspaces {
       if (!direct.isGit) {
         throw new CodeWorkspaceError("This folder is not a git repository.");
       }
+      const preStepCommit = await this.#prepareDirectMutation(
+        id,
+        direct,
+        `Commit: ${message.split("\n")[0]!.slice(0, 80)}`,
+        [],
+      );
       const summary = await this.#wrapHost(() =>
         hostGitCommit(
           direct.hostPath,
@@ -2923,6 +2967,7 @@ export class CodeWorkspaces {
         id,
         `Commit: ${message.split("\n")[0]!.slice(0, 80)}`,
         actor,
+        { ...(preStepCommit ? { preStepCommit } : {}) },
       );
       return summary;
     }
@@ -2950,11 +2995,55 @@ export class CodeWorkspaces {
     return result.output.trim();
   }
 
+  /**
+   * Captures any manual edits made outside Teyrin right before a direct-host
+   * step runs, so undoing this step later only touches files changed by this
+   * step and never deletes unrelated manual work.
+   */
+  async #prepareDirectMutation(
+    id: string,
+    direct: {
+      readonly hostPath: string;
+      readonly isGit: boolean;
+      readonly safeDirectories: readonly string[];
+    },
+    label: string,
+    relPaths: readonly string[],
+  ): Promise<string | undefined> {
+    if (!direct.isGit) {
+      if (relPaths.length > 0) {
+        await this.#wrapHost(() =>
+          this.#nonGitTracker(id, direct.hostPath).recordBeforeMutation(
+            relPaths,
+          ),
+        );
+      }
+      return undefined;
+    }
+    const workspace = this.get(id);
+    const last = workspace.checkpoints.at(-1);
+    const prevHeadCommit = last?.headCommit ?? workspace.baseCommit;
+    const prevHeadBranch = last?.headBranch ?? workspace.baseBranch ?? "";
+    const pre = await this.#wrapHost(() =>
+      hostGitCheckpoint(
+        direct.hostPath,
+        `Pre-step: ${label.slice(0, 160)}`,
+        prevHeadCommit,
+        prevHeadBranch,
+        workspace.baseCommit,
+        this.#hostGitLocal(),
+        direct.safeDirectories,
+      ),
+    );
+    return pre?.commit ?? last?.commit ?? workspace.baseCommit;
+  }
+
   /** Records the working tree (and HEAD state) as a checkpoint when it changed. */
   async checkpoint(
     id: string,
     label: string,
     actor?: CheckpointActorV1,
+    options?: { readonly preStepCommit?: string },
   ): Promise<CheckpointV1 | undefined> {
     const workspace = this.get(id);
     const last = workspace.checkpoints.at(-1);
@@ -3001,6 +3090,9 @@ export class CodeWorkspaces {
         ...(actor ? { actor } : {}),
         ...(created.headBranch ? { headBranch: created.headBranch } : {}),
         ...(created.headCommit ? { headCommit: created.headCommit } : {}),
+        ...(options?.preStepCommit
+          ? { preStepCommit: options.preStepCommit }
+          : {}),
       };
       this.#update(id, {
         ...workspace,
@@ -3089,9 +3181,14 @@ export class CodeWorkspaces {
       if (direct.isGit) {
         const fromCommit =
           workspace.checkpoints.at(-1)?.commit ?? workspace.baseCommit;
-        const undoneCommits = workspace.checkpoints
-          .slice(index + 1)
-          .map((entry) => entry.commit);
+        const undoneEntries = workspace.checkpoints.slice(index + 1);
+        const undoneCommits = undoneEntries.map((entry) => entry.commit);
+        const undoneSteps = undoneEntries.map((entry) => ({
+          commit: entry.commit,
+          ...(entry.preStepCommit
+            ? { preStepCommit: entry.preStepCommit }
+            : {}),
+        }));
         await this.#wrapHost(() =>
           hostGitUndoTo(direct.hostPath, target, {
             fromCommit,
@@ -3100,6 +3197,7 @@ export class CodeWorkspaces {
             ...(targetHeadBranch ? { targetHeadBranch } : {}),
             ...(targetHeadCommit ? { targetHeadCommit } : {}),
             undoneCommits,
+            undoneSteps,
           }),
         );
       } else {
@@ -4761,4 +4859,19 @@ export function isMissingToolchainFailure(result: {
   readonly output: string;
 }): boolean {
   return result.exitCode === 127 && MISSING_TOOLCHAIN_RE.test(result.output);
+}
+
+function extractPatchTargetPaths(patch: string): string[] {
+  const seen = new Set<string>();
+  for (const line of patch.split(/\r?\n/u)) {
+    const match = /^(?:---|\+\+\+)\s+(?:[ab]\/)?([^\t\r\n]+)/u.exec(line);
+    const raw = match?.[1]?.trim();
+    if (!raw || raw === "/dev/null") continue;
+    try {
+      seen.add(assertNotGitPath(assertRelativePath(raw)));
+    } catch {
+      // Ignore unparseable header paths; patch application validates strictly.
+    }
+  }
+  return [...seen];
 }

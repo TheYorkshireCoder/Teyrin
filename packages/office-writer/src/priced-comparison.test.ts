@@ -118,21 +118,7 @@ test("quote comparison uses exact BigInt minor-unit arithmetic and builds verifi
         id: "penny_test",
         items: [
           {
-            amountMinor: 10n,
-            id: "p1",
-            label: "Bolt A",
-            sourceRef: "ExactPence.pdf#page=1",
-            status: "confirmed",
-          },
-          {
-            amountMinor: 20n,
-            id: "p2",
-            label: "Bolt B",
-            sourceRef: "ExactPence.pdf#page=1",
-            status: "confirmed",
-          },
-          {
-            amountMinor: 1_839_971n,
+            amountMinor: 1_840_001n,
             id: "build",
             label: "Main build",
             sourceRef: "ExactPence.pdf#page=1",
@@ -864,5 +850,259 @@ test("W03: duplicate supplier display names join by immutable Supplier ID withou
   assert.equal(
     parsed.sheets[0]!.rows[4]![7]!.computed,
     "Lowest adjusted: Northgate Builders [northgate] (leads by 350.00)",
+  );
+});
+
+test("Finding 2: single-supplier scope omission pauses 2-quote and 3-quote comparisons, negative discounts stay resolved in workbook, and currency conflicts pause ranking", () => {
+  // 1. Two quotes: A prices roof + scaffolding, B prices only roof -> MUST pause ranking!
+  const twoQuoteOmission = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Two Quote Roof",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "roof",
+            label: "Roofing",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 250_000n,
+            id: "scaffold",
+            label: "Scaffolding",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "roof",
+            label: "Roofing",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(twoQuoteOmission.rankingBlocked, true);
+  assert.deepEqual(twoQuoteOmission.leaderIds, []);
+  assert.ok(
+    twoQuoteOmission.exceptions.some(
+      (e) => e.kind === "missing_scope" && e.supplierName === "Supplier B",
+    ),
+  );
+
+  // 2. Three quotes: only A prices scaffolding -> MUST pause ranking!
+  const threeQuoteSingle = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Three Quote Single Extra",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "roof",
+            label: "Roofing",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 250_000n,
+            id: "scaffold",
+            label: "Scaffolding",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "roof",
+            label: "Roofing",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "c",
+        items: [
+          {
+            amountMinor: 1_100_000n,
+            id: "roof",
+            label: "Roofing",
+            sourceRef: "C.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier C",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(threeQuoteSingle.rankingBlocked, true);
+  assert.deepEqual(threeQuoteSingle.leaderIds, []);
+
+  // 3. Negative discount line -> chat AND Excel workbook agree on winner (never Unresolved)!
+  const withDiscount = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Discount Comparison",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: -150_000n,
+            id: "discount",
+            label: "Early-booking discount",
+            sourceRef: "A.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 900_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 0n,
+            id: "discount",
+            label: "No discount",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(withDiscount.rankingBlocked, false);
+  assert.deepEqual(withDiscount.leaderIds, ["a"]);
+  assert.equal(withDiscount.winningGapMinor, 50_000n);
+  const discBytes = buildQuoteComparisonWorkbook(withDiscount);
+  assert.deepEqual(verifyWorkbookFormulas(discBytes).mismatches, []);
+  const discParsed = parseWorkbookDataV1(discBytes);
+  assert.equal(discParsed.sheets[0]!.rows[1]![4]!.computed, 8500);
+  assert.equal(discParsed.sheets[0]!.rows[1]![5]!.computed, 0);
+  assert.equal(
+    discParsed.sheets[0]!.rows[3]![7]!.computed,
+    "Lowest adjusted: Supplier A (leads by 500.00)",
+  );
+
+  // 4. Conflicting currencies & missing currency -> pause ranking with currency_conflict!
+  const mixedCurrency = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Mixed Currency",
+    suppliers: [
+      {
+        currency: "GBP",
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "UK Builder",
+        vatBasis: "ex_vat",
+      },
+      {
+        currency: "EUR",
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "EU Builder",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(mixedCurrency.rankingBlocked, true);
+  assert.ok(
+    mixedCurrency.exceptions.some((e) => e.kind === "currency_conflict"),
+  );
+
+  const missingCurrency = evaluateQuoteComparison({
+    currency: "",
+    projectTitle: "No Currency",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_000_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_100_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(missingCurrency.rankingBlocked, true);
+  assert.ok(
+    missingCurrency.exceptions.some((e) => e.kind === "currency_conflict"),
   );
 });

@@ -4776,3 +4776,51 @@ test("current reviewed models carry verified Artificial Analysis scores only", (
   }
   assert.equal(teyrinRegistry.eligible(request).length, 6);
 });
+
+test("Finding 10: Mistral Large/Small prices match current catalogue and DeepSeek applies 50% off-peak UTC discount", async () => {
+  const { isDeepSeekOffPeakUtc } = await import("./index.js");
+  const entries = reviewedCatalogueFor(["mistral", "deepseek"]);
+  const mistralLarge = entries.find(
+    (c) => c.provider === "mistral" && c.model === "mistral-large-latest",
+  );
+  const mistralSmall = entries.find(
+    (c) => c.provider === "mistral" && c.model === "mistral-small-latest",
+  );
+  assert.equal(mistralLarge?.pricing?.promptPerMillionTokens, 0.7);
+  assert.equal(mistralLarge?.pricing?.completionPerMillionTokens, 2.1);
+  assert.equal(mistralSmall?.pricing?.promptPerMillionTokens, 0.15);
+  assert.equal(mistralSmall?.pricing?.completionPerMillionTokens, 0.6);
+
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 12, 0)), false);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 16, 29)), false);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 16, 30)), true);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 0, 29)), true);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 0, 30)), false);
+
+  const deepseekFlash = entries.find(
+    (c) => c.provider === "deepseek" && c.model === "deepseek-flash",
+  )!;
+  const ledger = new UsageLedger();
+  const baseComp = {
+    content: [{ text: "ok", type: "text" as const }],
+    finishReason: "stop" as const,
+    model: "deepseek-flash",
+    occurredAt: "2026-12-26T12:00:00.000Z",
+    provider: "deepseek",
+    requestId: request.id,
+    type: "response.completed" as const,
+    usage: {
+      completionTokens: 1_000_000,
+      promptTokens: 1_000_000,
+      totalTokens: 2_000_000,
+    },
+  };
+  const peak = ledger.record(request, baseComp, deepseekFlash, {
+    nowMs: Date.UTC(2026, 11, 26, 12, 0),
+  });
+  const offPeak = ledger.record(request, baseComp, deepseekFlash, {
+    nowMs: Date.UTC(2026, 11, 26, 18, 0),
+  });
+  assert.ok(Math.abs((peak.costUsd ?? 0) - 1.5) < 1e-6);
+  assert.ok(Math.abs((offPeak.costUsd ?? 0) - 0.75) < 1e-6);
+});

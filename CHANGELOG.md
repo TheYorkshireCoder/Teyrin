@@ -12,6 +12,47 @@ All notable changes are recorded here using the Keep a Changelog structure.
   it or put words around it. On Android, one button pastes the link and pairs, and
   the boxes asking for details the computer never showed are gone.
 
+## 0.10.11 (26 December 2026)
+
+### Security
+
+- **Electron 43.10.1:** Upgraded Electron from `43.9.1` to `43.10.1` for the
+  latest Chromium and V8 security fixes.
+
+### Fixed
+
+- **Undo protects manual edits made between steps (Git and non-Git folders):**
+  Teyrin now captures a pre-step snapshot before each direct-folder edit and
+  undoes only the files touched by the undone step(s), preserving any manual
+  edits or new files you created outside Teyrin. If an undone file was also
+  edited by hand, Undo stops and lists it instead of overwriting your work.
+- **Line-ending rules, Windows Git defaults, and personal ignore lists:** Undo
+  now fingerprints working-tree files via `git hash-object --path` so
+  `* text=auto`, `eol=crlf`, and `core.autocrlf=true` work cleanly. Local Git
+  operations now safely honour your configured `core.autocrlf`, `core.eol`, and
+  `core.excludesFile` (personal global `.gitignore`) without exposing other
+  machine-wide settings.
+- **Quote comparison scope omissions, discounts, and currencies:** Any line
+  item priced by even one supplier is now checked across all other quotes
+  (fixing two-quote and three-quote omissions); negative discount lines stay
+  resolved in both chat and the live Excel workbook; unknown item statuses
+  default to unresolved; and missing or mixed currencies pause ranking.
+- **Billing reliability & fairness:** Refunding an older historical month never
+  cuts off a customer who has already paid for the current month; full refunds
+  covering the current month cancel the Stripe subscription automatically; won
+  disputes restore access; failed renewals during the 14-day grace period stay
+  pinned to the last paid month's remaining allowance; IPv6 free-starter usage
+  is bucketed by `/64` connection prefix; and removed devices cannot mint
+  resubscription links.
+- **Returning-subscriber continuity & recovery:** Toggling the free starter
+  model on and off after a paid plan ends now preserves the previous
+  subscription record for credit carryover, and an explicit **Start a fresh
+  subscription instead** opt-in is offered if an old record is unrecognised.
+- **Model pricing accuracy & Android approval recovery:** Updated Mistral Large
+  (`$0.70 / $2.10`) and Mistral Small (`$0.15 / $0.60`) catalogue prices, added
+  DeepSeek UTC off-peak (16:30–00:30 UTC) cost awareness, and fixed Android
+  approval cards sticking on "Sending…" after a failed network call.
+
 ## 0.10.10 (26 December 2026)
 
 ### Fixed

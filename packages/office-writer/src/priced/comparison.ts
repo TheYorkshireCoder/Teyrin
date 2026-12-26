@@ -20,6 +20,8 @@ export interface QuoteLineItemInputV1 {
 }
 
 export interface QuoteSupplierInputV1 {
+  /** Optional per-supplier ISO currency code (e.g. GBP, EUR, USD). Conflicting currencies pause ranking. */
+  readonly currency?: string;
   readonly id: string;
   readonly items: readonly QuoteLineItemInputV1[];
   readonly name: string;
@@ -57,6 +59,7 @@ export interface QuoteSourceIndexEntryV1 {
 
 export interface QuoteExceptionEntryV1 {
   readonly kind:
+    | "currency_conflict"
     | "empty_quote"
     | "insufficient_bids"
     | "missing_scope"
@@ -147,12 +150,49 @@ function minorToNumber(amountMinor: bigint, decimals: number): number {
 export function evaluateQuoteComparison(
   input: QuoteComparisonInputV1,
 ): QuoteComparisonResultV1 {
-  const currency = input.currency.trim().toUpperCase();
+  const rawTopCurrency = input.currency.trim().toUpperCase();
+  const supplierCurrencies = new Set<string>();
+  for (const s of input.suppliers) {
+    const sc = s.currency?.trim().toUpperCase();
+    if (sc) supplierCurrencies.add(sc);
+  }
+  const currency =
+    rawTopCurrency ||
+    (supplierCurrencies.size === 1 ? [...supplierCurrencies][0]! : "GBP");
   const decimals = currencyDecimals(currency);
   const assumptions: QuoteAssumptionEntryV1[] = [];
   const sourceIndex: QuoteSourceIndexEntryV1[] = [];
   const exceptions: QuoteExceptionEntryV1[] = [];
   const blockingReasons: string[] = [];
+
+  const hasCurrencyConflict =
+    (!rawTopCurrency && supplierCurrencies.size === 0) ||
+    supplierCurrencies.size > 1 ||
+    (rawTopCurrency.length > 0 &&
+      supplierCurrencies.size > 0 &&
+      [...supplierCurrencies].some((sc) => sc !== rawTopCurrency));
+  if (hasCurrencyConflict) {
+    const listed = [
+      ...(rawTopCurrency ? [rawTopCurrency] : []),
+      ...supplierCurrencies,
+    ];
+    const uniqueListed = [...new Set(listed)];
+    blockingReasons.push(
+      uniqueListed.length === 0
+        ? "No currency was specified for the quotes (never assumed silently)."
+        : `Quotes use conflicting currencies (${uniqueListed.join(" vs ")}); confirm a single currency or agreed conversion rate before ranking.`,
+    );
+    exceptions.push({
+      kind: "currency_conflict",
+      message:
+        uniqueListed.length === 0
+          ? "Currency is unspecified across the submitted quotes."
+          : `Conflicting quote currencies detected: ${uniqueListed.join(" vs ")}.`,
+      question:
+        "Please confirm the currency of your quotation (and whether you can re-quote in the comparison currency).",
+      supplierName: "All suppliers",
+    });
+  }
 
   // Enforce unique non-empty supplier IDs and disambiguate duplicate display names.
   const seenIds = new Set<string>();
@@ -233,7 +273,7 @@ export function evaluateQuoteComparison(
     (input.expectedScopeItems ?? []).map((entry) => entry.id),
   );
   for (const [itemId, count] of scopeCountById) {
-    if (count >= 2) requiredScopeIds.add(itemId);
+    if (count >= 1) requiredScopeIds.add(itemId);
   }
   let hasUnitConflict = false;
   for (const [itemId, unitSet] of unitsByItemId) {
@@ -377,9 +417,9 @@ export function evaluateQuoteComparison(
             ? "Missing source reference"
             : unresolvedCount > 0
               ? `Unresolved scope (${unresolvedCount})`
-              : hasVatConflict || hasUnitConflict
+              : hasVatConflict || hasUnitConflict || hasCurrencyConflict
                 ? "Ranking paused — resolve exceptions"
-                : inferredTotalMinor > 0n
+                : inferredTotalMinor !== 0n
                   ? "Includes inferred allowance"
                   : "Confirmed scope";
 
@@ -446,6 +486,7 @@ export function evaluateQuoteComparison(
   }
 
   const rankingBlocked =
+    hasCurrencyConflict ||
     hasVatConflict ||
     hasUnitConflict ||
     hasInsufficientBids ||
@@ -529,6 +570,7 @@ export function buildQuoteComparisonWorkbook(
   const sourceEndRow = sourceRows.length + 1;
   const hasNonScopeBlockers = result.exceptions.some(
     (ex) =>
+      ex.kind === "currency_conflict" ||
       ex.kind === "vat_conflict" ||
       ex.kind === "unit_conflict" ||
       ex.kind === "insufficient_bids" ||
@@ -541,7 +583,7 @@ export function buildQuoteComparisonWorkbook(
     const excelRow = idx + 2;
     const confirmedFormula = `=SUMIF('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow},'Source Index'!$D$2:$D$${sourceEndRow})`;
     const inferredFormula = `=SUMIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$D$2:$D$${assumpEndRow})`;
-    const unresolvedFormula = `=MAX(COUNTIF('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow}),${supplier.confirmedItemCount})-COUNTIFS('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow},'Source Index'!$D$2:$D$${sourceEndRow},">=0")+MAX(COUNTIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow}),${supplier.assumptionItemCount})-COUNTIFS(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$D$2:$D$${assumpEndRow},">=0")+${supplier.unresolvedCount}`;
+    const unresolvedFormula = `=MAX(COUNTIF('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow}),${supplier.confirmedItemCount})-COUNTIFS('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow},'Source Index'!$D$2:$D$${sourceEndRow},">-1000000000000",'Source Index'!$D$2:$D$${sourceEndRow},"<1000000000000")+MAX(COUNTIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow}),${supplier.assumptionItemCount})-COUNTIFS(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$D$2:$D$${assumpEndRow},">-1000000000000",Assumptions!$D$2:$D$${assumpEndRow},"<1000000000000")+${supplier.unresolvedCount}`;
     const adjustedFormula = `=IF(F${excelRow}>0,"Unresolved",C${excelRow}+D${excelRow})`;
     const statusFormula = supplier.isEmptyQuote
       ? "Empty or unextracted quote"
@@ -549,7 +591,7 @@ export function buildQuoteComparisonWorkbook(
         ? "Estimates only — no confirmed quote"
         : hasNonScopeBlockers
           ? "Ranking paused — resolve exceptions"
-          : `=IF(F${excelRow}>0,"Unresolved scope",IF(D${excelRow}>0,"Includes inferred allowance","Confirmed scope"))`;
+          : `=IF(F${excelRow}>0,"Unresolved scope",IF(D${excelRow}<>0,"Includes inferred allowance","Confirmed scope"))`;
     return [
       supplier.supplierId,
       supplier.supplierName,

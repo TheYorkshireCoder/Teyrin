@@ -1,3 +1,4 @@
+/* global document, navigator, window, Element, HTMLButtonElement */
 // Progressive enhancement for one-click copy buttons on terminal install bars.
 document.addEventListener("click", async (event) => {
   if (!(event.target instanceof Element)) return;

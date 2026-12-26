@@ -1230,9 +1230,9 @@ export const REVIEWED_MODEL_CATALOGUE_V1: readonly ModelCapability[] = [
     effectiveFrom: REVIEWED_AT,
     model: "mistral-large-latest",
     pricing: {
-      completionPerMillionTokens: 6,
+      completionPerMillionTokens: 2.1,
       currency: "USD",
-      promptPerMillionTokens: 2,
+      promptPerMillionTokens: 0.7,
     },
     provenance: {
       confidence: 0.9,
@@ -1256,9 +1256,9 @@ export const REVIEWED_MODEL_CATALOGUE_V1: readonly ModelCapability[] = [
     effectiveFrom: REVIEWED_AT,
     model: "mistral-small-latest",
     pricing: {
-      completionPerMillionTokens: 0.3,
+      completionPerMillionTokens: 0.6,
       currency: "USD",
-      promptPerMillionTokens: 0.1,
+      promptPerMillionTokens: 0.15,
     },
     provenance: {
       confidence: 0.9,

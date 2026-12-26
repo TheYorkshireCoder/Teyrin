@@ -2652,12 +2652,40 @@ async function detectHostFileCrlf(
   return crlf > 0 && crlf >= lf;
 }
 
-/** Computes a Git blob SHA-1 OID directly from raw bytes (exact for text and binary). */
+/** Computes a Git blob SHA-1 OID directly from raw bytes (fallback when git hash-object is unavailable). */
 function gitBlobSha1(bytes: Buffer): string {
   return createHash("sha1")
     .update(`blob ${bytes.byteLength}\0`, "utf8")
     .update(bytes)
     .digest("hex");
+}
+
+/**
+ * Computes the Git blob OID for a working-tree file using Git itself
+ * (`git hash-object --path`), applying `.gitattributes`, `core.autocrlf`,
+ * and `core.eol` identically to how `git add` hashes the file.
+ */
+async function gitHashObjectForPath(
+  hostPath: string,
+  rel: string,
+  fullPath: string,
+  run: NonNullable<HostLocalGitV1["runLocalGit"]>,
+  dirs: readonly string[],
+): Promise<string> {
+  const hashed = await run(
+    hostPath,
+    ["hash-object", "--path", rel, "--", fullPath],
+    {
+      maxOutputBytes: 1_024,
+      safeDirectories: dirs,
+      timeoutMs: 10_000,
+    },
+  );
+  const oid = hashed.output.trim().toLowerCase();
+  if (hashed.exitCode === 0 && /^[0-9a-f]{40}$/u.test(oid)) {
+    return oid;
+  }
+  return gitBlobSha1(await readFile(fullPath));
 }
 
 async function listCommitTreeOids(
@@ -2695,11 +2723,17 @@ async function listCommitTreeOids(
   return map;
 }
 
+export interface HostGitUndoStepV1 {
+  readonly commit: string;
+  readonly preStepCommit?: string;
+}
+
 /**
  * Strictly guarded undo to a checkpoint or `baseCommit` on `hostPath`.
- * Computes the exact paths changed by the undone operations, checks for
- * external edits or staged conflicts BEFORE touching HEAD/index/files, and
- * NEVER deletes unrelated untracked work created outside Teyrin.
+ * Computes the exact paths changed by the undone Teyrin steps (excluding
+ * manual edits made outside Teyrin between steps), verifies current disk
+ * bytes via `git hash-object --path` BEFORE touching HEAD/index/files, and
+ * NEVER deletes unrelated manual work created outside Teyrin.
  */
 export async function hostGitUndoTo(
   hostPath: string,
@@ -2711,6 +2745,7 @@ export async function hostGitUndoTo(
     readonly targetHeadBranch?: string;
     readonly targetHeadCommit?: string;
     readonly undoneCommits?: readonly string[];
+    readonly undoneSteps?: readonly HostGitUndoStepV1[];
   },
 ): Promise<void> {
   const run = requireLocalGit(options.hostGit);
@@ -2790,44 +2825,116 @@ export async function hostGitUndoTo(
   const currentBranch =
     branchRev.exitCode === 0 ? branchRev.output.trim() || undefined : undefined;
 
-  const targetTree = await listCommitTreeOids(
-    hostPath,
-    targetCommit,
-    run,
-    dirs,
-  );
-  const effectiveFrom = fromCommit ?? targetCommit;
-  const fromTree =
-    effectiveFrom === targetCommit
-      ? targetTree
-      : await listCommitTreeOids(hostPath, effectiveFrom, run, dirs);
+  const treeCache = new Map<
+    string,
+    Map<string, { readonly mode: string; readonly oid: string }>
+  >();
+  const getTree = async (
+    commitSha: string,
+  ): Promise<Map<string, { readonly mode: string; readonly oid: string }>> => {
+    const cached = treeCache.get(commitSha);
+    if (cached) return cached;
+    const loaded = await listCommitTreeOids(hostPath, commitSha, run, dirs);
+    treeCache.set(commitSha, loaded);
+    return loaded;
+  };
 
-  // 2. Compute the exact set of paths touched by the operations being undone.
+  const targetTree = await getTree(targetCommit);
+  const effectiveFrom = fromCommit ?? targetCommit;
+  const fromTree = await getTree(effectiveFrom);
+
+  // 2. Compute the exact set of paths touched by the Teyrin operations being undone.
+  //    When per-step `preStepCommit` records exist, ONLY paths changed within
+  //    `(step.preStepCommit .. step.commit)` are undone — manual edits made
+  //    between steps are NEVER included or overwritten.
   const affectedPaths = new Set<string>();
-  const compareCommits = new Set<string>();
-  if (effectiveFrom !== targetCommit) compareCommits.add(effectiveFrom);
-  for (const commit of options.undoneCommits ?? []) {
-    if (commit && commit !== targetCommit) compareCommits.add(commit);
-  }
-  for (const commit of compareCommits) {
-    const diffRes = await run(
-      hostPath,
-      ["diff-tree", "-r", "-z", "--name-only", targetCommit, commit],
-      {
-        maxOutputBytes: 4 * 1024 * 1024,
-        safeDirectories: dirs,
-        timeoutMs: 15_000,
-      },
+  const expectedPostOid = new Map<string, string | null>();
+  const restoreTarget = new Map<
+    string,
+    { readonly oid: string | null; readonly sourceCommit: string }
+  >();
+
+  const perStepUndo =
+    (options.undoneSteps?.length ?? 0) > 0 &&
+    options.undoneSteps!.every(
+      (step) =>
+        typeof step.preStepCommit === "string" &&
+        /^[0-9a-f]{40}$/iu.test(step.preStepCommit),
     );
-    if (diffRes.exitCode !== 0 || diffRes.truncated) {
-      throw new HostWorkspaceError(
-        `Undo aborted: could not determine changed paths from ${commit.slice(0, 8)}.`,
+
+  if (perStepUndo) {
+    const stepsNewestFirst = [...options.undoneSteps!].reverse();
+    for (const step of stepsNewestFirst) {
+      const preCommit = step.preStepCommit!;
+      const verifyPre = await run(
+        hostPath,
+        ["cat-file", "-e", `${preCommit}^{commit}`],
+        { safeDirectories: dirs, timeoutMs: 10_000 },
       );
+      if (verifyPre.exitCode !== 0) {
+        throw new HostWorkspaceError(
+          `Undo aborted: pre-step snapshot ${preCommit.slice(0, 8)} is missing.`,
+        );
+      }
+      const diffRes = await run(
+        hostPath,
+        ["diff-tree", "-r", "-z", "--name-only", preCommit, step.commit],
+        {
+          maxOutputBytes: 4 * 1024 * 1024,
+          safeDirectories: dirs,
+          timeoutMs: 15_000,
+        },
+      );
+      if (diffRes.exitCode !== 0 || diffRes.truncated) {
+        throw new HostWorkspaceError(
+          `Undo aborted: could not determine changed paths for step ${step.commit.slice(0, 8)}.`,
+        );
+      }
+      const stepPostTree = await getTree(step.commit);
+      const stepPreTree = await getTree(preCommit);
+      for (const rel of diffRes.output.split("\0").filter(Boolean)) {
+        affectedPaths.add(rel);
+        if (!expectedPostOid.has(rel)) {
+          expectedPostOid.set(rel, stepPostTree.get(rel)?.oid ?? null);
+        }
+        restoreTarget.set(rel, {
+          oid: stepPreTree.get(rel)?.oid ?? null,
+          sourceCommit: preCommit,
+        });
+      }
     }
-    for (const rel of diffRes.output.split("\0").filter(Boolean)) {
-      affectedPaths.add(rel);
+  } else {
+    const compareCommits = new Set<string>();
+    if (effectiveFrom !== targetCommit) compareCommits.add(effectiveFrom);
+    for (const commit of options.undoneCommits ?? []) {
+      if (commit && commit !== targetCommit) compareCommits.add(commit);
+    }
+    for (const commit of compareCommits) {
+      const diffRes = await run(
+        hostPath,
+        ["diff-tree", "-r", "-z", "--name-only", targetCommit, commit],
+        {
+          maxOutputBytes: 4 * 1024 * 1024,
+          safeDirectories: dirs,
+          timeoutMs: 15_000,
+        },
+      );
+      if (diffRes.exitCode !== 0 || diffRes.truncated) {
+        throw new HostWorkspaceError(
+          `Undo aborted: could not determine changed paths from ${commit.slice(0, 8)}.`,
+        );
+      }
+      for (const rel of diffRes.output.split("\0").filter(Boolean)) {
+        affectedPaths.add(rel);
+        expectedPostOid.set(rel, fromTree.get(rel)?.oid ?? null);
+        restoreTarget.set(rel, {
+          oid: targetTree.get(rel)?.oid ?? null,
+          sourceCommit: targetCommit,
+        });
+      }
     }
   }
+
   if (
     options.targetHeadCommit &&
     currentHead &&
@@ -2851,7 +2958,14 @@ export async function hostGitUndoTo(
     );
     if (headDiff.exitCode === 0 && !headDiff.truncated) {
       for (const rel of headDiff.output.split("\0").filter(Boolean)) {
-        affectedPaths.add(rel);
+        if (!affectedPaths.has(rel)) {
+          affectedPaths.add(rel);
+          expectedPostOid.set(rel, fromTree.get(rel)?.oid ?? null);
+          restoreTarget.set(rel, {
+            oid: targetTree.get(rel)?.oid ?? null,
+            sourceCommit: targetCommit,
+          });
+        }
       }
     }
   }
@@ -2859,7 +2973,7 @@ export async function hostGitUndoTo(
   // 3. Verify current disk bytes and staged index against Teyrin's last state.
   //    Refuse BEFORE modifying anything if an affected path was edited outside Teyrin.
   const headTree = currentHead
-    ? await listCommitTreeOids(hostPath, currentHead, run, dirs)
+    ? await getTree(currentHead)
     : new Map<string, { readonly mode: string; readonly oid: string }>();
   const stagedDiff = await run(
     hostPath,
@@ -2878,11 +2992,10 @@ export async function hostGitUndoTo(
 
   const conflicts: string[] = [];
   for (const rel of [...affectedPaths].sort()) {
-    const fromOid = fromTree.get(rel)?.oid ?? null;
-    const targetOid = targetTree.get(rel)?.oid ?? null;
+    const fromOid = expectedPostOid.get(rel) ?? null;
+    const targetOid = restoreTarget.get(rel)?.oid ?? null;
     const headOid = headTree.get(rel)?.oid ?? null;
     if (stagedPaths.has(rel)) {
-      // A staged edit on an affected path that was not part of the undone HEAD state is a conflict.
       const stageEntry = await run(
         hostPath,
         ["ls-files", "--stage", "-z", "--", rel],
@@ -2910,7 +3023,13 @@ export async function hostGitUndoTo(
         conflicts.push(rel);
         continue;
       }
-      diskOid = gitBlobSha1(await readFile(resolved.fullPath));
+      diskOid = await gitHashObjectForPath(
+        hostPath,
+        rel,
+        resolved.fullPath,
+        run,
+        dirs,
+      );
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === "ENOENT") {
@@ -2997,12 +3116,15 @@ export async function hostGitUndoTo(
     }
   }
 
-  // 5. Restore ONLY the affected paths from `targetCommit` (preserving unrelated untracked work).
-  const pathsToRestore: string[] = [];
+  // 5. Restore ONLY the affected paths from each path's pre-step snapshot (preserving manual work).
+  const pathsBySourceCommit = new Map<string, string[]>();
   const pathsToDelete: string[] = [];
   for (const rel of affectedPaths) {
-    if (targetTree.has(rel)) {
-      pathsToRestore.push(rel);
+    const targetEntry = restoreTarget.get(rel);
+    if (targetEntry && targetEntry.oid !== null) {
+      const bucket = pathsBySourceCommit.get(targetEntry.sourceCommit) ?? [];
+      bucket.push(rel);
+      pathsBySourceCommit.set(targetEntry.sourceCommit, bucket);
     } else {
       pathsToDelete.push(rel);
     }
@@ -3011,9 +3133,9 @@ export async function hostGitUndoTo(
   const gitDir = await resolveGitDir(hostPath, options.hostGit, dirs);
   const realRoot = await realpath(resolve(hostPath));
 
-  if (pathsToRestore.length > 0) {
+  for (const [sourceCommit, pathsToRestore] of pathsBySourceCommit) {
     await withTempIndexFile(gitDir, "teyrin-restore-index", async (idx) => {
-      const readTree = await run(hostPath, ["read-tree", targetCommit], {
+      const readTree = await run(hostPath, ["read-tree", sourceCommit], {
         indexFile: idx,
         safeDirectories: dirs,
         timeoutMs: 15_000,
@@ -3023,7 +3145,6 @@ export async function hostGitUndoTo(
           `Undo failed reading checkpoint tree: ${readTree.output.trim().slice(0, 300)}`,
         );
       }
-      // Checkout in bounded chunks to avoid command-line length limits.
       const CHUNK = 100;
       for (let i = 0; i < pathsToRestore.length; i += CHUNK) {
         const chunk = pathsToRestore.slice(i, i + CHUNK);
@@ -3372,6 +3493,13 @@ interface PersistedNonGitStateV1 {
   readonly schemaVersion: 1;
   readonly snapshotOrder: readonly string[];
   readonly snapshots: Record<string, Record<string, string | null>>;
+  readonly stepDeltas?: Record<
+    string,
+    {
+      readonly post: Record<string, string | null>;
+      readonly pre: Record<string, string | null>;
+    }
+  >;
 }
 
 const MAX_NON_GIT_SNAPSHOT_BYTES = 50 * 1024 * 1024;
@@ -3383,6 +3511,16 @@ export class NonGitHostTracker {
   readonly #lastRecorded = new Map<string, Buffer | null>();
   /** Snapshot state per synthetic 40-hex commit id. */
   readonly #snapshots = new Map<string, Map<string, Buffer | null>>();
+  /** Per-step pre/post byte deltas for ONLY the paths touched by each Teyrin step. */
+  readonly #stepDeltas = new Map<
+    string,
+    {
+      readonly post: Map<string, Buffer | null>;
+      readonly pre: Map<string, Buffer | null>;
+    }
+  >();
+  /** Pre-mutation bytes for the in-flight Teyrin step (cleared on checkpoint). */
+  readonly #pendingPreStep = new Map<string, Buffer | null>();
   /** Insertion order of snapshots for bounded eviction. */
   readonly #snapshotOrder: string[] = [];
   readonly #storageDir: string | undefined;
@@ -3464,6 +3602,14 @@ export class NonGitHostTracker {
         this.#snapshots.set(commit, snap);
         this.#snapshotOrder.push(commit);
       }
+      const rawDelta = parsed.stepDeltas?.[commit];
+      if (rawDelta) {
+        const pre = await loadMap(rawDelta.pre);
+        const post = await loadMap(rawDelta.post);
+        if (pre && post) {
+          this.#stepDeltas.set(commit, { post, pre });
+        }
+      }
     }
   }
 
@@ -3515,15 +3661,32 @@ export class NonGitHostTracker {
       computeTotalBytes() > this.#maxSnapshotBytes
     ) {
       const oldest = this.#snapshotOrder.shift();
-      if (oldest) this.#snapshots.delete(oldest);
+      if (oldest) {
+        this.#snapshots.delete(oldest);
+        this.#stepDeltas.delete(oldest);
+      }
     }
 
     const baselineEnc = encodeMap(this.#baseline);
     const lastRecordedEnc = encodeMap(this.#lastRecorded);
     const snapshotsEnc: Record<string, Record<string, string | null>> = {};
+    const stepDeltasEnc: Record<
+      string,
+      {
+        readonly post: Record<string, string | null>;
+        readonly pre: Record<string, string | null>;
+      }
+    > = {};
     for (const commit of this.#snapshotOrder) {
       const snap = this.#snapshots.get(commit);
       if (snap) snapshotsEnc[commit] = encodeMap(snap);
+      const delta = this.#stepDeltas.get(commit);
+      if (delta) {
+        stepDeltasEnc[commit] = {
+          post: encodeMap(delta.post),
+          pre: encodeMap(delta.pre),
+        };
+      }
     }
 
     for (const [hash, buf] of blobBytes) {
@@ -3543,6 +3706,9 @@ export class NonGitHostTracker {
       schemaVersion: 1,
       snapshotOrder: [...this.#snapshotOrder],
       snapshots: snapshotsEnc,
+      ...(Object.keys(stepDeltasEnc).length > 0
+        ? { stepDeltas: stepDeltasEnc }
+        : {}),
     };
     const statePath = join(this.#storageDir, "state.json");
     const tmpState = `${statePath}.${randomBytes(4).toString("hex")}.tmp`;
@@ -3587,13 +3753,12 @@ export class NonGitHostTracker {
     }
   }
 
-  /** Records the original pre-edit bytes for `relPaths` before the first mutation. */
+  /** Records pre-edit bytes for `relPaths` before a Teyrin mutation (both first-time baseline and per-step pre-state). */
   async recordBeforeMutation(relPaths: readonly string[]): Promise<void> {
     await this.#ensureLoaded();
     let changed = false;
     for (const raw of relPaths) {
       const rel = assertHostNotGitPath(assertHostRelativePath(raw));
-      if (this.#baseline.has(rel)) continue;
       const { fullPath } = await resolveHostFilePath(this.hostPath, rel);
       try {
         const info = await lstat(fullPath);
@@ -3604,9 +3769,14 @@ export class NonGitHostTracker {
         }
         if (info.isFile()) {
           const bytes = await readFile(fullPath);
-          this.#baseline.set(rel, bytes);
-          this.#lastRecorded.set(rel, bytes);
-          changed = true;
+          if (!this.#pendingPreStep.has(rel)) {
+            this.#pendingPreStep.set(rel, bytes);
+          }
+          if (!this.#baseline.has(rel)) {
+            this.#baseline.set(rel, bytes);
+            this.#lastRecorded.set(rel, bytes);
+            changed = true;
+          }
         } else if (info.isDirectory()) {
           await this.#recordDirectoryBaseline(rel);
           changed = true;
@@ -3618,9 +3788,14 @@ export class NonGitHostTracker {
       } catch (error) {
         if (error instanceof HostWorkspaceError) throw error;
         if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
-          this.#baseline.set(rel, null);
-          this.#lastRecorded.set(rel, null);
-          changed = true;
+          if (!this.#pendingPreStep.has(rel)) {
+            this.#pendingPreStep.set(rel, null);
+          }
+          if (!this.#baseline.has(rel)) {
+            this.#baseline.set(rel, null);
+            this.#lastRecorded.set(rel, null);
+            changed = true;
+          }
         } else {
           throw new HostWorkspaceError(
             `Could not read "${rel}" before editing: ${error instanceof Error ? error.message : String(error)}`,
@@ -3634,8 +3809,11 @@ export class NonGitHostTracker {
   async #recordDirectoryBaseline(dirRel: string): Promise<void> {
     const { files, realRoot } = await walkHostFiles(this.hostPath, dirRel);
     for (const fileRel of files) {
-      if (this.#baseline.has(fileRel)) continue;
       const bytes = await readFile(join(realRoot, fileRel));
+      if (!this.#pendingPreStep.has(fileRel)) {
+        this.#pendingPreStep.set(fileRel, bytes);
+      }
+      if (this.#baseline.has(fileRel)) continue;
       this.#baseline.set(fileRel, bytes);
       this.#lastRecorded.set(fileRel, bytes);
     }
@@ -3668,21 +3846,49 @@ export class NonGitHostTracker {
 
   async checkpoint(label: string): Promise<string | undefined> {
     await this.#ensureLoaded();
-    const current = await this.#captureCurrentState();
+    const touched = [...this.#pendingPreStep.keys()];
+    const hasTouched = touched.length > 0;
+    const preMap = new Map<string, Buffer | null>();
+    const postMap = new Map<string, Buffer | null>();
+    const prevCommit = this.#snapshotOrder.at(-1);
+    const snapshot = new Map<string, Buffer | null>(
+      prevCommit
+        ? (this.#snapshots.get(prevCommit) ?? this.#baseline)
+        : this.#baseline,
+    );
+
+    if (hasTouched) {
+      for (const rel of touched) {
+        preMap.set(rel, this.#pendingPreStep.get(rel) ?? null);
+        const nowBytes = await this.#readStrictHostFile(rel);
+        postMap.set(rel, nowBytes);
+        snapshot.set(rel, nowBytes);
+        this.#lastRecorded.set(rel, nowBytes);
+      }
+      this.#pendingPreStep.clear();
+    } else {
+      const current = await this.#captureCurrentState();
+      for (const [rel, buf] of current) {
+        snapshot.set(rel, buf);
+        this.#lastRecorded.set(rel, buf);
+      }
+    }
+
     const hash = createHash("sha256");
     hash.update(label, "utf8");
-    for (const rel of [...current.keys()].sort()) {
+    for (const rel of [...snapshot.keys()].sort()) {
       hash.update(`\0${rel}\0`);
-      const buf = current.get(rel);
+      const buf = snapshot.get(rel);
       hash.update(buf ? buf : "<deleted>");
     }
     const commit = hash.digest("hex").slice(0, 40);
-    this.#snapshots.set(commit, current);
+    this.#snapshots.set(commit, snapshot);
+    if (hasTouched) {
+      this.#stepDeltas.set(commit, { post: postMap, pre: preMap });
+    }
     const existingIdx = this.#snapshotOrder.indexOf(commit);
     if (existingIdx >= 0) this.#snapshotOrder.splice(existingIdx, 1);
     this.#snapshotOrder.push(commit);
-    this.#lastRecorded.clear();
-    for (const [rel, buf] of current) this.#lastRecorded.set(rel, buf);
     await this.#persist();
     return commit;
   }
@@ -3763,27 +3969,67 @@ export class NonGitHostTracker {
       );
     }
 
-    // Pre-flight EVERY tracked path BEFORE modifying disk:
-    // 1) Distinguish missing snapshot entries (fall back to pre-edit baseline) from stored null (deleted).
-    // 2) Refuse to overwrite a file edited outside Teyrin since the last checkpoint.
+    // Pre-flight EVERY affected path BEFORE modifying disk:
+    // When per-step deltas exist for all undone steps, ONLY inspect and restore
+    // paths actually touched by those undone steps — preserving manual edits
+    // made outside Teyrin to other tracked files between steps!
+    const keepIdx =
+      commit === NON_GIT_BASE_COMMIT ? -1 : this.#snapshotOrder.indexOf(commit);
+    const undoneCommits =
+      commit === NON_GIT_BASE_COMMIT
+        ? [...this.#snapshotOrder]
+        : keepIdx >= 0
+          ? this.#snapshotOrder.slice(keepIdx + 1)
+          : [];
+    const usePerStepDeltas =
+      undoneCommits.length > 0 &&
+      undoneCommits.every((c) => this.#stepDeltas.has(c));
+
     const plan: Array<{ readonly data: Buffer | null; readonly rel: string }> =
       [];
     const conflicts: string[] = [];
-    for (const rel of [...this.#baseline.keys()].sort()) {
-      const desired = target.has(rel)
-        ? target.get(rel)!
-        : (this.#baseline.get(rel) ?? null);
-      const onDisk = await this.#readStrictHostFile(rel);
-      if (
-        this.#lastRecorded.has(rel) &&
-        !buffersEqual(onDisk, this.#lastRecorded.get(rel)!) &&
-        !buffersEqual(onDisk, desired)
-      ) {
-        conflicts.push(rel);
-        continue;
+
+    if (usePerStepDeltas) {
+      const expectedPost = new Map<string, Buffer | null>();
+      const desiredPre = new Map<string, Buffer | null>();
+      for (const c of [...undoneCommits].reverse()) {
+        const delta = this.#stepDeltas.get(c)!;
+        for (const [rel, postBuf] of delta.post) {
+          if (!expectedPost.has(rel)) expectedPost.set(rel, postBuf);
+        }
+        for (const [rel, preBuf] of delta.pre) {
+          desiredPre.set(rel, preBuf);
+        }
       }
-      if (!buffersEqual(onDisk, desired)) {
-        plan.push({ data: desired, rel });
+      for (const rel of [...desiredPre.keys()].sort()) {
+        const desired = desiredPre.get(rel) ?? null;
+        const post = expectedPost.get(rel) ?? null;
+        const onDisk = await this.#readStrictHostFile(rel);
+        if (!buffersEqual(onDisk, post) && !buffersEqual(onDisk, desired)) {
+          conflicts.push(rel);
+          continue;
+        }
+        if (!buffersEqual(onDisk, desired)) {
+          plan.push({ data: desired, rel });
+        }
+      }
+    } else {
+      for (const rel of [...this.#baseline.keys()].sort()) {
+        const desired = target.has(rel)
+          ? target.get(rel)!
+          : (this.#baseline.get(rel) ?? null);
+        const onDisk = await this.#readStrictHostFile(rel);
+        if (
+          this.#lastRecorded.has(rel) &&
+          !buffersEqual(onDisk, this.#lastRecorded.get(rel)!) &&
+          !buffersEqual(onDisk, desired)
+        ) {
+          conflicts.push(rel);
+          continue;
+        }
+        if (!buffersEqual(onDisk, desired)) {
+          plan.push({ data: desired, rel });
+        }
       }
     }
 
@@ -3798,23 +4044,28 @@ export class NonGitHostTracker {
 
     for (const step of plan) {
       await this.#restoreFile(step.rel, step.data);
+      this.#lastRecorded.set(step.rel, step.data);
     }
 
-    // Update lastRecorded to the restored state and prune undone snapshots.
-    for (const rel of this.#baseline.keys()) {
-      const desired = target.has(rel)
-        ? target.get(rel)!
-        : (this.#baseline.get(rel) ?? null);
-      this.#lastRecorded.set(rel, desired);
+    // Update lastRecorded only for restored paths when using per-step deltas,
+    // or all baseline paths for legacy snapshots, and prune undone snapshots.
+    if (!usePerStepDeltas) {
+      for (const rel of this.#baseline.keys()) {
+        const desired = target.has(rel)
+          ? target.get(rel)!
+          : (this.#baseline.get(rel) ?? null);
+        this.#lastRecorded.set(rel, desired);
+      }
     }
     if (commit === NON_GIT_BASE_COMMIT) {
       this.#snapshots.clear();
+      this.#stepDeltas.clear();
       this.#snapshotOrder.length = 0;
-    } else {
-      const keepIdx = this.#snapshotOrder.indexOf(commit);
-      if (keepIdx >= 0) {
-        const dropped = this.#snapshotOrder.splice(keepIdx + 1);
-        for (const c of dropped) this.#snapshots.delete(c);
+    } else if (keepIdx >= 0) {
+      const dropped = this.#snapshotOrder.splice(keepIdx + 1);
+      for (const c of dropped) {
+        this.#snapshots.delete(c);
+        this.#stepDeltas.delete(c);
       }
     }
     await this.#persist();
