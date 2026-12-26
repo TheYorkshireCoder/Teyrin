@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a problem with Teyrin
+labels: [bug]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the problem. Please never paste API keys, passwords or private personal data.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open...
+        2. Click...
+        3. See error...
+  - type: input
+    id: version
+    attributes:
+      label: Teyrin version
+      placeholder: e.g. 0.10.1
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating system
+      options:
+        - macOS (Apple silicon)
+        - Linux (Ubuntu / Debian)
+        - Linux (Fedora / RHEL)
+        - Windows
+        - Android companion
+        - iPhone / iPad companion
+    validations:
+      required: true
