@@ -238,7 +238,7 @@
           </div>
           <p class="meta-note">
             Reviewed 26 December 2026 against OpenCode 2.6.7 (native Rust/Rune
-            desktop rebuild) and Teyrin 0.10.13 on macOS Apple silicon. OpenCode
+            desktop rebuild) and Teyrin 0.10.14 on macOS Apple silicon. OpenCode
             Go ($10/mo), Go Plus ($40/mo) and Teams ($20/member) are quoted in
             USD from published OpenCode pages before local taxes; Teyrin Plus
             (£12/mo) and Pro (£30/mo) include UK VAT.
@@ -307,18 +307,19 @@
                     Measured DeepSeek Flash rematch (3 alternating rounds)
                   </th>
                   <td>
-                    <strong>13% fewer</strong> coding prompt tokens &amp;
-                    <strong>34% fewer</strong> 12-turn compaction prompt tokens
-                    (3.14M vs 4.77M); cheaper by median on 2 of 3 tasks and by
-                    combined total on 1 of 3 ($0.035 vs $0.030 across 9 runs),
-                    with isolated Git worktrees per task; 100% compaction recall
-                    ($0.092)
+                    <strong>100%</strong> coding score on 8 clean matched runs
+                    (vs 98.4%), <strong>41% fewer</strong> coding prompt tokens
+                    &amp; <strong>34% fewer</strong> 12-turn compaction tokens
+                    (3.14M vs 4.77M); <strong>10% cheaper</strong> on 12-turn
+                    compaction ($0.051 vs $0.056, 99.9% Turn 12 cache hit) and
+                    close on coding cost ($0.030 vs $0.027) with isolated Git
+                    worktrees per task
                   </td>
                   <td class="cell-yes">
-                    Faster wall clock across 9 coding runs (139&nbsp;s vs
-                    239&nbsp;s) and 12-turn compaction (40&nbsp;s vs 54&nbsp;s),
-                    100% vs 97.8% coding score, and lower compaction spend
-                    ($0.057); edits directly in checkout
+                    Faster wall clock across 8 matched coding runs (135&nbsp;s
+                    vs 187&nbsp;s) and 12-turn compaction (47&nbsp;s vs
+                    55&nbsp;s), slightly lower coding cost ($0.027 vs $0.030);
+                    edits directly in checkout
                   </td>
                 </tr>
                 <tr>
