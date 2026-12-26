@@ -307,7 +307,13 @@ export const BUILT_IN_FOUNDER_PROVIDERS: readonly FounderProviderDefinition[] =
       compatibleProfile(
         "mistral",
         "https://api.mistral.ai/v1/chat/completions",
-        ["mistral-large-latest", "mistral-small-latest", "codestral-latest"],
+        [
+          "mistral-5-flash",
+          "mistral-5-nano",
+          "mistral-large-latest",
+          "mistral-small-latest",
+          "codestral-latest",
+        ],
       ),
       true,
       2_000,
@@ -411,7 +417,7 @@ const PROVIDER_GUIDANCE: Readonly<
   mistral: {
     capabilities: ["chat"],
     description:
-      "Mistral Large, Mistral Small and Codestral billed directly by Mistral AI, on your own key.",
+      "Mistral 5 Flash & Nano, Mistral Large, Mistral Small and Codestral billed directly by Mistral AI, on your own key.",
     recommendedFor: "Mistral models, billed direct",
   },
   nvidia: {

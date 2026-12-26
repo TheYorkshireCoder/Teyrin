@@ -374,6 +374,79 @@ export function ChatView({
   const [detailsMenuOpen, setDetailsMenuOpen] = useState(false);
   const detailsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const detailsMenuRef = useRef<HTMLDivElement | null>(null);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState("");
+  const [chatSearchIndex, setChatSearchIndex] = useState(0);
+  const chatSearchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const normalizedChatSearch = chatSearchQuery.trim().toLowerCase();
+  const matchedMessageIds = useMemo(() => {
+    if (!chatSearchOpen || !normalizedChatSearch) return [] as string[];
+    const matches: string[] = [];
+    for (const msg of messages) {
+      const haystack = [
+        msg.content,
+        msg.thinking ?? "",
+        ...(msg.artifacts ?? []).map((a) => a.title),
+      ]
+        .join("\n")
+        .toLowerCase();
+      if (haystack.includes(normalizedChatSearch)) {
+        matches.push(msg.id);
+      }
+    }
+    return matches;
+  }, [chatSearchOpen, messages, normalizedChatSearch]);
+  const matchedMessageIdSet = useMemo(
+    () => new Set(matchedMessageIds),
+    [matchedMessageIds],
+  );
+  const activeMatchedMessageId =
+    matchedMessageIds.length > 0
+      ? matchedMessageIds[chatSearchIndex % matchedMessageIds.length]
+      : undefined;
+
+  // Reset in-chat search cleanly when switching conversations.
+  useEffect(() => {
+    setChatSearchOpen(false);
+    setChatSearchQuery("");
+    setChatSearchIndex(0);
+  }, [conversationId]);
+
+  // Global Cmd+F / Ctrl+F opens Search in chat; Escape closes it from anywhere.
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && chatSearchOpen) {
+        event.preventDefault();
+        setChatSearchOpen(false);
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "f" &&
+        messages.length > 0
+      ) {
+        event.preventDefault();
+        setChatSearchOpen(true);
+        window.requestAnimationFrame(() => {
+          chatSearchInputRef.current?.focus();
+          chatSearchInputRef.current?.select();
+        });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [chatSearchOpen, messages.length]);
+
+  useEffect(() => {
+    if (!activeMatchedMessageId || !scrollRef.current) return;
+    const node = scrollRef.current.querySelector(
+      `[data-chat-message-id="${CSS.escape(activeMatchedMessageId)}"]`,
+    );
+    node?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [activeMatchedMessageId]);
 
   useEffect(() => {
     if (!detailsMenuOpen) return;
@@ -902,6 +975,35 @@ export function ChatView({
                 <span>Lock</span>
               </button>
             )}
+            {!isEmptyChat && (
+              <button
+                aria-expanded={chatSearchOpen}
+                aria-label="Search in chat"
+                className={
+                  chatSearchOpen
+                    ? "text-button chat-topbar__agents-btn chat-topbar__agents-btn--active"
+                    : "text-button"
+                }
+                data-testid="chat-header-find-btn"
+                onClick={() => {
+                  setChatSearchOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      window.requestAnimationFrame(() => {
+                        chatSearchInputRef.current?.focus();
+                        chatSearchInputRef.current?.select();
+                      });
+                    }
+                    return next;
+                  });
+                }}
+                title={`Search in chat (${primaryModLabel()}+F)`}
+                type="button"
+              >
+                <Icon name="search" />
+                <span>Find</span>
+              </button>
+            )}
             <button
               aria-label="Open work panel"
               aria-pressed={agentsSidebarOpen && drawer.kind === "none"}
@@ -946,6 +1048,95 @@ export function ChatView({
             </button>
           </div>
         </header>
+
+        {chatSearchOpen && !isEmptyChat && (
+          <div
+            aria-label="Search in chat"
+            className="chat-find-bar"
+            data-testid="chat-find-bar"
+            role="search"
+          >
+            <Icon name="search" />
+            <input
+              aria-label="Search in chat"
+              className="chat-find-bar__input"
+              onChange={(event) => {
+                setChatSearchQuery(event.target.value);
+                setChatSearchIndex(0);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setChatSearchOpen(false);
+                } else if (
+                  event.key === "Enter" &&
+                  matchedMessageIds.length > 0
+                ) {
+                  event.preventDefault();
+                  setChatSearchIndex((prev) =>
+                    event.shiftKey
+                      ? (prev - 1 + matchedMessageIds.length) %
+                        matchedMessageIds.length
+                      : (prev + 1) % matchedMessageIds.length,
+                  );
+                }
+              }}
+              placeholder="Search in this chat…"
+              ref={chatSearchInputRef}
+              type="search"
+              value={chatSearchQuery}
+            />
+            {normalizedChatSearch && (
+              <span
+                aria-live="polite"
+                className="chat-find-bar__count"
+                data-testid="chat-find-count"
+              >
+                {matchedMessageIds.length > 0
+                  ? `${(chatSearchIndex % matchedMessageIds.length) + 1} of ${matchedMessageIds.length}`
+                  : "No matches"}
+              </span>
+            )}
+            <div className="chat-find-bar__nav">
+              <button
+                aria-label="Previous match"
+                className="text-button"
+                disabled={matchedMessageIds.length === 0}
+                onClick={() =>
+                  setChatSearchIndex(
+                    (prev) =>
+                      (prev - 1 + matchedMessageIds.length) %
+                      matchedMessageIds.length,
+                  )
+                }
+                type="button"
+              >
+                Prev
+              </button>
+              <button
+                aria-label="Next match"
+                className="text-button"
+                disabled={matchedMessageIds.length === 0}
+                onClick={() =>
+                  setChatSearchIndex(
+                    (prev) => (prev + 1) % matchedMessageIds.length,
+                  )
+                }
+                type="button"
+              >
+                Next
+              </button>
+              <button
+                aria-label="Close search"
+                className="text-button"
+                onClick={() => setChatSearchOpen(false)}
+                type="button"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {detailsMenuOpen && (
           <div
@@ -1560,157 +1751,176 @@ export function ChatView({
                 const messageMode: ChatMode | undefined =
                   message.chatMode ??
                   (message.orchestration ? "orchestrate" : undefined);
+                const searchState =
+                  chatSearchOpen && normalizedChatSearch
+                    ? activeMatchedMessageId === message.id
+                      ? "current"
+                      : matchedMessageIdSet.has(message.id)
+                        ? "match"
+                        : undefined
+                    : undefined;
                 return (
-                  <MessageItem
-                    chatMode={messageMode ?? suggestedChatMode}
-                    currencyDisplay={currencyDisplay}
+                  <div
+                    className="chat-message-search-wrap"
+                    data-chat-message-id={message.id}
+                    data-chat-search={searchState}
                     key={message.id}
-                    message={message}
-                    onOpenMissionControl={onOpenMissionControl}
-                    onRerunWithMode={
-                      previousUser
-                        ? (mode) => onRegenerate(previousUser.content, mode)
-                        : undefined
-                    }
-                    onStopActiveRun={onStop}
-                    showWorkingStatus={
-                      !detachedRunId || message.runId !== detachedRunId
-                    }
-                    onApprovePlan={onApprovePlan}
-                    onArtifactAction={onArtifactAction}
-                    onBranchFromMessage={onBranchFromMessage}
-                    onCitationClick={(citeId, msgCitations) =>
-                      onOpenDrawer("sources", {
-                        payload: {
-                          citations: msgCitations,
-                          messageId: message.id,
-                        },
-                        selectedId: citeId,
-                        title: "Sources",
-                      })
-                    }
-                    onEditResend={
-                      message.role === "user"
-                        ? (edited) => onSend(edited)
-                        : undefined
-                    }
-                    onEnableConfidentialAndRetry={
-                      onEnableConfidentialAndRetry
-                        ? () =>
-                            onEnableConfidentialAndRetry(
-                              message.error?.retryable
-                                ? message.runId
-                                : undefined,
-                              previousUser?.content,
-                              message.route?.routeId,
-                              messageMode,
-                            )
-                        : undefined
-                    }
-                    onOpenArtifact={(artifact) => {
-                      if (onOpenArtifact) {
-                        onOpenArtifact(artifact);
-                      } else {
-                        onOpenDrawer("artifact", {
-                          selectedId: artifact.id,
-                          title: artifact.title,
-                          payload: artifact,
-                        });
+                  >
+                    <MessageItem
+                      chatMode={messageMode ?? suggestedChatMode}
+                      currencyDisplay={currencyDisplay}
+                      message={message}
+                      onOpenMissionControl={onOpenMissionControl}
+                      onRerunWithMode={
+                        previousUser
+                          ? (mode) => onRegenerate(previousUser.content, mode)
+                          : undefined
                       }
-                    }}
-                    onFixAllFindings={(prompt) => onSend(prompt)}
-                    onOpenCodeDiff={
-                      activeCodeWorkspace
-                        ? () =>
-                            onOpenDrawer("code", {
-                              title: `Changes · ${activeCodeWorkspace.name}`,
-                            })
-                        : undefined
-                    }
-                    onOpenWorktreeDiff={({ text, truncated }) => {
-                      if (
-                        chatStore.getState().activeConversationId !==
-                        conversationId
-                      )
-                        return;
-                      onOpenDrawer("code", {
-                        selectedId: "orchestration-review",
-                        title: truncated
-                          ? "Worktree diff (excerpt)"
-                          : "Worktree diff",
-                        payload: text,
-                      });
-                    }}
-                    onChooseCodingFolder={
-                      codeApi?.openFolder && !isStreaming && !folderPickerBusy
-                        ? () => void chooseCodingFolder()
-                        : undefined
-                    }
-                    onOpenCodeReference={(filePath, line) => {
-                      if (onOpenCodeReference) {
-                        onOpenCodeReference(filePath, line);
-                      } else {
+                      onStopActiveRun={onStop}
+                      showWorkingStatus={
+                        !detachedRunId || message.runId !== detachedRunId
+                      }
+                      onApprovePlan={onApprovePlan}
+                      onArtifactAction={onArtifactAction}
+                      onBranchFromMessage={onBranchFromMessage}
+                      onCitationClick={(citeId, msgCitations) =>
+                        onOpenDrawer("sources", {
+                          payload: {
+                            citations: msgCitations,
+                            messageId: message.id,
+                          },
+                          selectedId: citeId,
+                          title: "Sources",
+                        })
+                      }
+                      onEditResend={
+                        message.role === "user"
+                          ? (edited) => onSend(edited)
+                          : undefined
+                      }
+                      onEnableConfidentialAndRetry={
+                        onEnableConfidentialAndRetry
+                          ? () =>
+                              onEnableConfidentialAndRetry(
+                                message.error?.retryable
+                                  ? message.runId
+                                  : undefined,
+                                previousUser?.content,
+                                message.route?.routeId,
+                                messageMode,
+                              )
+                          : undefined
+                      }
+                      onOpenArtifact={(artifact) => {
+                        if (onOpenArtifact) {
+                          onOpenArtifact(artifact);
+                        } else {
+                          onOpenDrawer("artifact", {
+                            selectedId: artifact.id,
+                            title: artifact.title,
+                            payload: artifact,
+                          });
+                        }
+                      }}
+                      onFixAllFindings={(prompt) => onSend(prompt)}
+                      onOpenCodeDiff={
+                        activeCodeWorkspace
+                          ? () =>
+                              onOpenDrawer("code", {
+                                title: `Changes · ${activeCodeWorkspace.name}`,
+                              })
+                          : undefined
+                      }
+                      onOpenWorktreeDiff={({ text, truncated }) => {
+                        if (
+                          chatStore.getState().activeConversationId !==
+                          conversationId
+                        )
+                          return;
                         onOpenDrawer("code", {
-                          selectedId: filePath,
-                          title: activeCodeWorkspace
-                            ? `Code · ${activeCodeWorkspace.name}`
-                            : filePath,
-                          payload: { filePath, line },
+                          selectedId: "orchestration-review",
+                          title: truncated
+                            ? "Worktree diff (excerpt)"
+                            : "Worktree diff",
+                          payload: text,
                         });
+                      }}
+                      onChooseCodingFolder={
+                        codeApi?.openFolder && !isStreaming && !folderPickerBusy
+                          ? () => void chooseCodingFolder()
+                          : undefined
                       }
-                    }}
-                    onAskAboutSelection={(promptText) =>
-                      onComposerChange(
-                        composerValue.trim()
-                          ? `${composerValue.trimEnd()}\n\n${promptText}`
-                          : promptText,
-                      )
-                    }
-                    onOpenLink={onOpenLink}
-                    connectFirst={
-                      preflight?.noAiConnected === true &&
-                      message === lastMessage
-                    }
-                    onConnectAi={onConnectAi}
-                    onOpenModelsSettings={onOpenModelsSettings}
-                    onOpenSources={(msgCitations) =>
-                      onOpenDrawer("sources", {
-                        payload: {
-                          citations: msgCitations,
-                          messageId: message.id,
-                        },
-                        title: "Sources",
-                      })
-                    }
-                    onPreviewArtifact={(artifact, initialPage, previewPages) =>
-                      void openRichArtifactPreview(
+                      onOpenCodeReference={(filePath, line) => {
+                        if (onOpenCodeReference) {
+                          onOpenCodeReference(filePath, line);
+                        } else {
+                          onOpenDrawer("code", {
+                            selectedId: filePath,
+                            title: activeCodeWorkspace
+                              ? `Code · ${activeCodeWorkspace.name}`
+                              : filePath,
+                            payload: { filePath, line },
+                          });
+                        }
+                      }}
+                      onAskAboutSelection={(promptText) =>
+                        onComposerChange(
+                          composerValue.trim()
+                            ? `${composerValue.trimEnd()}\n\n${promptText}`
+                            : promptText,
+                        )
+                      }
+                      onOpenLink={onOpenLink}
+                      connectFirst={
+                        preflight?.noAiConnected === true &&
+                        message === lastMessage
+                      }
+                      onConnectAi={onConnectAi}
+                      onOpenModelsSettings={onOpenModelsSettings}
+                      onOpenSources={(msgCitations) =>
+                        onOpenDrawer("sources", {
+                          payload: {
+                            citations: msgCitations,
+                            messageId: message.id,
+                          },
+                          title: "Sources",
+                        })
+                      }
+                      onPreviewArtifact={(
                         artifact,
                         initialPage,
                         previewPages,
-                      )
-                    }
-                    onReconciliationResolved={
-                      onReconciliationResolved
-                        ? (workPackageId, resolution) =>
-                            onReconciliationResolved(
-                              message.id,
-                              workPackageId,
-                              resolution,
-                            )
-                        : undefined
-                    }
-                    onRegenerate={
-                      previousUser
-                        ? () => onRegenerate(previousUser.content, messageMode)
-                        : undefined
-                    }
-                    onRetry={(runId) => onRetry(runId, messageMode)}
-                    onReviseArtifact={(artifact) =>
-                      onComposerChange(
-                        `Please revise "${formatArtifactDisplayFilename(artifact.title, artifact.format)}" (${artifact.format.toUpperCase()}): `,
-                      )
-                    }
-                  />
+                      ) =>
+                        void openRichArtifactPreview(
+                          artifact,
+                          initialPage,
+                          previewPages,
+                        )
+                      }
+                      onReconciliationResolved={
+                        onReconciliationResolved
+                          ? (workPackageId, resolution) =>
+                              onReconciliationResolved(
+                                message.id,
+                                workPackageId,
+                                resolution,
+                              )
+                          : undefined
+                      }
+                      onRegenerate={
+                        previousUser
+                          ? () =>
+                              onRegenerate(previousUser.content, messageMode)
+                          : undefined
+                      }
+                      onRetry={(runId) => onRetry(runId, messageMode)}
+                      onReviseArtifact={(artifact) =>
+                        onComposerChange(
+                          `Please revise "${formatArtifactDisplayFilename(artifact.title, artifact.format)}" (${artifact.format.toUpperCase()}): `,
+                        )
+                      }
+                    />
+                  </div>
                 );
               })}
 

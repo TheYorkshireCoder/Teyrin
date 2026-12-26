@@ -12,6 +12,52 @@ All notable changes are recorded here using the Keep a Changelog structure.
   it or put words around it. On Android, one button pastes the link and pairs, and
   the boxes asking for details the computer never showed are gone.
 
+## 0.10.12 (26 December 2026)
+
+### Added
+
+- **Model favourites & searchable Settings picker:** Pin any model with a star
+  in the chat model picker or in Settings → Models & Keys so your regular
+  models appear in a dedicated Favourites section right at the top (saved
+  across restarts), and filter connected provider models by keyword right
+  inside Settings.
+- **Search in chat:** Press Cmd+F / Ctrl+F or click Find in the chat header to
+  search across all messages in the active conversation with live match counts,
+  Previous/Next navigation, and automatic scrolling to matching messages.
+- **Mistral 5 models:** Added built-in support for `mistral-5-flash` and
+  `mistral-5-nano` (1M-token context, vision, reasoning, tool calling, and
+  prompt caching) alongside Mistral Large, Mistral Small, and Codestral.
+
+### Fixed
+
+- **Long-chat prompt caching (`chat-runtime`):** Workspace notes, project map,
+  skills list, and each turn's local time footer now stay anchored where they
+  were first sent on `run.prepared` instead of moving forward before the newest
+  message on every turn, keeping earlier turns byte-identical for DeepSeek
+  prefix prompt caching while preserving all untrusted data boundaries.
+- **DeepSeek off-peak UTC pricing (`model-fabric` & desktop runtime):**
+  Corrected DeepSeek's direct API off-peak schedule (peak is Monday–Friday
+  01:00–04:00 and 06:00–10:00 UTC; all other times including weekends are 50%
+  off) and wired the discount into live desktop cost accounting (`rtPriceFor`)
+  for direct DeepSeek API keys while keeping Teyrin paid plans flat.
+- **Legacy billing charge period lookup (`services/billing`):** When a refund
+  or dispute arrives for a legacy charge recorded before `period_end` was
+  persisted, the billing service now looks up the invoice period end from
+  Stripe, backfills D1, and retries cleanly on transient Stripe 5xx errors
+  before deciding whether to revoke or cancel.
+- **Android Companion 1.5.3:** Approval button submission state is now tracked
+  per approval inside `CompanionUiState` and always cleared in a `finally`
+  block when `decideApprovalNow` finishes, preventing stuck `"Sending…"`
+  buttons even across repeated identical errors or cancelled biometric prompts.
+- **Quote comparison one-sided discounts, lossless Git Undo & Codestral:**
+  One-sided negative supplier discounts are now treated as optional instead of
+  pausing comparisons; Git Undo captures and restores exact raw pre-step bytes
+  so original CRLF/LF line endings never flip; unconfirmed Codestral pricing is
+  omitted until verified on Mistral's official pricing page.
+- **Head-to-head benchmark accuracy:** Fixed `head-to-head.mjs` so compaction
+  prompt sizes compare apples-to-apples across Teyrin and OpenCode and added
+  first-token latency (`firstTokenMs`) recording.
+
 ## 0.10.11 (26 December 2026)
 
 ### Security

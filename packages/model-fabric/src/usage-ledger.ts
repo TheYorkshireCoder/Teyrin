@@ -91,13 +91,47 @@ export function usageCostUsd(
 }
 
 /**
- * DeepSeek API offers 50% off-peak pricing daily from 16:30 to 00:30 UTC
- * for direct API-key requests.
+ * DeepSeek direct API pricing (https://api-docs.deepseek.com/quick_start/pricing):
+ * peak hours are Monday–Friday 01:00–04:00 UTC and 06:00–10:00 UTC
+ * (excluding Chinese public holidays; omitting holidays slightly over-estimates
+ * on those days, which is the safe direction). All other times — including all
+ * day Saturday and Sunday — are 50% off-peak for direct API-key requests.
  */
 export function isDeepSeekOffPeakUtc(nowMs = Date.now()): boolean {
   const date = new Date(nowMs);
-  const utcMinutes = date.getUTCHours() * 60 + date.getUTCMinutes();
-  return utcMinutes >= 16 * 60 + 30 || utcMinutes < 30;
+  const day = date.getUTCDay(); // 0 = Sunday, 6 = Saturday
+  if (day === 0 || day === 6) return true;
+  const hour = date.getUTCHours();
+  const isPeak = (hour >= 1 && hour < 4) || (hour >= 6 && hour < 10);
+  return !isPeak;
+}
+
+/**
+ * Applies DeepSeek's 50% off-peak discount to a model price for direct
+ * DeepSeek API-key routes only. Paid Teyrin plans (`provider === "teyrin"`)
+ * and all other providers remain unchanged.
+ */
+export function applyDeepSeekOffPeakPrice(
+  provider: string,
+  price: ModelPriceV1,
+  nowMs = Date.now(),
+): ModelPriceV1 {
+  if (provider !== "deepseek" || !isDeepSeekOffPeakUtc(nowMs)) {
+    return price;
+  }
+  return {
+    ...(price.cacheCreationPerMillionTokens !== undefined
+      ? {
+          cacheCreationPerMillionTokens:
+            price.cacheCreationPerMillionTokens * 0.5,
+        }
+      : {}),
+    ...(price.cacheReadPerMillionTokens !== undefined
+      ? { cacheReadPerMillionTokens: price.cacheReadPerMillionTokens * 0.5 }
+      : {}),
+    completionPerMillionTokens: price.completionPerMillionTokens * 0.5,
+    promptPerMillionTokens: price.promptPerMillionTokens * 0.5,
+  };
 }
 
 export class UsageLedger {
@@ -127,17 +161,18 @@ export class UsageLedger {
         : capability.pricing
           ? "token_estimated"
           : "unknown_reserved";
-    const offPeakMultiplier =
-      completion.provider === "deepseek" &&
-      isDeepSeekOffPeakUtc(options?.nowMs ?? Date.now())
-        ? 0.5
-        : 1;
+    const effectivePrice = capability.pricing
+      ? applyDeepSeekOffPeakPrice(
+          completion.provider,
+          capability.pricing,
+          options?.nowMs ?? Date.now(),
+        )
+      : undefined;
     const costUsd =
       spendProvenance === "provider_reported"
         ? providerReportedCostUsd
-        : spendProvenance === "token_estimated" && capability.pricing
-          ? usageCostUsd(completion.usage, capability.pricing) *
-            offPeakMultiplier
+        : spendProvenance === "token_estimated" && effectivePrice
+          ? usageCostUsd(completion.usage, effectivePrice)
           : undefined;
     const record: UsageRecord = {
       ...(costUsd !== undefined ? { costUsd } : {}),

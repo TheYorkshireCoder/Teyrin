@@ -130,7 +130,6 @@ fun ConversationScreen(
     var showObjectiveSheet by remember { mutableStateOf(false) }
     var showBypassConfirm by remember { mutableStateOf(false) }
     var pendingDismissDraftId by remember { mutableStateOf<String?>(null) }
-    var submittingApprovalIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var localToast by remember { mutableStateOf<String?>(null) }
     var localToastIsError by remember { mutableStateOf(false) }
     var attachingCount by remember { mutableIntStateOf(0) }
@@ -168,16 +167,6 @@ fun ConversationScreen(
     val relevantApprovals = remember(state.pendingApprovals, state.activeConversationId) {
         state.pendingApprovals.filter {
             it.conversationId == null || it.conversationId == state.activeConversationId
-        }
-    }
-    LaunchedEffect(relevantApprovals) {
-        val activeIds = relevantApprovals.mapTo(mutableSetOf()) { it.approvalId }
-        val remaining = submittingApprovalIds.intersect(activeIds)
-        if (remaining != submittingApprovalIds) submittingApprovalIds = remaining
-    }
-    LaunchedEffect(state.errorMessage, state.connectionState) {
-        if (state.errorMessage != null && submittingApprovalIds.isNotEmpty()) {
-            submittingApprovalIds = emptySet()
         }
     }
     val dismissedDraftId = pendingDismissDraftId
@@ -452,10 +441,9 @@ fun ConversationScreen(
                         InlineApprovalCard(
                             approval = approval,
                             isOffline = isDisconnected,
-                            isSubmitting = approval.approvalId in submittingApprovalIds,
+                            isSubmitting = approval.approvalId in state.submittingApprovalIds,
                             onDecision = { decision ->
-                                if (approval.approvalId !in submittingApprovalIds) {
-                                    submittingApprovalIds = submittingApprovalIds + approval.approvalId
+                                if (approval.approvalId !in state.submittingApprovalIds) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onDecideApproval(approval.approvalId, decision, approval.payloadDigest)
                                 }

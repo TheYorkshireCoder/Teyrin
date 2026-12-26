@@ -198,7 +198,25 @@ test("Finding 6: Undo works cleanly in Git repos with * text=auto, eol=crlf, and
       );
       await workspaces.undoTo(ws.id, ws.baseCommit);
       const restored = await readFile(join(repo, "note.txt"), "utf8");
-      assert.equal(restored.replaceAll("\r\n", "\n"), "line1\nline2\n");
+      // Item F: Undo restores exact original CRLF bytes without switching line endings!
+      assert.equal(restored, "line1\r\nline2\r\n");
+
+      // Also verify an LF file under core.autocrlf=true stays LF byte-for-byte after Undo!
+      if (scenario === "autocrlf-true") {
+        await writeFile(join(repo, "unix.txt"), "alpha\nbeta\n");
+        git(repo, ["add", "unix.txt"]);
+        git(repo, ["commit", "-m", "add unix.txt"]);
+        const ws2 = await workspaces.openFolder(repo, { mode: "direct" });
+        await workspaces.write(
+          ws2.id,
+          "unix.txt",
+          "alpha\nbeta\ngamma\n",
+          "Edit unix.txt",
+        );
+        await workspaces.undoTo(ws2.id, ws2.baseCommit);
+        const restoredUnix = await readFile(join(repo, "unix.txt"), "utf8");
+        assert.equal(restoredUnix, "alpha\nbeta\n");
+      }
     } finally {
       await rm(root, { force: true, recursive: true });
     }

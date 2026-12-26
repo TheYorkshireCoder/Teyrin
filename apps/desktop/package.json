@@ -1,6 +1,6 @@
 {
   "name": "@teyrin/desktop",
-  "version": "0.10.11",
+  "version": "0.10.12",
   "private": true,
   "description": "Teyrin desktop application",
   "desktopName": "teyrin.desktop",

@@ -1774,57 +1774,67 @@ class CompanionRepository(
         decision: String,
         payloadDigest: String?,
     ): Boolean {
-        if (_uiState.value.isDemoMode) {
-            val target = _uiState.value.pendingApprovals.find { it.approvalId == approvalId }
-            val noteText = if (decision == "deny") {
-                "Demo preview: **${target?.title ?: "Action"}** was denied. Draft kept safely in your workspace."
-            } else {
-                val modeLabel = if (decision == "allow_session") "approved for this session" else "approved once"
-                "Demo preview: **${target?.title ?: "Action"}** was $modeLabel. Nothing was sent — connect your computer to run real actions."
-            }
-            val convId = target?.conversationId ?: _uiState.value.activeConversationId
-            val noteMsg = ChatMessageDto(
-                id = "demo_appr_res_${UUID.randomUUID()}",
-                role = "assistant",
-                content = noteText,
-                createdAt = Instant.now().toString(),
-                modelLabel = "Demo Preview",
-                costUsd = 0.0,
-            )
-            if (convId != null) {
-                demoMessages.getOrPut(convId) { mutableListOf() }.add(noteMsg)
-            }
-            _uiState.update { state ->
-                val updatedMsgs = if (convId != null && state.activeConversationId == convId) {
-                    demoMessages[convId]?.toList() ?: (state.activeMessages + noteMsg)
-                } else {
-                    state.activeMessages
-                }
-                state.copy(
-                    pendingApprovals = state.pendingApprovals.filterNot { it.approvalId == approvalId },
-                    activeMessages = updatedMsgs,
-                    statusMessage = if (decision == "deny") "Demo action denied." else "Demo action approved (preview only).",
-                )
-            }
-            return true
+        if (approvalId in _uiState.value.submittingApprovalIds) return false
+        _uiState.update { state ->
+            state.copy(submittingApprovalIds = state.submittingApprovalIds + approvalId)
         }
-        val creds = credentialStore.loadCredentials() ?: return false
-        return try {
-            api.decideApproval(creds, approvalId, decision, payloadDigest)
-            _uiState.update { state ->
-                state.copy(
-                    pendingApprovals = state.pendingApprovals.filterNot { it.approvalId == approvalId },
-                    statusMessage = if (decision == "deny") "Action denied." else "Action approved.",
+        try {
+            if (_uiState.value.isDemoMode) {
+                val target = _uiState.value.pendingApprovals.find { it.approvalId == approvalId }
+                val noteText = if (decision == "deny") {
+                    "Demo preview: **${target?.title ?: "Action"}** was denied. Draft kept safely in your workspace."
+                } else {
+                    val modeLabel = if (decision == "allow_session") "approved for this session" else "approved once"
+                    "Demo preview: **${target?.title ?: "Action"}** was $modeLabel. Nothing was sent — connect your computer to run real actions."
+                }
+                val convId = target?.conversationId ?: _uiState.value.activeConversationId
+                val noteMsg = ChatMessageDto(
+                    id = "demo_appr_res_${UUID.randomUUID()}",
+                    role = "assistant",
+                    content = noteText,
+                    createdAt = Instant.now().toString(),
+                    modelLabel = "Demo Preview",
+                    costUsd = 0.0,
                 )
+                if (convId != null) {
+                    demoMessages.getOrPut(convId) { mutableListOf() }.add(noteMsg)
+                }
+                _uiState.update { state ->
+                    val updatedMsgs = if (convId != null && state.activeConversationId == convId) {
+                        demoMessages[convId]?.toList() ?: (state.activeMessages + noteMsg)
+                    } else {
+                        state.activeMessages
+                    }
+                    state.copy(
+                        pendingApprovals = state.pendingApprovals.filterNot { it.approvalId == approvalId },
+                        activeMessages = updatedMsgs,
+                        statusMessage = if (decision == "deny") "Demo action denied." else "Demo action approved (preview only).",
+                    )
+                }
+                return true
             }
-            notifications?.onApprovalsUpdated(_uiState.value.pendingApprovals)
-            true
-        } catch (err: CompanionUnauthorizedException) {
-            handleRevoked(creds, err.isExpired)
-            false
-        } catch (error: Exception) {
-            _uiState.update { it.copy(errorMessage = error.message ?: "Could not submit decision.") }
-            false
+            val creds = credentialStore.loadCredentials() ?: return false
+            return try {
+                api.decideApproval(creds, approvalId, decision, payloadDigest)
+                _uiState.update { state ->
+                    state.copy(
+                        pendingApprovals = state.pendingApprovals.filterNot { it.approvalId == approvalId },
+                        statusMessage = if (decision == "deny") "Action denied." else "Action approved.",
+                    )
+                }
+                notifications?.onApprovalsUpdated(_uiState.value.pendingApprovals)
+                true
+            } catch (err: CompanionUnauthorizedException) {
+                handleRevoked(creds, err.isExpired)
+                false
+            } catch (error: Exception) {
+                _uiState.update { it.copy(errorMessage = error.message ?: "Could not submit decision.") }
+                false
+            }
+        } finally {
+            _uiState.update { state ->
+                state.copy(submittingApprovalIds = state.submittingApprovalIds - approvalId)
+            }
         }
     }
 

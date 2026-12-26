@@ -2735,6 +2735,56 @@ export interface HostGitUndoStepV1 {
  * bytes via `git hash-object --path` BEFORE touching HEAD/index/files, and
  * NEVER deletes unrelated manual work created outside Teyrin.
  */
+const MAX_RAW_PRESTEP_BYTES = 10 * 1024 * 1024;
+
+function rawPreStepPath(
+  gitDir: string,
+  preStepCommit: string,
+  relPath: string,
+): string {
+  const key = createHash("sha256").update(relPath, "utf8").digest("hex");
+  return join(gitDir, "teyrin-prestep-raw", preStepCommit, key);
+}
+
+/**
+ * Captures the exact raw on-disk bytes of `relPaths` right before a Teyrin
+ * edit in a Git direct folder so Undo can restore the original line endings
+ * (CRLF/LF/mixed) byte-for-byte without Git checkout re-normalising them.
+ */
+export async function saveHostGitRawPreStepBytes(
+  hostPath: string,
+  preStepCommit: string,
+  relPaths: readonly string[],
+  hostGit: HostLocalGitV1,
+  safeDirectories: readonly string[],
+): Promise<void> {
+  if (relPaths.length === 0 || !/^[0-9a-f]{40}$/iu.test(preStepCommit)) return;
+  const gitDir = await resolveGitDir(hostPath, hostGit, safeDirectories);
+  const dir = join(gitDir, "teyrin-prestep-raw", preStepCommit);
+  let createdDir = false;
+  for (const rel of new Set(relPaths)) {
+    try {
+      const resolved = await resolveHostFilePath(hostPath, rel);
+      const info = await lstat(resolved.fullPath);
+      if (
+        info.isSymbolicLink() ||
+        !info.isFile() ||
+        info.size > MAX_RAW_PRESTEP_BYTES
+      ) {
+        continue;
+      }
+      const raw = await readFile(resolved.fullPath);
+      if (!createdDir) {
+        await mkdir(dir, { recursive: true });
+        createdDir = true;
+      }
+      await writeFile(rawPreStepPath(gitDir, preStepCommit, rel), raw);
+    } catch {
+      // Missing files (e.g. newly created in this step) need no raw backup.
+    }
+  }
+}
+
 export async function hostGitUndoTo(
   hostPath: string,
   targetCommit: string,
@@ -3134,6 +3184,23 @@ export async function hostGitUndoTo(
   const realRoot = await realpath(resolve(hostPath));
 
   for (const [sourceCommit, pathsToRestore] of pathsBySourceCommit) {
+    const rawRestored = new Set<string>();
+    const remainingForCheckout: string[] = [];
+    for (const rel of pathsToRestore) {
+      const backupFile = rawPreStepPath(gitDir, sourceCommit, rel);
+      try {
+        const rawBytes = await readFile(backupFile);
+        const resolved = await resolveHostFilePath(hostPath, rel, {
+          forWrite: true,
+        });
+        await mkdir(dirname(resolved.fullPath), { recursive: true });
+        await writeFile(resolved.fullPath, rawBytes);
+        rawRestored.add(rel);
+      } catch {
+        remainingForCheckout.push(rel);
+      }
+    }
+    if (remainingForCheckout.length === 0) continue;
     await withTempIndexFile(gitDir, "teyrin-restore-index", async (idx) => {
       const readTree = await run(hostPath, ["read-tree", sourceCommit], {
         indexFile: idx,
@@ -3146,8 +3213,8 @@ export async function hostGitUndoTo(
         );
       }
       const CHUNK = 100;
-      for (let i = 0; i < pathsToRestore.length; i += CHUNK) {
-        const chunk = pathsToRestore.slice(i, i + CHUNK);
+      for (let i = 0; i < remainingForCheckout.length; i += CHUNK) {
+        const chunk = remainingForCheckout.slice(i, i + CHUNK);
         const checkoutIdx = await run(
           hostPath,
           ["checkout-index", "-f", "--", ...chunk],

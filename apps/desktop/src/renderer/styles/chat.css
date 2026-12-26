@@ -2408,6 +2408,94 @@
   font-size: var(--teyrin-text-xs);
 }
 
+.model-search__row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.model-search__row .composer-popup__item {
+  flex: 1;
+  min-width: 0;
+}
+
+.model-search__fav {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--teyrin-radius-xs);
+  background: transparent;
+  color: var(--teyrin-subtle);
+  font-size: var(--teyrin-text-sm);
+  cursor: pointer;
+}
+
+.model-search__fav:hover,
+.model-search__fav:focus-visible {
+  background: var(--teyrin-surface-hover);
+  color: var(--teyrin-ink);
+}
+
+.model-search__fav[data-favourite="true"] {
+  color: var(--teyrin-accent);
+}
+
+.provider-model-search {
+  margin: 0 0 10px;
+}
+
+/* Search in active chat */
+.chat-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: var(--teyrin-border-width) solid var(--teyrin-border);
+  background: var(--teyrin-surface);
+}
+
+.chat-find-bar__input {
+  flex: 1;
+  min-width: 0;
+  max-width: 360px;
+  padding: 6px 10px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border-strong);
+  border-radius: var(--teyrin-radius-xs);
+  background: var(--teyrin-surface-sunken);
+  color: var(--teyrin-ink);
+  font-size: var(--teyrin-text-sm);
+}
+
+.chat-find-bar__count {
+  color: var(--teyrin-subtle);
+  font-size: var(--teyrin-text-xs);
+  white-space: nowrap;
+}
+
+.chat-find-bar__nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.chat-message-search-wrap[data-chat-search="match"] {
+  border-radius: var(--teyrin-radius-md);
+  outline: 1px solid var(--teyrin-border-strong);
+  outline-offset: 2px;
+}
+
+.chat-message-search-wrap[data-chat-search="current"] {
+  border-radius: var(--teyrin-radius-md);
+  outline: 2px solid var(--teyrin-accent);
+  outline-offset: 3px;
+}
+
 /* ── Quieter run details (8 December 2026 polish) ─────────────────────────
    Inside a run's step group the steps read as one calm timeline: no box per
    row, and a small tick instead of a "Done" badge on every line. Failed,

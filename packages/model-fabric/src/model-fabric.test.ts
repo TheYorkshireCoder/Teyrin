@@ -4777,25 +4777,47 @@ test("current reviewed models carry verified Artificial Analysis scores only", (
   assert.equal(teyrinRegistry.eligible(request).length, 6);
 });
 
-test("Finding 10: Mistral Large/Small prices match current catalogue and DeepSeek applies 50% off-peak UTC discount", async () => {
-  const { isDeepSeekOffPeakUtc } = await import("./index.js");
+test("Finding 10 / Item B: Mistral Large/Small prices match current catalogue and DeepSeek applies 50% off-peak UTC discount outside Mon–Fri 01:00–04:00 & 06:00–10:00 UTC", async () => {
+  const { applyDeepSeekOffPeakPrice, isDeepSeekOffPeakUtc } =
+    await import("./index.js");
   const entries = reviewedCatalogueFor(["mistral", "deepseek"]);
+  const mistral5Flash = entries.find(
+    (c) => c.provider === "mistral" && c.model === "mistral-5-flash",
+  );
+  const mistral5Nano = entries.find(
+    (c) => c.provider === "mistral" && c.model === "mistral-5-nano",
+  );
   const mistralLarge = entries.find(
     (c) => c.provider === "mistral" && c.model === "mistral-large-latest",
   );
   const mistralSmall = entries.find(
     (c) => c.provider === "mistral" && c.model === "mistral-small-latest",
   );
+  assert.equal(mistral5Flash?.contextTokens, 1_048_576);
+  assert.equal(mistral5Flash?.pricing?.promptPerMillionTokens, 0.21);
+  assert.equal(mistral5Flash?.pricing?.completionPerMillionTokens, 0.6);
+  assert.equal(mistral5Nano?.contextTokens, 1_048_576);
+  assert.equal(mistral5Nano?.pricing?.promptPerMillionTokens, 0.105);
+  assert.equal(mistral5Nano?.pricing?.completionPerMillionTokens, 0.3);
   assert.equal(mistralLarge?.pricing?.promptPerMillionTokens, 0.7);
   assert.equal(mistralLarge?.pricing?.completionPerMillionTokens, 2.1);
   assert.equal(mistralSmall?.pricing?.promptPerMillionTokens, 0.15);
   assert.equal(mistralSmall?.pricing?.completionPerMillionTokens, 0.6);
 
-  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 12, 0)), false);
-  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 16, 29)), false);
-  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 16, 30)), true);
-  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 0, 29)), true);
-  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 0, 30)), false);
+  // Saturday 26 Dec 2026 & Sunday 27 Dec 2026: all day half price!
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 2, 0)), true);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 26, 12, 0)), true);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 27, 8, 0)), true);
+  // Monday 28 Dec 2026: peak is 01:00–04:00 and 06:00–10:00 UTC; all else is off-peak!
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 28, 0, 59)), true);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 28, 1, 0)), false);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 28, 3, 59)), false);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 28, 4, 0)), true);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 28, 5, 59)), true);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 28, 6, 0)), false);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 28, 9, 59)), false);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 28, 10, 0)), true);
+  assert.equal(isDeepSeekOffPeakUtc(Date.UTC(2026, 11, 28, 18, 0)), true);
 
   const deepseekFlash = entries.find(
     (c) => c.provider === "deepseek" && c.model === "deepseek-flash",
@@ -4805,7 +4827,7 @@ test("Finding 10: Mistral Large/Small prices match current catalogue and DeepSee
     content: [{ text: "ok", type: "text" as const }],
     finishReason: "stop" as const,
     model: "deepseek-flash",
-    occurredAt: "2026-12-26T12:00:00.000Z",
+    occurredAt: "2026-12-28T02:00:00.000Z",
     provider: "deepseek",
     requestId: request.id,
     type: "response.completed" as const,
@@ -4816,11 +4838,32 @@ test("Finding 10: Mistral Large/Small prices match current catalogue and DeepSee
     },
   };
   const peak = ledger.record(request, baseComp, deepseekFlash, {
-    nowMs: Date.UTC(2026, 11, 26, 12, 0),
+    nowMs: Date.UTC(2026, 11, 28, 2, 0), // Mon 02:00 UTC (peak)
   });
-  const offPeak = ledger.record(request, baseComp, deepseekFlash, {
-    nowMs: Date.UTC(2026, 11, 26, 18, 0),
+  const offPeakSat = ledger.record(request, baseComp, deepseekFlash, {
+    nowMs: Date.UTC(2026, 11, 26, 12, 0), // Sat 12:00 UTC (half price)
+  });
+  const offPeakMon = ledger.record(request, baseComp, deepseekFlash, {
+    nowMs: Date.UTC(2026, 11, 28, 12, 0), // Mon 12:00 UTC (half price)
   });
   assert.ok(Math.abs((peak.costUsd ?? 0) - 1.5) < 1e-6);
-  assert.ok(Math.abs((offPeak.costUsd ?? 0) - 0.75) < 1e-6);
+  assert.ok(Math.abs((offPeakSat.costUsd ?? 0) - 0.75) < 1e-6);
+  assert.ok(Math.abs((offPeakMon.costUsd ?? 0) - 0.75) < 1e-6);
+
+  // Direct DeepSeek halves off-peak; paid Teyrin plan stays flat!
+  const flatPrice = {
+    cacheReadPerMillionTokens: 0.006,
+    completionPerMillionTokens: 1.2,
+    promptPerMillionTokens: 0.3,
+  };
+  const satMs = Date.UTC(2026, 11, 26, 12, 0);
+  assert.deepEqual(applyDeepSeekOffPeakPrice("deepseek", flatPrice, satMs), {
+    cacheReadPerMillionTokens: 0.003,
+    completionPerMillionTokens: 0.6,
+    promptPerMillionTokens: 0.15,
+  });
+  assert.deepEqual(
+    applyDeepSeekOffPeakPrice("teyrin", flatPrice, satMs),
+    flatPrice,
+  );
 });

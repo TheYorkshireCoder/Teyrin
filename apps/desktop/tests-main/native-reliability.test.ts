@@ -2039,11 +2039,14 @@ test("reviewWithArchitect recovers from non-JSON or empty replies via bounded re
   assert.equal(recovered.feedback, "Verified clean change.");
   assert.equal(recovered.providerId, "deepseek");
   assert.equal(recovered.modelId, "deepseek-flash");
-  // Primary: 1*(1) + 0.5*(2) = $2.00; fallback: 1*(0.30) + 1*(1.20) = $1.50 => $3.50.
+  // Primary: 1*(1) + 0.5*(2) = $2.00; fallback: deepseek-flash (50% off during DeepSeek off-peak UTC).
+  const { isDeepSeekOffPeakUtc } = await import("@teyrin/model-fabric");
+  const expectedFallbackSpend = isDeepSeekOffPeakUtc() ? 0.75 : 1.5;
+  const expectedConservativeTotal = 2.0 + expectedFallbackSpend;
   assert.ok(
     recovered.actualSpendUsd !== undefined &&
-      Math.abs(recovered.actualSpendUsd - 3.5) < 1e-6,
-    `Expected conservative summed spend ~3.50, got ${recovered.actualSpendUsd}`,
+      Math.abs(recovered.actualSpendUsd - expectedConservativeTotal) < 1e-6,
+    `Expected conservative summed spend ~${expectedConservativeTotal.toFixed(2)}, got ${recovered.actualSpendUsd}`,
   );
 
   // (b) Conservative spend becomes undefined if either call had unknown pricing.
@@ -2421,11 +2424,13 @@ test("reviewWithArchitect prioritizes non-thinking fallback routes ahead of thin
   assert.equal(cascaded.approved, true);
   assert.equal(cascaded.providerId, "deepseek");
   assert.equal(cascaded.modelId, "deepseek-flash");
-  // Spend: R1 ($1.00) + deepseek-flash ($0.30) = $1.30.
+  // Spend: R1 ($1.00) + deepseek-flash ($0.30 peak / $0.15 off-peak UTC).
+  const { isDeepSeekOffPeakUtc } = await import("@teyrin/model-fabric");
+  const expectedCascadedTotal = 1.0 + (isDeepSeekOffPeakUtc() ? 0.15 : 0.3);
   assert.ok(
     cascaded.actualSpendUsd !== undefined &&
-      Math.abs(cascaded.actualSpendUsd - 1.3) < 1e-6,
-    `Expected summed spend ~1.30, got ${cascaded.actualSpendUsd}`,
+      Math.abs(cascaded.actualSpendUsd - expectedCascadedTotal) < 1e-6,
+    `Expected summed spend ~${expectedCascadedTotal.toFixed(2)}, got ${cascaded.actualSpendUsd}`,
   );
 });
 

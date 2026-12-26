@@ -41,6 +41,7 @@ export {
   type ChatLoopMetricsV1,
   type ChatLoopRouteIdentityV1,
   type ChatLoopStateV1,
+  type ChatLoopTurnContextMessageV1,
 } from "./chat-loop-v1.js";
 export {
   PUBLIC_EVIDENCE_RECEIPT_V1_CONTRACT_VERSION,

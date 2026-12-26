@@ -736,6 +736,7 @@ data class CompanionUiState(
     val codeWorkspaces: List<CodeWorkspaceSummaryDto> = emptyList(),
     val activeCodeWorkspaceId: String? = null,
     val pendingApprovals: List<ApprovalItemDto> = emptyList(),
+    val submittingApprovalIds: Set<String> = emptySet(),
     val briefings: List<BriefingSummaryDto> = emptyList(),
     val automations: List<AutomationDto> = emptyList(),
     val busyAutomationId: String? = null,

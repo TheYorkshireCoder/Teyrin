@@ -4,6 +4,11 @@ import { useState } from "react";
 import { Menu } from "./components/Menu";
 import { SettingRow } from "./components/settings/SettingRow";
 import { Switch } from "./components/Switch";
+import {
+  favouriteModelKey,
+  toggleFavouriteModel,
+  useFavouriteModels,
+} from "./services/favourite-models";
 import { SECURE_STORAGE } from "./utils/platform-copy";
 
 export interface ProviderPickerProfile {
@@ -80,8 +85,18 @@ export function ProviderPicker({
   const connected = keyed.filter((profile) => profile.configured);
   const others = keyed.filter((profile) => !profile.configured);
   const [addingId, setAddingId] = useState("");
+  const [modelFilter, setModelFilter] = useState("");
+  const favourites = useFavouriteModels();
   const adding = others.find((profile) => profile.id === addingId) ?? others[0];
   const refreshing = Boolean(refreshingProviderId);
+  const filterTerms = modelFilter
+    .trim()
+    .toLowerCase()
+    .split(/\s+/u)
+    .filter(Boolean);
+  const hasSearchableModels = connected.some(
+    (profile) => profile.models.length > 3,
+  );
 
   return (
     <section
@@ -113,10 +128,46 @@ export function ProviderPicker({
         )}
       </SettingRow>
 
+      {connected.length > 0 && hasSearchableModels && (
+        <div className="provider-model-search">
+          <input
+            aria-label="Search provider models"
+            className="model-search__input"
+            onChange={(event) => setModelFilter(event.target.value)}
+            placeholder="Search models across connected providers…"
+            type="search"
+            value={modelFilter}
+          />
+        </div>
+      )}
+
       {connected.length > 0 && (
         <ul aria-label="Connected AI models" className="setting-items">
           {connected.map((profile) => {
             const model = profile.configuredDefaultModel ?? profile.model;
+            const allModels = [...new Set([model, ...profile.models])].filter(
+              Boolean,
+            );
+            const filteredModels =
+              filterTerms.length === 0
+                ? allModels
+                : allModels.filter(
+                    (name) =>
+                      name === model ||
+                      filterTerms.every((term) =>
+                        `${profile.provider} ${name}`
+                          .toLowerCase()
+                          .includes(term),
+                      ),
+                  );
+            const favModels = filteredModels.filter((name) =>
+              favourites.has(favouriteModelKey(profile.id, name)),
+            );
+            const otherModels = filteredModels.filter(
+              (name) => !favourites.has(favouriteModelKey(profile.id, name)),
+            );
+            const selectedKey = favouriteModelKey(profile.id, model);
+            const isSelectedFav = favourites.has(selectedKey);
             return (
               <li data-off={profile.disabled || undefined} key={profile.id}>
                 <span>{profile.provider}</span>
@@ -128,14 +179,54 @@ export function ProviderPicker({
                   }
                   value={model}
                 >
-                  {[...new Set([model, ...profile.models])]
-                    .filter(Boolean)
-                    .map((name) => (
+                  {favModels.length > 0 ? (
+                    <>
+                      <optgroup label="Favourites">
+                        {favModels.map((name) => (
+                          <option key={name} value={name}>
+                            ★ {name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {otherModels.length > 0 ? (
+                        <optgroup label="All models">
+                          {otherModels.map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ) : null}
+                    </>
+                  ) : (
+                    filteredModels.map((name) => (
                       <option key={name} value={name}>
                         {name}
                       </option>
-                    ))}
+                    ))
+                  )}
                 </select>
+                {model ? (
+                  <button
+                    aria-label={
+                      isSelectedFav
+                        ? `Remove ${model} from favourites`
+                        : `Favourite ${model}`
+                    }
+                    aria-pressed={isSelectedFav}
+                    className="model-search__fav"
+                    data-favourite={isSelectedFav ? "true" : undefined}
+                    onClick={() => toggleFavouriteModel(selectedKey)}
+                    title={
+                      isSelectedFav
+                        ? "Remove from favourites"
+                        : "Favourite this model"
+                    }
+                    type="button"
+                  >
+                    {isSelectedFav ? "★" : "☆"}
+                  </button>
+                ) : null}
                 {onToggleDisabled && (
                   <Switch
                     checked={!profile.disabled}

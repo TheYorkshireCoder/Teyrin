@@ -2,6 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { ModelOption } from "../types/app";
 import { setChatPace, useChatPace } from "../services/chat-pace";
+import {
+  toggleFavouriteModel,
+  useFavouriteModels,
+} from "../services/favourite-models";
 import { modelFacts } from "../types/model-facts";
 import { Choice } from "./Choice";
 
@@ -23,11 +27,17 @@ function matchesQuery(option: ModelOption, terms: readonly string[]): boolean {
   return terms.every((term) => haystack.includes(term));
 }
 
+function canFavourite(option: ModelOption): boolean {
+  return option.value !== "auto" && Boolean(option.group);
+}
+
 function sectionFor(
   option: ModelOption,
+  favourites: ReadonlySet<string>,
   recommended: ReadonlySet<string>,
 ): string {
   if (option.value === "auto") return "Let Teyrin choose";
+  if (favourites.has(option.value) && canFavourite(option)) return "Favourites";
   if (!option.group) return "Or set the balance for this chat";
   if (recommended.has(option.value)) return "Recommended";
   if (option.subscription) return "Subscriptions";
@@ -47,6 +57,7 @@ export function ModelSearchPanel({
   onClose,
 }: ModelSearchPanelProps) {
   const pace = useChatPace();
+  const favourites = useFavouriteModels();
   const panelRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -108,15 +119,17 @@ export function ModelSearchPanel({
     const rank = (option: ModelOption) =>
       option.value === "auto"
         ? 0
-        : suggested.has(option.value)
+        : favourites.has(option.value) && canFavourite(option)
           ? 1
-          : !option.group
+          : suggested.has(option.value)
             ? 2
-            : option.subscription
+            : !option.group
               ? 3
-              : option.local
+              : option.subscription
                 ? 4
-                : 5;
+                : option.local
+                  ? 5
+                  : 6;
     const sorted = matched
       .map((option, index) => ({ index, option }))
       .sort(
@@ -125,7 +138,7 @@ export function ModelSearchPanel({
       )
       .map(({ option }) => option);
     return { results: sorted.slice(0, MAX_RESULTS), total: sorted.length };
-  }, [options, query, suggested]);
+  }, [favourites, options, query, suggested]);
 
   const clamped =
     results.length > 0 ? Math.min(activeIndex, results.length - 1) : 0;
@@ -183,8 +196,11 @@ export function ModelSearchPanel({
         role="listbox"
       >
         {results.flatMap((option, index) => {
-          const section = sectionFor(option, suggested);
+          const section = sectionFor(option, favourites, suggested);
           const facts = modelFacts(option);
+          const favouritable = canFavourite(option);
+          const isFav = favouritable && favourites.has(option.value);
+          const cleanLabel = option.label.replace(/ · this chat$/u, "");
           const rows = [];
           if (section !== lastSection) {
             rows.push(
@@ -199,7 +215,7 @@ export function ModelSearchPanel({
           }
           lastSection = section;
           rows.push(
-            <li key={option.value} role="none">
+            <li className="model-search__row" key={option.value} role="none">
               <button
                 aria-selected={index === clamped}
                 className="composer-popup__item"
@@ -214,7 +230,7 @@ export function ModelSearchPanel({
                 type="button"
               >
                 <span className="model-search__name">
-                  <strong>{option.label.replace(/ · this chat$/u, "")}</strong>
+                  <strong>{cleanLabel}</strong>
                   <span className="muted">
                     {facts.cost
                       ? `${facts.speed} · ${facts.cost}`
@@ -230,6 +246,26 @@ export function ModelSearchPanel({
                   </span>
                 ) : null}
               </button>
+              {favouritable ? (
+                <button
+                  aria-label={
+                    isFav
+                      ? `Remove ${cleanLabel} from favourites`
+                      : `Favourite ${cleanLabel}`
+                  }
+                  aria-pressed={isFav}
+                  className="model-search__fav"
+                  data-favourite={isFav ? "true" : undefined}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    toggleFavouriteModel(option.value);
+                  }}
+                  title={isFav ? "Remove from favourites" : "Pin to favourites"}
+                  type="button"
+                >
+                  {isFav ? "★" : "☆"}
+                </button>
+              ) : null}
             </li>,
           );
           return rows;

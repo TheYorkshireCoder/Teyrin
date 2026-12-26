@@ -4751,3 +4751,171 @@ test("a near-miss on a document tool's name reaches the real tool, if offered", 
   assert.equal(find(["files.read"], "files.edit"), undefined);
   assert.equal(find(["documents.edit"], "constructor"), undefined);
 });
+
+test("Item A (Issue 14): multi-turn chat keeps initialContext and localTimeLine anchored in place so earlier turns stay byte-identical prefixes", async () => {
+  const requests: ModelRequest[] = [];
+  let turnIndex = 0;
+  let roundInTurn = 0;
+  let clockMs = Date.parse("2026-12-26T19:00:00.000Z");
+  const providerFabric: ChatProviderFabric = {
+    async *stream(request) {
+      requests.push(request);
+      yield started(request);
+      roundInTurn += 1;
+      if (roundInTurn === 1) {
+        yield completed(
+          request,
+          [
+            {
+              argumentsJson: JSON.stringify({ query: `file_${turnIndex}` }),
+              id: `call_read_${turnIndex}`,
+              name: "fixture.lookup",
+              type: "tool_call" as const,
+            },
+          ],
+          "tool_call",
+        );
+        return;
+      }
+      yield completed(
+        request,
+        [{ text: `Answered turn ${turnIndex}.`, type: "text" }],
+        "stop",
+      );
+    },
+  };
+  const directory = mkdtempSync(join(tmpdir(), "teyrin-loop-cache-"));
+  const state = new LocalStateStore({
+    databasePath: join(directory, "state.sqlite"),
+    keyProvider: {
+      getProfileKey: () => ({ key: randomBytes(32), keyId: "test-key" }),
+    },
+    profileId: "founder-cache",
+  });
+  const founderState = new FounderStateRepository(state, scope);
+  const taskEvents = new TransactionalTaskEventStoreV2(state);
+  const chatLoopPolicy = createFixtureChatLoopPolicyV1({
+    configuration: {
+      lookup: {
+        file_1: {
+          classification: "internal",
+          content: "contents of file_1",
+          status: "success",
+        },
+        file_2: {
+          classification: "internal",
+          content: "contents of file_2",
+          status: "success",
+        },
+        file_3: {
+          classification: "internal",
+          content: "contents of file_3",
+          status: "success",
+        },
+      },
+    },
+    localState: state,
+  });
+  const makeContext = (repoMapBody: string, reqTag: string) => [
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          {
+            text: `<repository_map trust="untrusted_repo_data">\n${repoMapBody}\n</repository_map>`,
+            type: "text" as const,
+          },
+        ],
+        id: `repo_map_${reqTag}`,
+        role: "user" as const,
+        sourceTrust: "external" as const,
+      },
+    },
+    {
+      classification: "internal" as const,
+      message: {
+        content: [
+          {
+            text: `<available_skills>\n- code-review\n</available_skills>`,
+            type: "text" as const,
+          },
+        ],
+        id: `skills_${reqTag}`,
+        role: "user" as const,
+        sourceTrust: "external" as const,
+      },
+    },
+  ];
+  const runTurn = async (prompt: string, repoMapBody: string) => {
+    turnIndex += 1;
+    roundInTurn = 0;
+    clockMs += 5 * 60_000;
+    const runtime = new DesktopChatRuntime({
+      chatLoopPolicy,
+      founderState,
+      initialContext: makeContext(repoMapBody, `req_turn${turnIndex}`),
+      now: () => new Date(clockMs),
+      providerFabric,
+      resolveModelRoute: () => approvedRoute("deepseek-flash"),
+      taskEvents,
+    });
+    const input = {
+      ...loopInput(`looprun_cache_${turnIndex}`),
+      request: {
+        ...loopInput(`looprun_cache_${turnIndex}`).request,
+        conversationId: "conv_cache_prefix",
+        prompt,
+      },
+    };
+    for await (const _event of runtime.stream(input)) {
+      void _event;
+    }
+  };
+
+  // Turn 1: sends repo map v1 + skills + Turn 1 prompt + file_1 read
+  await runTurn("Read file_1", "src/a.ts\nsrc/b.ts");
+  // Turn 2: unchanged repo map v1 + skills -> must NOT move or resend notes!
+  await runTurn("Read file_2", "src/a.ts\nsrc/b.ts");
+  // Turn 3: repo map changes to v2, skills unchanged -> appends ONLY repo map v2!
+  await runTurn("Read file_3", "src/a.ts\nsrc/b.ts\nsrc/c.ts");
+
+  assert.equal(requests.length, 6);
+  // Every message sent on Turn 1 Round 2 must appear byte-for-byte unchanged as
+  // the exact prefix of Turn 2 Round 1 (and Turn 3 Round 1)!
+  const t1r2 = requests[1]!.messages;
+  const t2r1 = requests[2]!.messages;
+  const t2r2 = requests[3]!.messages;
+  const t3r1 = requests[4]!.messages;
+
+  assert.deepEqual(t2r1.slice(0, t1r2.length), t1r2);
+  assert.deepEqual(t3r1.slice(0, t2r2.length), t2r2);
+
+  // Project map & skills MUST keep their original user/external trust labels (never system).
+  for (const req of requests) {
+    for (const msg of req.messages) {
+      const txt = msg.content
+        .filter((b) => b.type === "text")
+        .map((b) => b.text)
+        .join("\n");
+      if (
+        txt.includes("<repository_map") ||
+        txt.includes("<available_skills")
+      ) {
+        assert.equal(msg.role, "user");
+        assert.equal(msg.sourceTrust, "external");
+      }
+    }
+  }
+
+  // Turn 2 must NOT duplicate unchanged repo_map or skills; Turn 3 appends ONLY updated repo_map v2.
+  const countText = (msgs: ModelRequest["messages"], needle: string) =>
+    msgs.filter((m) =>
+      m.content.some((b) => b.type === "text" && b.text.includes(needle)),
+    ).length;
+  assert.equal(countText(t2r1, "<repository_map"), 1);
+  assert.equal(countText(t2r1, "<available_skills"), 1);
+  assert.equal(countText(t3r1, "<repository_map"), 2);
+  assert.equal(countText(t3r1, "<available_skills"), 1);
+
+  state.close();
+});

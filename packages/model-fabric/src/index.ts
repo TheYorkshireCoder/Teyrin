@@ -249,6 +249,7 @@ export {
 export { streamWithFallback, type RoutedProvider } from "./routing.js";
 export {
   UsageLedger,
+  applyDeepSeekOffPeakPrice,
   getProviderReportedCostUsd,
   isDeepSeekOffPeakUtc,
   usageCostUsd,

@@ -5,6 +5,7 @@ import {
   assertModelRequest,
   effectiveDataClassification,
   type ChatLoopRouteIdentityV1,
+  type ChatLoopTurnContextMessageV1,
   type CheckpointSummary,
   type ConversationProjectionMessage,
   type DataClassification,
@@ -1393,11 +1394,40 @@ export function buildModelMessages(
       Math.max(0, historicalAnchors.length - Math.max(0, keepHistorical)),
     ),
   );
+  const priorPreparedByAnchor = priorTurnPreparedContextForWindow(
+    dependencies,
+    scope,
+    conversationId,
+    context.conversation,
+    priorHistory,
+    { excludeRunId: context.runId },
+  );
+  const emittedPriorContextMessages: MessageWithClassification[] = [];
   for (const entry of priorHistory) {
+    const priorPrepared = priorPreparedByAnchor.get(entry.eventId);
+    if (priorPrepared?.contextMessages) {
+      for (const ctxEntry of priorPrepared.contextMessages) {
+        const replayed: MessageWithClassification = {
+          classification: ctxEntry.classification,
+          message: {
+            ...ctxEntry.message,
+            sourceTrust: replayedTrust(ctxEntry.message),
+          },
+        };
+        messages.push(replayed);
+        emittedPriorContextMessages.push(replayed);
+      }
+    }
     messages.push({
       classification: entry.message.sensitivity,
       message: {
-        content: [{ text: entry.message.content, type: "text" }],
+        content:
+          entry.message.role === "user" && priorPrepared?.localTimeLine
+            ? [
+                { text: entry.message.content, type: "text" },
+                { text: priorPrepared.localTimeLine, type: "text" },
+              ]
+            : [{ text: entry.message.content, type: "text" }],
         id: "history_" + entry.eventId,
         role: entry.message.role,
         sourceTrust: replayedTrust(entry.message),
@@ -1429,15 +1459,25 @@ export function buildModelMessages(
   }
   const recalled = context.frozenRecallMessage;
   if (recalled) messages.push(recalled);
-  // Private context (memory, attached files) is part of every round; web
-  // tools are offered only while the run's classification stays public or
-  // internal, so it cannot ride along into a public search.
-  messages.push(
-    ...context.initialContext.map((entry) => ({
-      classification: entry.classification,
-      message: entry.message,
-    })),
-  );
+  // Private context (memory, workspace notes, project map, skills, attached
+  // files) stays anchored to the turn where it was first sent and is only
+  // appended again on later turns when its content changes or scrolled out of
+  // the active history window. Trust labels stay unchanged (never system).
+  if (context.frozenTurnContextMessages === undefined) {
+    const usedIds = new Set(messages.map((entry) => entry.message.id));
+    context.frozenTurnContextMessages = deduplicateContextMessageIds(
+      selectUnsentContextMessages(
+        context.initialContext.map((entry) => ({
+          classification: entry.classification,
+          message: entry.message,
+        })),
+        emittedPriorContextMessages,
+      ),
+      usedIds,
+      context.runId,
+    );
+  }
+  messages.push(...context.frozenTurnContextMessages);
   if (context.handoverMessage) {
     messages.push({
       classification: context.handoverMessage.classification,
@@ -1452,7 +1492,9 @@ export function buildModelMessages(
         content: [
           { text: currentTurn.message.content, type: "text" },
           {
-            text: localTimeLine(new Date(context.startedAtEpochMs)),
+            text:
+              context.turnLocalTimeLine ??
+              localTimeLine(new Date(context.startedAtEpochMs)),
             type: "text",
           },
         ],
@@ -1912,6 +1954,264 @@ function buildRecallContext(
       role: "user",
       sourceTrust: "external",
     },
+  };
+}
+
+const MAX_PERSISTABLE_CONTEXT_MESSAGES = 64;
+const MAX_PERSISTABLE_CONTEXT_CHARS = 256_000;
+
+function isPersistableContextMessage(
+  entry: MessageWithClassification,
+): boolean {
+  if (entry.message.role === "system") return false;
+  let totalChars = 0;
+  for (const block of entry.message.content) {
+    if (block.type === "image") return false;
+    if (block.type === "text") totalChars += block.text.length;
+    else if (block.type === "tool_result") {
+      if (block.images && block.images.length > 0) return false;
+      totalChars += block.content.length;
+    }
+  }
+  return totalChars <= MAX_PERSISTABLE_CONTEXT_CHARS;
+}
+
+function contextMessageSignature(entry: MessageWithClassification): string {
+  return sha256(
+    stableJson({
+      classification: entry.classification,
+      content: entry.message.content,
+      role: entry.message.role,
+      sourceTrust: entry.message.sourceTrust,
+    }),
+  );
+}
+
+function contextMessageSlotKey(
+  entry: MessageWithClassification,
+): string | undefined {
+  const firstText = entry.message.content.find(
+    (block) => block.type === "text",
+  );
+  if (firstText && firstText.type === "text") {
+    const trimmed = firstText.text.trimStart();
+    const tagMatch = /^<([a-z0-9_-]+)\b/iu.exec(trimmed);
+    if (tagMatch?.[1]) {
+      return `tag:${tagMatch[1].toLowerCase()}:${entry.message.role}:${entry.message.sourceTrust}`;
+    }
+  }
+  const id = entry.message.id.trim();
+  if (!id) return undefined;
+  const stripped = id
+    .replace(/_(?:req|chat|run|turn)_[A-Za-z0-9_-]+$/u, "")
+    .replace(/_[0-9a-f]{8,}$/iu, "");
+  if (stripped && stripped !== id) {
+    return `id:${stripped}:${entry.message.role}:${entry.message.sourceTrust}`;
+  }
+  return undefined;
+}
+
+function deduplicateContextMessageIds(
+  delta: readonly MessageWithClassification[],
+  usedIds: ReadonlySet<string>,
+  runId: string,
+): readonly MessageWithClassification[] {
+  const seen = new Set(usedIds);
+  return delta.map((entry, index) => {
+    let id = entry.message.id;
+    if (seen.has(id)) {
+      const suffix = `_${sha256(`${runId}:${id}:${index}`).slice(0, 8)}`;
+      const maxBase = Math.max(1, 120 - suffix.length);
+      id = `${id.slice(0, maxBase)}${suffix}`;
+    }
+    seen.add(id);
+    if (id === entry.message.id) return entry;
+    return {
+      classification: entry.classification,
+      message: {
+        ...entry.message,
+        id,
+      },
+    };
+  });
+}
+
+function selectUnsentContextMessages(
+  candidates: readonly MessageWithClassification[],
+  emittedPrior: readonly MessageWithClassification[],
+): readonly MessageWithClassification[] {
+  if (emittedPrior.length === 0) return [...candidates];
+  const seenSignatures = new Set<string>();
+  const latestSigBySlot = new Map<string, string>();
+  const slotCountsInPrior = new Map<string, number>();
+  for (const prior of emittedPrior) {
+    const sig = contextMessageSignature(prior);
+    seenSignatures.add(sig);
+    const slot = contextMessageSlotKey(prior);
+    if (slot) {
+      slotCountsInPrior.set(slot, (slotCountsInPrior.get(slot) ?? 0) + 1);
+      latestSigBySlot.set(slot, sig);
+    }
+  }
+  const slotCountsInCandidates = new Map<string, number>();
+  for (const entry of candidates) {
+    const slot = contextMessageSlotKey(entry);
+    if (slot) {
+      slotCountsInCandidates.set(
+        slot,
+        (slotCountsInCandidates.get(slot) ?? 0) + 1,
+      );
+    }
+  }
+  const delta: MessageWithClassification[] = [];
+  for (const entry of candidates) {
+    const sig = contextMessageSignature(entry);
+    const slot = contextMessageSlotKey(entry);
+    if (
+      slot &&
+      slotCountsInCandidates.get(slot) === 1 &&
+      latestSigBySlot.has(slot)
+    ) {
+      if (latestSigBySlot.get(slot) === sig) continue;
+    } else if (seenSignatures.has(sig)) {
+      continue;
+    }
+    delta.push(entry);
+  }
+  return delta;
+}
+
+interface PriorTurnPreparedContext {
+  readonly contextMessages?: readonly ChatLoopTurnContextMessageV1[];
+  readonly localTimeLine?: string;
+}
+
+function priorTurnPreparedContextForWindow(
+  dependencies: BoundedChatLoopDependenciesV1,
+  scope: LoopRunContext["input"]["session"]["scope"],
+  conversationId: string,
+  conversation: LoopRunContext["conversation"],
+  window: readonly ConversationProjectionMessage[],
+  options?: { readonly excludeRunId?: string },
+): ReadonlyMap<string, PriorTurnPreparedContext> {
+  const active = new Map(window.map((entry) => [entry.eventId, entry]));
+  const byAnchor = new Map<string, PriorTurnPreparedContext>();
+  const projection = conversation.project(scope, conversationId);
+  for (const events of dependencies.policy.runStore.eventsForConversation(
+    scope,
+    conversationId,
+  )) {
+    const prepared = events[0];
+    if (!prepared || prepared.payload.kind !== "run.prepared") continue;
+    if (options?.excludeRunId === prepared.runId) continue;
+    if (!isCompletedRun(events)) continue;
+    const anchor = active.get(prepared.payload.anchor.eventId);
+    if (!anchor || !isAnchorActive(prepared.payload.anchor, anchor)) continue;
+    const finalAnchor = completionAnchor(events);
+    if (
+      finalAnchor &&
+      !isAnchorActive(
+        finalAnchor,
+        projection.find((entry) => entry.eventId === finalAnchor.eventId),
+      )
+    ) {
+      continue;
+    }
+    const contextMessages = prepared.payload.contextMessages;
+    const timeLine = prepared.payload.localTimeLine;
+    if (
+      (contextMessages && contextMessages.length > 0) ||
+      timeLine !== undefined
+    ) {
+      byAnchor.set(anchor.eventId, {
+        ...(contextMessages ? { contextMessages } : {}),
+        ...(timeLine !== undefined ? { localTimeLine: timeLine } : {}),
+      });
+    }
+  }
+  return byAnchor;
+}
+
+/**
+ * Computes the exact delta context messages and local time footer to anchor on
+ * a newly prepared turn so earlier turns stay byte-identical across multi-turn
+ * conversations (preserving provider prefix prompt caches).
+ */
+export function prepareTurnContextSnapshot(
+  dependencies: BoundedChatLoopDependenciesV1,
+  input: {
+    readonly anchorEventId: string;
+    readonly conversation: LoopRunContext["conversation"];
+    readonly conversationId: string;
+    readonly initialContext: readonly MessageWithClassification[];
+    readonly runId: string;
+    readonly scope: LoopRunContext["input"]["session"]["scope"];
+    readonly startedAtEpochMs: number;
+  },
+): {
+  readonly frozenTurnContextMessages: readonly MessageWithClassification[];
+  readonly persistableContextMessages: readonly ChatLoopTurnContextMessageV1[];
+  readonly turnLocalTimeLine: string;
+} {
+  const budget =
+    dependencies.contextBudgetTokens ??
+    contextBudgetForWindow(undefined, { toolCalling: true });
+  const projection = input.conversation.project(
+    input.scope,
+    input.conversationId,
+  );
+  const history = selectConversationWindow(
+    projection,
+    input.conversation.checkpoints(input.scope, input.conversationId),
+    Math.floor(budget * HISTORY_BUDGET_SHARE),
+  );
+  const anchorIndex = history.messages.findIndex(
+    (entry) => entry.eventId === input.anchorEventId,
+  );
+  const priorHistory =
+    anchorIndex >= 0
+      ? history.messages.slice(0, anchorIndex)
+      : history.messages;
+  const priorPreparedByAnchor = priorTurnPreparedContextForWindow(
+    dependencies,
+    input.scope,
+    input.conversationId,
+    input.conversation,
+    priorHistory,
+    { excludeRunId: input.runId },
+  );
+  const emittedPrior: MessageWithClassification[] = [];
+  for (const entry of priorHistory) {
+    const priorPrepared = priorPreparedByAnchor.get(entry.eventId);
+    if (priorPrepared?.contextMessages) {
+      for (const ctxEntry of priorPrepared.contextMessages) {
+        emittedPrior.push({
+          classification: ctxEntry.classification,
+          message: {
+            ...ctxEntry.message,
+            sourceTrust: replayedTrust(ctxEntry.message),
+          },
+        });
+      }
+    }
+  }
+  const usedPriorIds = new Set(emittedPrior.map((entry) => entry.message.id));
+  const frozenTurnContextMessages = deduplicateContextMessageIds(
+    selectUnsentContextMessages(input.initialContext, emittedPrior),
+    usedPriorIds,
+    input.runId,
+  );
+  const persistableContextMessages = frozenTurnContextMessages
+    .filter(isPersistableContextMessage)
+    .slice(0, MAX_PERSISTABLE_CONTEXT_MESSAGES)
+    .map((entry) => ({
+      classification: entry.classification,
+      message: entry.message,
+    }));
+  return {
+    frozenTurnContextMessages,
+    persistableContextMessages,
+    turnLocalTimeLine: localTimeLine(new Date(input.startedAtEpochMs)),
   };
 }
 

@@ -320,3 +320,102 @@ test("a copy from the Microsoft Store leaves updates to the Store", async ({
     )
     .toEqual(["store"]);
 });
+
+test("favouriting a model pins it under Favourites in the chat picker, and Find in chat steps through matching messages", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const saved = {
+      id: "conv-find-1",
+      messages: [
+        { content: "First message with alpha", role: "user" },
+        {
+          content: "Assistant reply mentioning alpha again",
+          role: "assistant",
+        },
+      ],
+      pinned: false,
+      runs: [],
+      title: "Alpha search chat",
+      updatedAt: "2026-12-26T19:00:00.000Z",
+    };
+    (window as unknown as Record<string, unknown>).__seedFindChat = saved;
+  });
+  await stubTeyrin(page);
+  await page.evaluate(() => {
+    const saved = (window as unknown as Record<string, unknown>).__seedFindChat;
+    const teyrin = (window as unknown as { teyrin: Record<string, unknown> })
+      .teyrin;
+    teyrin.chat = {
+      getConversation: async () => saved,
+      listConversations: async () => [saved],
+    };
+  });
+  await page.reload();
+  await page.evaluate(() => {
+    const saved = (window as unknown as Record<string, unknown>).__seedFindChat;
+    const teyrin = (window as unknown as { teyrin: Record<string, unknown> })
+      .teyrin;
+    teyrin.chat = {
+      getConversation: async () => saved,
+      listConversations: async () => [saved],
+    };
+  });
+
+  // 1. Favourite qwen3:8b in the chat model picker -> jumps into Favourites right below Auto!
+  const route = page.locator("[data-model-picker]");
+  await route.click();
+  const favBtn = page.getByRole("button", { name: /Favourite qwen3:8b/u });
+  await favBtn.click();
+  const list = page.getByRole("listbox", { name: "Models" });
+  await expect(list).toContainText("Favourites");
+  // Close and reopen -> favourite persists!
+  await page.keyboard.press("Escape");
+  await route.click();
+  await expect(list.locator(".model-search__section").nth(1)).toHaveText(
+    "Favourites",
+  );
+  await page.keyboard.press("Escape");
+
+  // 2. Open the seeded chat via initScript and verify Find in chat (button + live count + Next/Prev + Escape)
+  await page.addInitScript(() => {
+    const saved = {
+      id: "conv-find-1",
+      messages: [
+        { content: "First message with alpha", role: "user" },
+        {
+          content: "Assistant reply mentioning alpha again",
+          role: "assistant",
+        },
+      ],
+      pinned: false,
+      runs: [],
+      title: "Alpha search chat",
+      updatedAt: "2026-12-26T19:00:00.000Z",
+    };
+    const teyrin = (window as unknown as { teyrin?: Record<string, unknown> })
+      .teyrin;
+    if (teyrin) {
+      teyrin.chat = {
+        getConversation: async () => saved,
+        listConversations: async () => [saved],
+      };
+    }
+  });
+  await page.goto("/");
+  await page
+    .getByRole("button", { exact: true, name: "Alpha search chat" })
+    .click();
+  await expect(page.getByTestId("chat-header-find-btn")).toBeVisible();
+  await page.getByTestId("chat-header-find-btn").click();
+  const findBar = page.getByTestId("chat-find-bar");
+  await expect(findBar).toBeVisible();
+  await findBar.getByLabel("Search in chat").fill("alpha");
+  await expect(page.getByTestId("chat-find-count")).toHaveText("1 of 2");
+  await findBar.getByRole("button", { name: "Next match" }).click();
+  await expect(page.getByTestId("chat-find-count")).toHaveText("2 of 2");
+  await findBar.getByRole("button", { name: "Previous match" }).click();
+  await expect(page.getByTestId("chat-find-count")).toHaveText("1 of 2");
+  await page.keyboard.press("Escape");
+  await expect(findBar).toBeHidden();
+});

@@ -423,6 +423,10 @@ export interface LoopRunContext {
   /** Frozen per-run recall snapshot so tool rounds 2..N keep a byte-identical KV prefix. */
   frozenRecallCaptured?: boolean;
   frozenRecallMessage?: MessageWithClassification | undefined;
+  /** Frozen delta context messages introduced on this turn (omits unchanged notes already sent in earlier turns). */
+  frozenTurnContextMessages?: readonly MessageWithClassification[];
+  /** Exact local-time footer recorded when this turn was prepared, preserved across replays. */
+  turnLocalTimeLine?: string;
   /** Sticky batch-prune boundary: completed rounds <= this round stay pruned identically across turns for prompt-cache stability. */
   prunedThroughRound?: number;
   /** Sticky historical transcript retention count once prior-turn pruning begins in a run. */

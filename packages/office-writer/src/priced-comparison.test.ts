@@ -1106,3 +1106,61 @@ test("Finding 2: single-supplier scope omission pauses 2-quote and 3-quote compa
     missingCurrency.exceptions.some((e) => e.kind === "currency_conflict"),
   );
 });
+
+test("Item F: a one-sided negative discount offered by only one supplier is treated as optional and never pauses ranking", () => {
+  const oneSidedDiscount = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "One-Sided Discount",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 1_500_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: -150_000n,
+            id: "early_discount",
+            label: "Early-booking loyalty discount",
+            sourceRef: "A.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 1_450_000n,
+            id: "build",
+            label: "Main build",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+
+  assert.equal(oneSidedDiscount.rankingBlocked, false);
+  assert.equal(oneSidedDiscount.exceptions.length, 0);
+  assert.deepEqual(oneSidedDiscount.leaderIds, ["a"]);
+  assert.equal(oneSidedDiscount.winningGapMinor, 100_000n);
+  const workbookBytes = buildQuoteComparisonWorkbook(oneSidedDiscount);
+  assert.deepEqual(verifyWorkbookFormulas(workbookBytes).mismatches, []);
+  const parsed = parseWorkbookDataV1(workbookBytes);
+  assert.equal(parsed.sheets[0]!.rows[1]![2]!.computed, 13500);
+  assert.equal(parsed.sheets[0]!.rows[2]![2]!.computed, 14500);
+  assert.equal(
+    parsed.sheets[0]!.rows[3]![7]!.computed,
+    "Lowest adjusted: Supplier A (leads by 1000.00)",
+  );
+});

@@ -72,6 +72,7 @@ import {
   readHostProjectRuleFiles,
   replaceHostFile,
   resolveHostFilePath,
+  saveHostGitRawPreStepBytes,
   writeHostFile,
   hostEntryKind,
   MAX_HOST_DOCUMENT_BYTES,
@@ -3035,7 +3036,19 @@ export class CodeWorkspaces {
         direct.safeDirectories,
       ),
     );
-    return pre?.commit ?? last?.commit ?? workspace.baseCommit;
+    const preCommit = pre?.commit ?? last?.commit ?? workspace.baseCommit;
+    if (relPaths.length > 0 && preCommit) {
+      await this.#wrapHost(() =>
+        saveHostGitRawPreStepBytes(
+          direct.hostPath,
+          preCommit,
+          relPaths,
+          this.#hostGitLocal(),
+          direct.safeDirectories,
+        ),
+      );
+    }
+    return preCommit;
   }
 
   /** Records the working tree (and HEAD state) as a checkpoint when it changed. */

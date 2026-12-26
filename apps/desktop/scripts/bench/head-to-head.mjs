@@ -428,6 +428,8 @@ function record(entry) {
 function runOpenCode(dir, prompt, sessionId) {
   return new Promise((resolve) => {
     const rawFile = join(RAW_DIR, `opencode-${Date.now()}.jsonl`);
+    const spawnedAt = Date.now();
+    let firstOutputAt = null;
     const runArgs = [
       "run",
       "--auto",
@@ -449,6 +451,7 @@ function runOpenCode(dir, prompt, sessionId) {
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => {
+      if (firstOutputAt === null) firstOutputAt = Date.now();
       stdout += chunk;
       appendFileSync(rawFile, chunk);
     });
@@ -511,6 +514,7 @@ function runOpenCode(dir, prompt, sessionId) {
         costUsd,
         exitCode: code,
         ...(timedOut ? { error: "timeout" } : {}),
+        firstTokenMs: firstOutputAt !== null ? firstOutputAt - spawnedAt : null,
         maxStepPromptTokens,
         promptTokens,
         rawFile,
@@ -1054,11 +1058,18 @@ async function teyrinTurn({
     // last tool completed, so model time and tool time can be told apart.
     const rounds = new Map();
     let firstEventAt;
+    let firstWordAt;
     for (const payload of events) {
       const event = payload?.chatEvent;
       if (!event?.occurredAt) continue;
       const at = Date.parse(event.occurredAt);
       firstEventAt ??= at;
+      if (
+        firstWordAt === undefined &&
+        (event.type === "chat.delta" || event.type === "chat.tool_progress")
+      ) {
+        firstWordAt = at;
+      }
       const progress = event.toolProgress;
       if (event.type !== "chat.tool_progress" || !progress) continue;
       const entry = rounds.get(progress.round) ?? {
@@ -1084,6 +1095,8 @@ async function teyrinTurn({
       toolMs: entry.lastAt - entry.firstAt,
     }));
     return {
+      firstEventAt: firstEventAt ?? null,
+      firstWordAt: firstWordAt ?? null,
       timeline,
       completed: window.__h2h.completed,
       done: window.__h2h.done,
@@ -1144,8 +1157,13 @@ async function teyrinTurn({
     spendUsd: spend?.costUsd ?? null,
     elapsedMs: Date.now() - startedAt,
     error: outcome.done ? outcome.error : "timeout",
+    firstTokenMs:
+      typeof outcome.firstWordAt === "number"
+        ? Math.max(0, outcome.firstWordAt - startedAt)
+        : null,
     model: usage.model ?? null,
     promptTokens: usage.promptTokens ?? 0,
+    timeline: outcome.timeline,
     text: outcome.text ?? "",
     citations: outcome.citations ?? [],
     // Model rounds: every round that ran tools, plus the closing reply.
@@ -1640,7 +1658,7 @@ async function runCompaction() {
       }));
       results.push({ ...result, checks });
       console.log(
-        `[h2h] compaction turn ${results.length}: ${checks.map((c) => `${c.label}=${c.passed}`).join(", ") || "setup"} (prompt tokens ${result.maxStepPromptTokens ?? result.promptTokens})`,
+        `[h2h] compaction turn ${results.length}: ${checks.map((c) => `${c.label}=${c.passed}`).join(", ") || "setup"} (total prompt tokens ${result.promptTokens}${result.maxStepPromptTokens ? `, max step ${result.maxStepPromptTokens}` : ""})`,
       );
     }
   } finally {
@@ -1665,9 +1683,10 @@ async function runCompaction() {
     kind: "compaction",
     label: LABEL,
     model: MODEL,
-    promptTokensByTurn: results.map(
-      (r) => r.maxStepPromptTokens ?? r.promptTokens,
+    maxStepPromptTokensByTurn: results.map(
+      (r) => r.maxStepPromptTokens ?? null,
     ),
+    promptTokensByTurn: results.map((r) => r.promptTokens),
     repo: dir,
     score:
       checks.length > 0

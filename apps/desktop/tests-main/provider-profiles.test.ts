@@ -32,7 +32,7 @@ test("provider route resolution remains main-owned and deterministic", () => {
     "auto",
     ["internal"],
   );
-  assert.equal(autoResolved.id, "alibaba");
+  assert.equal(autoResolved.id, "mistral");
   assert.equal(autoReversed.id, autoResolved.id);
   assert.equal(
     resolveFounderProvider(BUILT_IN_FOUNDER_PROVIDERS, "openrouter", ["public"])
@@ -441,6 +441,8 @@ test("mistral built-in provider exposes Mistral Large, Small and Codestral over 
     "https://api.mistral.ai/v1/chat/completions",
   );
   assert.deepEqual(mistral.policy.endpointProfile.permittedModels, [
+    "mistral-5-flash",
+    "mistral-5-nano",
     "mistral-large-latest",
     "mistral-small-latest",
     "codestral-latest",

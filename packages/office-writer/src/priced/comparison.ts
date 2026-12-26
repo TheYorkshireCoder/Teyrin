@@ -257,7 +257,8 @@ export function evaluateQuoteComparison(
         !seenInSupplier.has(item.id) &&
         item.status !== "unresolved_scope" &&
         item.amountMinor !== undefined &&
-        item.amountMinor !== null
+        item.amountMinor !== null &&
+        item.amountMinor >= 0n
       ) {
         seenInSupplier.add(item.id);
         scopeCountById.set(item.id, (scopeCountById.get(item.id) ?? 0) + 1);

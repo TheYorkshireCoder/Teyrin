@@ -22,6 +22,7 @@ import { stableJson } from "@teyrin/local-state";
 import {
   drainSteeringNotes,
   prepareModelDispatch,
+  prepareTurnContextSnapshot,
 } from "./chat-loop-context.js";
 import {
   accumulateRunUsage,
@@ -361,6 +362,22 @@ export class BoundedDesktopChatLoopV1 {
           now,
         );
       }
+      const startedAtEpochMs = Date.parse(now);
+      const turnContextSnapshot = prepareTurnContextSnapshot(
+        this.dependencies,
+        {
+          anchorEventId: anchor.eventId,
+          conversation,
+          conversationId: request.conversationId,
+          initialContext: initialContext.map((entry) => ({
+            classification: entry.classification,
+            message: entry.message,
+          })),
+          runId,
+          scope,
+          startedAtEpochMs,
+        },
+      );
       this.dependencies.policy.runStore.appendInTransaction(transaction, {
         budget,
         conversationId: request.conversationId,
@@ -368,6 +385,11 @@ export class BoundedDesktopChatLoopV1 {
         occurredAt: now,
         payload: {
           anchor,
+          ...(turnContextSnapshot.persistableContextMessages.length > 0
+            ? {
+                contextMessages: turnContextSnapshot.persistableContextMessages,
+              }
+            : {}),
           inputFingerprint: sha256(
             stableJson({
               classification: input.inputClassification,
@@ -376,6 +398,7 @@ export class BoundedDesktopChatLoopV1 {
             }),
           ),
           kind: "run.prepared",
+          localTimeLine: turnContextSnapshot.turnLocalTimeLine,
           ...(parent
             ? {
                 parentChatAttemptId: parent.attemptId,
@@ -391,6 +414,30 @@ export class BoundedDesktopChatLoopV1 {
         type: "run.prepared",
       });
     });
+    const startedAtEpochMs = Date.parse(now);
+    const preparedEvent = this.dependencies.policy.runStore
+      .events(scope, runId)
+      .find((event) => event.payload.kind === "run.prepared");
+    const persistedContext =
+      preparedEvent?.payload.kind === "run.prepared"
+        ? preparedEvent.payload.contextMessages
+        : undefined;
+    const persistedTimeLine =
+      preparedEvent?.payload.kind === "run.prepared"
+        ? preparedEvent.payload.localTimeLine
+        : undefined;
+    const turnContextSnapshot = prepareTurnContextSnapshot(this.dependencies, {
+      anchorEventId: anchor.eventId,
+      conversation,
+      conversationId: request.conversationId,
+      initialContext: initialContext.map((entry) => ({
+        classification: entry.classification,
+        message: entry.message,
+      })),
+      runId,
+      scope,
+      startedAtEpochMs,
+    });
     return {
       anchor,
       artifactLocators: [],
@@ -398,6 +445,12 @@ export class BoundedDesktopChatLoopV1 {
       citations: [...citations],
       classification: input.inputClassification,
       conversation,
+      frozenTurnContextMessages:
+        persistedContext &&
+        persistedContext.length ===
+          turnContextSnapshot.frozenTurnContextMessages.length
+          ? persistedContext
+          : turnContextSnapshot.frozenTurnContextMessages,
       initialContext,
       input,
       monotonicStartedAt: this.dependencies.policy.monotonicNowMs(),
@@ -408,10 +461,12 @@ export class BoundedDesktopChatLoopV1 {
       runId,
       sequence: 1,
       started: false,
-      startedAtEpochMs: Date.parse(now),
+      startedAtEpochMs,
       steeringByAfterRound: new Map(),
       steeringNoteCount: 0,
       stopHookContinuations: 0,
+      turnLocalTimeLine:
+        persistedTimeLine ?? turnContextSnapshot.turnLocalTimeLine,
       announceRoute: false,
       citationRepairAttempts: 0,
       dispatchAttempt: 0,
@@ -597,6 +652,9 @@ export class BoundedDesktopChatLoopV1 {
       ],
       classification: recoveredClassification,
       conversation,
+      ...(preparedPayload.contextMessages !== undefined
+        ? { frozenTurnContextMessages: preparedPayload.contextMessages }
+        : {}),
       ...(handoverMessage ? { handoverMessage } : {}),
       initialContext,
       input,
@@ -612,6 +670,9 @@ export class BoundedDesktopChatLoopV1 {
       steeringByAfterRound: new Map(),
       steeringNoteCount: 0,
       stopHookContinuations: 0,
+      ...(preparedPayload.localTimeLine !== undefined
+        ? { turnLocalTimeLine: preparedPayload.localTimeLine }
+        : {}),
       announceRoute: false,
       citationRepairAttempts: 0,
       dispatchAttempt: 0,

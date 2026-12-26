@@ -173,11 +173,18 @@ export interface ChatLoopEventV1 {
   readonly type: ChatLoopEventTypeV1;
 }
 
+export interface ChatLoopTurnContextMessageV1 {
+  readonly classification: DataClassification;
+  readonly message: CanonicalMessage;
+}
+
 export type ChatLoopEventPayloadV1 =
   | {
       readonly anchor: ChatLoopConversationAnchorV1;
+      readonly contextMessages?: readonly ChatLoopTurnContextMessageV1[];
       readonly inputFingerprint: string;
       readonly kind: "run.prepared";
+      readonly localTimeLine?: string;
       readonly parentChatAttemptId?: string;
       readonly parentChatRunId?: string;
     }
@@ -530,8 +537,10 @@ function assertChatLoopPayload(
         value,
         [
           "anchor",
+          "contextMessages",
           "inputFingerprint",
           "kind",
+          "localTimeLine",
           "parentChatAttemptId",
           "parentChatRunId",
         ],
@@ -539,6 +548,39 @@ function assertChatLoopPayload(
       );
       assertChatLoopConversationAnchorV1(value.anchor);
       assertSha256(value.inputFingerprint, "Chat loop input fingerprint");
+      if (value.contextMessages !== undefined) {
+        if (
+          !Array.isArray(value.contextMessages) ||
+          value.contextMessages.length > 64
+        ) {
+          throw new TypeError(
+            "Chat loop contextMessages must be a bounded array.",
+          );
+        }
+        for (const entry of value.contextMessages) {
+          if (!isRecord(entry)) {
+            throw new TypeError("Chat loop context message must be an object.");
+          }
+          assertExactKeys(
+            entry,
+            ["classification", "message"],
+            "run.prepared.contextMessages",
+          );
+          assertClassification(entry.classification);
+          assertCanonicalMessage(entry.message);
+        }
+      }
+      if (value.localTimeLine !== undefined) {
+        if (
+          typeof value.localTimeLine !== "string" ||
+          value.localTimeLine.length === 0 ||
+          value.localTimeLine.length > 256
+        ) {
+          throw new TypeError(
+            "Chat loop localTimeLine must be a bounded non-empty string.",
+          );
+        }
+      }
       if (
         (value.parentChatAttemptId === undefined) !==
         (value.parentChatRunId === undefined)

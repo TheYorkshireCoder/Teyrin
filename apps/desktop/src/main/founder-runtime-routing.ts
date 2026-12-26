@@ -2029,6 +2029,7 @@ export async function rtPriceFor(
   ctx: FounderRuntimeContext,
   definition: RuntimeProviderDefinition,
   model: string,
+  nowMs?: number,
 ): Promise<ModelFabricModule.ModelPriceV1 | undefined> {
   const accounting = resolveExternalEngineAccounting(definition.id, model, {
     isLocal: definition.policy.endpointProfile.dataHandling.local,
@@ -2055,7 +2056,13 @@ export async function rtPriceFor(
   const reviewedPrice = fabric.REVIEWED_MODEL_CATALOGUE_V1.find(
     (entry) => entry.provider === definition.id && entry.model === model,
   )?.pricing;
-  if (reviewedPrice) return reviewedPrice;
+  if (reviewedPrice) {
+    return fabric.applyDeepSeekOffPeakPrice(
+      definition.id,
+      reviewedPrice,
+      nowMs,
+    );
+  }
   const store = rtCatalogueStore(ctx);
   if (
     typeof store.isModelsDevFresh === "function" &&
@@ -2064,7 +2071,13 @@ export async function rtPriceFor(
     const mdModel = await store
       .resolveModelsDevModel(definition.id, model)
       .catch(() => undefined);
-    if (mdModel?.pricing) return mdModel.pricing;
+    if (mdModel?.pricing) {
+      return fabric.applyDeepSeekOffPeakPrice(
+        definition.id,
+        mdModel.pricing,
+        nowMs,
+      );
+    }
   }
   return undefined;
 }
