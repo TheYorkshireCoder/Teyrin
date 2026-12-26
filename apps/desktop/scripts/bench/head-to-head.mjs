@@ -914,6 +914,21 @@ async function startTeyrin() {
   return teyrin;
 }
 
+async function evaluateElectronMain(app, fn, arg) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await app.evaluate(fn, arg);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (attempt < 3 && /garbage collected/i.test(message)) {
+        await sleep(150 * attempt);
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 async function openTeyrinFolder(dir) {
   const { app, page } = teyrin;
   if (typeof app?.evaluate !== "function") {
@@ -921,16 +936,21 @@ async function openTeyrinFolder(dir) {
       "openTeyrinFolder requires Playwright Electron main-process evaluation and is unavailable under launchservices-cdp.",
     );
   }
-  await app.evaluate(({ dialog }, folder) => {
-    dialog.showOpenDialog = async () => ({
-      canceled: false,
-      filePaths: [folder],
-    });
-    dialog.showMessageBox = async () => ({
-      checkboxChecked: false,
-      response: 0,
-    });
-  }, dir);
+  await evaluateElectronMain(
+    app,
+    ({ dialog }, folder) => {
+      dialog.showOpenDialog = async () => ({
+        canceled: false,
+        filePaths: [folder],
+      });
+      dialog.showMessageBox = async () => ({
+        checkboxChecked: false,
+        response: 0,
+      });
+      return true;
+    },
+    dir,
+  );
   const workspace = await page.evaluate(() => window.teyrin.code.openFolder());
   if (!workspace?.id) throw new Error("Teyrin did not open the folder.");
   await page.evaluate((id) => window.teyrin.code.select(id), workspace.id);

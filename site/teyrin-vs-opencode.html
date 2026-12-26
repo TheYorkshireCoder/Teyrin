@@ -238,7 +238,7 @@
           </div>
           <p class="meta-note">
             Reviewed 26 December 2026 against OpenCode 2.6.7 (native Rust/Rune
-            desktop rebuild) and Teyrin 0.10.14 on macOS Apple silicon. OpenCode
+            desktop rebuild) and Teyrin 0.10.15 on macOS Apple silicon. OpenCode
             Go ($10/mo), Go Plus ($40/mo) and Teams ($20/member) are quoted in
             USD from published OpenCode pages before local taxes; Teyrin Plus
             (£12/mo) and Pro (£30/mo) include UK VAT.
@@ -308,20 +308,22 @@
                     Measured DeepSeek Flash rematch (3 alternating rounds)
                   </th>
                   <td>
-                    <strong>100%</strong> coding score on 8 clean matched runs
-                    (a ninth run was stopped by a test-tool error and left out;
-                    vs 98.4%), <strong>41% fewer</strong> coding prompt tokens
-                    &amp; <strong>34% fewer</strong> 12-turn compaction tokens
-                    (3.14M vs 4.77M); <strong>10% cheaper</strong> on 12-turn
-                    compaction ($0.051 vs $0.056, 99.9% Turn 12 cache hit) and
-                    close on coding cost ($0.030 vs $0.027) with isolated Git
-                    worktrees per task
+                    <strong>100%</strong> coding score across all 9 clean
+                    matched runs (63/63 held-out tests, tied with OpenCode),
+                    <strong>19% fewer</strong> coding prompt tokens &amp;
+                    <strong>34% fewer</strong> 12-turn compaction tokens (3.14M
+                    vs 4.77M); higher coding cache hit (91.7% vs 91.0%),
+                    <strong>10% cheaper</strong> on 12-turn compaction ($0.051
+                    vs $0.056, 99.9% Turn 12 cache hit), nearly identical coding
+                    cost ($0.0285 vs $0.0256 across 9 runs), and matched warm
+                    first-token speed (~1.09&nbsp;s vs 1.06&nbsp;s) with
+                    isolated Git worktrees per task
                   </td>
                   <td class="cell-yes">
-                    Faster wall clock across 8 matched coding runs (135&nbsp;s
-                    vs 187&nbsp;s) and 12-turn compaction (47&nbsp;s vs
-                    55&nbsp;s), slightly lower coding cost ($0.027 vs $0.030);
-                    edits directly in checkout
+                    Faster wall clock across 9 matched coding runs (114&nbsp;s
+                    vs 147&nbsp;s, ~3.7&nbsp;s/task faster) and 12-turn
+                    compaction (47&nbsp;s vs 55&nbsp;s), slightly lower coding
+                    cost ($0.0256 vs $0.0285); edits directly in checkout
                   </td>
                 </tr>
                 <tr>
