@@ -84,6 +84,8 @@ export interface CompanionStatusViewV1 {
   readonly running: boolean;
   readonly serverUrl: string | null;
   readonly startWithWindows: boolean;
+  /** Set when only Windows can change that: a copy from the Microsoft Store. */
+  readonly startsFromWindowsSettings?: true;
   readonly tailscaleDnsName: string | null;
   readonly tailscaleServeActive: boolean;
 }

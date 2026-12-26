@@ -20,6 +20,9 @@ import com.teyrin.companion.data.ConnectionState
 import com.teyrin.companion.intents.CompanionIntentExtras
 import kotlin.math.absoluteValue
 
+internal fun neutralApprovalNotificationText(): Pair<String, String> =
+    "Teyrin needs your permission" to "Open Teyrin to review and decide."
+
 /**
  * Pure diff helper computing which approval alerts to post and which resolved IDs to cancel.
  */
@@ -141,20 +144,10 @@ class CompanionNotificationManager(private val context: Context) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
-            val preview = buildString {
-                append("${approval.toolName}: ${approval.summary}")
-                val snippet = approval.payloadText.trim()
-                if (snippet.isNotEmpty()) {
-                    append("\n")
-                    append(snippet.take(240))
-                }
-            }
-
             val builder = NotificationCompat.Builder(context, CHANNEL_APPROVALS)
                 .setSmallIcon(R.drawable.ic_teyrin_tile)
-                .setContentTitle("Approve: ${approval.title}")
-                .setContentText("${approval.toolName} · ${approval.summary}")
-                .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+                .setContentTitle("Teyrin needs your permission")
+                .setContentText("Open Teyrin to review and decide.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

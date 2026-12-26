@@ -688,6 +688,7 @@ contextBridge.exposeInMainWorld("teyrin", {
         | "generic"
         | "google"
         | "minimax"
+        | "mistral"
         | "nvidia"
         | "ollama"
         | "openai"
@@ -738,6 +739,7 @@ contextBridge.exposeInMainWorld("teyrin", {
           | "generic"
           | "google"
           | "minimax"
+          | "mistral"
           | "nvidia"
           | "ollama"
           | "openai"
@@ -1214,6 +1216,13 @@ contextBridge.exposeInMainWorld("teyrin", {
   },
   about: {
     get: () => ipcRenderer.invoke("teyrin:about:get"),
+    openStartupSettings: () =>
+      ipcRenderer.invoke("teyrin:about:open-startup-settings"),
+    reportReply: (input: {
+      readonly note: string;
+      readonly reason: string;
+      readonly reply?: string;
+    }) => ipcRenderer.invoke("teyrin:about:report-reply", input),
     sendFeedback: () => ipcRenderer.invoke("teyrin:about:send-feedback"),
     showCrashes: () => ipcRenderer.invoke("teyrin:about:show-crashes"),
   },
@@ -1236,6 +1245,14 @@ contextBridge.exposeInMainWorld("teyrin", {
       readonly seats: number;
     }) => ipcRenderer.invoke("teyrin:subscription:subscribe", input),
     topUp: () => ipcRenderer.invoke("teyrin:subscription:top-up"),
+    setTopUpConsent: (input: {
+      readonly capUsd: number;
+      readonly ttlMs?: number;
+    }) => ipcRenderer.invoke("teyrin:subscription:set-top-up-consent", input),
+    clearTopUpConsent: () =>
+      ipcRenderer.invoke("teyrin:subscription:clear-top-up-consent"),
+    getTopUpConsent: () =>
+      ipcRenderer.invoke("teyrin:subscription:get-top-up-consent"),
     usage: () => ipcRenderer.invoke("teyrin:subscription:usage"),
   },
   appUpdate: {

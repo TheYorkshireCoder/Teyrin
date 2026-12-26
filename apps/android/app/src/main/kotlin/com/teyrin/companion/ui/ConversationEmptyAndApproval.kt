@@ -139,6 +139,7 @@ private const val COLLAPSED_PAYLOAD_LINES = 8
 fun InlineApprovalCard(
     approval: ApprovalItemDto,
     isOffline: Boolean = false,
+    isSubmitting: Boolean = false,
     onOpenChat: (() -> Unit)? = null,
     onDecision: (String) -> Unit,
 ) {
@@ -244,22 +245,23 @@ fun InlineApprovalCard(
                 color = sem.warning,
             )
         }
+        val actionsEnabled = !isOffline && !isSubmitting
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FilledTonalButton(
                 onClick = { onDecision("deny") },
-                enabled = !isOffline,
+                enabled = actionsEnabled,
                 modifier = Modifier.weight(1f).heightIn(min = 50.dp),
             ) { Text("Deny", maxLines = 1) }
             Button(
                 onClick = { onDecision("allow_once") },
-                enabled = !isOffline,
+                enabled = actionsEnabled,
                 modifier = Modifier.weight(1f).heightIn(min = 50.dp),
-            ) { Text("Allow once", maxLines = 1) }
+            ) { Text(if (isSubmitting) "Sending…" else "Allow once", maxLines = 1) }
         }
         if (allowSessionPermitted || onOpenChat != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.offset(x = (-12).dp)) {
                 if (allowSessionPermitted) {
-                    TextButton(onClick = { onDecision("allow_session") }, enabled = !isOffline) {
+                    TextButton(onClick = { onDecision("allow_session") }, enabled = actionsEnabled) {
                         Text("Allow for this session")
                     }
                 }

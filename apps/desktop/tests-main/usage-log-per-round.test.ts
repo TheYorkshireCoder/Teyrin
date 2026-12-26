@@ -343,3 +343,45 @@ test("recordRound enforces MAX_ROUNDS ceiling even when a single run reaches 400
   ).filter((r) => r.runId === "run-other").length;
   assert.equal(leakedOther, 0);
 });
+
+test("costPerSuccessfulTaskUsd amortises failed-task spend while directCostPerSuccessfulTaskUsd tracks winners only", () => {
+  const store = memoryStore();
+  const log = new UsageLog(store, () => new Date("2026-12-26T12:00:00.000Z"));
+  log.recordRound({
+    attemptStatus: "completed",
+    costClass: "provider_reported",
+    inputTokens: 1_000,
+    knownCostUsd: 0.1,
+    model: "m1",
+    outputTokens: 200,
+    provider: "DeepInfra",
+    roundId: "ok-r1",
+    runId: "run-ok",
+  });
+  log.markTaskOutcome("run-ok", "succeeded");
+
+  log.recordRound({
+    attemptStatus: "failed",
+    costClass: "provider_reported",
+    inputTokens: 500,
+    knownCostUsd: 0.05,
+    model: "m1",
+    outputTokens: 100,
+    provider: "DeepInfra",
+    roundId: "fail-r1",
+    runId: "run-fail",
+  });
+  log.markTaskOutcome("run-fail", "failed");
+
+  const summary = log.summary();
+  assert.ok(
+    summary.costPerSuccessfulTaskUsd !== undefined &&
+      Math.abs(summary.costPerSuccessfulTaskUsd - 0.15) < 1e-6,
+    `Expected all-in 0.15, got ${summary.costPerSuccessfulTaskUsd}`,
+  );
+  assert.ok(
+    summary.directCostPerSuccessfulTaskUsd !== undefined &&
+      Math.abs(summary.directCostPerSuccessfulTaskUsd - 0.1) < 1e-6,
+    `Expected direct 0.10, got ${summary.directCostPerSuccessfulTaskUsd}`,
+  );
+});

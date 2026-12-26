@@ -52,6 +52,7 @@ export async function withRuntime(
   run: (parts: {
     authoring: DocumentAuthoring;
     directory: string;
+    documents: DesktopDocumentRuntime;
     files: DesktopWorkspaceFileRuntime;
     printed: string[];
   }) => Promise<void>,
@@ -100,6 +101,7 @@ export async function withRuntime(
         ...options,
       }),
       directory,
+      documents,
       files,
       printed,
     });

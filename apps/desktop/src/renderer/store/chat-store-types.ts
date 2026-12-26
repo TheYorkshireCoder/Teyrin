@@ -19,11 +19,13 @@ export interface RichToolStep {
 
 export interface RichCitation {
   readonly id?: string;
+  readonly checksum?: string;
   readonly classification: string;
   readonly locator: string;
   readonly title: string;
   readonly snippet?: string;
   readonly deepLink?: string;
+  readonly versionId?: string;
 }
 
 export interface RichArtifactRef {
@@ -348,7 +350,13 @@ export interface PendingApprovalItem {
 }
 
 export type SplitPaneDrawerKind =
-  "none" | "artifact" | "browser" | "code" | "sources" | "decisions";
+  | "none"
+  | "artifact"
+  | "browser"
+  | "code"
+  | "sources"
+  | "decisions"
+  | "work_studio";
 
 export interface SplitPaneDrawerState {
   readonly kind: SplitPaneDrawerKind;

@@ -72,10 +72,12 @@ interface IncomingChatPayload {
   readonly chatEvent?: {
     readonly citation?: {
       readonly citation?: {
+        readonly checksum?: string;
         readonly classification?: string;
         readonly locator?: string;
         readonly sourceId?: string;
         readonly title?: string;
+        readonly versionId?: string;
       };
     };
     readonly content?: string;
@@ -1221,9 +1223,11 @@ export async function startChatTurn(
       if (c.locator && c.title) {
         const citation: RichCitation = {
           ...(c.sourceId ? { id: c.sourceId } : {}),
+          ...(c.checksum ? { checksum: c.checksum } : {}),
           classification: c.classification ?? "public",
           locator: c.locator,
           title: c.title,
+          ...(c.versionId ? { versionId: c.versionId } : {}),
         };
         chatStore.applyStreamEvent(resolvedConversationId, resolvedRunId, {
           type: "citation",

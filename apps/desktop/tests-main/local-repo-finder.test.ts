@@ -133,7 +133,7 @@ test("the folder finder is offered only when a chat sounds like codebase work", 
   }
   for (const prompt of [
     "Tell me a fun fact about penguins.",
-    "Read the latest SampleApp roadmap",
+    "Read the latest ClearGap roadmap",
     "What's the weather tomorrow?",
   ]) {
     assert.equal(mentionsCodebaseWork(prompt), false, prompt);

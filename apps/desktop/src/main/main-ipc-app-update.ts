@@ -19,10 +19,18 @@ import {
   checkReleaseChannel,
   downloadRelease,
   readReleaseChannel,
+  storeReleaseCheck,
   type ReleaseCheckV1,
 } from "./app-release-channel.js";
 import { countCrashes, crashLogPath } from "./crash-log.js";
 import type { MainIpcContext } from "./main-context.js";
+import { readPhoneLinkUrl } from "./phone-link.js";
+import { parseReplyReport, sendReplyReport } from "./reply-report.js";
+import {
+  isStoreCopy,
+  STORE_STARTUP_SETTINGS_URL,
+  STORE_UPDATES_URL,
+} from "./windows-store.js";
 
 function currentBuildStamp(): BuildStampV1 | undefined {
   try {
@@ -76,6 +84,9 @@ function describe(stamp: {
  */
 async function checkRelease(): Promise<ReleaseCheckV1 | undefined> {
   const env = environment();
+  if (isStoreCopy()) {
+    return storeReleaseCheck(app.getVersion(), env.currentStamp);
+  }
   if (loadAppUpdateSettings(env.settingsPath).folder) return undefined;
   const channel = readReleaseChannel(app.getAppPath());
   return channel
@@ -94,6 +105,7 @@ const REPLACES =
 
 export function registerAppUpdateIpc(ctx: MainIpcContext): void {
   const { getPrimaryWindow, requireNativeConfirmation, secureHandle } = ctx;
+  const reportServiceUrl = readPhoneLinkUrl(app.getAppPath());
   let installing = false;
 
   secureHandle(
@@ -117,6 +129,7 @@ export function registerAppUpdateIpc(ctx: MainIpcContext): void {
   });
 
   secureHandle("teyrin:about:get", "workspace.read", () => ({
+    canReportReplies: reportServiceUrl !== undefined,
     canSendFeedback: currentFeedbackUrl() !== undefined,
     crashes: countCrashes(app.getPath("userData")),
     version: app.getVersion(),
@@ -128,6 +141,30 @@ export function registerAppUpdateIpc(ctx: MainIpcContext): void {
     return { opened: url !== undefined };
   });
 
+  secureHandle(
+    "teyrin:about:report-reply",
+    "workspace.read",
+    async (input: unknown) => {
+      if (!reportServiceUrl) throw new Error("Reports aren't set up here.");
+      await sendReplyReport(parseReplyReport(input), {
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        serviceUrl: reportServiceUrl,
+      });
+      return { sent: true };
+    },
+  );
+
+  secureHandle(
+    "teyrin:about:open-startup-settings",
+    "workspace.read",
+    async () => {
+      if (!isStoreCopy()) return { opened: false };
+      await shell.openExternal(STORE_STARTUP_SETTINGS_URL);
+      return { opened: true };
+    },
+  );
+
   secureHandle("teyrin:about:show-crashes", "workspace.read", () => {
     const path = crashLogPath(app.getPath("userData"));
     if (existsSync(path)) shell.showItemInFolder(path);
@@ -138,6 +175,9 @@ export function registerAppUpdateIpc(ctx: MainIpcContext): void {
     "teyrin:app-update:choose-folder",
     "workspace.configure",
     async (): Promise<AppUpdateStatusV1 | { readonly cancelled: true }> => {
+      if (isStoreCopy()) {
+        throw new Error("The Microsoft Store keeps Teyrin up to date.");
+      }
       const env = environment();
       const current = loadAppUpdateSettings(env.settingsPath);
       const window = getPrimaryWindow();
@@ -162,6 +202,10 @@ export function registerAppUpdateIpc(ctx: MainIpcContext): void {
     if (installing) throw new Error("An update is already being installed.");
     installing = true;
     try {
+      if (isStoreCopy()) {
+        await shell.openExternal(STORE_UPDATES_URL);
+        return { opened: true } as const;
+      }
       // Check again here: the renderer's earlier view is never trusted.
       const release = await checkRelease();
       if (release) {

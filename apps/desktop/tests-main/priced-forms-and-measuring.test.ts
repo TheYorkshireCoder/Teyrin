@@ -572,3 +572,96 @@ test("every document and measuring tool can be offered to a model", async () => 
     assertModelToolDefinition(MEASURE_TOOL);
   });
 });
+
+test("documents.priced preserves unrelated manual edits via 3-way merge and refuses same-cell conflicts", async () => {
+  await withRuntime(async ({ authoring, documents }) => {
+    const pricedTool = pick(toolsFor(authoring), "documents.priced");
+    const created = await pricedTool.execute(
+      {
+        currency: "GBP",
+        formats: ["xlsx"],
+        kind: "quote",
+        language: "en",
+        lines: [
+          { description: "Door supply", price: 250, quantity: 2 },
+          { description: "Lock fitting", price: 90, quantity: 1 },
+        ],
+      },
+      SIGNAL,
+    );
+    assert.equal(created.status, "success", created.content);
+    const artifactId = idOf(created.content, "Excel workbook");
+
+    const orig = documents.officeArtifact(artifactId);
+    assert.equal(orig?.format, "xlsx");
+
+    // Simulate owner manually editing the "Lock fitting" description cell directly in Excel.
+    const { strFromU8, strToU8, unzipSync, zipSync } = await import("fflate");
+    const { parseWorkbookDataV1 } = await import("@teyrin/office-writer");
+    const parsed = parseWorkbookDataV1(orig.bytes);
+    let lockRef = "";
+    for (const row of parsed.sheets[0]!.rows) {
+      for (const cell of row) {
+        if (cell.raw === "Lock fitting") lockRef = cell.ref;
+      }
+    }
+    assert.ok(lockRef);
+
+    const files = unzipSync(orig.bytes);
+    const sheetXml = strFromU8(files["xl/worksheets/sheet1.xml"]!);
+    assert.ok(sheetXml.includes(">Lock fitting<"));
+    files["xl/worksheets/sheet1.xml"] = strToU8(
+      sheetXml.replace(">Lock fitting<", ">Lock fitting (manual note)<"),
+    );
+    const manuallyEditedBytes = zipSync(files, {
+      level: 6,
+      mtime: new Date("2026-01-01T00:00:00Z"),
+    });
+    const origOffice = documents.officeArtifact.bind(documents);
+    documents.officeArtifact = (id: string) =>
+      id === artifactId
+        ? { ...orig, bytes: manuallyEditedBytes }
+        : origOffice(id);
+
+    // 1. Revising an unrelated line ("Door supply") preserves the owner's manual note!
+    const cleanRev = await pricedTool.execute(
+      {
+        artifactId,
+        formats: ["xlsx"],
+        sections: [
+          {
+            lines: [{ description: "Oak door supply", price: 300, ref: "1.1" }],
+          },
+        ],
+      },
+      SIGNAL,
+    );
+    assert.equal(cleanRev.status, "success", cleanRev.content);
+    assert.match(cleanRev.content, /Preserved 1 unrelated manual cell edit/u);
+    const mergedId = idOf(cleanRev.content, "Excel workbook");
+    const mergedVals = parseWorkbookDataV1(
+      documents.officeArtifact(mergedId)!.bytes,
+    )
+      .sheets[0]!.rows.flat()
+      .map((c) => c.raw);
+    assert.ok(mergedVals.includes("Oak door supply"));
+    assert.ok(mergedVals.includes("Lock fitting (manual note)"));
+
+    // 2. Revising the SAME manually edited cell fails closed with a conflict message.
+    const conflictRev = await pricedTool.execute(
+      {
+        artifactId,
+        formats: ["xlsx"],
+        sections: [
+          {
+            lines: [{ description: "Heavy lock fitting", ref: "1.2" }],
+          },
+        ],
+      },
+      SIGNAL,
+    );
+    assert.equal(conflictRev.status, "error");
+    assert.match(conflictRev.content, /conflicting changes/iu);
+    assert.match(conflictRev.content, new RegExp(lockRef, "u"));
+  });
+});

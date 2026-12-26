@@ -2579,4 +2579,110 @@ class CompanionRepositoryTest {
             cacheDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `Finding 10 - two rejected queued drafts preserve both texts, attachments, conversations and survive restart`() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val cache = InMemoryCacheStore()
+        val credStore = InMemoryCredStore().apply {
+            creds = CompanionCredentials(
+                serverUrl = "https://teyrin-host.example.ts.net",
+                accessToken = "tok_test",
+                deviceId = "dev_1",
+                hostName = "Mac",
+            )
+        }
+        val att1 = PendingAttachment(localId = "a1", fileName = "first.pdf", mimeType = "application/pdf", dataBase64 = "Zmlyc3Q=", sizeBytes = 5)
+        val att2 = PendingAttachment(localId = "a2", fileName = "second.png", mimeType = "image/png", dataBase64 = "c2Vjb25k", sizeBytes = 6)
+        cache.enqueueOutbox(
+            OutboxItem(
+                id = "q_1",
+                conversationId = "conv_a",
+                prompt = "First draft",
+                attachments = listOf(att1),
+                createdAt = "2026-12-26T09:00:00Z",
+            ),
+        )
+        cache.enqueueOutbox(
+            OutboxItem(
+                id = "q_2",
+                conversationId = "conv_b",
+                prompt = "Second draft",
+                attachments = listOf(att2),
+                createdAt = "2026-12-26T09:00:01Z",
+            ),
+        )
+        val api = FakeApi().apply {
+            startError = CompanionHttpException(400, "Refused draft")
+        }
+        val socket = FakeSocket()
+        val cacheDir = kotlin.io.path.createTempDirectory("teyrin-f10-").toFile()
+        try {
+            val repo = CompanionRepository(childScope, credStore, cache, api, socket, cacheDir)
+            repo.addPendingAttachment(
+                PendingAttachment(localId = "existing", fileName = "keep.txt", mimeType = "text/plain", dataBase64 = "a2VlcA==", sizeBytes = 4),
+            )
+            repo.flushOutbox()
+            childScope.advanceUntilIdle()
+
+            val rejected = cache.listOutbox().filter { it.rejected }
+            assertEquals(listOf("First draft", "Second draft"), rejected.map { it.prompt })
+            assertEquals(listOf("conv_a", "conv_b"), rejected.map { it.conversationId })
+            assertEquals(listOf("first.pdf"), rejected[0].attachments.map { it.fileName })
+            assertEquals(listOf("second.png"), rejected[1].attachments.map { it.fileName })
+            // Pre-existing composer attachment is untouched.
+            assertEquals(listOf("keep.txt"), repo.uiState.value.pendingAttachments.map { it.fileName })
+
+            // Recreate repository over the same store (simulating restart) -> both drafts stay recoverable.
+            val restarted = CompanionRepository(childScope, credStore, cache, api, FakeSocket(), cacheDir)
+            restarted.start()
+            childScope.advanceUntilIdle()
+            val afterRestart = restarted.uiState.value.outbox.filter { it.rejected }
+            assertEquals(listOf("First draft", "Second draft"), afterRestart.map { it.prompt })
+
+            // Restore first draft into composer, then restore second -> neither overwrites the other!
+            restarted.restoreRejectedDraft("q_1")
+            restarted.restoreRejectedDraft("q_2")
+            childScope.advanceUntilIdle()
+            assertEquals("First draft\n\nSecond draft", restarted.uiState.value.restorableDraft)
+            assertEquals(listOf("first.pdf", "second.png"), restarted.uiState.value.pendingAttachments.map { it.fileName })
+            assertTrue(cache.listOutbox().isEmpty())
+
+            // Independent retry & dismiss affect only the targeted draft.
+            cache.enqueueOutbox(
+                OutboxItem(
+                    id = "q_retry",
+                    conversationId = "conv_c",
+                    prompt = "Retry me",
+                    attachments = emptyList(),
+                    createdAt = "2026-12-26T09:05:00Z",
+                    rejected = true,
+                    error = "Refused once",
+                ),
+            )
+            cache.enqueueOutbox(
+                OutboxItem(
+                    id = "q_dismiss",
+                    conversationId = "conv_d",
+                    prompt = "Dismiss me",
+                    attachments = emptyList(),
+                    createdAt = "2026-12-26T09:06:00Z",
+                    rejected = true,
+                    error = "Refused twice",
+                ),
+            )
+            restarted.start()
+            childScope.advanceUntilIdle()
+            api.startError = null
+            restarted.dismissRejectedDraft("q_dismiss")
+            childScope.advanceUntilIdle()
+            assertEquals(listOf("q_retry"), cache.listOutbox().map { it.id })
+            restarted.retryRejectedDraft("q_retry")
+            childScope.advanceUntilIdle()
+            assertTrue(cache.listOutbox().none { it.id == "q_retry" })
+            assertTrue(api.startRequests.any { it.prompt == "Retry me" })
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
 }

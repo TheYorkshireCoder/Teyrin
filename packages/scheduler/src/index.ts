@@ -365,7 +365,13 @@ export class ScheduledTasksRepositoryV1 {
     schedule: ScheduleRecordV1,
     occurrenceAt: string,
     manualIdempotencyKey?: string,
-  ): { readonly claimed: boolean; readonly run: ScheduleRunRecordV1 } {
+  ):
+    | { readonly claimed: true; readonly run: ScheduleRunRecordV1 }
+    | {
+        readonly claimed: false;
+        readonly run?: ScheduleRunRecordV1;
+        readonly stale?: true;
+      } {
     assertScheduleRecordV1(schedule);
     const runId = manualIdempotencyKey
       ? `run_${sha256(
@@ -377,6 +383,24 @@ export class ScheduledTasksRepositoryV1 {
         ).slice(0, 48)}`
       : scheduleRunId(schedule, occurrenceAt);
     return this.#store.transaction((transaction) => {
+      const liveCatalogue = readCatalogue(
+        transaction.list<ScheduleMutationState>(
+          SCHEDULE_TABLE,
+          this.#scope,
+          CATALOGUE_RESOURCE,
+        ),
+      );
+      const live = liveCatalogue.schedules.find(
+        (entry) => entry.scheduleId === schedule.scheduleId,
+      );
+      if (
+        !live ||
+        live.status !== "active" ||
+        live.revision !== schedule.revision ||
+        (!manualIdempotencyKey && live.nextRunAt !== schedule.nextRunAt)
+      ) {
+        return { claimed: false, stale: true };
+      }
       const rows = transaction.list<ScheduleRunRecordV1>(
         SCHEDULE_TABLE,
         this.#scope,
@@ -750,7 +774,16 @@ export class ScheduledTasksEngineV1 {
   }
 
   public async tick(): Promise<void> {
-    for (const schedule of this.#repository.list()) {
+    const candidateIds = this.#repository
+      .list()
+      .map((entry) => entry.scheduleId);
+    for (const scheduleId of candidateIds) {
+      let schedule: ScheduleRecordV1;
+      try {
+        schedule = this.#repository.get(scheduleId);
+      } catch {
+        continue;
+      }
       if (schedule.status !== "active" || !schedule.nextRunAt) continue;
       const now = this.#now();
       if (Date.parse(schedule.nextRunAt) > now.getTime()) continue;
@@ -767,7 +800,17 @@ export class ScheduledTasksEngineV1 {
     if (schedule.status !== "active") {
       throw new ScheduleConflictError("Only active schedules can run.");
     }
-    return this.#execute(schedule, this.#now().toISOString(), idempotencyKey);
+    const run = await this.#execute(
+      schedule,
+      this.#now().toISOString(),
+      idempotencyKey,
+    );
+    if (!run) {
+      throw new ScheduleConflictError(
+        "Schedule changed before the run could start.",
+      );
+    }
+    return run;
   }
 
   /**
@@ -813,6 +856,7 @@ export class ScheduledTasksEngineV1 {
         schedule,
         occurrence.toISOString(),
       );
+      if (!claim.claimed && claim.stale) return;
       if (claim.claimed) {
         this.#repository.finishRun(claim.run, {
           attemptCount: 0,
@@ -823,30 +867,44 @@ export class ScheduledTasksEngineV1 {
           status: "skipped",
         });
       }
-      this.#repository.advance(
-        schedule.scheduleId,
-        schedule.revision,
-        next?.toISOString(),
-      );
-      this.#notify?.({
-        attemptCount: 0,
-        durationMs: 0,
-        errorMessage: defaultErrorMessage("missed_run_skipped"),
-        runId: claim.run.runId,
-        scheduleId: schedule.scheduleId,
-        scheduleName: schedule.name,
-        status: "skipped",
-      });
+      try {
+        this.#repository.advance(
+          schedule.scheduleId,
+          schedule.revision,
+          next?.toISOString(),
+        );
+      } catch (error) {
+        if (!(error instanceof ScheduleConflictError)) throw error;
+      }
+      if (claim.run) {
+        this.#notify?.({
+          attemptCount: 0,
+          durationMs: 0,
+          errorMessage: defaultErrorMessage("missed_run_skipped"),
+          runId: claim.run.runId,
+          scheduleId: schedule.scheduleId,
+          scheduleName: schedule.name,
+          status: "skipped",
+        });
+      }
       return;
     }
-    await this.#execute(schedule, occurrence.toISOString());
+    const executed = await this.#execute(schedule, occurrence.toISOString());
+    if (!executed) return;
     const refreshed = this.#repository.get(schedule.scheduleId);
-    if (refreshed.status === "active") {
-      this.#repository.advance(
-        refreshed.scheduleId,
-        refreshed.revision,
-        next?.toISOString(),
-      );
+    if (
+      refreshed.status === "active" &&
+      refreshed.revision === schedule.revision
+    ) {
+      try {
+        this.#repository.advance(
+          schedule.scheduleId,
+          schedule.revision,
+          next?.toISOString(),
+        );
+      } catch (error) {
+        if (!(error instanceof ScheduleConflictError)) throw error;
+      }
     }
   }
 
@@ -854,7 +912,7 @@ export class ScheduledTasksEngineV1 {
     schedule: ScheduleRecordV1,
     occurrenceAt: string,
     manualIdempotencyKey?: string,
-  ): Promise<ScheduleRunRecordV1> {
+  ): Promise<ScheduleRunRecordV1 | undefined> {
     if (this.#active.has(schedule.scheduleId)) {
       const running = this.#repository
         .history(schedule.scheduleId)

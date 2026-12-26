@@ -76,6 +76,10 @@ export function rtCodeWorkspaces(ctx: FounderRuntimeContext): CodeWorkspaces {
         ),
     },
     rtHostGitClient(ctx),
+    undefined,
+    {
+      snapshotRootDir: join(ctx.state.userDataDirectory, "code-snapshots"),
+    },
   );
   return ctx.state.code;
 }

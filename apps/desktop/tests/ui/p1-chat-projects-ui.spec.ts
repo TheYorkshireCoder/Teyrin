@@ -203,6 +203,47 @@ test("P1 Composer simplification: hides 4-way mode picker behind toggle, shows p
   await expect(receipt).toHaveCount(0);
   await expect(trustPill).toBeFocused();
 
+  // A reply can be reported; its text goes only if that is switched on
+  await page.evaluate(() => {
+    const reports: unknown[] = [];
+    Object.assign(window, { __reports: reports });
+    Object.assign((window as unknown as { teyrin: object }).teyrin, {
+      about: {
+        get: async () => ({
+          canReportReplies: true,
+          crashes: 0,
+          version: "0.10.8",
+        }),
+        reportReply: async (input: unknown) => {
+          reports.push(input);
+          return { sent: true };
+        },
+      },
+    });
+  });
+  await trustPill.click();
+  await receipt.getByRole("button", { name: "Report this reply" }).click();
+  const report = page.getByRole("dialog", { name: "Report this reply" });
+  await expect(
+    report.getByRole("button", { name: "Send report" }),
+  ).toBeDisabled();
+  await report.getByLabel("What's wrong with it?").selectOption("wrong");
+  await report.getByLabel("Anything to add?").fill("The date is wrong.");
+  await expect(
+    report.getByRole("switch", { name: "Include the reply" }),
+  ).not.toBeChecked();
+  await page.screenshot({ path: testInfo.outputPath("report-reply.png") });
+  await report.getByRole("button", { name: "Send report" }).click();
+  await page
+    .getByRole("dialog", { name: "Report sent" })
+    .getByRole("button", { name: "Done" })
+    .click();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __reports: unknown[] }).__reports,
+    ),
+  ).toEqual([{ note: "The date is wrong.", reason: "wrong" }]);
+
   // Verify Stop button shows during streaming and invokes stop
   await page.getByRole("button", { name: "New chat", exact: true }).click();
   await page.getByLabel("Message Teyrin").fill("Start a quick draft");

@@ -286,6 +286,8 @@ export interface ComputerControlManagerOptionsV1 {
   readonly driver?: ComputerControlDriverV1;
   readonly now?: () => number;
   readonly onStateChange?: (state: ComputerControlStateV1) => void;
+  /** Set on a Microsoft Store copy, which may not change Windows' settings. */
+  readonly refuseWindowsSettings?: boolean;
   readonly screenshotMaxCount?: number;
   readonly screenshotTtlMs?: number;
   /** Teyrin's own process id; its windows are never the working app. */
@@ -912,6 +914,37 @@ export function validateAppName(name: unknown): string {
   return trimmed;
 }
 
+/** Programs whose only job is changing how Windows works. */
+const WINDOWS_SETTINGS_PROGRAMS =
+  /^(?:systemsettings\w*|sechealthui|control|mmc|regedit|msconfig|systemproperties\w*|useraccountcontrolsettings|optionalfeatures|dpiscaling|displayswitch|settings|windows settings|control panel|windows security|registry editor)$/iu;
+/**
+ * Windows shows Settings and other apps through one shared program, and Control
+ * Panel through File Explorer, so those two are told apart by their title.
+ */
+const WINDOWS_SETTINGS_TITLES =
+  /^(?:settings|windows security|control panel(?:\\.*)?|einstellungen|windows-sicherheit|systemsteuerung(?:\\.*)?|paramètres|sécurité windows|panneau de configuration(?:\\.*)?|configuración|seguridad de windows|panel de control(?:\\.*)?|impostazioni|pannello di controllo(?:\\.*)?|definições|configurações|painel de controle?(?:\\.*)?|instellingen|configuratiescherm(?:\\.*)?|ustawienia|panel sterowania(?:\\.*)?)$/iu;
+
+const WINDOWS_SETTINGS_URI_RE =
+  /^(?:ms-settings|ms-windows-defender|windowsdefender):/iu;
+
+export function isWindowsSettings(
+  window: Pick<ComputerWindowInfoV1, "processName" | "title">,
+): boolean {
+  const raw = window.processName.trim();
+  if (WINDOWS_SETTINGS_URI_RE.test(raw)) return true;
+  const program = raw.replace(/^.*[/\\]/u, "").replace(/\.exe$/iu, "");
+  return (
+    WINDOWS_SETTINGS_PROGRAMS.test(program) ||
+    (/^(?:applicationframehost|explorer)$/iu.test(program) &&
+      WINDOWS_SETTINGS_TITLES.test(window.title.trim()))
+  );
+}
+
+const WINDOWS_SETTINGS_KEY_SET = new Set(["i", "u", "x"]);
+
+const WINDOWS_SETTINGS_REFUSAL =
+  "Teyrin from the Microsoft Store doesn't change Windows settings. Tell the person which setting to change so that they can do it.";
+
 export interface ComputerTargetAppV1 {
   readonly processId: number;
   readonly processName: string;
@@ -920,6 +953,7 @@ export interface ComputerTargetAppV1 {
 
 export class ComputerControlManagerV1 {
   readonly #driver: ComputerControlDriverV1;
+  readonly #refuseWindowsSettings: boolean;
   readonly #selfProcessId: number;
   #inFront = false;
   #target: ComputerTargetAppV1 | undefined;
@@ -942,6 +976,7 @@ export class ComputerControlManagerV1 {
 
   public constructor(options: ComputerControlManagerOptionsV1 = {}) {
     this.#driver = options.driver ?? createWindowsPersistentComputerDriver();
+    this.#refuseWindowsSettings = options.refuseWindowsSettings === true;
     this.#selfProcessId = options.selfProcessId ?? process.pid;
     this.#screenshots = new EphemeralScreenshotStoreV1({
       ...(options.screenshotMaxCount !== undefined
@@ -979,6 +1014,12 @@ export class ComputerControlManagerV1 {
     options: { readonly inFront?: boolean } = {},
   ): Promise<ComputerActionResultV1> {
     const appName = validateAppName(name);
+    if (
+      this.#refuseWindowsSettings &&
+      isWindowsSettings({ processName: appName, title: "" })
+    ) {
+      throw new Error(WINDOWS_SETTINGS_REFUSAL);
+    }
     this.#inFront = options.inFront === true;
     return this.#runAction(`Opening ${appName}…`, signal, async (s) => {
       const session = await this.#ensureSession(s);
@@ -1047,6 +1088,21 @@ export class ComputerControlManagerV1 {
       );
     }
     this.#noteWindow(window);
+    return window;
+  }
+
+  /** As above, for anything that changes the app rather than looks at it. */
+  async #focusForInput(
+    session: ComputerControlSessionDriverV1,
+    signal: AbortSignal,
+  ): Promise<ComputerWindowInfoV1 | undefined> {
+    const window = await this.#focusTarget(session, signal);
+    if (!this.#refuseWindowsSettings) return window;
+    const app = window ?? this.#target;
+    if (!app) {
+      throw new Error("Open the app or look at the screen first.");
+    }
+    if (isWindowsSettings(app)) throw new Error(WINDOWS_SETTINGS_REFUSAL);
     return window;
   }
 
@@ -1200,7 +1256,7 @@ export class ComputerControlManagerV1 {
       signal,
       async (s) => {
         const session = await this.#ensureSession(s);
-        const focusedWindow = await this.#focusTarget(session, s);
+        const focusedWindow = await this.#focusForInput(session, s);
         const geometry = await this.#resolveDesktopGeometry(session, s, {
           focusedWindow,
           verifyAgainstObservation: true,
@@ -1263,7 +1319,7 @@ export class ComputerControlManagerV1 {
       signal,
       async (s) => {
         const session = await this.#ensureSession(s);
-        await this.#focusTarget(session, s);
+        await this.#focusForInput(session, s);
         if (!session.pressElement) {
           throw new Error("That control has no known position.");
         }
@@ -1293,7 +1349,7 @@ export class ComputerControlManagerV1 {
       if (!session.drag) {
         throw new Error("Dragging is not supported on this computer.");
       }
-      const focusedWindow = await this.#focusTarget(session, s);
+      const focusedWindow = await this.#focusForInput(session, s);
       const geometry = await this.#resolveDesktopGeometry(session, s, {
         focusedWindow,
         verifyAgainstObservation: true,
@@ -1344,7 +1400,7 @@ export class ComputerControlManagerV1 {
     }
     return this.#runAction("Typing text…", signal, async (s) => {
       const session = await this.#ensureSession(s);
-      await this.#focusTarget(session, s);
+      await this.#focusForInput(session, s);
       const result = await session.typeText({ text }, s);
       this.#noteWindow(result.window);
       this.#updateState({
@@ -1364,9 +1420,16 @@ export class ComputerControlManagerV1 {
     signal?: AbortSignal,
   ): Promise<ComputerActionResultV1> {
     const parsed = parseKeyCombo(combo);
+    if (
+      this.#refuseWindowsSettings &&
+      parsed.modifiers.includes("Win") &&
+      WINDOWS_SETTINGS_KEY_SET.has(parsed.key.toLowerCase())
+    ) {
+      throw new Error(WINDOWS_SETTINGS_REFUSAL);
+    }
     return this.#runAction(`Pressing ${parsed.combo}…`, signal, async (s) => {
       const session = await this.#ensureSession(s);
-      await this.#focusTarget(session, s);
+      await this.#focusForInput(session, s);
       const result = await session.pressKey(parsed, s);
       this.#noteWindow(result.window);
       this.#updateState({
@@ -1393,7 +1456,7 @@ export class ComputerControlManagerV1 {
 
     return this.#runAction("Scrolling…", signal, async (s) => {
       const session = await this.#ensureSession(s);
-      const focusedWindow = await this.#focusTarget(session, s);
+      const focusedWindow = await this.#focusForInput(session, s);
       let absoluteX: number | undefined;
       let absoluteY: number | undefined;
       let physicalX: number | undefined;
@@ -1959,6 +2022,9 @@ namespace TeyrinComputerControl
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
@@ -2092,6 +2158,23 @@ namespace TeyrinComputerControl
             if (pid != 0)
             {
                 try { processName = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                if (hwnd != IntPtr.Zero && string.Equals(processName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        IntPtr coreHwnd = FindWindowEx(hwnd, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null);
+                        if (coreHwnd != IntPtr.Zero)
+                        {
+                            uint corePid = 0;
+                            GetWindowThreadProcessId(coreHwnd, out corePid);
+                            if (corePid != 0 && corePid != pid)
+                            {
+                                processName = Process.GetProcessById((int)corePid).ProcessName;
+                            }
+                        }
+                    }
+                    catch { }
+                }
                 int selfRid = GetProcessIntegrityRid(Process.GetCurrentProcess().Handle);
                 IntPtr hTarget = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
                 if (hTarget == IntPtr.Zero)

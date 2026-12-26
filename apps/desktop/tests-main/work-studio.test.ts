@@ -482,3 +482,81 @@ test("Phase 2 Work Studio handles empty projects, diverse domain datasets, negat
     rmSync(storageDir, { force: true, recursive: true });
   }
 });
+
+test("Wave 3: Work Studio Undo and Redo are scoped to the active file and preserve other files' revisions", async () => {
+  const storageDir = mkdtempSync(join(tmpdir(), "teyrin-ws-perfile-"));
+  try {
+    const host = createInMemoryHost();
+    const buildSheet = async (title: string, amount: number) =>
+      (
+        await officeWriter.buildOfficeFile({
+          kind: "spreadsheet",
+          sheets: [
+            {
+              columns: ["Item", "Amount (£)"],
+              name: "Sheet1",
+              rows: [
+                ["Alpha", amount],
+                ["Total", "=SUM(B2:B2)"],
+              ],
+            },
+          ],
+          title,
+        })
+      ).bytes;
+    host.addFile(
+      "proj-two",
+      "file-a",
+      "QuoteA.xlsx",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      await buildSheet("Quote A", 100),
+    );
+    host.addFile(
+      "proj-two",
+      "file-b",
+      "QuoteB.xlsx",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      await buildSheet("Quote B", 500),
+    );
+    const service = new WorkStudioServiceV1({
+      adapter: host.adapter,
+      storageDirectory: storageDir,
+    });
+    await service.applyEdits({
+      edits: [{ cellRef: "B2", sheetName: "Sheet1", value: 150 }],
+      projectId: "proj-two",
+      sourceFileId: "file-a",
+    });
+    await service.applyEdits({
+      edits: [{ cellRef: "B2", sheetName: "Sheet1", value: 650 }],
+      projectId: "proj-two",
+      sourceFileId: "file-b",
+    });
+
+    // Undo File A ONLY -> File A returns to 100, File B stays at 650!
+    const afterUndoA = await service.undoRevision({
+      projectId: "proj-two",
+      sourceFileId: "file-a",
+    });
+    assert.ok(afterUndoA.metrics.some((m) => m.numericValue === 100));
+    const fileBAfterUndoA = await service.loadProject({
+      projectId: "proj-two",
+      sourceFileId: "file-b",
+    });
+    assert.ok(fileBAfterUndoA.metrics.some((m) => m.numericValue === 650));
+
+    // Redo File A -> File A returns to 150 while File B remains 650!
+    const afterRedoA = await service.redoRevision({
+      projectId: "proj-two",
+      sourceFileId: "file-a",
+    });
+    assert.ok(afterRedoA.metrics.some((m) => m.numericValue === 150));
+    const fileBAfterRedoA = await service.loadProject({
+      projectId: "proj-two",
+      sourceFileId: "file-b",
+    });
+    assert.ok(fileBAfterRedoA.metrics.some((m) => m.numericValue === 650));
+  } finally {
+    rmSync(storageDir, { force: true, recursive: true });
+  }
+});

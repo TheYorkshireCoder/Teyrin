@@ -75,6 +75,8 @@ export function resolveTrayIconAssetCandidates(
 }
 
 export function resolveLoginItemSettings(input: {
+  /** Windows alone starts a Store app, from a switch in its own Settings. */
+  readonly isStoreCopy?: boolean;
   readonly isTestCopy?: boolean;
   readonly execPath: string;
   readonly isPackaged: boolean;
@@ -87,7 +89,7 @@ export function resolveLoginItemSettings(input: {
   readonly path?: string;
 } | null {
   // Login items are shared across profiles. A test copy must never change them.
-  if (!input.isPackaged || input.isTestCopy) {
+  if (!input.isPackaged || input.isTestCopy || input.isStoreCopy) {
     return null;
   }
   const platform = input.platform ?? process.platform;

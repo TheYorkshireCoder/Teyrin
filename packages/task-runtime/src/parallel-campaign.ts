@@ -144,6 +144,7 @@ export interface ParallelRunStateV1 {
   readonly unlimitedBudget?: boolean;
   readonly spentUsd: number;
   readonly reservedSpendUsd: number;
+  readonly releasedStaleReservationUsd?: number;
   readonly maxConcurrency: number;
   readonly elapsedMs: number;
   readonly pausedReason?: string;
@@ -249,6 +250,10 @@ export interface ParallelCampaignDependenciesV1 {
     acquire(runId: string): void | Promise<void>;
     release(runId: string): void | Promise<void>;
   };
+  readonly validateWorkspaceGrant?: (input: {
+    readonly baseBranch: string;
+    readonly workspaceId: string;
+  }) => Promise<boolean> | boolean;
   plan(
     input: ParallelPlanInputV1,
     signal?: AbortSignal,
@@ -1119,13 +1124,34 @@ export class ParallelCampaignRunnerV1 {
       await this.#persist(interrupted);
       return interrupted;
     }
+    if (this.#deps.validateWorkspaceGrant) {
+      const grantValid = await this.#deps.validateWorkspaceGrant({
+        baseBranch: existing.baseBranch,
+        workspaceId: existing.workspaceId,
+      });
+      if (!grantValid) {
+        const revoked: ParallelRunStateV1 = {
+          ...existing,
+          lastError:
+            "Workspace folder access changed or was revoked; re-grant access before resuming.",
+          status: "needs_reconciliation",
+          updatedAt: this.#now(),
+        };
+        await this.#persist(revoked);
+        return revoked;
+      }
+    }
+    const releasedStaleReservationUsd =
+      existing.reservedSpendUsd > 0 ? existing.reservedSpendUsd : 0;
     const unbounded =
       options.maxSpendUsd !== undefined
         ? false
         : existing.unlimitedBudget === true;
     const budget = new BudgetReservationLedgerV1({
       maxSpendUsd: options.maxSpendUsd ?? existing.maxSpendUsd,
-      initialSpentUsd: existing.spentUsd + existing.reservedSpendUsd,
+      // Only confirmed settled spend carries forward; un-settled reservations
+      // from a crashed/interrupted run are released instead of leaked.
+      initialSpentUsd: existing.spentUsd,
       ...(unbounded ? { unbounded: true } : {}),
     });
     const control: ActiveRunControl = {
@@ -1155,6 +1181,13 @@ export class ParallelCampaignRunnerV1 {
         unlimitedBudget: budget.unbounded,
         spentUsd: budget.spentUsd,
         reservedSpendUsd: 0,
+        ...(releasedStaleReservationUsd > 0
+          ? {
+              releasedStaleReservationUsd:
+                (existing.releasedStaleReservationUsd ?? 0) +
+                releasedStaleReservationUsd,
+            }
+          : {}),
         steps: existing.steps.map((step) =>
           step.status === "completed" || step.status === "cancelled"
             ? step

@@ -101,7 +101,6 @@ test("pro plan and model rosters match paid and free boundaries", () => {
   assert.deepEqual(modelsForPlan("business"), PLAN_MODELS);
   assert.deepEqual(PLAN_MODELS, [...PAID_PLAN_MODELS, ...FREE_PLAN_MODELS]);
   assert.equal(isFreePlanModel("nemotron-3.5-lightning-free"), true);
-  assert.equal(isFreePlanModel("minimax-m3.1-flash-free"), true);
   assert.equal(isFreePlanModel("deepseek-v4.1-flash"), false);
 });
 

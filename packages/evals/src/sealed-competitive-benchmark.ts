@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 export type SealedBenchmarkRepoIdV1 =
-  "teyrin" | "fieldradar" | "sampleapp" | "ppc-lab" | "external-oss-fixture";
+  "teyrin" | "fieldradar" | "cleargap" | "ppc-lab" | "external-oss-fixture";
 
 export type SealedBenchmarkArmIdV1 = "A" | "B" | "C" | "D" | "E" | "F";
 
@@ -245,45 +245,45 @@ export const SEALED_BENCHMARK_TASKS_V1: readonly SealedBenchmarkTaskSpecV1[] = [
     "Handle split-shift geofence boundary crossing",
     ["npm test -- geofence"],
   ),
-  // sampleapp (6)
+  // cleargap (6)
   makeTask(
     1,
-    "sampleapp",
+    "cleargap",
     "easy",
     "Fix rounding precision in VAT breakdown summary",
     ["npm test -- vat"],
   ),
   makeTask(
     2,
-    "sampleapp",
+    "cleargap",
     "easy",
     "Reject negative gap duration in scheduling rule",
     ["npm test -- duration"],
   ),
   makeTask(
     3,
-    "sampleapp",
+    "cleargap",
     "medium",
     "Preserve filter state across report pagination",
     ["npm test -- pagination"],
   ),
   makeTask(
     4,
-    "sampleapp",
+    "cleargap",
     "medium",
     "Handle DST transition inside weekly slot builder",
     ["npm test -- dst"],
   ),
   makeTask(
     5,
-    "sampleapp",
+    "cleargap",
     "hard",
     "Reconcile partial credit note allocation entries",
     ["npm test -- credit-notes"],
   ),
   makeTask(
     6,
-    "sampleapp",
+    "cleargap",
     "hard",
     "Prevent race condition during concurrent draft save",
     ["npm test -- draft-concurrency"],

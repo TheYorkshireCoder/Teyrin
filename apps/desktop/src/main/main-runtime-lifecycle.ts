@@ -29,6 +29,7 @@ import type { GoogleDesktopRuntime } from "./google-runtime.js";
 import type { MicrosoftDesktopRuntime } from "./microsoft-runtime.js";
 import { loadPhoneLinkIdentity } from "./phone-link-identity.js";
 import { PhoneLinkV1, readPhoneLinkUrl } from "./phone-link.js";
+import { isStoreCopy } from "./windows-store.js";
 import type {
   ProactiveCandidateItemV1,
   ProactiveCollectorsV1,
@@ -701,6 +702,7 @@ export function createCompanionLifecycleController(deps: {
       link: phoneLinkUrl ? (phoneLink?.state ?? "stopped") : "unavailable",
       runInTray: config.runInTray,
       startWithWindows: config.startWithWindows,
+      ...(isStoreCopy() ? { startsFromWindowsSettings: true as const } : {}),
       connectedClients: companionServer?.connectedClientCount ?? 0,
       devices: auth.listDevices(),
     };

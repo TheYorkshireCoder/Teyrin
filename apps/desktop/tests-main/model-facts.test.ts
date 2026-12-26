@@ -27,5 +27,14 @@ test("the model picker states speed, cost and where messages go", () => {
     privacy: "Stays on this computer",
     speed: "Quick",
   });
-  assert.equal(modelFacts({ ...base, value: "auto" }).cost, undefined);
+  assert.deepEqual(modelFacts({ ...base, value: "auto" }), {
+    cost: "Varies by chosen route",
+    privacy: "Follows your privacy setting",
+    speed: "Picks a suitable model for each message",
+  });
+  assert.deepEqual(modelFacts({ ...base, value: "auto:local" }), {
+    cost: "Free",
+    privacy: "Stays on this computer",
+    speed: "Nothing leaves this computer",
+  });
 });

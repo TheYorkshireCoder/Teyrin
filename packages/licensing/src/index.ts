@@ -57,20 +57,18 @@ export const PLANS: Readonly<Record<PlanIdV1, PlanV1>> = {
 };
 
 export type PaidPlanModelIdV1 =
-  "deepseek-v4.1-flash" | "minimax-m3.1-flash" | "glm-5.3" | "kimi-k3.1-pro";
+  "deepseek-v4.1-flash" | "glm-5.3" | "kimi-k3.1-pro";
 
-export type FreePlanModelIdV1 =
-  "nemotron-3.5-lightning-free" | "minimax-m3.1-flash-free";
+export type FreePlanModelIdV1 = "nemotron-3.5-lightning-free";
 
 export type PlanModelIdV1 = PaidPlanModelIdV1 | FreePlanModelIdV1;
 
 /**
  * The metered zero-retention models a paid plan includes, everyday one first.
- * Prices and suppliers are in `the hosted billing service`.
+ * Prices and suppliers are in `services/billing/src/models.ts`.
  */
 export const PAID_PLAN_MODELS: readonly PaidPlanModelIdV1[] = [
   "deepseek-v4.1-flash",
-  "minimax-m3.1-flash",
   "glm-5.3",
   "kimi-k3.1-pro",
 ];
@@ -81,7 +79,6 @@ export const PAID_PLAN_MODELS: readonly PaidPlanModelIdV1[] = [
  */
 export const FREE_PLAN_MODELS: readonly FreePlanModelIdV1[] = [
   "nemotron-3.5-lightning-free",
-  "minimax-m3.1-flash-free",
 ];
 
 /** Every model hosted by the Teyrin plan service. */

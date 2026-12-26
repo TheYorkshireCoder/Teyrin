@@ -41,6 +41,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -105,6 +106,9 @@ fun ConversationScreen(
     onAddAttachment: (PendingAttachment) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onEditQueuedMessage: (String) -> Unit = {},
+    onRetryRejectedDraft: (String) -> Unit = {},
+    onRestoreRejectedDraft: (String) -> Unit = {},
+    onDismissRejectedDraft: (String) -> Unit = {},
     onDecideApproval: (String, String, String?) -> Unit,
     onDownloadArtifact: suspend (ArtifactRefDto) -> Result<File>,
     onReportReply: SendReplyReport,
@@ -125,6 +129,8 @@ fun ConversationScreen(
     var showOptions by remember { mutableStateOf(false) }
     var showObjectiveSheet by remember { mutableStateOf(false) }
     var showBypassConfirm by remember { mutableStateOf(false) }
+    var pendingDismissDraftId by remember { mutableStateOf<String?>(null) }
+    var submittingApprovalIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var localToast by remember { mutableStateOf<String?>(null) }
     var localToastIsError by remember { mutableStateOf(false) }
     var attachingCount by remember { mutableIntStateOf(0) }
@@ -162,6 +168,37 @@ fun ConversationScreen(
     val relevantApprovals = remember(state.pendingApprovals, state.activeConversationId) {
         state.pendingApprovals.filter {
             it.conversationId == null || it.conversationId == state.activeConversationId
+        }
+    }
+    LaunchedEffect(relevantApprovals) {
+        val activeIds = relevantApprovals.mapTo(mutableSetOf()) { it.approvalId }
+        val remaining = submittingApprovalIds.intersect(activeIds)
+        if (remaining != submittingApprovalIds) submittingApprovalIds = remaining
+    }
+    val dismissedDraftId = pendingDismissDraftId
+    if (dismissedDraftId != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDismissDraftId = null },
+            title = { Text("Discard unsent draft?") },
+            text = { Text("This draft and its attachments will be permanently removed.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDismissDraftId = null
+                        onDismissRejectedDraft(dismissedDraftId)
+                    },
+                ) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDismissDraftId = null }) { Text("Keep") }
+            },
+        )
+    }
+    val relevantRejectedDrafts = remember(state.outbox, state.activeConversationId, state.isIncognito) {
+        if (state.isIncognito) {
+            emptyList()
+        } else {
+            state.outbox.filter { it.rejected && it.conversationId == state.activeConversationId }
         }
     }
     val isStreamingMessage: (ChatMessageDto) -> Boolean = { msg ->
@@ -410,11 +447,59 @@ fun ConversationScreen(
                         InlineApprovalCard(
                             approval = approval,
                             isOffline = isDisconnected,
+                            isSubmitting = approval.approvalId in submittingApprovalIds,
                             onDecision = { decision ->
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onDecideApproval(approval.approvalId, decision, approval.payloadDigest)
+                                if (approval.approvalId !in submittingApprovalIds) {
+                                    submittingApprovalIds = submittingApprovalIds + approval.approvalId
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onDecideApproval(approval.approvalId, decision, approval.payloadDigest)
+                                }
                             },
                         )
+                    }
+
+                    items(relevantRejectedDrafts, key = { "rejected_${it.id}" }) { rejected ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = rejected.error ?: "Message could not be sent.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                if (rejected.prompt.isNotBlank()) {
+                                    Text(
+                                        text = rejected.prompt,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                if (rejected.attachments.isNotEmpty()) {
+                                    Text(
+                                        text = rejected.attachments.joinToString(", ") { it.fileName },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = { onRetryRejectedDraft(rejected.id) }) {
+                                        Text("Retry")
+                                    }
+                                    TextButton(onClick = { onRestoreRejectedDraft(rejected.id) }) {
+                                        Text("Edit")
+                                    }
+                                    TextButton(onClick = { pendingDismissDraftId = rejected.id }) {
+                                        Text("Dismiss")
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     item(key = "bottom-anchor") {

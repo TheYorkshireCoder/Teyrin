@@ -22,6 +22,11 @@ test("a report says only what the person sent", () => {
     reportEmail(readReport(JSON.stringify(bare))).text,
     /chose not to include it/u,
   );
+  const windows = { ...report, platform: "windows" };
+  assert.match(
+    reportEmail(readReport(JSON.stringify(windows))).text,
+    /^App: Windows 1\.5\.0$/mu,
+  );
 });
 
 test("anything that isn't a report is refused", () => {
@@ -30,6 +35,7 @@ test("anything that isn't a report is refused", () => {
     "null",
     JSON.stringify({ ...report, reason: "constructor" }),
     JSON.stringify({ ...report, platform: "web" }),
+    JSON.stringify({ ...report, platform: "toString" }),
     JSON.stringify({ ...report, appVersion: "1\r\nBcc: a@example.com" }),
     JSON.stringify({ ...report, note: "a".repeat(1_001) }),
     JSON.stringify({ ...report, reply: "a".repeat(6_001) }),

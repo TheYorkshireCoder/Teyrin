@@ -10,6 +10,8 @@ export interface FirstLaunchOnboardingProps {
   readonly onDismissed: () => void;
   /** Leaves setup for the screen where an API key is added. */
   readonly onUseApiKey: () => void;
+  /** Opens the labelled offline synthetic quote comparison example. */
+  readonly onTryExample?: () => void;
   /** Leaves setup for the About page showing Teyrin Plus & Pro. */
   readonly onViewPlans?: () => void;
 }
@@ -21,6 +23,7 @@ export function FirstLaunchOnboarding({
   initialState,
   onCompleted,
   onDismissed,
+  onTryExample,
   onUseApiKey,
   onViewPlans,
 }: FirstLaunchOnboardingProps) {
@@ -458,6 +461,16 @@ export function FirstLaunchOnboarding({
         )}
 
         <div className="onboarding-card__footer">
+          {onTryExample && (
+            <button
+              className="text-button"
+              disabled={submitting}
+              onClick={() => void handleSkip(onTryExample)}
+              type="button"
+            >
+              Try an offline example
+            </button>
+          )}
           {chosen && (
             <button
               className="text-button"
@@ -471,10 +484,8 @@ export function FirstLaunchOnboarding({
           <button
             className="primary-button"
             disabled={submitting || refreshing}
-            // With nothing to choose from yet, nothing has been turned down.
-            onClick={() =>
-              void (ready.length > 0 ? handleComplete() : handleSkip())
-            }
+            // Only complete onboarding when at least one provider stays ticked.
+            onClick={() => void (chosen ? handleComplete() : handleSkip())}
             type="button"
           >
             {submitting

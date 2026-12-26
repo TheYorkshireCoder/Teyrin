@@ -356,9 +356,38 @@ export function convertMarkedInlineTokens(
   return out;
 }
 
-export function parseInline(input: string): readonly InlineNode[] {
+const PARTIAL_TRAILING_CITATION_RE = /\[\[cite:[^\]]*$/u;
+const PARTIAL_CITATION_PREFIX = "[[cite:";
+
+/**
+ * Strips an incomplete trailing `[[cite:...` marker during streaming so raw
+ * tag fragments never flicker in the rendered reply before closing `]]` arrives.
+ */
+export function stripIncompleteTrailingCitation(input: string): string {
+  if (!input) return input;
+  const fullMatch = PARTIAL_TRAILING_CITATION_RE.exec(input);
+  if (fullMatch) {
+    return input.slice(0, fullMatch.index);
+  }
+  const maxPrefix = Math.min(input.length, PARTIAL_CITATION_PREFIX.length - 1);
+  for (let len = maxPrefix; len >= 2; len -= 1) {
+    if (input.endsWith(PARTIAL_CITATION_PREFIX.slice(0, len))) {
+      return input.slice(0, -len);
+    }
+  }
+  return input;
+}
+
+export function parseInline(
+  input: string,
+  options?: { readonly streaming?: boolean },
+): readonly InlineNode[] {
   if (!input) return [];
-  const normalized = input.replace(/\r\n?/gu, "\n");
+  const raw = options?.streaming
+    ? stripIncompleteTrailingCitation(input)
+    : input;
+  if (!raw) return [];
+  const normalized = raw.replace(/\r\n?/gu, "\n");
   const tokens = markedInstance.Lexer.lexInline(
     normalized,
     markedInstance.defaults,

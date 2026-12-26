@@ -5,6 +5,7 @@ import {
   markedInstance,
   parseInline,
   sanitizeLinkUrl,
+  stripIncompleteTrailingCitation,
 } from "./inline-parser.js";
 import type { InlineNode, MathBlockToken } from "./inline-parser.js";
 
@@ -273,8 +274,14 @@ function convertMarkedBlockTokens(tokens: readonly Token[]): MarkdownBlock[] {
   return blocks;
 }
 
-export function parseMarkdown(input: string): readonly MarkdownBlock[] {
-  const normalized = input.replace(/\r\n?/gu, "\n");
+export function parseMarkdown(
+  input: string,
+  options?: { readonly streaming?: boolean },
+): readonly MarkdownBlock[] {
+  const cleaned = options?.streaming
+    ? stripIncompleteTrailingCitation(input)
+    : input;
+  const normalized = cleaned.replace(/\r\n?/gu, "\n");
   if (!normalized.trim()) return [];
   const tokens = markedInstance.lexer(normalized);
   return convertMarkedBlockTokens(tokens);

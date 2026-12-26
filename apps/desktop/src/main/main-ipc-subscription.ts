@@ -75,6 +75,29 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
     (await loading).topUp(),
   );
   secureHandle(
+    "teyrin:subscription:set-top-up-consent",
+    "workspace.configure",
+    async (raw) => {
+      const input = (raw ?? {}) as { capUsd?: unknown; ttlMs?: unknown };
+      const capUsd = Number(input.capUsd);
+      const ttlMs = typeof input.ttlMs === "number" ? input.ttlMs : 60 * 60_000;
+      return (await loading).setTopUpConsent(capUsd, ttlMs);
+    },
+  );
+  secureHandle(
+    "teyrin:subscription:clear-top-up-consent",
+    "workspace.configure",
+    async () => {
+      (await loading).clearTopUpConsent();
+      return { cleared: true };
+    },
+  );
+  secureHandle(
+    "teyrin:subscription:get-top-up-consent",
+    "workspace.read",
+    async () => (await loading).getTopUpConsent() ?? null,
+  );
+  secureHandle(
     "teyrin:subscription:activate",
     "workspace.configure",
     async (code) => wakeModels(await (await loading).activateWithCode(code)),

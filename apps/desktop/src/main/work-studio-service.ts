@@ -1201,8 +1201,28 @@ export class WorkStudioServiceV1 {
         ...(input.sourceFileId ? { sourceFileId: input.sourceFileId } : {}),
       });
     }
-    const last = persisted.revisions[persisted.revisions.length - 1]!;
-    const remaining = persisted.revisions.slice(0, -1);
+    let undoIndex = persisted.revisions.length - 1;
+    if (input.sourceFileId) {
+      undoIndex = -1;
+      for (let i = persisted.revisions.length - 1; i >= 0; i -= 1) {
+        if (persisted.revisions[i]!.sourceFileId === input.sourceFileId) {
+          undoIndex = i;
+          break;
+        }
+      }
+      if (undoIndex === -1) {
+        return this.loadProject({
+          projectId,
+          ...(input.projectName ? { projectName: input.projectName } : {}),
+          sourceFileId: input.sourceFileId,
+        });
+      }
+    }
+    const last = persisted.revisions[undoIndex]!;
+    const remaining = [
+      ...persisted.revisions.slice(0, undoIndex),
+      ...persisted.revisions.slice(undoIndex + 1),
+    ];
 
     // Rebuild editsByFile cleanly from remaining revisions
     const rebuiltEdits: Record<
@@ -1255,8 +1275,28 @@ export class WorkStudioServiceV1 {
         ...(input.sourceFileId ? { sourceFileId: input.sourceFileId } : {}),
       });
     }
-    const restored = stack[stack.length - 1]!;
-    const remainingStack = stack.slice(0, -1);
+    let redoIndex = stack.length - 1;
+    if (input.sourceFileId) {
+      redoIndex = -1;
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i]!.sourceFileId === input.sourceFileId) {
+          redoIndex = i;
+          break;
+        }
+      }
+      if (redoIndex === -1) {
+        return this.loadProject({
+          projectId,
+          ...(input.projectName ? { projectName: input.projectName } : {}),
+          sourceFileId: input.sourceFileId,
+        });
+      }
+    }
+    const restored = stack[redoIndex]!;
+    const remainingStack = [
+      ...stack.slice(0, redoIndex),
+      ...stack.slice(redoIndex + 1),
+    ];
     const nextRevisions = [...persisted.revisions, restored];
     const rebuiltEdits: Record<
       string,

@@ -992,7 +992,7 @@ test("repository permission loss revokes only that grant and preserves sibling a
   const healthyGrant = githubGrant(profile);
   const deniedGrant = {
     ...healthyGrant,
-    displayName: "example-org/sample-app",
+    displayName: "TheYorkshireCoder/FieldRadar",
     id: "grant_gh_denied",
     providerResourceId: "456",
   };
@@ -1888,8 +1888,8 @@ test("access summary reports each installation repository count", async () => {
   };
   const fieldRadar = {
     ...shared,
-    full_name: "example-org/sample-app",
-    html_url: "https://github.com/example-org/sample-app",
+    full_name: "TheYorkshireCoder/FieldRadar",
+    html_url: "https://github.com/TheYorkshireCoder/FieldRadar",
     id: 654,
     name: "FieldRadar",
   };

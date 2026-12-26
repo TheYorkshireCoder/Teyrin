@@ -1,5 +1,5 @@
 /**
- * "Report a reply" from the phone apps.
+ * "Report a reply" from the phone and desktop apps.
  *
  * App stores ask for a way to report what an AI wrote without leaving the app.
  * A report is sent on as one e-mail and kept nowhere here. It holds only what
@@ -14,13 +14,20 @@ export const REPORT_REASONS = {
 } as const;
 
 export const MAX_REPORT_BYTES = 32 * 1024;
+const PLATFORMS = {
+  android: "Android",
+  ios: "iPhone",
+  linux: "Linux",
+  mac: "Mac",
+  windows: "Windows",
+} as const;
 const MAX_NOTE_CHARS = 1_000;
 const MAX_REPLY_CHARS = 6_000;
 
 export interface ReplyReportV1 {
   readonly appVersion: string;
   readonly note: string;
-  readonly platform: "android" | "ios";
+  readonly platform: keyof typeof PLATFORMS;
   readonly reason: keyof typeof REPORT_REASONS;
   readonly reply: string;
 }
@@ -38,7 +45,8 @@ export function readReport(text: string): ReplyReportV1 | undefined {
   if (
     typeof reason !== "string" ||
     !Object.hasOwn(REPORT_REASONS, reason) ||
-    (platform !== "android" && platform !== "ios") ||
+    typeof platform !== "string" ||
+    !Object.hasOwn(PLATFORMS, platform) ||
     typeof appVersion !== "string" ||
     !/^[\w.+-]{1,32}$/u.test(appVersion) ||
     typeof note !== "string" ||
@@ -51,7 +59,7 @@ export function readReport(text: string): ReplyReportV1 | undefined {
   return {
     appVersion,
     note: note.trim(),
-    platform,
+    platform: platform as ReplyReportV1["platform"],
     reason: reason as ReplyReportV1["reason"],
     reply: reply.trim(),
   };
@@ -67,7 +75,7 @@ export function reportEmail(report: ReplyReportV1): {
     subject: `Teyrin reply reported: ${reason}`,
     text: [
       `Reason: ${reason}`,
-      `App: ${report.platform === "ios" ? "iPhone" : "Android"} ${report.appVersion}`,
+      `App: ${PLATFORMS[report.platform]} ${report.appVersion}`,
       "",
       "What they said:",
       report.note || "(nothing added)",

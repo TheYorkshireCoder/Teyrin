@@ -27,8 +27,8 @@ const TOOLCHAIN = discoverProject({
       expo: {
         name: "FieldRadar",
         slug: "fieldradar",
-        android: { package: "com.example.app" },
-        ios: { bundleIdentifier: "com.example.app" },
+        android: { package: "com.fieldradar.app" },
+        ios: { bundleIdentifier: "com.fieldradar.app" },
       },
     }),
     "eas.json": "{}",
@@ -46,7 +46,7 @@ test("creates a profile that reuses the project's own commands", () => {
   assertReleaseProfileV1(profile);
   assert.deepEqual(profile.platforms, ["android", "ios"]);
   assert.ok(profile.buildProfiles.every((build) => build.steps.length === 1));
-  assert.equal(profile.destinations.find((destination) => destination.kind === "google_play")?.identifier, "com.example.app");
+  assert.equal(profile.destinations.find((destination) => destination.kind === "google_play")?.identifier, "com.fieldradar.app");
   assert.equal(profile.preferredTracks["google-play"], "internal");
   assert.deepEqual(profile.testCommands, ["npm run test"]);
   assert.deepEqual(profile.expenditureLimits, {

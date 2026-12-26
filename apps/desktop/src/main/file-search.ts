@@ -45,6 +45,22 @@ interface ChunkEntry {
 
 const RRF_K = 60;
 
+export interface FileSearchOptionsV1 {
+  readonly fileIds?: ReadonlySet<string>;
+  readonly limit?: number;
+  readonly maxChunksPerFile?: number;
+  readonly minCosineSimilarity?: number;
+  readonly minLexicalScore?: number;
+  readonly queryVector?: QueryVectorV1;
+}
+
+export interface FileSearchCoverageResultV1 {
+  readonly hits: readonly FileSearchHitV1[];
+  readonly missingFileIds: readonly string[];
+}
+
+const DEFAULT_MIN_COSINE_SIMILARITY = 0.2;
+
 export class WorkspaceFileSearch {
   readonly #lexical: InstanceType<
     typeof ContextEngineModule.Bm25Index<ChunkEntry>
@@ -104,15 +120,20 @@ export class WorkspaceFileSearch {
     this.#files.delete(fileId);
   }
 
-  search(
+  searchWithCoverage(
     query: string,
-    options: {
-      readonly fileIds?: ReadonlySet<string>;
-      readonly limit?: number;
-      readonly queryVector?: QueryVectorV1;
-    } = {},
-  ): readonly FileSearchHitV1[] {
-    const limit = options.limit ?? 6;
+    options: FileSearchOptionsV1 = {},
+  ): FileSearchCoverageResultV1 {
+    const limit = Math.max(1, options.limit ?? 6);
+    const minLexicalScore = options.minLexicalScore ?? 0;
+    const minCosineSimilarity =
+      options.minCosineSimilarity ?? DEFAULT_MIN_COSINE_SIMILARITY;
+    const requestedFileCount = options.fileIds?.size ?? 0;
+    const maxChunksPerFile =
+      options.maxChunksPerFile ??
+      (requestedFileCount > 1
+        ? Math.max(2, Math.ceil(limit / requestedFileCount))
+        : undefined);
     const include = (entry: ChunkEntry) =>
       !options.fileIds || options.fileIds.has(entry.file.fileId);
     const lexical = this.#lexical.search(query, {
@@ -121,12 +142,14 @@ export class WorkspaceFileSearch {
       minimumTermCoverage: 0.25,
     });
     const ranks = new Map<string, { entry: ChunkEntry; score: number }>();
-    lexical.forEach((hit, rank) => {
-      ranks.set(hit.document.chunk.id, {
-        entry: hit.document,
-        score: 1 / (RRF_K + rank + 1),
+    lexical
+      .filter((hit) => hit.score > minLexicalScore)
+      .forEach((hit, rank) => {
+        ranks.set(hit.document.chunk.id, {
+          entry: hit.document,
+          score: 1 / (RRF_K + rank + 1),
+        });
       });
-    });
     const queryVector = options.queryVector;
     if (queryVector) {
       const target = normalise(queryVector.vector);
@@ -135,7 +158,9 @@ export class WorkspaceFileSearch {
         if (stored.model !== queryVector.model) continue;
         const entry = this.#entries.get(chunkId);
         if (!entry || !include(entry)) continue;
-        scored.push({ chunkId, similarity: dot(target, stored.vector) });
+        const similarity = dot(target, stored.vector);
+        if (similarity < minCosineSimilarity) continue;
+        scored.push({ chunkId, similarity });
       }
       scored
         .sort((left, right) => right.similarity - left.similarity)
@@ -152,8 +177,26 @@ export class WorkspaceFileSearch {
     const ordered = [...ranks.values()].sort(
       (left, right) => right.score - left.score,
     );
-    const best = ordered[0]?.score ?? 1;
-    return ordered.slice(0, limit).map(({ entry, score }) => ({
+    const perFileCounts = new Map<string, number>();
+    const selected: { entry: ChunkEntry; score: number }[] = [];
+    for (const item of ordered) {
+      if (selected.length >= limit) break;
+      const fid = item.entry.file.fileId;
+      if (maxChunksPerFile !== undefined) {
+        const count = perFileCounts.get(fid) ?? 0;
+        if (count >= maxChunksPerFile) continue;
+        perFileCounts.set(fid, count + 1);
+      }
+      selected.push(item);
+    }
+    const survivingFileIds = new Set(
+      selected.map((item) => item.entry.file.fileId),
+    );
+    const missingFileIds = options.fileIds
+      ? [...options.fileIds].filter((fileId) => !survivingFileIds.has(fileId))
+      : [];
+    const best = selected[0]?.score ?? 1;
+    const hits = selected.map(({ entry, score }) => ({
       chunk: entry.chunk,
       citation: unitCitation(
         entry.file,
@@ -165,6 +208,14 @@ export class WorkspaceFileSearch {
       file: entry.file,
       score: score / best,
     }));
+    return { hits, missingFileIds };
+  }
+
+  search(
+    query: string,
+    options: FileSearchOptionsV1 = {},
+  ): readonly FileSearchHitV1[] {
+    return this.searchWithCoverage(query, options).hits;
   }
 }
 

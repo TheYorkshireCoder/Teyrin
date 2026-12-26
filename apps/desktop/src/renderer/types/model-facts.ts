@@ -18,13 +18,42 @@ export interface ModelFacts {
   readonly speed: string;
 }
 
-const AUTO_FACTS: Readonly<Record<string, string>> = {
-  auto: "Picks a suitable model for each message",
-  "auto:balanced": "A good model at a fair price",
-  "auto:custom": "The team you set up in Settings",
-  "auto:economy": "The cheapest model that does the job",
-  "auto:local": "Nothing leaves this computer",
-  "auto:maximum": "The strongest models; slower and dearer",
+const AUTO_FACTS: Readonly<
+  Record<
+    string,
+    { readonly cost: string; readonly privacy: string; readonly speed: string }
+  >
+> = {
+  auto: {
+    cost: "Varies by chosen route",
+    privacy: "Follows your privacy setting",
+    speed: "Picks a suitable model for each message",
+  },
+  "auto:balanced": {
+    cost: "Plan or pay as you go",
+    privacy: "Follows your privacy setting",
+    speed: "A good model at a fair price",
+  },
+  "auto:custom": {
+    cost: "Per your team setup",
+    privacy: "Follows your privacy setting",
+    speed: "The team you set up in Settings",
+  },
+  "auto:economy": {
+    cost: "Lowest cost route",
+    privacy: "Follows your privacy setting",
+    speed: "The cheapest model that does the job",
+  },
+  "auto:local": {
+    cost: "Free",
+    privacy: "Stays on this computer",
+    speed: "Nothing leaves this computer",
+  },
+  "auto:maximum": {
+    cost: "Higher cost flagship",
+    privacy: "Follows your privacy setting",
+    speed: "The strongest models; slower and dearer",
+  },
 };
 
 const SPEED = {
@@ -40,7 +69,7 @@ function dollars(amount: number): string {
 
 export function modelFacts(option: ModelFactsInput): ModelFacts {
   const auto = AUTO_FACTS[option.value];
-  if (auto) return { speed: auto };
+  if (auto) return auto;
   const { price } = option;
   return {
     cost: option.local

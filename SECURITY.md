@@ -2,23 +2,24 @@
 
 ## Reporting a vulnerability
 
-Do **not** disclose vulnerabilities in public issues, pull requests, screenshots or discussions.
+Do not disclose vulnerabilities in public issues, pull requests, screenshots,
+or discussions. Use GitHub private vulnerability reporting for this repository
+once it has been enabled. Until then, contact the repository owner privately
+through GitHub and share only the minimum detail needed to establish a secure
+reporting channel.
 
-Please report security issues privately using either:
+Include an affected version or commit, impact, reproduction steps, and any
+proof-of-concept. Do not access data that you do not own and do not attempt to
+escalate access.
 
-- **GitHub Private Vulnerability Reporting:** [Open a private advisory](https://github.com/TheYorkshireCoder/Teyrin/security/advisories/new)
-- **Email:** **hello@teyrin.app**
+## Security boundaries
 
-Include the affected version or commit, impact, reproduction steps and only the minimum proof-of-concept needed. Please do not access data that does not belong to you.
-
-## Core security boundaries
-
-- API keys and OAuth tokens stay strictly in the desktop main process (`safeStorage` / `secret-broker`) and never reach renderers, prompts, logs, tool results, sandboxes, shell commands or web pages.
-- Content from websites, emails, files and repositories is treated as untrusted data and can never alter permissions or approval settings.
-- Consequential actions (sending, posting, pushing, deleting, purchasing, submitting forms or account changes) require explicit approval unless covered by a narrow desktop-configured standing permission. Purchases, payments and deleting data always ask.
-- Shell commands are confined to granted folders with secret-scrubbed environments and full process-group termination, with OS sandboxing (macOS Seatbelt / Windows WSL) available at any time.
-- Browser and computer control always display a visible Stop button and support a global halt shortcut.
+The product must preserve the invariants in `AGENTS.md` and the detailed threat
+model in `06_SECURITY_THREAT_MODEL.md`. High-risk paths include identity,
+authorisation, tenant isolation, source retrieval, secret storage, local IPC,
+sandbox execution, data egress, provider adapters, memory policy, external
+actions, telemetry, updates, and third-party dependencies.
 
 ## Supported versions
 
-The latest published release on `main` receives security fixes.
+Only the `main` branch is supported until a release policy is established.

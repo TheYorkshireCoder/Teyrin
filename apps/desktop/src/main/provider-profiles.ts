@@ -16,6 +16,7 @@ export type FounderProviderId =
   | "generic"
   | "google"
   | "minimax"
+  | "mistral"
   | "nvidia"
   | "ollama"
   | "openai"
@@ -32,6 +33,7 @@ export const CLOUD_FOUNDER_PROVIDER_IDS: readonly CloudFounderProviderId[] = [
   "generic",
   "google",
   "minimax",
+  "mistral",
   "nvidia",
   "openai",
   "openrouter",
@@ -300,6 +302,17 @@ export const BUILT_IN_FOUNDER_PROVIDERS: readonly FounderProviderDefinition[] =
       2_000,
     ),
     definition(
+      "mistral",
+      "Mistral AI",
+      compatibleProfile(
+        "mistral",
+        "https://api.mistral.ai/v1/chat/completions",
+        ["mistral-large-latest", "mistral-small-latest", "codestral-latest"],
+      ),
+      true,
+      2_000,
+    ),
+    definition(
       "nvidia",
       "NVIDIA",
       compatibleProfile(
@@ -394,6 +407,12 @@ const PROVIDER_GUIDANCE: Readonly<
     capabilities: ["chat"],
     description: "MiniMax models on your own key rather than through a broker.",
     recommendedFor: "MiniMax, billed direct",
+  },
+  mistral: {
+    capabilities: ["chat"],
+    description:
+      "Mistral Large, Mistral Small and Codestral billed directly by Mistral AI, on your own key.",
+    recommendedFor: "Mistral models, billed direct",
   },
   nvidia: {
     capabilities: ["chat"],
@@ -507,8 +526,6 @@ export const PLAN_MODEL_LABELS: Readonly<Record<string, string>> = {
   "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
   "glm-5.3": "GLM-5.3",
   "kimi-k3.1-pro": "Kimi K3.1 Pro",
-  "minimax-m3.1-flash": "MiniMax M3.1 Flash",
-  "minimax-m3.1-flash-free": "MiniMax M3.1 Flash (Free)",
   "nemotron-3.5-lightning-free": "Nemotron 3.5 Lightning (Free)",
 };
 

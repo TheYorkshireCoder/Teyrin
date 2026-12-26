@@ -422,3 +422,36 @@ test("allmodels built-in provider exposes abliterated models as manual-only and 
     /No approved provider route is configured/u,
   );
 });
+
+test("mistral built-in provider exposes Mistral Large, Small and Codestral over Mistral's API", () => {
+  assert.ok(FOUNDER_PROVIDER_IDS.includes("mistral"));
+  assert.ok(CLOUD_FOUNDER_PROVIDER_IDS.includes("mistral"));
+  assert.ok(CREDENTIALLED_PROVIDER_IDS.includes("mistral"));
+  assert.equal(isFounderProviderId("mistral"), true);
+  assert.equal(isCloudFounderProviderId("mistral"), true);
+
+  const mistral = BUILT_IN_FOUNDER_PROVIDERS.find(
+    (provider) => provider.id === "mistral",
+  );
+  assert.ok(mistral);
+  assert.equal(mistral.displayName, "Mistral AI");
+  assert.notEqual(mistral.manualOnly, true);
+  assert.equal(
+    mistral.policy.endpointProfile.endpoint,
+    "https://api.mistral.ai/v1/chat/completions",
+  );
+  assert.deepEqual(mistral.policy.endpointProfile.permittedModels, [
+    "mistral-large-latest",
+    "mistral-small-latest",
+    "codestral-latest",
+  ]);
+  assert.match(providerGuidanceFor("mistral").recommendedFor, /Mistral/iu);
+  assert.equal(
+    resolveFounderProvider([mistral], "mistral", ["internal"]).id,
+    "mistral",
+  );
+  assert.equal(
+    resolveFounderProvider([mistral], "auto", ["internal"]).id,
+    "mistral",
+  );
+});

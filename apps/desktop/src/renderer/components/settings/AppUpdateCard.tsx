@@ -28,7 +28,7 @@ export interface AppUpdateStatusView {
   readonly folderChosen: boolean;
   /** Teyrin opens the download page; the owner installs it. */
   readonly byHand?: true;
-  readonly source?: "release";
+  readonly source?: "release" | "store";
 }
 
 export interface UpdateReadyView {
@@ -237,6 +237,15 @@ export function AppUpdateCard() {
   if (!bridge) return null;
   const available = status?.state === "available";
   const released = status?.source === "release";
+  const fromStore = status?.source === "store";
+
+  async function openStore() {
+    try {
+      await bridge?.install();
+    } catch (cause) {
+      setError(errorMessage(cause, "The Microsoft Store couldn't be opened."));
+    }
+  }
 
   return (
     <section aria-labelledby="app-update-heading" className="state-card">
@@ -244,15 +253,17 @@ export function AppUpdateCard() {
         <div>
           <h2 id="app-update-heading">Updates</h2>
           <p className="route-copy">
-            {released
-              ? status.byHand
-                ? "Teyrin looks for a new version every hour and tells you when there is one."
-                : "Teyrin looks for a new version every hour, and installs one only when you say so."
-              : !status?.folder
-                ? "How this copy of Teyrin gets new versions."
-                : isMacPlatform()
-                  ? "Install a newer Teyrin build from your builds folder in one click. Teyrin only installs builds signed by you, so your Mac keeps its permissions for Teyrin."
-                  : "Check this copy's version and install newer builds with the Teyrin installer."}
+            {fromStore
+              ? "This copy came from the Microsoft Store, which installs new versions for you."
+              : released
+                ? status.byHand
+                  ? "Teyrin looks for a new version every hour and tells you when there is one."
+                  : "Teyrin looks for a new version every hour, and installs one only when you say so."
+                : !status?.folder
+                  ? "How this copy of Teyrin gets new versions."
+                  : isMacPlatform()
+                    ? "Install a newer Teyrin build from your builds folder in one click. Teyrin only installs builds signed by you, so your Mac keeps its permissions for Teyrin."
+                    : "Check this copy's version and install newer builds with the Teyrin installer."}
           </p>
         </div>
       </div>
@@ -313,14 +324,24 @@ export function AppUpdateCard() {
                 : "Install update & restart"}
           </button>
         ) : null}
-        <button
-          className="secondary-button"
-          disabled={busy !== null || installing}
-          onClick={() => void check()}
-          type="button"
-        >
-          {busy === "check" ? "Checking…" : "Check for updates"}
-        </button>
+        {fromStore ? (
+          <button
+            className="secondary-button"
+            onClick={() => void openStore()}
+            type="button"
+          >
+            Open the Microsoft Store
+          </button>
+        ) : (
+          <button
+            className="secondary-button"
+            disabled={busy !== null || installing}
+            onClick={() => void check()}
+            type="button"
+          >
+            {busy === "check" ? "Checking…" : "Check for updates"}
+          </button>
+        )}
         {status && !released && status.folder ? (
           <button
             className="secondary-button"

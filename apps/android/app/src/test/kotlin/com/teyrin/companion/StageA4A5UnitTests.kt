@@ -9,6 +9,7 @@ import com.teyrin.companion.intents.buildSharedDraft
 import com.teyrin.companion.notifications.buildApprovalNotificationAction
 import com.teyrin.companion.notifications.buildApprovalNotificationActions
 import com.teyrin.companion.notifications.computeApprovalNotificationDiff
+import com.teyrin.companion.notifications.neutralApprovalNotificationText
 import com.teyrin.companion.security.requiresBiometricGate
 import com.teyrin.companion.widget.formatWidgetModel
 import org.junit.Assert.assertEquals
@@ -64,6 +65,17 @@ class StageA4A5UnitTests {
         assertTrue(requiresBiometricGate(defaultPrefs.requireBiometricForApprovals, "allow_once"))
         assertTrue(requiresBiometricGate(defaultPrefs.requireBiometricForApprovals, "allow_session"))
         assertFalse(requiresBiometricGate(defaultPrefs.requireBiometricForApprovals, "deny"))
+    }
+
+    @Test
+    fun neutralApprovalNotificationHidesSensitivePayloadDetails() {
+        val sample = sampleApproval("appr-secret")
+        val (title, body) = neutralApprovalNotificationText()
+        assertFalse(title.contains(sample.title))
+        assertFalse(title.contains(sample.toolName))
+        assertFalse(body.contains(sample.summary))
+        assertFalse(body.contains(sample.payloadText))
+        assertFalse(body.contains("git push"))
     }
 
     @Test

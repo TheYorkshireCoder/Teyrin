@@ -57,14 +57,12 @@ async function openAbout(
                 (view as { state?: string }).state === "active"
                   ? [
                       "deepseek-v4.1-flash",
-                      "minimax-m3.1-flash",
                       "glm-5.3",
                       "kimi-k3.1-pro",
                       "nemotron-3.5-lightning-free",
-                      "minimax-m3.1-flash-free",
                     ]
                   : freeEnabled
-                    ? ["nemotron-3.5-lightning-free", "minimax-m3.1-flash-free"]
+                    ? ["nemotron-3.5-lightning-free"]
                     : [];
               return {
                 configured: models.length > 0,
@@ -84,15 +82,11 @@ async function openAbout(
                             label:
                               id === "deepseek-v4.1-flash"
                                 ? "DeepSeek V4.1 Flash"
-                                : id === "minimax-m3.1-flash"
-                                  ? "MiniMax M3.1 Flash"
-                                  : id === "glm-5.3"
-                                    ? "GLM-5.3"
-                                    : id === "kimi-k3.1-pro"
-                                      ? "Kimi K3.1 Pro"
-                                      : id === "nemotron-3.5-lightning-free"
-                                        ? "Nemotron 3.5 Lightning (Free)"
-                                        : "MiniMax M3.1 Flash (Free)",
+                                : id === "glm-5.3"
+                                  ? "GLM-5.3"
+                                  : id === "kimi-k3.1-pro"
+                                    ? "Kimi K3.1 Pro"
+                                    : "Nemotron 3.5 Lightning (Free)",
                           })),
                           models,
                           provider: "Teyrin plan",
@@ -122,10 +116,7 @@ async function openAbout(
                   plans: async () => {
                     calls.push("subscription:plans");
                     return {
-                      freeModels: [
-                        "nemotron-3.5-lightning-free",
-                        "minimax-m3.1-flash-free",
-                      ],
+                      freeModels: ["nemotron-3.5-lightning-free"],
                       freeModelsAvailable: options.freeModelsAvailable === true,
                       plans: options.plans,
                       topUpAvailable: options.topUpAvailable === true,
@@ -173,13 +164,39 @@ test("choosing a plan opens payment, then waits for it", async ({ page }) => {
   const card = page.getByRole("region", { name: "Plan: Personal" });
   await expect(card).toContainText("complete desktop application");
   await card.getByRole("button", { name: "View plans" }).click();
-  await card.getByRole("spinbutton", { name: "Seats" }).fill("5");
   await card.getByRole("button", { name: "View price" }).last().click();
   await expect(card).toContainText("Finish the payment in your browser");
   await card.getByRole("button", { name: "Check payment" }).click();
   await expect(card.getByRole("status")).toContainText(
     "No payment has arrived",
   );
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __calls: unknown[] }).__calls,
+    ),
+  ).toContainEqual({ plan: "pro", seats: 1 });
+});
+
+test("Business seat selector works when Business is configured in the catalogue", async ({
+  page,
+}) => {
+  await openAbout(page, true, "none", 40, {
+    plans: [
+      {
+        computersPerSeat: 3,
+        id: "business",
+        intervals: ["monthly"],
+        maxSeats: 500,
+        models: [],
+        name: "Business",
+        summary: "Team plan billed per seat.",
+      },
+    ],
+  });
+  const card = page.getByRole("region", { name: "Plan: Personal" });
+  await card.getByRole("button", { name: "View plans" }).click();
+  await card.getByRole("spinbutton", { name: "Seats" }).fill("5");
+  await card.getByRole("button", { name: "View price" }).last().click();
   expect(
     await page.evaluate(
       () => (window as unknown as { __calls: unknown[] }).__calls,
@@ -335,8 +352,139 @@ test("a used-up plan says when it returns and what still works", async ({
   const card = page.getByRole("region", { name: "Plan: Business" });
   await expect(card).toContainText("Used up. It starts again after your");
   await expect(card).toContainText(
-    "Included free models and your own keys still work.",
+    "Included free model and your own keys still work.",
   );
+});
+
+test("B01 & B02: small positive balance never reads Used up, and extra credit consent can be authorised and revoked", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    let consent: {
+      capMicroUsd: number;
+      consentId: string;
+      expiresAt: number;
+    } | null = null;
+    const now = Date.UTC(2027, 1, 10, 14, 30);
+    Object.defineProperty(window, "teyrin", {
+      configurable: true,
+      value: {
+        about: { get: async () => ({ crashes: 0, version: "0.10.7" }) },
+        provider: {
+          getState: async () => ({
+            configured: false,
+            profiles: [],
+            researchProfiles: [],
+          }),
+          setDisabled: async () => undefined,
+        },
+        subscription: {
+          activate: async () => {
+            throw new Error("unused");
+          },
+          addComputer: async () => ({ code: "ABCDE", expiresAt: 0 }),
+          billing: async () => undefined,
+          clearTopUpConsent: async () => {
+            consent = null;
+            return { cleared: true };
+          },
+          getTopUpConsent: async () => consent,
+          plans: async () => ({
+            freeModels: ["nemotron-3.5-lightning-free"],
+            freeModelsAvailable: true,
+            plans: [],
+            topUpAvailable: true,
+          }),
+          refresh: async () => ({
+            available: true,
+            paidThrough: Date.UTC(2027, 1, 28, 12),
+            planId: "professional",
+            planName: "Plus",
+            schemaVersion: 1,
+            seats: 1,
+            state: "active",
+          }),
+          removeComputer: async () => ({
+            available: true,
+            planId: "personal",
+            planName: "Personal",
+            schemaVersion: 1,
+            state: "none",
+          }),
+          setTopUpConsent: async (input: { capUsd: number }) => {
+            consent = {
+              capMicroUsd: Math.round(input.capUsd * 1_000_000),
+              consentId: "consent_ui_test_1234",
+              expiresAt: now + 3_600_000,
+            };
+            return consent;
+          },
+          status: async () => ({
+            available: true,
+            paidThrough: Date.UTC(2027, 1, 28, 12),
+            planId: "professional",
+            planName: "Plus",
+            schemaVersion: 1,
+            seats: 1,
+            state: "active",
+          }),
+          subscribe: async () => {
+            throw new Error("unused");
+          },
+          topUp: async () => undefined,
+          usage: async () => ({
+            asOf: now,
+            fiveHour: {
+              heldMicroUsd: 0,
+              limitMicroUsd: 1_625_000,
+              remainingMicroUsd: 500_000,
+              resetsAt: now + 2 * 3_600_000,
+              settledMicroUsd: 1_125_000,
+            },
+            mode: "paid",
+            monthly: {
+              heldMicroUsd: 0,
+              limitMicroUsd: 6_500_000,
+              remainingMicroUsd: 5_000,
+              resetsAt: Date.UTC(2027, 1, 28, 12),
+              settledMicroUsd: 6_495_000,
+            },
+            resetsAt: Date.UTC(2027, 1, 28, 12),
+            schemaVersion: 2,
+            topUp: {
+              availableMicroUsd: 8_000_000,
+              balanceMicroUsd: 8_000_000,
+              heldMicroUsd: 0,
+            },
+            usedPercent: 99,
+            weekly: {
+              heldMicroUsd: 0,
+              limitMicroUsd: 3_900_000,
+              remainingMicroUsd: 1_200_000,
+              resetsAt: now + 2 * 86_400_000,
+              settledMicroUsd: 2_700_000,
+            },
+          }),
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { exact: true, name: "Settings" }).click();
+  await page.getByRole("tab", { name: "About" }).click();
+  const card = page.getByRole("region", { name: "Plan: Plus" });
+  await expect(card).toContainText("<$0.01 left");
+  await expect(card).not.toContainText("Used up.");
+  await expect(card).toContainText("Checked at");
+  await expect(card).toContainText("Extra credit: $8.00 left");
+
+  await card
+    .getByRole("spinbutton", { name: /Extra credit spending cap/u })
+    .fill("0.50");
+  await card.getByRole("button", { name: "Authorise 1 hr" }).click();
+  await expect(card).toContainText("Up to $0.50 authorised");
+  await card.getByRole("button", { name: "Revoke limit" }).click();
+  await expect(card).toContainText("Extra credit limit cleared.");
 });
 
 test("the plan's models are on the Models page, with a switch and no key", async ({
@@ -345,7 +493,7 @@ test("the plan's models are on the Models page, with a switch and no key", async
   await openAbout(page, true, "active");
   await page.getByRole("tab", { name: /^Models/u }).click();
   const card = page.getByRole("region", { name: "Included with your plan" });
-  await expect(card).toContainText("DeepSeek V4.1 Flash, MiniMax M3.1 Flash");
+  await expect(card).toContainText("DeepSeek V4.1 Flash, GLM-5.3");
   await expect(card).toContainText("40% used");
   await expect(
     page.getByRole("combobox", { name: "Provider" }).getByText("Teyrin plan"),

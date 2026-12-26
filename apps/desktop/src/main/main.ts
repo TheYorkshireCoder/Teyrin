@@ -109,6 +109,7 @@ import {
   shouldHideToTrayOnClose,
   shouldShutdownOnWindowAllClosed,
 } from "./tray-lifecycle.js";
+import { applyStoreFolders, isStoreCopy } from "./windows-store.js";
 import { DesktopVoiceRuntime } from "./voice-runtime.js";
 import {
   presentPrimaryWindowMaximized,
@@ -582,6 +583,13 @@ const mainIpcContext: MainIpcContext = {
   trackWorkspaceOperation,
 };
 
+if (isStoreCopy()) {
+  applyStoreFolders({
+    appPath: app.getAppPath(),
+    setPath: (name, path) => app.setPath(name, path),
+  });
+}
+
 // A test copy (started by Teyrin so it can look at and click through its own
 // screens) gets its own fixed profile before anything reads the profile
 // folder, so it never sees the owner's keys, chats or grants and has its own
@@ -645,6 +653,7 @@ function syncLoginItemSetting(startWithWindows: boolean): void {
   const settings = resolveLoginItemSettings({
     execPath: process.execPath,
     isPackaged: app.isPackaged,
+    isStoreCopy: isStoreCopy(),
     isTestCopy: runningAsTestCopy,
     startWithWindows,
   });

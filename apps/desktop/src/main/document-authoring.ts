@@ -1910,6 +1910,13 @@ export class DocumentAuthoring {
     };
     let level = classification;
     let request: Readonly<Record<string, unknown>> = given;
+    let manualMergeBase:
+      | {
+          readonly baselineBytes: Uint8Array;
+          readonly currentBytes: Uint8Array;
+        }
+      | undefined;
+    let preservedManualEditsCount = 0;
     if (artifactId === undefined) needsLanguage(given);
     if (artifactId !== undefined) {
       const source =
@@ -1921,17 +1928,32 @@ export class DocumentAuthoring {
           "There is no such document. Give the artifactId of its Excel workbook.",
         );
       const earlier = writer.readPricedRequest(source.bytes);
-      if (!earlier)
-        throw new DocumentRequestError(
-          "That workbook was changed since it was made, or was not made with documents.priced. Read it, then give the whole document again without artifactId.",
+      if (earlier) {
+        level = highest([
+          classification,
+          source.classification ?? "confidential",
+        ]);
+        request = planned(writer, () =>
+          writer.revisePriced(earlier.request, given),
         );
-      level = highest([
-        classification,
-        source.classification ?? "confidential",
-      ]);
-      request = planned(writer, () =>
-        writer.revisePriced(earlier.request, given),
-      );
+      } else {
+        const workbookState = writer.readPricedWorkbookState(source.bytes);
+        if (!workbookState)
+          throw new DocumentRequestError(
+            "That workbook was not made with documents.priced. Read it, then give the whole document again without artifactId.",
+          );
+        level = highest([
+          classification,
+          source.classification ?? "confidential",
+        ]);
+        request = planned(writer, () =>
+          writer.revisePriced(workbookState.request, given),
+        );
+        manualMergeBase = {
+          baselineBytes: workbookState.baselineBytes,
+          currentBytes: source.bytes,
+        };
+      }
     }
     // Where neither is said, go by where this computer is.
     const here = this.#country?.();
@@ -1997,7 +2019,28 @@ export class DocumentAuthoring {
       };
     }
     if (wants("xlsx")) {
-      const bytes = writer.buildPricedWorkbook(priced, request);
+      let bytes = writer.buildPricedWorkbook(priced, request);
+      if (manualMergeBase) {
+        const merged = writer.mergePricedRevision(
+          manualMergeBase.baselineBytes,
+          manualMergeBase.currentBytes,
+          bytes,
+        );
+        if (merged.conflicts.length > 0) {
+          const details = merged.conflicts
+            .slice(0, 5)
+            .map(
+              (c) =>
+                `${c.sheetName}!${c.cellRef} (manual: ${String(c.manualValue ?? "blank")} vs revised: ${String(c.incomingValue ?? "blank")})`,
+            )
+            .join(", ");
+          throw new DocumentRequestError(
+            `Revision stopped to protect manual edits with conflicting changes in: ${details}. Confirm which value should win before revising.`,
+          );
+        }
+        bytes = merged.mergedBytes;
+        preservedManualEditsCount = merged.preservedManualEdits.length;
+      }
       const kept = await this.#store(
         { bytes, format: "xlsx", title },
         taskId,
@@ -2049,6 +2092,11 @@ export class DocumentAuthoring {
     const message = [
       `Made "${title}": ${made.join("; ")}.${isValidPdfBytes(printed) || !wants("pdf") ? "" : " The PDF could not be drawn."}`,
       ...(assumed ? [assumed] : []),
+      ...(preservedManualEditsCount > 0
+        ? [
+            `Preserved ${preservedManualEditsCount} unrelated manual cell edit${preservedManualEditsCount === 1 ? "" : "s"} from the previous workbook.`,
+          ]
+        : []),
       ...(priced.points.length
         ? [`Points to check:\n- ${priced.points.join("\n- ")}`]
         : []),

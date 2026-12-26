@@ -1,147 +1,74 @@
-<p align="center">
-  <img src="site/img/icon-180.png" width="88" alt="Teyrin logo">
-</p>
+# Teyrin
 
-<h1 align="center">Teyrin</h1>
+Teyrin is a personal AI workspace built as an Electron and TypeScript monorepo for **macOS** (main build) and **Windows**, paired with a native **Android** companion app. It runs on the owner's own API keys and local models, with user-owned memory, strict permission and approval boundaries, multi-format Work Studio documents, and an autonomous native coding engine.
 
-<p align="center">
-  <strong>The open-source AI assistant for real work, not just code.</strong><br>
-  It reads your files, makes the document, and asks before it sends anything.
-</p>
+## Current status
 
-<p align="center">
-  <a href="https://download.teyrin.app/Teyrin-0.10.7-mac-arm64.dmg"><strong>Download for Mac</strong></a>
-  &nbsp;·&nbsp;
-  <a href="https://teyrin.app/download">Linux preview</a>
-  &nbsp;·&nbsp;
-  <a href="https://play.google.com/store/apps/details?id=com.teyrin.companion">Android app</a>
-  &nbsp;·&nbsp;
-  <a href="https://teyrin.app">Website</a>
-</p>
+The repository is in active engineering stabilisation on branch `feat/90-plus-remediation` (base `main` @ `f38fbf3`). Developer Beta 1 release readiness, external signing/notarisation, physical hardware validation, and sealed live paid benchmarks are tracked honestly in [`docs/reboot/DEVELOPER_BETA_1_CHECKLIST.md`](docs/reboot/DEVELOPER_BETA_1_CHECKLIST.md) and [`docs/reboot/REMEDIATION_REGISTER_90PLUS.md`](docs/reboot/REMEDIATION_REGISTER_90PLUS.md).
 
-<!-- Replace this picture with the 60-second video once it is recorded. -->
+## Where to start reading
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: light)" srcset="site/img/quotes-light.webp">
-    <img src="site/img/quotes-dark.webp" width="860" alt="Teyrin comparing three builders' quotes, with the items missing from each one and a likely total">
-  </picture>
-</p>
+Follow the authoritative read order from [`AGENTS.md`](AGENTS.md):
 
-Teyrin is a desktop app. You give it a job in plain English, and it works on your
-own computer with your own files. Use an AI plan or key you already have, or run a
-model on your own machine.
+1. [`docs/reboot/CODEX_HANDOFF.md`](docs/reboot/CODEX_HANDOFF.md) — live state, latest checks, and exact next action.
+2. [`docs/reboot/MASTER_PROGRAMME.md`](docs/reboot/MASTER_PROGRAMME.md) — authoritative product programme and approved amendments.
+3. [`docs/reboot/REBUILD_PLAN.md`](docs/reboot/REBUILD_PLAN.md) — prioritised roadmap.
+4. [`docs/reboot/PROGRESS.md`](docs/reboot/PROGRESS.md) — implemented scope and verification evidence.
+5. [`docs/reboot/STABILISATION_FINDINGS.md`](docs/reboot/STABILISATION_FINDINGS.md) — open defects with severity and scope.
+6. [`docs/reboot/UPSTREAM_REUSE.md`](docs/reboot/UPSTREAM_REUSE.md) — upstream reuse and licence boundaries.
+7. [`docs/reboot/DEVELOPMENT_WORKFLOW.md`](docs/reboot/DEVELOPMENT_WORKFLOW.md) — native-first development policy.
 
-It's free, there's no Teyrin account, and it doesn't collect analytics.
+For non-technical product users, see [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md). Historical v1.2 build-pack documents archived under `docs/archive/legacy-build-pack/` and `docs/epics/` are reference-only.
 
-## What people use it for
+## Repository layout
 
-- **"Compare these three quotes. Which is the best value?"** It reads the PDFs, finds
-  what each one leaves out, and gives you a spreadsheet with working formulas.
-- **"Turn my notes into a proposal I can send."** You get a Word document you can
-  edit, and it tells you where your notes disagree.
-- **"Read these drawings and the specification, and give me a programme for Microsoft
-  Project."** It builds linked activities with lead times, public holidays and the
-  critical path, saved as Project XML, Primavera P6 XER, a PDF Gantt chart or Excel.
-- **"Mark up this contract for the supplier."** Each edit is a Word tracked change you can
-  accept or reject, with a comment saying why.
-- **"Invoice the hotel for this week's deliveries."** Teyrin works out the lines, tax and
-  total itself, in the currency and language you need.
-- **"Fill in this supplier form from our files."** The layout stays the same, and
-  signatures and missing answers are left for you.
-- **"Every Monday, check these sites and tell me what changed."** It runs on a schedule
-  while Teyrin is open, and lists its sources.
-- **"Fix this bug and show me the tests passing."** Bigger jobs can be split between
-  several AI workers, with a separate one checking the result before you merge it.
-
-[See examples for construction, finance, property and other industries](https://teyrin.app/industries)
-
-<p align="center">
-  <img src="site/img/doc-programme.webp" width="860" alt="A Gantt chart Teyrin made for a sample school extension, with the critical path, float and milestones">
-</p>
-
-## You stay in charge
-
-- **It asks first.** Sending, posting and deleting wait for your approval. You can allow
-  routine actions in Settings, but purchases, payments and deleting your data always ask.
-- **You can always stop it.** A Stop button stays on screen whenever Teyrin controls a
-  browser or an app.
-- **Your keys stay on your computer.** They never go into a prompt, a web page or a
-  shell command.
-- **Web pages can't give it orders.** Text in a website, e-mail or file can't change what
-  Teyrin is allowed to do.
-- **Approve from your phone.** Pair the Android app by scanning a code. Messages between
-  your phone and computer are encrypted end to end.
-
-[How Teyrin handles your data](docs/PRIVACY.md) · [Security policy](SECURITY.md)
-
-## Get started
-
-1. [Download Teyrin](https://teyrin.app/download) and open it.
-2. Connect an AI. Any one of these works:
-   - a Claude, ChatGPT or Gemini plan, through that company's own app
-   - an API key, such as OpenAI, Anthropic, Google, DeepSeek or OpenRouter
-   - a free model on your own computer, with Ollama, LM Studio, MLX-LM, llama.cpp or Jan
-3. Drop in a file and ask for something.
-
-You don't need Python, Docker or Microsoft Office.
-
-| Platform                             | Status                                                                               |
-| ------------------------------------ | ------------------------------------------------------------------------------------ |
-| Mac with Apple silicon (M1 or later) | Public beta, signed and notarised by Apple                                           |
-| Linux (Debian, Ubuntu, Fedora)       | Preview                                                                              |
-| Windows                              | Private beta, [ask for a copy](mailto:hello@teyrin.app)                              |
-| Android 9 or later                   | [On Google Play](https://play.google.com/store/apps/details?id=com.teyrin.companion) |
-| iPhone and iPad                      | Waiting for Apple's review                                                           |
-
-## Is it right for you?
-
-**Teyrin is a good fit** if your work is a mix of documents, research, e-mail and some
-code, and you want one app that shows you what it's about to do.
-
-**Something else may suit you better** if you only write code and live in the terminal.
-[OpenCode](https://github.com/anomalyco/opencode) is excellent at that.
-[Here is how we compare](https://teyrin.app/compare), including where others are ahead.
-
-Teyrin is a young project in beta. Expect rough edges, and please
-[tell us about them](https://github.com/TheYorkshireCoder/Teyrin/issues).
-
-## Build it yourself
-
-You need Node.js 24. Corepack installs the right version of pnpm.
-
-```bash
-git clone https://github.com/TheYorkshireCoder/Teyrin.git
-cd Teyrin
-corepack enable
-corepack pnpm install --frozen-lockfile
-corepack pnpm run dev
+```text
+apps/desktop/   Electron desktop application (macOS main build & Windows)
+apps/android/   Native Kotlin + Jetpack Compose Android companion app
+apps/collab-web/ Collaborative web client
+packages/       Versioned shared contracts, chat/task/release/model runtimes, memory, office-writer & evals
+services/       Control-plane and isolated worker services
+scripts/        Repo checks, contract generator, secret scanner, runtime profiler & benchmark runner
+docs/           Authoritative reboot documentation, user guide and licence ledger
 ```
 
-Run `corepack pnpm run check` before opening a pull request.
+## Prerequisites
 
-<details>
-<summary>What's in this repository</summary>
+- **Node.js 24.x** (engines: `>=24.0.0 <25`)
+- **pnpm 11.x** via Corepack (`pnpm@11.16.0`)
+- **macOS** (Apple Silicon main build) or **Windows** for desktop development
+- **Android SDK & JDK** only when building or testing `apps/android/`
 
-| Folder                | What it is                                         |
-| --------------------- | -------------------------------------------------- |
-| `apps/desktop`        | The desktop app (Electron and TypeScript)          |
-| `apps/android`        | The Android app (Kotlin)                           |
-| `apps/ios`            | The iPhone and iPad app (Swift)                    |
-| `packages`            | Shared code: chat, models, memory and documents    |
-| `services/phone-link` | The encrypted link between your phone and computer |
-| `site`                | The teyrin.app website                             |
+End users on a fresh install do **not** need a VM, Python, LibreOffice, or developer tools for chat, documents, research, browser, or computer control.
 
-The billing service for our optional paid plans is kept in a private repository. The apps
-don't need it.
+## Common local commands
 
-</details>
+```bash
+corepack enable
+corepack pnpm install --frozen-lockfile
+corepack pnpm run check
+corepack pnpm run eval:core
+corepack pnpm --filter @teyrin/desktop run test:ui
+```
 
-## Contributing
+- `corepack pnpm run check` verifies generated contracts, Prettier formatting, ESLint, visual tokens, contrast, all workspace typechecks, tests, tooling tests, and secret scanning.
+- `corepack pnpm run build` builds all workspace packages.
+- `corepack pnpm run dev` starts the desktop app in development mode.
+- `node scripts/profile-runtime-baseline.mjs` records module load times, memory, and event-loop lag across core packages.
+- `node scripts/sealed-benchmark-runner.mjs --validate` validates the 30-task, 5-repo competitive benchmark manifest offline with zero paid API calls.
 
-Bug reports are the most useful thing you can send us right now. If you want to change
-code, start with [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems
-privately, as [SECURITY.md](SECURITY.md) explains.
+## Android companion updates
 
-Teyrin is made by FIELDRADAR LTD in the UK and released under the
-[Apache License 2.0](LICENSE).
+Always use the shared delivery script (`corepack pnpm android:deliver`, or `--adb` for USB/wireless ADB) so canonical app ID, signing certificate pinning, launcher icons, and version increments are enforced automatically. Do not push raw side-by-side preview APKs for owner deliveries.
+
+## Security boundaries
+
+- API keys and OAuth tokens stay strictly in the desktop main process (`safeStorage` / `secret-broker`) and never reach renderers, prompts, logs, tool outputs, sandboxes, shell commands, or browser pages.
+- Content from websites, files, emails, repositories, and pages is treated as untrusted data and can never alter permissions or approval settings.
+- Consequential actions (sending, posting, pushing, deleting, purchasing, submitting forms, or account changes) require explicit owner approval unless covered by a narrow owner-configured standing permission.
+- Direct owner-opened folders default to secret-scrubbed host execution with per-command approval and process-group termination; users can switch any folder to OS sandboxing (Seatbelt on macOS, WSL on Windows) at any time.
+- Browser and computer control always expose a visible Stop control and global halt hotkey.
+
+## Third-party notices
+
+See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`docs/licence-ledger.md`](docs/licence-ledger.md).

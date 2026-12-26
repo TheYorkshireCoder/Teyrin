@@ -141,6 +141,19 @@ export function MobileSettingsTab() {
     }
   }
 
+  function openStartupSettings() {
+    const about = (
+      window.teyrin as
+        | {
+            readonly about?: {
+              readonly openStartupSettings?: () => Promise<unknown>;
+            };
+          }
+        | undefined
+    )?.about;
+    void about?.openStartupSettings?.().catch(() => undefined);
+  }
+
   async function toggleLink(linkEnabled: boolean) {
     const api = window.teyrin?.companion;
     if (!api) return;
@@ -477,15 +490,29 @@ export function MobileSettingsTab() {
           />
         </SettingRow>
         <SettingRow
-          detail={`Open Teyrin quietly when ${OS_NAME} starts.`}
+          detail={
+            status?.startsFromWindowsSettings
+              ? "Windows controls this for apps from the Microsoft Store. Switch Teyrin on in its Startup list."
+              : `Open Teyrin quietly when ${OS_NAME} starts.`
+          }
           title="Start with my computer"
         >
-          <Switch
-            checked={status?.startWithWindows ?? false}
-            disabled={busy || !status}
-            label="Start with my computer"
-            onChange={(on) => void toggleStartWithWindows(on)}
-          />
+          {status?.startsFromWindowsSettings ? (
+            <button
+              className="secondary-button"
+              onClick={openStartupSettings}
+              type="button"
+            >
+              Open Windows settings
+            </button>
+          ) : (
+            <Switch
+              checked={status?.startWithWindows ?? false}
+              disabled={busy || !status}
+              label="Start with my computer"
+              onChange={(on) => void toggleStartWithWindows(on)}
+            />
+          )}
         </SettingRow>
         <SettingRow
           detail={`Stop ${THIS_COMPUTER} sleeping while Teyrin is open, so your phone can always reach it.`}

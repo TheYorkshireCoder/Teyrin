@@ -92,6 +92,32 @@ export interface ReleaseCheckV1 {
   };
 }
 
+/** The Microsoft Store installs new versions, so Teyrin looks for none. */
+export function storeReleaseCheck(
+  currentVersion: string,
+  stamp: AppUpdateEnvironment["currentStamp"],
+): ReleaseCheckV1 {
+  return {
+    status: {
+      ...(stamp
+        ? {
+            current: {
+              builtAt: stamp.builtAt,
+              commit: stamp.commit,
+              dirty: stamp.dirty,
+              version: currentVersion,
+            },
+          }
+        : {}),
+      folderChosen: false,
+      message: "The Microsoft Store keeps Teyrin up to date.",
+      schemaVersion: 1,
+      source: "store",
+      state: "up_to_date",
+    },
+  };
+}
+
 /** Reasons from the feed check that mean there is simply nothing newer. */
 const NOTHING_NEWER = /not newer|downgrade/iu;
 

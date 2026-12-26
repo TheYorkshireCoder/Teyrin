@@ -235,7 +235,7 @@ async function run(
       contractVersion: DESKTOP_CHAT_V2_CONTRACT_VERSION,
       conversationId: "conversation_web_loop",
       modelRoute: "fixture-model",
-      prompt: "review example.org",
+      prompt: "review fieldradar.co.uk",
     },
     session,
     taskId: "task_web_loop",

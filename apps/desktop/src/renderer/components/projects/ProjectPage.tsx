@@ -368,7 +368,7 @@ export function ProjectPage(props: ProjectPageProps) {
               )}
             </section>
 
-            {props.artifacts.length > 0 && (
+            {(props.artifacts.length > 0 || props.files.length > 0) && (
               <section
                 aria-labelledby="project-documents"
                 className="block"
@@ -386,27 +386,29 @@ export function ProjectPage(props: ProjectPageProps) {
                     Open Work Studio
                   </button>
                 </header>
-                <ul className="rows">
-                  {(showAllMade
-                    ? props.artifacts
-                    : props.artifacts.slice(0, MADE_SHOWN)
-                  ).map((artifact) => (
-                    <li key={artifact.artifactId}>
-                      <button
-                        className="row row--link"
-                        disabled={!props.onOpenArtifact}
-                        onClick={() => props.onOpenArtifact?.(artifact)}
-                        type="button"
-                      >
-                        <Icon name="file" />
-                        <span className="row__main">
-                          <strong>{artifact.title}</strong>
-                        </span>
-                        <small>{artifact.format.toUpperCase()}</small>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                {props.artifacts.length > 0 && (
+                  <ul className="rows">
+                    {(showAllMade
+                      ? props.artifacts
+                      : props.artifacts.slice(0, MADE_SHOWN)
+                    ).map((artifact) => (
+                      <li key={artifact.artifactId}>
+                        <button
+                          className="row row--link"
+                          disabled={!props.onOpenArtifact}
+                          onClick={() => props.onOpenArtifact?.(artifact)}
+                          type="button"
+                        >
+                          <Icon name="file" />
+                          <span className="row__main">
+                            <strong>{artifact.title}</strong>
+                          </span>
+                          <small>{artifact.format.toUpperCase()}</small>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {!showAllMade && props.artifacts.length > MADE_SHOWN && (
                   <button
                     className="text-button"

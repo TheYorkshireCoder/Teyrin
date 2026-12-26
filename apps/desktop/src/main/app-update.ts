@@ -71,7 +71,7 @@ export interface AppUpdateStatusV1 {
   /** The owner downloads and installs it: Linux packages and Windows. */
   readonly byHand?: true;
   /** Where updates come from; the owner's builds folder unless stated. */
-  readonly source?: "release";
+  readonly source?: "release" | "store";
 }
 
 export interface AppUpdatePlanV1 {

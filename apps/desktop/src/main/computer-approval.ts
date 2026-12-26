@@ -11,7 +11,8 @@
  *   and security settings, password managers, file managers and shells;
  * - key presses that send, submit, quit, close or delete;
  * - clicks on controls named like Send, Delete, Buy or Sign out;
- * - any action whose app could not be identified.
+ * - any action whose app could not be identified, which on Windows includes
+ *   apps shown by ApplicationFrameHost: Settings is one of them.
  *
  * The app is the process name the operating system reports, never a window
  * title, which a web page or document can set. Deny rules and Stop still win.
@@ -31,7 +32,7 @@ export const DEFAULT_COMPUTER_CONTROL_SETTINGS: ComputerControlSettingsV1 = {
 
 /** Apps whose actions always need a card, matched against the app name. */
 const ALWAYS_ASK_APP_RE =
-  /\b(?:mail|outlook|thunderbird|spark|airmail|messages|imessage|slack|teams|discord|whatsapp|telegram|signal|facetime|zoom|skype|webex|wechat|messenger|safari|chrome|chromium|firefox|edge|msedge|brave|arc|opera|vivaldi|orion|duckduckgo|tor browser|system settings|system preferences|settings|control panel|systempreferences|keychain|passwords?|1password|bitwarden|lastpass|dashlane|keeper|enpass|app store|wallet|finder|file explorer|explorer|terminal|iterm2?|warp|powershell|pwsh|cmd|windows terminal|conhost|wt|console|activity monitor|task manager|disk utility|installer|migration assistant|script editor|automator|shortcuts|teyrin|electron|betterbird|evolution|geary|kmail|kontact|nheko|element|fractal|librewolf|epiphany|gnome web|falkon|konqueror|zen|gnome-control-center|systemsettings|software|discover|synaptic|pamac|seahorse|kwallet\w*|keepass\w*|secrets|files|nautilus|dolphin|nemo|thunar|caja|pcmanfm\w*|gparted|disks|diskutility|gnome-disks|gnome-tweaks|tweaks|extensions)\b/iu;
+  /\b(?:mail|outlook|thunderbird|spark|airmail|messages|imessage|slack|teams|discord|whatsapp|telegram|signal|facetime|zoom|skype|webex|wechat|messenger|safari|chrome|chromium|firefox|edge|msedge|brave|arc|opera|vivaldi|orion|duckduckgo|tor browser|system settings|system preferences|settings|control panel|systempreferences|keychain|passwords?|1password|bitwarden|lastpass|dashlane|keeper|enpass|app store|wallet|finder|file explorer|explorer|terminal|iterm2?|warp|powershell|pwsh|cmd|windows terminal|conhost|wt|console|activity monitor|task manager|disk utility|installer|migration assistant|script editor|automator|shortcuts|teyrin|electron|betterbird|evolution|geary|kmail|kontact|nheko|element|fractal|librewolf|epiphany|gnome web|falkon|konqueror|zen|gnome-control-center|systemsettings|applicationframehost|software|discover|synaptic|pamac|seahorse|kwallet\w*|keepass\w*|secrets|files|nautilus|dolphin|nemo|thunar|caja|pcmanfm\w*|gparted|disks|diskutility|gnome-disks|gnome-tweaks|tweaks|extensions)\b/iu;
 
 /** Keys that send, submit, quit, close or delete. */
 const ALWAYS_ASK_KEY_RE =

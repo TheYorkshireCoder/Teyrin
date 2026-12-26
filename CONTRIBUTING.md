@@ -1,26 +1,31 @@
 # Contributing to Teyrin
 
-Thank you for your interest in contributing to Teyrin!
-
 ## Before you start
 
-1. Read [`README.md`](README.md) and [`SECURITY.md`](SECURITY.md).
-2. Check open issues and pull requests so work does not overlap.
-3. Check [`docs/licence-ledger.md`](docs/licence-ledger.md) before adding or upgrading any dependency (prefer maintained, permissively licensed packages pinned to exact versions).
+1. Read `AGENTS.md`, `SECURITY.md`, the relevant product documents, and recent
+   ADRs.
+2. Confirm the current roadmap epic and its acceptance criteria.
+3. Check `docs/licence-ledger.md` before adding or upgrading a dependency.
+4. Open an ADR before any irreversible architectural or trust-boundary choice.
 
 ## Development standards
 
 - Use TypeScript in strict mode.
-- Keep public schemas and IPC contracts versioned.
-- Write focused tests proportional to risk (unit tests for logic and an integration test for each new end-to-end path).
-- Keep fresh-install UX free of mandatory developer tool dependencies (Python, LibreOffice, Docker or VMs may remain optional extras, never gates).
-- Use concise imperative commit messages, optionally prefixed with the area (for example, `documents: ...` or `code: ...`).
-- Run `corepack pnpm run check` before opening a pull request. Run `corepack pnpm --filter @teyrin/desktop run test:ui` as well when touching the renderer.
+- Keep product schemas provider-independent and versioned.
+- Prefer an explicit contract and a focused implementation over framework-owned
+  state.
+- Use conventional commit messages when commits begin.
+- Include focused tests and update documentation in the same change.
+- Run `pnpm check` before requesting review.
 
-## Changes requiring extra security review
+## Changes requiring security review
 
-Any change touching authentication, authorisation, secret storage, data egress, sandboxing, local IPC, external writes, memory policy, telemetry, updates/signing or third-party dependencies requires careful security review. Never weaken an existing boundary to make a test or demo pass.
+Security review is required for authentication, authorisation, tenancy,
+retrieval permissions, secret storage, egress, sandboxing, local IPC, external
+writes, memory policy, telemetry, updater/signing, or dependency supply chain
+changes. Do not weaken an invariant to make a demonstration pass.
 
-## Licence
+## Definition of done
 
-By contributing, you agree that your contributions will be licensed under the [Apache License, Version 2.0](LICENSE).
+A change is complete only when its acceptance criteria, tests, documentation,
+threat-model impact, licence decision, and rollback or recovery path are clear.

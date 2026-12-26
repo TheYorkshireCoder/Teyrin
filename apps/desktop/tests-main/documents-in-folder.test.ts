@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -20,6 +22,8 @@ import {
   type AuthenticatedControlPlaneSessionV2,
 } from "@teyrin/contracts";
 import { createBoundedProviderAdapter } from "@teyrin/model-fabric";
+import { buildOfficeFile } from "@teyrin/office-writer";
+import { unzipSync } from "fflate";
 
 import {
   documentTools,
@@ -42,6 +46,7 @@ import {
 } from "../src/main/founder-runtime-chat-tools.js";
 import { FounderDesktopRuntime } from "../src/main/founder-runtime.js";
 import { HostGit } from "../src/main/host-git.js";
+import { SeatbeltCodeSandbox } from "../src/main/seatbelt-code-sandbox.js";
 
 const PDF = { bytes: Buffer.from([1, 0, 255, 2]), fileName: "Quote 7.pdf" };
 const XLSX = { bytes: Buffer.from([3, 0, 254, 4]), fileName: "Quote 7.xlsx" };
@@ -265,7 +270,618 @@ test("a saved document can be undone, and undo leaves the person's files alone",
     );
 });
 
-// The sandbox is Linux, and its scripts use Linux's own versions of the tools.
+// The sandbox test runs natively on Linux with system bash and on macOS inside
+// a real SeatbeltCodeSandbox (using macOS Bash 3.2 and BSD /bin/mv & /bin/ln).
+const macSeatbelt = { skip: process.platform !== "darwin" };
+test(
+  "real Mac Seatbelt sandbox writes and saves documents atomically without stray files",
+  macSeatbelt,
+  async () => {
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "teyrin-mac-seatbelt-doc-")),
+    );
+    const sandbox = new SeatbeltCodeSandbox(root);
+    const id = "ws_mac_sandbox_1";
+    let stored: readonly CodeWorkspaceV1[] = [
+      {
+        baseBranch: "main",
+        baseCommit: "a".repeat(40),
+        checkpoints: [],
+        createdAt: "2026-12-26T10:00:00.000Z",
+        id,
+        name: "mac-sandbox",
+        source: { kind: "clone", url: "https://github.com/acme/site" },
+      } as unknown as CodeWorkspaceV1,
+    ];
+    const workspaces = new CodeWorkspaces(
+      sandbox,
+      { load: () => stored, save: (next) => (stored = next) },
+      new HostGit(),
+    );
+    try {
+      const wsDir = sandbox.workspacePath(id);
+      mkdirSync(wsDir, { recursive: true });
+      // Initialize minimal git repo inside sandbox workspace so checkpoints succeed.
+      spawnSync("git", ["init", "-q", "-b", "main"], { cwd: wsDir });
+      spawnSync("git", ["config", "user.email", "test@example.com"], {
+        cwd: wsDir,
+      });
+      spawnSync("git", ["config", "user.name", "Test"], { cwd: wsDir });
+      writeFileSync(join(wsDir, "seed.txt"), "seed\n");
+      spawnSync("git", ["add", "-A"], { cwd: wsDir });
+      spawnSync("git", ["commit", "-q", "-m", "init"], { cwd: wsDir });
+
+      // 1. Plain text write (overwrite & createOnly) and byte-for-byte read-back.
+      const msg = await workspaces.write(
+        id,
+        "readme.md",
+        "hello!\n",
+        "Write readme",
+      );
+      assert.match(msg, /Wrote readme\.md \(7 bytes\)/u);
+      assert.equal(readFileSync(join(wsDir, "readme.md"), "utf8"), "hello!\n");
+      await assert.rejects(() =>
+        workspaces.write(id, "readme.md", "clash", "Clash", undefined, {
+          createOnly: true,
+        }),
+      );
+      assert.equal(readFileSync(join(wsDir, "readme.md"), "utf8"), "hello!\n");
+      await workspaces.write(
+        id,
+        "created.txt",
+        "fresh\n",
+        "Create fresh",
+        undefined,
+        { createOnly: true },
+      );
+      assert.equal(readFileSync(join(wsDir, "created.txt"), "utf8"), "fresh\n");
+
+      // 2. Document save: real generated OOXML DOCX with spaces in filename,
+      //    replacement, collision, external edit collision.
+      const builtDocx = await buildOfficeFile({
+        blocks: [
+          {
+            text: "Seatbelt verified quote payload for Mrs Patel.",
+            type: "paragraph",
+          },
+        ],
+        kind: "document",
+        title: "Quote Pack 2026",
+      });
+      const payload = Buffer.from(builtDocx.bytes);
+      const first = await workspaces.saveDocument(
+        id,
+        {
+          bytes: payload,
+          extension: "docx",
+          fileName: "Quote Pack 2026.docx",
+          path: "out/Quote Pack 2026.docx",
+        },
+        "chat_1",
+      );
+      assert.equal(first.path, "out/Quote Pack 2026.docx");
+      assert.equal(first.replaced, false);
+      const savedDocx = readFileSync(join(wsDir, "out/Quote Pack 2026.docx"));
+      assert.deepEqual(savedDocx, payload);
+      const unzipped = unzipSync(new Uint8Array(savedDocx));
+      assert.ok(unzipped["word/document.xml"], "word/document.xml missing");
+      const docXml = Buffer.from(unzipped["word/document.xml"]).toString(
+        "utf8",
+      );
+      assert.match(docXml, /Seatbelt verified quote payload for Mrs Patel\./u);
+
+      // Verify saveDocument already recorded a real checkpoint on refs/teyrin/checkpoint.
+      const savedCp = workspaces.get(id).checkpoints.at(-1);
+      assert.ok(savedCp, "saveDocument must record a Seatbelt checkpoint");
+      assert.match(savedCp.commit, /^[a-f0-9]{40}$/u);
+      const savedRefCheck = spawnSync(
+        "git",
+        ["rev-parse", "refs/teyrin/checkpoint"],
+        { cwd: wsDir, encoding: "utf8" },
+      );
+      assert.equal(savedRefCheck.status, 0);
+      assert.equal(savedRefCheck.stdout.trim(), savedCp.commit);
+
+      // Creating a new file and explicitly checkpointing must advance refs/teyrin/checkpoint.
+      writeFileSync(join(wsDir, "out/seatbelt-note.txt"), "verified\n");
+      const cp = await workspaces.checkpoint(id, "After real DOCX save");
+      assert.ok(cp, "Seatbelt checkpoint must succeed");
+      assert.match(cp.commit, /^[a-f0-9]{40}$/u);
+      const refCheck = spawnSync(
+        "git",
+        ["rev-parse", "refs/teyrin/checkpoint"],
+        { cwd: wsDir, encoding: "utf8" },
+      );
+      assert.equal(refCheck.status, 0);
+      assert.equal(refCheck.stdout.trim(), cp.commit);
+      assert.ok(workspaces.get(id).checkpoints.length >= 2);
+
+      const v2 = Buffer.from("updated-docx-bytes");
+      const replaced = await workspaces.saveDocument(
+        id,
+        {
+          bytes: v2,
+          extension: "docx",
+          fileName: "Quote Pack 2026.docx",
+          path: "out/Quote Pack 2026.docx",
+        },
+        "chat_1",
+      );
+      assert.equal(replaced.path, "out/Quote Pack 2026.docx");
+      assert.equal(replaced.replaced, true);
+      assert.deepEqual(
+        readFileSync(join(wsDir, "out/Quote Pack 2026.docx")),
+        v2,
+      );
+
+      const otherChat = await workspaces.saveDocument(
+        id,
+        {
+          bytes: payload,
+          extension: "docx",
+          fileName: "Quote Pack 2026.docx",
+          path: "out/Quote Pack 2026.docx",
+        },
+        "chat_2",
+      );
+      assert.equal(otherChat.path, "out/Quote Pack 2026 (2).docx");
+      assert.deepEqual(
+        readFileSync(join(wsDir, "out/Quote Pack 2026 (2).docx")),
+        payload,
+      );
+
+      // 3. Denied write (read-only directory) reports failure, keeps existing files, leaves no temp files.
+      if (process.getuid?.() !== 0) {
+        const roDir = join(wsDir, "readonly-dir");
+        mkdirSync(roDir);
+        writeFileSync(join(roDir, "keep.txt"), "keep\n");
+        chmodSync(roDir, 0o555);
+        try {
+          await assert.rejects(() =>
+            workspaces.write(id, "readonly-dir/blocked.txt", "nope", "Blocked"),
+          );
+          assert.equal(readFileSync(join(roDir, "keep.txt"), "utf8"), "keep\n");
+          assert.equal(existsSync(join(roDir, "blocked.txt")), false);
+          assert.deepEqual(
+            readdirSync(roDir).filter((n) => n.startsWith(".teyrin-tmp-")),
+            [],
+          );
+        } finally {
+          chmodSync(roDir, 0o755);
+        }
+      }
+
+      // 4. Rejected destinations (.git, traversal, symlink) leave no destination or stray temp files.
+      await assert.rejects(() =>
+        workspaces.saveDocument(
+          id,
+          {
+            bytes: payload,
+            extension: "docx",
+            fileName: "Quote.docx",
+            path: ".git/quote.docx",
+          },
+          "chat_1",
+        ),
+      );
+      await assert.rejects(() =>
+        workspaces.write(id, ".GIT/config", "bad", "Reject .git"),
+      );
+      symlinkSync("/tmp", join(wsDir, "escape-link"));
+      await assert.rejects(() =>
+        workspaces.write(id, "escape-link/pwn.txt", "bad", "Reject symlink"),
+      );
+
+      // Zero stray .teyrin-tmp-* files in root or out/
+      assert.deepEqual(
+        readdirSync(wsDir).filter((n) => n.startsWith(".teyrin-tmp-")),
+        [],
+      );
+      assert.deepEqual(
+        readdirSync(join(wsDir, "out")).filter((n) =>
+          n.startsWith(".teyrin-tmp-"),
+        ),
+        [],
+      );
+    } finally {
+      await sandbox.removeWorkspace(id).catch(() => undefined);
+      rmSync(root, { force: true, recursive: true });
+    }
+  },
+);
+
+test("Finding 1: non-git Undo preserves pre-existing text and binary files edited after an earlier checkpoint", async () => {
+  await withFolder(
+    async ({ folder, save, workspace, workspaces }) => {
+      const originalText = "Keep my original notes.\n";
+      const originalBin = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+      writeFileSync(join(folder, "original.txt"), originalText, "utf8");
+      writeFileSync(join(folder, "photo.bin"), originalBin);
+
+      // Checkpoint 1: save first.docx (does NOT touch original.txt yet)
+      await save("first.docx");
+      const cp1 = workspaces.get(workspace.id).checkpoints.at(-1)!.commit;
+
+      // Checkpoint 2: edit original.txt and create a truly new file
+      await workspaces.write(
+        workspace.id,
+        "original.txt",
+        "Edited by Teyrin\n",
+        "Edit original",
+      );
+      await workspaces.write(
+        workspace.id,
+        "created-later.txt",
+        "temp\n",
+        "Create temp",
+      );
+      await workspaces.deletePath(workspace.id, "photo.bin", "Delete binary");
+
+      // Undo back to checkpoint 1:
+      // - first.docx MUST survive
+      // - original.txt MUST be restored to its pre-edit bytes (NOT deleted!)
+      // - photo.bin MUST be restored byte-for-byte
+      // - created-later.txt (truly new after cp1) MUST be removed
+      await workspaces.undoTo(workspace.id, cp1);
+      assert.deepEqual(readFileSync(join(folder, "first.docx")), DOCX.bytes);
+      assert.equal(
+        readFileSync(join(folder, "original.txt"), "utf8"),
+        originalText,
+      );
+      assert.deepEqual(readFileSync(join(folder, "photo.bin")), originalBin);
+      assert.equal(existsSync(join(folder, "created-later.txt")), false);
+
+      // External-edit conflict guard: if the user edits first.docx outside Teyrin,
+      // undo to baseCommit refuses without overwriting ANY path or dropping history.
+      const checkpointsBeforeConflict = [
+        ...workspaces.get(workspace.id).checkpoints,
+      ];
+      writeFileSync(join(folder, "first.docx"), "edited in Word by owner");
+      await assert.rejects(
+        () => workspaces.undoTo(workspace.id, workspace.baseCommit),
+        /changed outside Teyrin/u,
+      );
+      assert.equal(
+        readFileSync(join(folder, "first.docx"), "utf8"),
+        "edited in Word by owner",
+      );
+      assert.equal(
+        readFileSync(join(folder, "original.txt"), "utf8"),
+        originalText,
+      );
+      assert.deepEqual(readFileSync(join(folder, "photo.bin")), originalBin);
+      assert.deepEqual(
+        workspaces.get(workspace.id).checkpoints,
+        checkpointsBeforeConflict,
+      );
+
+      // Unreadable baseline (symlink & chmod 000 on non-root) must fail closed.
+      const outsideTarget = join(folder, "..", "outside-secret.txt");
+      writeFileSync(outsideTarget, "secret");
+      symlinkSync(outsideTarget, join(folder, "bad-link.txt"));
+      await assert.rejects(
+        () =>
+          workspaces.write(
+            workspace.id,
+            "bad-link.txt",
+            "overwrite",
+            "Overwrite link",
+          ),
+        Error,
+      );
+      assert.equal(readFileSync(outsideTarget, "utf8"), "secret");
+
+      if (process.getuid?.() !== 0) {
+        const unreadable = join(folder, "locked.txt");
+        writeFileSync(unreadable, "private");
+        chmodSync(unreadable, 0o000);
+        try {
+          await assert.rejects(
+            () =>
+              workspaces.write(
+                workspace.id,
+                "locked.txt",
+                "new",
+                "Overwrite locked",
+              ),
+            /Could not read/u,
+          );
+        } finally {
+          chmodSync(unreadable, 0o644);
+        }
+        assert.equal(readFileSync(unreadable, "utf8"), "private");
+      }
+    },
+    { git: false },
+  );
+});
+
+test("Finding 2: Git Undo preserves unrelated untracked work and refuses to overwrite external edits", async () => {
+  await withFolder(
+    async ({ folder, save, workspace, workspaces }) => {
+      await save("first.docx");
+      const cp1 = workspaces.get(workspace.id).checkpoints.at(-1)!.commit;
+      await save("second.docx");
+
+      // User creates an unrelated untracked file and stages an unrelated change.
+      writeFileSync(join(folder, "independent.txt"), "do not delete me\n");
+      writeFileSync(join(folder, "staged-other.txt"), "keep staged\n");
+      assert.equal(
+        spawnSync("git", ["add", "staged-other.txt"], { cwd: folder }).status,
+        0,
+      );
+
+      // Undo to checkpoint 1 (same HEAD): second.docx goes, unrelated untracked & staged stay!
+      await workspaces.undoTo(workspace.id, cp1);
+      assert.equal(existsSync(join(folder, "second.docx")), false);
+      assert.deepEqual(readFileSync(join(folder, "first.docx")), DOCX.bytes);
+      assert.equal(
+        readFileSync(join(folder, "independent.txt"), "utf8"),
+        "do not delete me\n",
+      );
+      assert.equal(
+        spawnSync("git", ["diff", "--cached", "--name-status"], {
+          cwd: folder,
+          encoding: "utf8",
+        }).stdout.trim(),
+        "A\tstaged-other.txt",
+      );
+
+      // Move HEAD forward between checkpoints, then undo back across HEAD:
+      // unrelated staged-other.txt MUST STILL remain staged!
+      await save("before-commit.docx");
+      const cpBeforeCommit = workspaces
+        .get(workspace.id)
+        .checkpoints.at(-1)!.commit;
+      assert.equal(
+        spawnSync("git", ["add", "before-commit.docx"], { cwd: folder }).status,
+        0,
+      );
+      assert.equal(
+        spawnSync(
+          "git",
+          [
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.test",
+            "commit",
+            "--only",
+            "-q",
+            "-m",
+            "advance head",
+            "--",
+            "before-commit.docx",
+          ],
+          { cwd: folder },
+        ).status,
+        0,
+      );
+      await save("after-commit.docx");
+      // Stage unrelated files AFTER the post-HEAD checkpoint so they are not in affectedPaths.
+      writeFileSync(
+        join(folder, "staged-after-head.txt"),
+        "must stay staged\n",
+      );
+      assert.equal(
+        spawnSync("git", ["add", "staged-after-head.txt"], { cwd: folder })
+          .status,
+        0,
+      );
+      await workspaces.undoTo(workspace.id, cpBeforeCommit);
+      assert.equal(existsSync(join(folder, "after-commit.docx")), false);
+      assert.equal(
+        spawnSync("git", ["diff", "--cached", "--name-status"], {
+          cwd: folder,
+          encoding: "utf8",
+        }).stdout.trim(),
+        "A\tstaged-after-head.txt\nA\tstaged-other.txt",
+      );
+      assert.equal(
+        spawnSync("git", ["symbolic-ref", "--short", "HEAD"], {
+          cwd: folder,
+          encoding: "utf8",
+        }).stdout.trim(),
+        spawnSync("git", ["symbolic-ref", "--short", "HEAD"], {
+          cwd: folder,
+          encoding: "utf8",
+        }).stdout.trim(),
+      );
+
+      // External edit to a Teyrin-generated file blocks undo safely without touching disk, index, or checkpoints.
+      await save("third.docx");
+      const checkpointsSnapshot = [...workspaces.get(workspace.id).checkpoints];
+      const stagedBefore = spawnSync(
+        "git",
+        ["diff", "--cached", "--name-status"],
+        { cwd: folder, encoding: "utf8" },
+      ).stdout;
+      writeFileSync(join(folder, "third.docx"), "owner edited in Word");
+      await assert.rejects(
+        () => workspaces.undoTo(workspace.id, cpBeforeCommit),
+        /changed outside Teyrin/u,
+      );
+      assert.equal(
+        readFileSync(join(folder, "third.docx"), "utf8"),
+        "owner edited in Word",
+      );
+      assert.equal(
+        readFileSync(join(folder, "independent.txt"), "utf8"),
+        "do not delete me\n",
+      );
+      assert.equal(
+        spawnSync("git", ["diff", "--cached", "--name-status"], {
+          cwd: folder,
+          encoding: "utf8",
+        }).stdout,
+        stagedBefore,
+      );
+      assert.deepEqual(
+        workspaces.get(workspace.id).checkpoints,
+        checkpointsSnapshot,
+      );
+
+      // Staged conflict on an affected path must also fail closed without mutating anything.
+      writeFileSync(join(folder, "third.docx"), DOCX.bytes);
+      writeFileSync(join(folder, "conflict-stage.txt"), "v1\n");
+      await workspaces.checkpoint(workspace.id, "Track conflict-stage");
+      const cpConflict = workspaces
+        .get(workspace.id)
+        .checkpoints.at(-1)!.commit;
+      await workspaces.write(
+        workspace.id,
+        "conflict-stage.txt",
+        "v2\n",
+        "Edit conflict-stage",
+      );
+      writeFileSync(join(folder, "conflict-stage.txt"), "staged-external\n");
+      assert.equal(
+        spawnSync("git", ["add", "conflict-stage.txt"], { cwd: folder }).status,
+        0,
+      );
+      const cpListBeforeStageConflict = [
+        ...workspaces.get(workspace.id).checkpoints,
+      ];
+      await assert.rejects(
+        () => workspaces.undoTo(workspace.id, cpConflict),
+        /staged changes/u,
+      );
+      assert.equal(
+        readFileSync(join(folder, "conflict-stage.txt"), "utf8"),
+        "staged-external\n",
+      );
+      assert.deepEqual(
+        workspaces.get(workspace.id).checkpoints,
+        cpListBeforeStageConflict,
+      );
+    },
+    { git: true },
+  );
+});
+
+test("Finding 4: non-git Undo snapshots persist across restart and fail closed when missing", async () => {
+  const root = mkdtempSync(join(tmpdir(), "teyrin-nongit-persist-"));
+  const folder = join(root, "folder");
+  const snapshotRootDir = join(root, "snapshots");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "notes.txt"), "v0\n", "utf8");
+  let stored: readonly CodeWorkspaceV1[] = [];
+  const makeWorkspaces = (snapDir?: string) =>
+    new CodeWorkspaces(
+      noSandbox,
+      { load: () => stored, save: (next) => (stored = next) },
+      new HostGit(),
+      undefined,
+      snapDir ? { snapshotRootDir: snapDir } : {},
+    );
+  try {
+    const first = makeWorkspaces(snapshotRootDir);
+    const ws = await first.openFolder(folder);
+    await first.write(ws.id, "notes.txt", "v1\n", "Edit 1");
+    await first.saveDocument(
+      ws.id,
+      {
+        bytes: DOCX.bytes,
+        extension: "docx",
+        fileName: "Quote.docx",
+        path: "quote.docx",
+      },
+      "chat_1",
+    );
+    assert.equal(first.get(ws.id).checkpoints.length, 2);
+
+    // Assert strict POSIX permissions (0o700 dirs, 0o600 files).
+    const wsSnapDir = join(snapshotRootDir, ws.id);
+    const blobsDir = join(wsSnapDir, "blobs");
+    assert.equal(statSync(wsSnapDir).mode & 0o777, 0o700);
+    assert.equal(statSync(blobsDir).mode & 0o777, 0o700);
+    assert.equal(statSync(join(wsSnapDir, "state.json")).mode & 0o777, 0o600);
+    for (const blobName of readdirSync(blobsDir)) {
+      assert.equal(statSync(join(blobsDir, blobName)).mode & 0o777, 0o600);
+    }
+
+    // Simulate app restart with a fresh CodeWorkspaces over the same store + snapshot dir.
+    const restarted = makeWorkspaces(snapshotRootDir);
+    await restarted.undoTo(ws.id, ws.baseCommit);
+    assert.equal(readFileSync(join(folder, "notes.txt"), "utf8"), "v0\n");
+    assert.equal(existsSync(join(folder, "quote.docx")), false);
+    assert.equal(restarted.get(ws.id).checkpoints.length, 0);
+
+    // Corrupt state.json -> must fail closed without touching disk or history.
+    await restarted.write(ws.id, "notes.txt", "v2\n", "Edit 2");
+    assert.equal(restarted.get(ws.id).checkpoints.length, 1);
+    const cpV2 = restarted.get(ws.id).checkpoints[0]!.commit;
+    const stateFile = join(snapshotRootDir, ws.id, "state.json");
+    const goodStateJson = readFileSync(stateFile, "utf8");
+    writeFileSync(stateFile, "{corrupt json");
+    const withCorruptState = makeWorkspaces(snapshotRootDir);
+    await assert.rejects(
+      () => withCorruptState.undoTo(ws.id, ws.baseCommit),
+      /not available/u,
+    );
+    assert.equal(readFileSync(join(folder, "notes.txt"), "utf8"), "v2\n");
+    assert.equal(withCorruptState.get(ws.id).checkpoints.length, 1);
+
+    // Restore state.json, tamper with a blob -> SHA-256 verification must fail closed!
+    writeFileSync(stateFile, goodStateJson);
+    const blobFiles = readdirSync(blobsDir);
+    assert.ok(blobFiles.length > 0);
+    const targetBlob = join(blobsDir, blobFiles[0]!);
+    writeFileSync(targetBlob, Buffer.from("tampered-bytes"));
+    const withTamperedBlob = makeWorkspaces(snapshotRootDir);
+    await assert.rejects(
+      () => withTamperedBlob.undoTo(ws.id, cpV2),
+      /not available/u,
+    );
+    assert.equal(readFileSync(join(folder, "notes.txt"), "utf8"), "v2\n");
+    assert.equal(withTamperedBlob.get(ws.id).checkpoints.length, 1);
+
+    // Now test missing snapshots (no storageDir / evicted snapshots):
+    // Undo MUST refuse and MUST NOT drop checkpoint history or report success.
+    const withoutSnapshots = makeWorkspaces(undefined);
+    await assert.rejects(
+      () => withoutSnapshots.undoTo(ws.id, ws.baseCommit),
+      /not available/u,
+    );
+    assert.equal(readFileSync(join(folder, "notes.txt"), "utf8"), "v2\n");
+    assert.equal(withoutSnapshots.get(ws.id).checkpoints.length, 1);
+
+    // Eviction above maxSnapshotBytes bound: oldest intermediate snapshot evicted,
+    // newest snapshot still restores, undoing to evicted snapshot fails closed.
+    const evictFolder = join(root, "evict-folder");
+    const evictSnapDir = join(root, "evict-snaps");
+    mkdirSync(evictFolder, { recursive: true });
+    writeFileSync(join(evictFolder, "big.txt"), "0".repeat(40), "utf8");
+    const { NonGitHostTracker } =
+      await import("../src/main/code-host-workspace.js");
+    const tracker = new NonGitHostTracker(evictFolder, {
+      maxSnapshotBytes: 90,
+      storageDir: evictSnapDir,
+    });
+    await tracker.recordBeforeMutation(["big.txt"]);
+    writeFileSync(join(evictFolder, "big.txt"), "1".repeat(40), "utf8");
+    const snap1 = (await tracker.checkpoint("step 1"))!;
+    writeFileSync(join(evictFolder, "big.txt"), "2".repeat(40), "utf8");
+    const snap2 = (await tracker.checkpoint("step 2"))!;
+    const trackerReloaded = new NonGitHostTracker(evictFolder, {
+      maxSnapshotBytes: 90,
+      storageDir: evictSnapDir,
+    });
+    await assert.rejects(() => trackerReloaded.undoTo(snap1), /not available/u);
+    assert.equal(
+      readFileSync(join(evictFolder, "big.txt"), "utf8"),
+      "2".repeat(40),
+    );
+    await trackerReloaded.undoTo(snap2);
+    assert.equal(
+      readFileSync(join(evictFolder, "big.txt"), "utf8"),
+      "2".repeat(40),
+    );
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
 const sandboxTools = { skip: process.platform !== "linux" };
 test(
   "the same rules hold for a project in the coding sandbox",

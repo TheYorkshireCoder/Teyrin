@@ -678,6 +678,8 @@ data class OutboxItem(
     val error: String? = null,
     /** Hold until the conversation's current run finishes; the Mac accepts one run per chat. */
     val waitForRun: Boolean = false,
+    /** Kept locally after a permanent rejection until the user retries, edits or dismisses it. */
+    val rejected: Boolean = false,
 )
 
 enum class ConnectionState {

@@ -273,18 +273,22 @@ function mapPersistedArtifacts(
 
 function mapPersistedCitations(
   citations: readonly {
+    readonly checksum?: string;
     readonly classification: string;
     readonly locator: string;
     readonly sourceId?: string;
     readonly title: string;
+    readonly versionId?: string;
   }[],
 ): readonly RichCitation[] | undefined {
   if (citations.length === 0) return undefined;
   return citations.map((c, idx) => ({
+    ...(c.checksum ? { checksum: c.checksum } : {}),
     id: c.sourceId || `cite-${idx + 1}`,
     classification: c.classification,
     locator: c.locator,
     title: c.title,
+    ...(c.versionId ? { versionId: c.versionId } : {}),
   }));
 }
 

@@ -53,6 +53,20 @@ interface PlanBridge {
     readonly seats: number;
   }) => Promise<PlanView>;
   readonly topUp?: () => Promise<unknown>;
+  readonly setTopUpConsent?: (input: {
+    readonly capUsd: number;
+    readonly ttlMs?: number;
+  }) => Promise<{
+    readonly capMicroUsd: number;
+    readonly consentId: string;
+    readonly expiresAt: number;
+  }>;
+  readonly clearTopUpConsent?: () => Promise<unknown>;
+  readonly getTopUpConsent?: () => Promise<{
+    readonly capMicroUsd: number;
+    readonly consentId: string;
+    readonly expiresAt: number;
+  } | null>;
 }
 
 const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
@@ -64,17 +78,17 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Plus",
     summary:
-      "AI models included each month, with no key to set up. For one person, on up to three computers.",
+      "Monthly zero-retention AI allowance, with no key to set up. For one person, on up to three computers.",
   },
   {
-    computersPerSeat: 3,
-    id: "business",
+    computersPerSeat: 5,
+    id: "pro",
     intervals: ["monthly"],
-    maxSeats: 500,
+    maxSeats: 1,
     models: [],
-    name: "Business",
+    name: "Pro",
     summary:
-      "The same for each person in a team, billed per seat on one invoice.",
+      "Larger monthly zero-retention AI allowance, for one person, on up to five computers.",
   },
 ];
 
@@ -118,6 +132,20 @@ export function PlanCard({
   const [notice, setNotice] = useState<string | null>(null);
   const [code, setCode] = useState("");
   const [seats, setSeats] = useState(2);
+  const [consentCapUsd, setConsentCapUsd] = useState("1.00");
+  const [activeConsent, setActiveConsent] = useState<{
+    readonly capMicroUsd: number;
+    readonly consentId: string;
+    readonly expiresAt: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!bridge?.getTopUpConsent) return;
+    void bridge
+      .getTopUpConsent()
+      .then((next) => setActiveConsent(next))
+      .catch(() => undefined);
+  }, [bridge]);
 
   useEffect(() => {
     void bridge
@@ -234,7 +262,7 @@ export function PlanCard({
           <PlanUsageRow />
           {catalog?.topUpAvailable && typeof bridge.topUp === "function" && (
             <SettingRow
-              detail="£10 adds $8 of wholesale zero-retention AI usage. Unused credit rolls over month to month while you have an active Plus or Pro plan, and waits if your plan pauses or ends."
+              detail="£10 adds $8 of wholesale zero-retention AI usage. Unused credit rolls over month to month while you have an active Plus or Pro plan, and waits if your plan pauses or ends. It is never spent automatically unless you authorise a capped amount below."
               title="Extra AI credit"
             >
               <button
@@ -252,6 +280,68 @@ export function PlanCard({
               </button>
             </SettingRow>
           )}
+          {typeof bridge.setTopUpConsent === "function" &&
+            typeof bridge.clearTopUpConsent === "function" && (
+              <SettingRow
+                detail={
+                  activeConsent
+                    ? `Up to $${(activeConsent.capMicroUsd / 1_000_000).toFixed(2)} authorised until ${new Date(activeConsent.expiresAt).toLocaleTimeString(DATE_LOCALE, { hour: "2-digit", minute: "2-digit" })}.`
+                    : "When a plan or pace limit is reached, Teyrin pauses instead of touching extra credit. Authorise a capped amount here if you want to continue."
+                }
+                title="Extra credit limit for this session"
+              >
+                {activeConsent ? (
+                  <button
+                    className="secondary-button"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async () => {
+                        await bridge.clearTopUpConsent?.();
+                        setActiveConsent(null);
+                        return "Extra credit limit cleared.";
+                      })
+                    }
+                    type="button"
+                  >
+                    Revoke limit
+                  </button>
+                ) : (
+                  <div className="action-row">
+                    <input
+                      aria-label="Extra credit spending cap in USD"
+                      className="text-input"
+                      min="0.01"
+                      max="100"
+                      step="0.5"
+                      style={{ width: "5.5rem" }}
+                      type="number"
+                      value={consentCapUsd}
+                      onChange={(e) => setConsentCapUsd(e.target.value)}
+                    />
+                    <button
+                      className="secondary-button"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          const parsed = Number(consentCapUsd);
+                          const saved = await bridge.setTopUpConsent?.({
+                            capUsd: parsed,
+                            ttlMs: 60 * 60_000,
+                          });
+                          if (saved) setActiveConsent(saved);
+                          return saved
+                            ? `Authorised up to $${(saved.capMicroUsd / 1_000_000).toFixed(2)} for 1 hour.`
+                            : "";
+                        })
+                      }
+                      type="button"
+                    >
+                      Authorise 1 hr
+                    </button>
+                  </div>
+                )}
+              </SettingRow>
+            )}
           <SettingRow
             detail="Creates a code to enter in Teyrin on the other computer. It works once, for 24 hours."
             title="Add a computer"
@@ -293,7 +383,7 @@ export function PlanCard({
                   ? "Enabled. Zero data retention, no card needed, daily fair-use limit."
                   : "Try Teyrin immediately with no card or API key. Zero data retention, daily fair-use limit."
               }
-              title="Free starter models"
+              title="Free starter model"
             >
               <button
                 className="secondary-button"

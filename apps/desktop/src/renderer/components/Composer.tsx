@@ -645,11 +645,22 @@ export function Composer({
               onClick={() => setInspectorOpen(true)}
               title={preflight.routeReason}
             >
-              {preflight.routeDisplayName} ·{" "}
-              {estimatedCost === undefined
-                ? "Input cost unknown"
-                : `Est. input ${formatUsd(estimatedCost)}`}{" "}
-              · Details
+              {(() => {
+                const payer = selectedModel?.local
+                  ? "Free on this computer"
+                  : selectedModel?.freePlanModel
+                    ? "Included free model"
+                    : selectedModel?.subscription
+                      ? "Teyrin plan"
+                      : selectedModel?.routeId === "teyrin"
+                        ? "Teyrin plan"
+                        : "Your provider";
+                const costText =
+                  estimatedCost === undefined
+                    ? "Input cost unknown"
+                    : `Est. input ${formatUsd(estimatedCost)}`;
+                return `${preflight.routeDisplayName} · ${payer} · ${costText} · Details`;
+              })()}
             </button>
           )}
         {inspectorOpen && (
@@ -678,6 +689,19 @@ export function Composer({
               <span>
                 Route:{" "}
                 <strong>{preflight?.routeDisplayName ?? "Automatic"}</strong>
+              </span>
+              <span>
+                Payer:{" "}
+                <strong>
+                  {selectedModel?.local
+                    ? "Free on this computer"
+                    : selectedModel?.freePlanModel
+                      ? "Included free model"
+                      : selectedModel?.subscription ||
+                          selectedModel?.routeId === "teyrin"
+                        ? "Teyrin plan"
+                        : "Your provider"}
+                </strong>
               </span>
               <span>
                 Est. tokens: <strong>{preflight?.estimatedTokens ?? 0}</strong>
@@ -1328,7 +1352,7 @@ export function Composer({
                 </span>
               )}
 
-              {sensitivity !== "auto" && (
+              {sensitivity !== "auto" && !hasPrivacyRestriction && (
                 <span
                   className="composer-active-chip composer-active-chip--privacy"
                   data-active-privacy={sensitivity}

@@ -386,31 +386,31 @@ test("macOS ICNS and menu bar template assets exist with valid headers", async (
 
 test("Tailscale HTTPS counts as active only for this computer's current name", () => {
   // The shape `tailscale serve status --json` printed on a Mac renamed from
-  // workstation-mini to workstation-mac-mini: forwarding stayed on the old name.
+  // hedleys-mini to hedleys-mac-mini: forwarding stayed on the old name.
   const renamed = JSON.stringify({
     TCP: { "443": { HTTPS: true } },
     Web: {
-      "workstation-mini.tail000000.ts.net:443": {
+      "hedleys-mini.tailacb423.ts.net:443": {
         Handlers: { "/": { Proxy: "http://127.0.0.1:17421" } },
       },
     },
   });
   assert.deepEqual(parseTailscaleServeStatus(renamed, 17421), [
-    "workstation-mini.tail000000.ts.net",
+    "hedleys-mini.tailacb423.ts.net",
   ]);
   assert.deepEqual(parseTailscaleServeStatus(renamed, 9999), []);
   const both = JSON.stringify({
     Web: {
-      "Workstation-Mac-Mini.tail000000.ts.net:443": {
+      "Hedleys-Mac-Mini.tailacb423.ts.net:443": {
         Handlers: { "/": { Proxy: "http://localhost:17421/" } },
       },
-      "other.tail000000.ts.net:8443": {
+      "other.tailacb423.ts.net:8443": {
         Handlers: { "/": { Proxy: "http://127.0.0.1:17421" } },
       },
     },
   });
   assert.deepEqual(parseTailscaleServeStatus(both, 17421), [
-    "workstation-mac-mini.tail000000.ts.net",
+    "hedleys-mac-mini.tailacb423.ts.net",
   ]);
   assert.deepEqual(parseTailscaleServeStatus("not json", 17421), []);
 });

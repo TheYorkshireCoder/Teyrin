@@ -94,7 +94,7 @@ const models: AvailableModelV1[] = [
 ];
 
 test("Auto routes a short website review to reasoning and a repo review to coding", () => {
-  const prompt = "review example.org";
+  const prompt = "review fieldradar.co.uk";
   assert.equal(classifyTask(prompt, {}), "reasoning");
   assert.equal(
     classifyTask(prompt, {}, { hasActiveCodeWorkspace: true }),

@@ -192,7 +192,7 @@ function manifestFor(
     : never = {},
 ) {
   return createReleaseManifestV1({
-    applicationId: "com.example.app",
+    applicationId: "com.fieldradar.app",
     approvalScope: "upload",
     artifactFileName: "app-release.aab",
     artifactId: "build_1.1",
@@ -218,7 +218,7 @@ function manifestFor(
     releaseNotes: "",
     rolloutPercentage: 100,
     storeAccount: "google_play",
-    storeApplicationId: "com.example.app",
+    storeApplicationId: "com.fieldradar.app",
     track: run.track ?? "internal",
     version: run.version,
     workspaceId: "ws_1",

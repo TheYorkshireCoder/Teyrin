@@ -15,6 +15,7 @@ private final class Vault: CredentialStore, @unchecked Sendable {
     var state: Bootstrap
     var detail = ConversationDetail(id: "c1", title: "Chat", activeRunId: nil, messages: [])
     var starts: [ChatStart] = []
+    var uploads: [AttachmentUpload] = []
     var decisions: [(String, ApprovalDecision)] = []
     var startError: (any Error)?
     /// Runs while the start request is still waiting for its answer.
@@ -59,9 +60,14 @@ private final class Vault: CredentialStore, @unchecked Sendable {
     func cancelChat(runId: String) async throws {}
     func clearIncognito(_ id: String) async throws {}
     func upload(_ upload: AttachmentUpload, incognito: Bool) async throws -> AttachmentUploaded {
-        AttachmentUploaded(fileId: "f1", ephemeralAttachmentId: nil, conversationId: nil)
+        uploads.append(upload)
+        return AttachmentUploaded(fileId: "f1", ephemeralAttachmentId: nil, conversationId: nil)
     }
-    func selectProject(_ id: String) async throws -> ProjectsResponse { throw PlainError("no") }
+    var selectProjectHandler: ((String) async throws -> ProjectsResponse)?
+    func selectProject(_ id: String) async throws -> ProjectsResponse {
+        if let selectProjectHandler { return try await selectProjectHandler(id) }
+        throw PlainError("no")
+    }
     func decide(_ approval: Approval, _ decision: ApprovalDecision) async throws {
         decisions.append((approval.payloadDigest, decision))
     }
@@ -200,5 +206,114 @@ private final class Vault: CredentialStore, @unchecked Sendable {
         store.leaveDemo()
         #expect(store.phase == .unpaired)
         #expect(store.conversations.isEmpty)
+    }
+
+    @Test func finding11IdenticalRetryReusesIdButChangedAttachmentOrTargetGetsFreshId() async {
+        let (store, computer) = await connected()
+        computer.startError = PlainError("Lost the connection.")
+
+        // 1. Initial send with a.txt fails with an uncertain error.
+        store.chat.draft = "Check this file"
+        store.chat.attachments = [
+            Attachment(fileName: "a.txt", mimeType: "text/plain", data: Data("alpha".utf8))
+        ]
+        await store.send()
+        let firstMessageId = computer.starts.first?.clientMessageId
+        let firstUploadId = computer.uploads.first?.clientUploadId
+        #expect(firstMessageId != nil)
+        #expect(firstUploadId == "\(firstMessageId!):0")
+
+        // 2. Identical retry reuses the exact same message and upload IDs.
+        await store.send()
+        #expect(computer.starts.count == 2)
+        #expect(computer.starts[1].clientMessageId == firstMessageId)
+        #expect(computer.uploads[1].clientUploadId == firstUploadId)
+
+        // 3. Replacing a.txt with b.txt while keeping the prompt unchanged MUST mint a fresh ID.
+        store.chat.attachments = [
+            Attachment(fileName: "b.txt", mimeType: "text/plain", data: Data("beta".utf8))
+        ]
+        await store.send()
+        let changedFileId = computer.starts[2].clientMessageId
+        #expect(changedFileId != nil)
+        #expect(changedFileId != firstMessageId)
+        #expect(computer.uploads[2].clientUploadId == "\(changedFileId!):0")
+
+        // 4. Changing chat mode with the same prompt & attachment MUST mint a fresh ID.
+        store.selectedMode = "plan"
+        await store.send()
+        let changedModeId = computer.starts[3].clientMessageId
+        #expect(changedModeId != nil)
+        #expect(changedModeId != changedFileId)
+
+        // 5. Same filename and length with different bytes MUST mint a fresh ID.
+        store.chat.attachments = [
+            Attachment(fileName: "b.txt", mimeType: "text/plain", data: Data("bEta".utf8))
+        ]
+        await store.send()
+        let changedBytesId = computer.starts[4].clientMessageId
+        #expect(changedBytesId != changedModeId)
+
+        // 6. Changing attachment MIME type MUST mint a fresh ID.
+        store.chat.attachments = [
+            Attachment(fileName: "b.txt", mimeType: "text/markdown", data: Data("bEta".utf8))
+        ]
+        await store.send()
+        let changedMimeId = computer.starts[5].clientMessageId
+        #expect(changedMimeId != changedBytesId)
+
+        // 7. Changing attachment order MUST mint a fresh ID.
+        let attOne = Attachment(fileName: "one.txt", mimeType: "text/plain", data: Data("1".utf8))
+        let attTwo = Attachment(fileName: "two.txt", mimeType: "text/plain", data: Data("2".utf8))
+        store.chat.attachments = [attOne, attTwo]
+        await store.send()
+        let orderOneId = computer.starts[6].clientMessageId
+        store.chat.attachments = [attTwo, attOne]
+        await store.send()
+        let orderTwoId = computer.starts[7].clientMessageId
+        #expect(orderOneId != orderTwoId)
+
+        // 8. Changing project, model, workspace, or privacy flags MUST mint a fresh ID.
+        computer.selectProjectHandler = { id in
+            ProjectsResponse(
+                activeProjectId: id,
+                projects: [Project(id: id, name: "Alt Project", conversationCount: 0)],
+                codeWorkspaces: [CodeWorkspace(id: "ws_2", name: "Alt WS", projectId: id)],
+                activeCodeWorkspaceId: "ws_2"
+            )
+        }
+        await store.select(project: "proj_2")
+        await store.send()
+        let changedProjectId = computer.starts[8].clientMessageId
+        #expect(changedProjectId != orderTwoId)
+
+        store.selectedModel = "model_alt"
+        await store.send()
+        let changedModelId = computer.starts[9].clientMessageId
+        #expect(changedModelId != changedProjectId)
+
+        computer.selectProjectHandler = { id in
+            ProjectsResponse(
+                activeProjectId: id,
+                projects: [Project(id: id, name: "Alt Project", conversationCount: 0)],
+                codeWorkspaces: [CodeWorkspace(id: "ws_3", name: "Other WS", projectId: id)],
+                activeCodeWorkspaceId: "ws_3"
+            )
+        }
+        await store.select(project: "proj_2")
+        await store.send()
+        let changedWorkspaceId = computer.starts[10].clientMessageId
+        #expect(changedWorkspaceId != changedModelId)
+
+        store.chat.isLocalOnly = true
+        await store.send()
+        let changedLocalOnlyId = computer.starts[11].clientMessageId
+        #expect(changedLocalOnlyId != changedWorkspaceId)
+
+        // 9. Identical retry after a lost acknowledgement reuses the exact same ID once more.
+        let retryBase = changedLocalOnlyId
+        computer.startError = nil
+        await store.send()
+        #expect(computer.starts[12].clientMessageId == retryBase)
     }
 }

@@ -48,6 +48,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAndExitIncognito() = repository.clearAndExitIncognito()
     fun sendMessage(prompt: String) = repository.sendMessage(prompt)
     fun editQueuedMessage(messageId: String) = repository.editQueuedMessage(messageId)
+    fun retryRejectedDraft(itemId: String) = repository.retryRejectedDraft(itemId)
+    fun restoreRejectedDraft(itemId: String) = repository.restoreRejectedDraft(itemId)
+    fun dismissRejectedDraft(itemId: String) = repository.dismissRejectedDraft(itemId)
     fun stopActiveRun() = repository.stopActiveRun()
     fun decideApproval(id: String, decision: String, digest: String?) =
         repository.decideApproval(id, decision, digest)

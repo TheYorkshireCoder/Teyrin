@@ -36,14 +36,14 @@ const EXPO_CONTENTS = {
       name: "FieldRadar",
       slug: "fieldradar",
       version: "2.4.0",
-      android: { package: "com.example.app" },
-      ios: { bundleIdentifier: "com.example.app" },
+      android: { package: "com.fieldradar.app" },
+      ios: { bundleIdentifier: "com.fieldradar.app" },
     },
   }),
   "eas.json": JSON.stringify({ build: { production: {} }, submit: { production: {} } }),
   "android/app/build.gradle": `android {
   defaultConfig {
-    applicationId "com.example.app"
+    applicationId "com.fieldradar.app"
     versionCode 42
     versionName "2.4.0"
   }
@@ -58,8 +58,8 @@ test("discovers an Expo React Native project with both stores and signing", () =
   assert.equal(toolchain.framework, "expo");
   assert.equal(toolchain.packageManager, "pnpm");
   assert.deepEqual([...toolchain.targetPlatforms].sort(), ["android", "ios"]);
-  assert.equal(toolchain.storeIdentifiers.androidApplicationId, "com.example.app");
-  assert.equal(toolchain.storeIdentifiers.iosBundleIdentifier, "com.example.app");
+  assert.equal(toolchain.storeIdentifiers.androidApplicationId, "com.fieldradar.app");
+  assert.equal(toolchain.storeIdentifiers.iosBundleIdentifier, "com.fieldradar.app");
   assert.equal(toolchain.storeIdentifiers.expoSlug, "fieldradar");
   assert.equal(toolchain.versioningStrategy, "expo-app-config");
   assert.ok(toolchain.releaseAutomation.includes("eas"));

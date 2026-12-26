@@ -71,9 +71,7 @@ test("buildScrubbedDiagnosticBundleV1 strips forbidden chat/secret fields and ma
         status: "ready",
       },
     ],
-    recentErrors: [
-      `Failed auth with ${syntheticToken} for /Users/developer/repo`,
-    ],
+    recentErrors: [`Failed auth with ${syntheticToken} for /Users/hedley/repo`],
     runtimeMetrics: {
       electronLaunchMs: 1520.34,
       mainRssMb: 241.42,
@@ -93,5 +91,5 @@ test("buildScrubbedDiagnosticBundleV1 strips forbidden chat/secret fields and ma
   assert.equal(serialised.includes("secret document"), false);
   assert.equal(serialised.includes("must be stripped"), false);
   assert.equal(serialised.includes(syntheticToken), false);
-  assert.equal(serialised.includes("/Users/developer"), false);
+  assert.equal(serialised.includes("/Users/hedley"), false);
 });

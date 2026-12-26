@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Teyrin for Developers · Parallel Git Worktrees &amp; Verified AI Teams
+    </title>
+    <meta
+      name="description"
+      content="Apache-2.0 desktop AI workspace for software engineers: parallel Git worktrees, independent verifier checks, exact-commit merge approval, direct or Seatbelt/WSL sandboxes, multi-engine routing including Mistral AI and local models, MCP connectors and encrypted phone approvals."
+    />
+    <link rel="canonical" href="https://teyrin.app/developers" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Teyrin for Developers · Parallel Git Worktrees &amp; Verified AI Teams"
+    />
+    <meta
+      property="og:description"
+      content="Parallel Git worktrees, independent checking before merge, direct or OS-sandboxed execution, Mistral AI and local model routing, GitHub/Cloudflare/MCP connectors and mobile approvals in one Apache-2.0 app."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/developers" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin for Developers — parallel verified AI coding teams in isolated Git worktrees"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Teyrin for Developers · Parallel Git Worktrees &amp; Verified AI Teams"
+    />
+    <meta
+      name="twitter:description"
+      content="Parallel Git worktrees, independent checking before merge, direct or OS-sandboxed execution, multi-engine routing and encrypted mobile approvals under Apache-2.0."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Developers",
+                "item": "https://teyrin.app/developers"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Do I have to give up Claude Code, Codex or Gemini CLI?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. On macOS and Linux, Teyrin can drive Claude Code, Codex or Gemini CLI directly as coding engines alongside its built-in native loop and your own API keys or local models. Support for external coding CLIs on Windows is not ready yet."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How are shell commands isolated when an agent runs tests or builds?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Direct folders run commands in your own shell with a secret-scrubbed environment, full process-group termination on Stop or timeout, and a per-command approval card unless you allow that folder on the desktop. You can switch any direct folder to OS Sandbox mode at any time (Seatbelt on macOS, WSL on Windows)."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can a model merge code or push to GitHub without my say-so?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Orchestrate runs work inside isolated Git worktrees, executes verification checks, and pauses at an exact-commit merge approval card. Pushing, deleting data, payments and account changes always ask unless covered by a narrow standing permission you created on the desktop."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is Teyrin free for developers?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Every desktop feature and the encrypted Android/iPhone companion are free under Apache-2.0 with your own API keys, supported subscriptions or local models, with no account required."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/developers" aria-current="page">Developers</a>
+          <a href="/industries">Industries</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/developers" aria-current="page">Developers</a>
+              <a href="/industries">Industries</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Developers</span>
+          </nav>
+          <h1>Ship reviewed code from parallel Git worktrees</h1>
+          <p class="lead">
+            One Apache-2.0 desktop workspace that plans, implements in isolated
+            branches, runs your test suite with an independent checker, and
+            waits for your exact-commit merge approval — alongside your specs,
+            connectors, browser checks and phone alerts.
+          </p>
+          <div class="hero-actions">
+            <a class="button" href="/download">Download for Mac</a>
+            <a class="button-secondary" href="/download#linux"
+              >Linux (Preview)</a
+            >
+            <a class="button-secondary" href="/teyrin-vs-opencode"
+              >Teyrin vs OpenCode</a
+            >
+          </div>
+        </div>
+      </section>
+
+      <section class="stage-section" aria-label="Coding team example">
+        <div class="wrap">
+          <figure>
+            <div class="stage">
+              <div class="mac-window">
+                <div class="mac-titlebar" aria-hidden="true">
+                  <span class="mac-dots">
+                    <span></span><span></span><span></span>
+                  </span>
+                  <span class="mac-title">Teyrin — payments-api · main</span>
+                  <span></span>
+                </div>
+                <picture class="shot-dark">
+                  <source
+                    srcset="/img/code-small-dark.webp"
+                    media="(max-width: 640px)"
+                    width="840"
+                    height="896"
+                  />
+                  <img
+                    src="/img/code-dark.webp"
+                    width="2360"
+                    height="1660"
+                    alt="Teyrin Orchestrate team plan showing parallel Git worktrees, independent checker verification across four suites, exact spend and awaiting merge approval."
+                  />
+                </picture>
+                <picture class="shot-light">
+                  <source
+                    srcset="/img/code-small-light.webp"
+                    media="(max-width: 640px)"
+                    width="840"
+                    height="896"
+                  />
+                  <img
+                    src="/img/code-light.webp"
+                    width="2360"
+                    height="1660"
+                    alt="Teyrin Orchestrate team plan showing parallel Git worktrees, independent checker verification across four suites, exact spend and awaiting merge approval."
+                  />
+                </picture>
+              </div>
+            </div>
+            <figcaption>
+              Parallel worktrees planned, implemented, checked by an independent
+              model and held at exact-commit merge approval. Sample run.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Engineering workflow</p>
+            <h2>Built for how real repositories are shipped</h2>
+            <p>
+              Keep fast single-agent edits effortless, and step up to parallel
+              verified teams whenever a change spans multiple files or test
+              suites.
+            </p>
+          </div>
+          <ul class="feature-grid">
+            <li class="feature-card">
+              <h3>Parallel Git worktrees &amp; exact-commit merge</h3>
+              <p>
+                Decompose a feature or fix across isolated worktrees so parallel
+                workers never trample your working tree. An independent checker
+                reviews the diff and runs typecheck, lint and tests before
+                pausing at a single merge approval card with the exact commit
+                SHA.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Multi-engine &amp; 8-role model routing</h3>
+              <p>
+                Assign different models to planning, implementation, review and
+                fast edits — or pick Auto Economy, Balanced, Maximum or Local
+                only. Bring your own API keys (including Mistral AI, DeepSeek,
+                OpenRouter, Anthropic, OpenAI, Gemini and DeepInfra), auto-found
+                local models (Ollama, LM Studio, MLX-LM, llama.cpp, Jan), or
+                Claude Code, Codex and Gemini CLI on macOS and Linux.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Direct computer mode or OS sandbox per folder</h3>
+              <p>
+                Direct folders default to running in your own shell with a
+                secret-scrubbed environment, full process-group termination on
+                Stop or timeout, and a per-command approval card (with optional
+                folder-scoped approval on desktop only). Switch any folder to an
+                OS sandbox — Seatbelt on macOS, WSL on Windows — at any time.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Connectors, MCP &amp; live browser testing</h3>
+              <p>
+                Connect GitHub, Sentry, Supabase, Cloudflare, Netlify, Vercel
+                and custom MCP servers (including custom OAuth). Verify running
+                web apps inside Teyrin’s isolated browser pane or your own
+                Chrome tab, with a visible Stop pill and global halt hotkey.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Encrypted phone approvals away from your desk</h3>
+              <p>
+                Monitor long Orchestrate runs, send mid-run steering notes and
+                answer routine prompts over Teyrin’s end-to-end encrypted phone
+                link (Android live on Google Play, iPhone awaiting App Store
+                review). Standing permissions and global folder allow-lists can
+                only ever be changed on your desktop.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Specs, spreadsheets &amp; code in one vault</h3>
+              <p>
+                Read architecture docs, PDFs, Jira-style exports and vendor
+                sheets alongside your repo, and produce clean Word, Excel,
+                PowerPoint, PDF or Markdown deliverables without Python,
+                LibreOffice or a VM. Local history, memory and settings are
+                encrypted with AES-256.
+              </p>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Platform honesty</p>
+            <h2>What works today on each OS</h2>
+            <p>
+              Core coding, Git worktrees, MCP connectors and encrypted storage
+              run across all three desktop systems. Current differences are
+              listed plainly below.
+            </p>
+          </div>
+          <div class="compare-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Developer capability</th>
+                  <th scope="col" class="col-teyrin">macOS</th>
+                  <th scope="col">Windows (private beta)</th>
+                  <th scope="col">Linux (preview)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Parallel Git worktrees &amp; diffs</th>
+                  <td class="cell-yes">Yes</td>
+                  <td class="cell-yes">Yes</td>
+                  <td class="cell-yes">Yes</td>
+                </tr>
+                <tr>
+                  <th scope="row">Direct shell + secret scrubbing</th>
+                  <td class="cell-yes">Yes</td>
+                  <td class="cell-yes">Yes</td>
+                  <td class="cell-yes">Yes</td>
+                </tr>
+                <tr>
+                  <th scope="row">OS sandbox toggle</th>
+                  <td class="cell-yes">Seatbelt built in</td>
+                  <td class="cell-part">Via WSL</td>
+                  <td class="cell-yes">Built in</td>
+                </tr>
+                <tr>
+                  <th scope="row">Claude Code, Codex &amp; Gemini CLI</th>
+                  <td class="cell-yes">Yes</td>
+                  <td class="cell-no">Not yet</td>
+                  <td class="cell-yes">Yes</td>
+                </tr>
+                <tr>
+                  <th scope="row">Browser &amp; app control + Stop bar</th>
+                  <td class="cell-yes">Yes (background capable)</td>
+                  <td class="cell-yes">Yes</td>
+                  <td class="cell-yes">Yes</td>
+                </tr>
+                <tr>
+                  <th scope="row">Availability</th>
+                  <td>Public beta (Apple silicon)</td>
+                  <td>Private beta on request, pending PC verification</td>
+                  <td>Preview (x64, ARM64)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="meta-note">
+            Also comparing terminal-first coding agents? Read our honest
+            <a href="/teyrin-vs-opencode">Teyrin vs OpenCode comparison</a>,
+            including OpenCode’s native Rust desktop rebuild, or explore
+            <a href="/compare">all seven open-source comparisons</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">Developer FAQ</p>
+            <h2>Common questions</h2>
+            <p>
+              Practical answers about engines, sandboxing, merge safety and
+              licensing.
+            </p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span
+                  >Do I have to give up Claude Code, Codex or Gemini CLI?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                No. On macOS and Linux, Teyrin can drive Claude Code, Codex or
+                Gemini CLI directly as coding engines alongside its built-in
+                native loop and your own API keys or local models. Support for
+                external coding CLIs on Windows is not ready yet.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >How are shell commands isolated when an agent runs tests or
+                  builds?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Direct folders run commands in your own shell with a
+                secret-scrubbed environment, full process-group termination on
+                Stop or timeout, and a per-command approval card unless you
+                allow that folder on the desktop. You can switch any direct
+                folder to OS Sandbox mode at any time (Seatbelt on macOS, WSL on
+                Windows).
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >Can a model merge code or push to GitHub without my
+                  say-so?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                No. Orchestrate runs work inside isolated Git worktrees,
+                executes verification checks, and pauses at an exact-commit
+                merge approval card. Pushing, deleting data, payments and
+                account changes always ask unless covered by a narrow standing
+                permission you created on the desktop.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>Is Teyrin free for developers?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Every desktop feature and the encrypted Android/iPhone
+                companion are free under Apache-2.0 with your own API keys,
+                supported subscriptions or local models, with no account
+                required.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Apache-2.0 · Zero account required</p>
+            <h2>Run Teyrin on your own repository today</h2>
+            <p>
+              Connect your API keys, local models or supported coding CLIs and
+              keep full control over every commit.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a
+                class="button-secondary"
+                href="https://github.com/TheYorkshireCoder/Teyrin"
+                >View on GitHub</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/developers">Developers</a></li>
+              <li><a href="/industries">Industries</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
+              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+              <li>
+                <a href="/teyrin-vs-cline-kilo"
+                  >Teyrin vs Cline &amp; Kilo Code</a
+                >
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Claude, ChatGPT, Gemini, Mistral AI, GitHub, Sentry, Supabase,
+            Cloudflare, Netlify, Vercel, OpenCode, Goose, Orca, OpenWork,
+            OpenCowork, AnythingLLM, Cline and Kilo Code belong to their
+            respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

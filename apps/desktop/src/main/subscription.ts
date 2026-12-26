@@ -96,19 +96,74 @@ export interface PlanModelAccessV1 {
   current():
     | { readonly endpoint: string; readonly models: readonly string[] }
     | undefined;
+  /** Optional active prepaid consent headers sent with plan requests. */
+  topUpConsentHeaders?(): Readonly<Record<string, string>> | undefined;
   /** The proof sent with each request. It stays in the main process. */
   licence(): Promise<string>;
 }
 
+export interface PlanWindowUsageV2 {
+  readonly heldMicroUsd: number;
+  readonly limitMicroUsd: number;
+  readonly remainingMicroUsd: number;
+  readonly resetsAt: number;
+  readonly settledMicroUsd: number;
+}
+
+export interface PlanTopUpUsageV2 {
+  readonly availableMicroUsd: number;
+  readonly balanceMicroUsd: number;
+  readonly heldMicroUsd: number;
+}
+
+export interface PlanFreeUsageV2 {
+  readonly limitMicroUsd: number;
+  readonly poolStatus:
+    | "available"
+    | "ip_limit_reached"
+    | "overflow_limit_reached"
+    | "personal_limit_reached"
+    | "shared_pool_exhausted";
+  readonly remainingMicroUsd: number;
+  readonly requestsLimit: number;
+  readonly requestsUsed: number;
+  readonly resetsAt: number;
+  readonly usedMicroUsd: number;
+}
+
+export interface TopUpConsentV1 {
+  readonly capMicroUsd: number;
+  readonly consentId: string;
+  readonly expiresAt: number;
+}
+
 export interface PlanUsageV1 {
+  readonly asOf?: number;
+  readonly fiveHour?: PlanWindowUsageV2;
   readonly fiveHourResetsAt?: number;
   readonly fiveHourUsedPercent?: number;
+  readonly free?: PlanFreeUsageV2;
   readonly freeResetsAt?: number;
   readonly freeUsedPercent?: number;
+  readonly limitingWindow?:
+    | "five_hour"
+    | "free_ip"
+    | "free_overflow"
+    | "free_pass"
+    | "free_pool"
+    | "monthly"
+    | "none"
+    | "weekly";
   readonly mode?: "free" | "paid";
+  readonly monthly?: PlanWindowUsageV2;
+  readonly planId?: "business" | "pro" | "professional";
   readonly resetsAt: number;
+  readonly schemaVersion?: 2;
+  readonly seats?: number;
+  readonly topUp?: PlanTopUpUsageV2;
   readonly topUpBalanceUsd?: number;
   readonly usedPercent: number;
+  readonly weekly?: PlanWindowUsageV2;
   readonly weeklyResetsAt?: number;
   readonly weeklyUsedPercent?: number;
 }
@@ -151,6 +206,8 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
   #latest: LicensingModule.LicenceV1 | undefined;
   /** Whether the owner opted into anonymous free starter models. */
   #freeModelsEnabled = false;
+  /** Optional explicit owner-authorised prepaid spending cap (never automatic). */
+  #topUpConsent: TopUpConsentV1 | undefined;
   /** One change at a time, so two clicks can't overwrite each other. */
   #queue: Promise<unknown> = Promise.resolve();
 
@@ -271,6 +328,53 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
     });
   }
 
+  /** Explicitly authorises capped extra-credit spend for up to 24 hours. */
+  setTopUpConsent(capUsd: number, ttlMs = 60 * 60_000): TopUpConsentV1 {
+    if (!Number.isFinite(capUsd) || capUsd <= 0 || capUsd > 100) {
+      throw new Error("Choose a spending cap between $0.01 and $100.00.");
+    }
+    const boundedTtl = Math.max(
+      60_000,
+      Math.min(24 * 60 * 60_000, Math.round(ttlMs)),
+    );
+    const consent: TopUpConsentV1 = {
+      capMicroUsd: Math.round(capUsd * 1_000_000),
+      consentId: randomBytes(16).toString("hex"),
+      expiresAt: this.#now() + boundedTtl,
+    };
+    this.#topUpConsent = consent;
+    return consent;
+  }
+
+  /** Clears any active prepaid extra-credit consent immediately. */
+  clearTopUpConsent(): void {
+    this.#topUpConsent = undefined;
+  }
+
+  /** Active unexpired prepaid consent headers for model requests, if any. */
+  topUpConsentHeaders(): Readonly<Record<string, string>> | undefined {
+    const consent = this.#topUpConsent;
+    if (!consent || consent.expiresAt <= this.#now()) {
+      this.#topUpConsent = undefined;
+      return undefined;
+    }
+    return {
+      "X-Teyrin-TopUp-Cap-MicroUsd": String(consent.capMicroUsd),
+      "X-Teyrin-TopUp-Consent-Id": consent.consentId,
+      "X-Teyrin-TopUp-Expires-At": String(consent.expiresAt),
+    };
+  }
+
+  /** Returns active unexpired prepaid consent for display in Settings. */
+  getTopUpConsent(): TopUpConsentV1 | undefined {
+    const consent = this.#topUpConsent;
+    if (!consent || consent.expiresAt <= this.#now()) {
+      this.#topUpConsent = undefined;
+      return undefined;
+    }
+    return consent;
+  }
+
   /** How much of the plan's included AI (or daily free allowance) is used. */
   async usage(): Promise<PlanUsageV1> {
     const saved = await this.#load();
@@ -325,15 +429,124 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
       raw["mode"] === "free" || raw["mode"] === "paid"
         ? raw["mode"]
         : undefined;
+    const parseWindow = (key: string): PlanWindowUsageV2 | undefined => {
+      const obj = raw[key];
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+        return undefined;
+      }
+      const w = obj as Record<string, unknown>;
+      if (
+        typeof w["limitMicroUsd"] !== "number" ||
+        typeof w["settledMicroUsd"] !== "number" ||
+        typeof w["heldMicroUsd"] !== "number" ||
+        typeof w["remainingMicroUsd"] !== "number" ||
+        typeof w["resetsAt"] !== "number"
+      ) {
+        return undefined;
+      }
+      return {
+        heldMicroUsd: w["heldMicroUsd"],
+        limitMicroUsd: w["limitMicroUsd"],
+        remainingMicroUsd: w["remainingMicroUsd"],
+        resetsAt: w["resetsAt"],
+        settledMicroUsd: w["settledMicroUsd"],
+      };
+    };
+    const parseTopUp = (): PlanTopUpUsageV2 | undefined => {
+      const obj = raw["topUp"];
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+        return undefined;
+      }
+      const t = obj as Record<string, unknown>;
+      if (
+        typeof t["balanceMicroUsd"] !== "number" ||
+        typeof t["heldMicroUsd"] !== "number" ||
+        typeof t["availableMicroUsd"] !== "number"
+      ) {
+        return undefined;
+      }
+      return {
+        availableMicroUsd: t["availableMicroUsd"],
+        balanceMicroUsd: t["balanceMicroUsd"],
+        heldMicroUsd: t["heldMicroUsd"],
+      };
+    };
+    const parseFree = (): PlanFreeUsageV2 | undefined => {
+      const obj = raw["free"];
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+        return undefined;
+      }
+      const f = obj as Record<string, unknown>;
+      const status = f["poolStatus"];
+      if (
+        typeof f["limitMicroUsd"] !== "number" ||
+        typeof f["usedMicroUsd"] !== "number" ||
+        typeof f["remainingMicroUsd"] !== "number" ||
+        typeof f["requestsUsed"] !== "number" ||
+        typeof f["requestsLimit"] !== "number" ||
+        typeof f["resetsAt"] !== "number" ||
+        (status !== "available" &&
+          status !== "ip_limit_reached" &&
+          status !== "overflow_limit_reached" &&
+          status !== "personal_limit_reached" &&
+          status !== "shared_pool_exhausted")
+      ) {
+        return undefined;
+      }
+      return {
+        limitMicroUsd: f["limitMicroUsd"],
+        poolStatus: status,
+        remainingMicroUsd: f["remainingMicroUsd"],
+        requestsLimit: f["requestsLimit"],
+        requestsUsed: f["requestsUsed"],
+        resetsAt: f["resetsAt"],
+        usedMicroUsd: f["usedMicroUsd"],
+      };
+    };
+    const asOf = optionalTime("asOf");
+    const monthly = parseWindow("monthly");
+    const fiveHour = parseWindow("fiveHour");
+    const weekly = parseWindow("weekly");
+    const topUp = parseTopUp();
+    const free = parseFree();
+    const limitingWindowRaw = raw["limitingWindow"];
+    const limitingWindow =
+      limitingWindowRaw === "none" ||
+      limitingWindowRaw === "monthly" ||
+      limitingWindowRaw === "five_hour" ||
+      limitingWindowRaw === "weekly" ||
+      limitingWindowRaw === "free_pass" ||
+      limitingWindowRaw === "free_ip" ||
+      limitingWindowRaw === "free_pool" ||
+      limitingWindowRaw === "free_overflow"
+        ? limitingWindowRaw
+        : undefined;
+    const planIdRaw = raw["planId"];
+    const planId =
+      planIdRaw === "professional" ||
+      planIdRaw === "pro" ||
+      planIdRaw === "business"
+        ? planIdRaw
+        : undefined;
     return {
+      ...(asOf !== undefined ? { asOf } : {}),
+      ...(fiveHour ? { fiveHour } : {}),
       ...(fiveHourResetsAt !== undefined ? { fiveHourResetsAt } : {}),
       ...(fiveHourUsedPercent !== undefined ? { fiveHourUsedPercent } : {}),
+      ...(free ? { free } : {}),
       ...(freeResetsAt !== undefined ? { freeResetsAt } : {}),
       ...(freeUsedPercent !== undefined ? { freeUsedPercent } : {}),
+      ...(limitingWindow ? { limitingWindow } : {}),
       ...(mode ? { mode } : {}),
+      ...(monthly ? { monthly } : {}),
+      ...(planId ? { planId } : {}),
       resetsAt,
+      ...(raw["schemaVersion"] === 2 ? { schemaVersion: 2 as const } : {}),
+      ...(typeof raw["seats"] === "number" ? { seats: raw["seats"] } : {}),
+      ...(topUp ? { topUp } : {}),
       ...(topUpBalanceUsd !== undefined ? { topUpBalanceUsd } : {}),
       usedPercent,
+      ...(weekly ? { weekly } : {}),
       ...(weeklyResetsAt !== undefined ? { weeklyResetsAt } : {}),
       ...(weeklyUsedPercent !== undefined ? { weeklyUsedPercent } : {}),
     };

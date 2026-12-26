@@ -1,6 +1,6 @@
 # Teyrin privacy policy
 
-Last updated: 24 December 2026.
+Last updated: 26 December 2026.
 
 Teyrin is made by FIELDRADAR LTD, a company registered in England and Wales
 (number 17347198). In this policy, "we" means FIELDRADAR LTD. You can reach us at
@@ -9,8 +9,8 @@ hello@teyrin.app.
 ## In short
 
 Teyrin runs on your computer. There is no Teyrin account and no Teyrin server
-that holds your data. Teyrin has no analytics, no advertising and no automatic
-crash reports.
+that holds your data. The desktop and phone apps have no analytics, no
+advertising and no automatic crash reports.
 
 ## What is kept on your computer
 
@@ -70,30 +70,28 @@ crash reports.
   it. The service sees both network addresses while they are connected. It keeps a
   daily count of how much each computer sends, under a random-looking number and
   not your name.
-- **Reporting a reply.** If you report a reply from the phone app, your reason, any
+- **Reporting a reply.** If you report a reply, your reason, any
   note and the app version are e-mailed to us. The reply is included only if you
   choose. We use reports to make Teyrin safer.
-- **Optional paid plans and free starter models.** If you subscribe to Teyrin
-  Plus or Pro, buy Extra AI Credit, or explicitly turn on free starter models,
+- **Optional paid plans and free starter model.** If you subscribe to Teyrin
+  Plus or Pro, buy Extra AI Credit, or explicitly turn on the free starter model,
   purchases are sold through Onelink (Stripe Managed Payments) acting as
   Merchant of Record on behalf of FIELDRADAR LTD (shown as “Sold through
   Onelink” at checkout).
   Our billing service on Cloudflare stores only opaque subscription and device
   IDs plus anonymous usage totals — never your name, e-mail address, card
-  details or chat contents. For free starter models, the billing service also
+  details or chat contents. For the free starter model, the billing service also
   stores a daily one-way hash of your network (IP) address to prevent abuse of
   the free daily limit; old daily counters are deleted automatically after two
-  days. Included model requests are forwarded to Fireworks AI (with optional
-  failover to DeepInfra or Cloudflare Workers AI) under zero data retention and
-  are not used to train AI models. If you do not subscribe, opt into free
-  starter models, or choose to view plans in Settings, your computer never
+  days. Included model requests go through that service to DeepInfra, a company in the United States that runs the models on its own computers there. It agrees to keep what you send only for as long as it takes to answer, except where the law, security or abuse checks require more, and not to train AI models with it. If you do not subscribe, opt into the free
+  starter model, or choose to view plans in Settings, your computer never
   contacts our billing service.
 - **Model lists and prices.** Once you connect a cloud provider, Teyrin
   regularly downloads public model information from that provider, OpenRouter and
   models.dev. If you add an Artificial Analysis key, it also downloads their
   model ratings. These requests contain no chats or files.
 - **Updates.** A released copy asks the update address built into it for the
-  latest version when it opens, once a day while it stays open, and when you open
+  latest version when it opens, about once an hour while it stays open, and when you open
   Settings → About. The update server sees your IP address, as any web server
   does.
 
@@ -167,8 +165,11 @@ Teyrin safer.
 
 ## This website and e-mail
 
-teyrin.app sets no cookies and has no analytics. Cloudflare hosts it and, like any
-web host, handles your IP address to deliver the pages and keep them secure.
+teyrin.app sets no cookies and does not track you across sites. It uses
+privacy-first Cloudflare Web Analytics (cookie-free, aggregated page views and
+performance counts without personal profiles or advertising) to understand how
+visitors find and read the site. Cloudflare hosts the site and, like any web
+host, handles your IP address to deliver the pages and keep them secure.
 
 If you e-mail us, Cloudflare passes the message on and Google stores it in our
 mailbox. We use your address and what you wrote to answer you and to run

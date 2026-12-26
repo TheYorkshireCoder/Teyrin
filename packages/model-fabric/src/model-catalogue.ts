@@ -585,6 +585,7 @@ export type LiveModelsProviderId =
   | "deepseek"
   | "google"
   | "minimax"
+  | "mistral"
   | "nvidia"
   | "openai";
 
@@ -649,6 +650,12 @@ const PROVIDER_MODELS_ENDPOINTS: Readonly<
     displayName: "Google Gemini",
     origin: "https://generativelanguage.googleapis.com",
     path: "/v1beta/models",
+  },
+  mistral: {
+    authKind: "bearer",
+    displayName: "Mistral AI",
+    origin: "https://api.mistral.ai",
+    path: "/v1/models",
   },
   nvidia: {
     authKind: "bearer",

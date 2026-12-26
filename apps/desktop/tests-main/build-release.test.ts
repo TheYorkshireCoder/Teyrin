@@ -32,9 +32,9 @@ function fixture() {
     join(project, "app.json"),
     JSON.stringify({
       expo: {
-        android: { package: "com.example.app" },
+        android: { package: "com.fieldradar.app" },
         name: "FieldRadar",
-        ios: { bundleIdentifier: "com.example.app" },
+        ios: { bundleIdentifier: "com.fieldradar.app" },
         version: "2.4.0",
       },
     }),
@@ -149,7 +149,7 @@ test("discovers a project folder without running anything", () => {
     ]);
     assert.equal(
       discovery.toolchain.storeIdentifiers.androidApplicationId,
-      "com.example.app",
+      "com.fieldradar.app",
     );
     assert.deepEqual(commands, []);
   } finally {
@@ -715,7 +715,7 @@ test("a remote EAS build is tracked, polled, downloaded and stored", async () =>
               id: "eas_build_1",
               metadata: {
                 appBuildVersion: "591",
-                appIdentifier: "com.example.app",
+                appIdentifier: "com.fieldradar.app",
                 appVersion: "2.4.0",
                 buildProfile: "preview",
               },
@@ -738,7 +738,7 @@ test("a remote EAS build is tracked, polled, downloaded and stored", async () =>
               id: "eas_build_1",
               metadata: {
                 appBuildVersion: "591",
-                appIdentifier: "com.example.app",
+                appIdentifier: "com.fieldradar.app",
                 appVersion: "2.4.0",
                 buildProfile: "preview",
               },
@@ -1101,7 +1101,7 @@ test("the native chat build.run tool routes a remote build through a durable ope
               id: "eas_tool_1",
               metadata: {
                 appBuildVersion: "591",
-                appIdentifier: "com.example.app",
+                appIdentifier: "com.fieldradar.app",
                 appVersion: "2.4.0",
                 buildProfile: "preview",
               },
@@ -1124,7 +1124,7 @@ test("the native chat build.run tool routes a remote build through a durable ope
               id: "eas_tool_1",
               metadata: {
                 appBuildVersion: "591",
-                appIdentifier: "com.example.app",
+                appIdentifier: "com.fieldradar.app",
                 appVersion: "2.4.0",
                 buildProfile: "preview",
               },
@@ -1287,7 +1287,7 @@ test("a simulated Google Play release uploads, publishes exactly and reads statu
       },
     });
     credentials.saveGooglePlay({
-      clientEmail: "publisher@example-project.iam.gserviceaccount.com",
+      clientEmail: "publisher@fieldradar.iam.gserviceaccount.com",
       privateKeyPem: privateKey
         .export({ format: "pem", type: "pkcs8" })
         .toString(),
@@ -1412,7 +1412,7 @@ test("a simulated Google Play release uploads, publishes exactly and reads statu
           defaultTrack: "production",
           displayName: "Google Play",
           id: "google-play",
-          identifier: "com.example.app",
+          identifier: "com.fieldradar.app",
           kind: "google_play",
           platform: "android",
         },
@@ -1469,7 +1469,7 @@ test("a simulated Google Play release uploads, publishes exactly and reads statu
     assert.equal(published.stage, "published");
     assert.ok(
       urls.some((entry) =>
-        entry.includes("/applications/com.example.app/edits/edit_"),
+        entry.includes("/applications/com.fieldradar.app/edits/edit_"),
       ),
     );
     assert.ok(urls.some((entry) => entry.includes("/tracks/production")));
@@ -1491,7 +1491,7 @@ test("store keys are encrypted, never reported, and scoped to one call", async (
       },
     });
     const status = credentials.saveGooglePlay({
-      clientEmail: "publisher@example-project.iam.gserviceaccount.com",
+      clientEmail: "publisher@fieldradar.iam.gserviceaccount.com",
       privateKeyPem: privateKey
         .export({ format: "pem", type: "pkcs8" })
         .toString(),
@@ -1499,14 +1499,14 @@ test("store keys are encrypted, never reported, and scoped to one call", async (
     assert.equal(status.googlePlay.configured, true);
     assert.equal(
       status.googlePlay.clientEmail,
-      "publisher@example-project.iam.gserviceaccount.com",
+      "publisher@fieldradar.iam.gserviceaccount.com",
     );
     assert.equal(JSON.stringify(status).includes("PRIVATE KEY"), false);
     const seen = await credentials.withGooglePlay(async (serviceAccount) => {
       assert.match(serviceAccount.privateKeyPem, /BEGIN PRIVATE KEY/u);
       return serviceAccount.clientEmail;
     });
-    assert.equal(seen, "publisher@example-project.iam.gserviceaccount.com");
+    assert.equal(seen, "publisher@fieldradar.iam.gserviceaccount.com");
     assert.equal(
       credentials.remove("google_play").googlePlay.configured,
       false,
@@ -1642,7 +1642,7 @@ test("REM-31: pollRelease handles Play inProgress/halted without regressing and 
       },
     });
     credentials.saveGooglePlay({
-      clientEmail: "publisher@example-project.iam.gserviceaccount.com",
+      clientEmail: "publisher@fieldradar.iam.gserviceaccount.com",
       privateKeyPem: rsaKey.export({ format: "pem", type: "pkcs8" }).toString(),
     });
 
@@ -1821,7 +1821,7 @@ test("REM-31: pollRelease handles Play inProgress/halted without regressing and 
           defaultTrack: "production",
           displayName: "Google Play",
           id: "google-play",
-          identifier: "com.example.app",
+          identifier: "com.fieldradar.app",
           kind: "google_play",
           platform: "android",
         },
@@ -1829,7 +1829,7 @@ test("REM-31: pollRelease handles Play inProgress/halted without regressing and 
           defaultTrack: "internal",
           displayName: "Google Play Internal",
           id: "google-play-internal",
-          identifier: "com.example.app",
+          identifier: "com.fieldradar.app",
           kind: "google_play",
           platform: "android",
         },

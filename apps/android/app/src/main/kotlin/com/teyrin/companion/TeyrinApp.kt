@@ -203,6 +203,9 @@ fun TeyrinApp(
                         state = state,
                         initialDraft = pendingDraft,
                         onEditQueuedMessage = viewModel::editQueuedMessage,
+                        onRetryRejectedDraft = viewModel::retryRejectedDraft,
+                        onRestoreRejectedDraft = viewModel::restoreRejectedDraft,
+                        onDismissRejectedDraft = viewModel::dismissRejectedDraft,
                         onBack = {
                             if (state.isIncognito) {
                                 viewModel.clearAndExitIncognito()

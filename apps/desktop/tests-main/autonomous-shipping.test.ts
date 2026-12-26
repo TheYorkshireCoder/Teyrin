@@ -288,7 +288,10 @@ test("workspaces.merge supports Sandbox-copy workspaces (clean merge + checkpoin
       };
     }
     if (script.includes("teyrin-checkpoint-index")) {
-      return { exitCode: 0, output: `${cpSha}\n${afterSha}\nmain\n` };
+      return {
+        exitCode: 0,
+        output: `__TEYRIN_CP__:${cpSha}\t${afterSha}\tmain\n`,
+      };
     }
     return { exitCode: 0, output: "" };
   });

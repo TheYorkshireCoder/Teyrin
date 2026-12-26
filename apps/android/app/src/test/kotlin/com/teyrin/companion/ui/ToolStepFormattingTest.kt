@@ -16,11 +16,11 @@ class ToolStepFormattingTest {
             name = "code.read",
             label = "Reading code",
             status = "completed",
-            argsPreview = """{"path":"/Users/developer/Projects/sample-app/apps/web/example.ts"}""",
+            argsPreview = """{"path":"/Users/hedley/Developer/PPC Lab/apps/web/dhtmlx-spike.ts"}""",
             durationMs = 12,
         )
-        assertEquals("Read web/example.ts", formatToolStepLabel(readStep, isActive = false))
-        assertEquals("Reading web/example.ts…", formatToolStepLabel(readStep, isActive = true))
+        assertEquals("Read web/dhtmlx-spike.ts", formatToolStepLabel(readStep, isActive = false))
+        assertEquals("Reading web/dhtmlx-spike.ts…", formatToolStepLabel(readStep, isActive = true))
 
         val cmdStep = ToolStepDto(
             id = "2",

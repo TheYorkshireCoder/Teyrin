@@ -52,10 +52,28 @@ public final class AppStore {
 
     private var codeWorkspaces: [CodeWorkspace] = []
     private var activeCodeWorkspaceId: String?
+    private struct AttachmentFingerprint: Equatable {
+        let fileName: String
+        let mimeType: String
+        let data: Data
+    }
+
+    private struct SubmissionFingerprint: Equatable {
+        let conversationId: String?
+        let prompt: String
+        let projectId: String?
+        let codeWorkspaceId: String?
+        let mode: String?
+        let selectedModel: String
+        let isIncognito: Bool
+        let isLocalOnly: Bool
+        let attachments: [AttachmentFingerprint]
+    }
+
     private var drafts: [String: String] = [:]
-    /// The last message that may or may not have arrived. Sending it again
-    /// uses the same id, so the computer can't start it twice.
-    private var uncertain: (id: String, text: String, conversationId: String?)?
+    /// The last message that may or may not have arrived. Sending the exact same
+    /// submission again reuses its id, so the computer can't start it twice.
+    private var uncertain: (id: String, fingerprint: SubmissionFingerprint)?
     private var early: [JSONValue] = []
     private var finishedRuns: [String] = []
     private var sequence = 0
@@ -331,7 +349,24 @@ public final class AppStore {
             return
         }
         let before = chat
-        let isRepeat = uncertain.map { $0.text == prompt && $0.conversationId == before.id } ?? false
+        let effectiveProjectId = before.isIncognito ? nil : activeProjectId
+        let effectiveCodeWorkspaceId = before.isIncognito ? nil : codeWorkspaces.first {
+            $0.id == activeCodeWorkspaceId && ($0.projectId == nil || $0.projectId == activeProjectId)
+        }?.id
+        let fingerprint = SubmissionFingerprint(
+            conversationId: before.id,
+            prompt: prompt,
+            projectId: effectiveProjectId,
+            codeWorkspaceId: effectiveCodeWorkspaceId,
+            mode: mode,
+            selectedModel: selectedModel,
+            isIncognito: before.isIncognito,
+            isLocalOnly: before.isLocalOnly,
+            attachments: attachments.map {
+                AttachmentFingerprint(fileName: $0.fileName, mimeType: $0.mimeType, data: $0.data)
+            }
+        )
+        let isRepeat = uncertain?.fingerprint == fingerprint
         let messageId = isRepeat ? uncertain!.id : "out_\(UUID().uuidString.lowercased())"
         chat.messages.append(ChatMessage(
             id: messageId, role: "user", content: prompt, attachedNames: attachments.map(\.fileName)
@@ -356,7 +391,7 @@ public final class AppStore {
             forget(CompanionError.unpaired(expired: expired).localizedDescription)
         } catch {
             if case CompanionError.refused(let status, _) = error, status < 500 { uncertain = nil }
-            else { uncertain = (messageId, prompt, before.id) }
+            else { uncertain = (messageId, fingerprint) }
             guard phase == .paired else { return }
             if !before.isIncognito { drafts[before.id ?? "new"] = text }
             if !(error is CancellationError) { notice = error.localizedDescription }

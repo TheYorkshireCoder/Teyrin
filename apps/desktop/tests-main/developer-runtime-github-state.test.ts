@@ -36,7 +36,7 @@ function grant() {
     classificationCeiling: "confidential",
     connectionId: connection().id,
     contractVersion: "developer_connection_v1",
-    displayName: "example-org/sample-app",
+    displayName: "TheYorkshireCoder/FieldRadar",
     grantedAt: checkedAt,
     id: "grant_github_state",
     provider: "github",
@@ -59,7 +59,7 @@ function cache(stale: boolean) {
     repositories: [
       {
         defaultBranch: "main",
-        fullName: "example-org/sample-app",
+        fullName: "TheYorkshireCoder/FieldRadar",
         private: true,
         providerRepositoryId: "repo_1",
       },
@@ -165,7 +165,7 @@ test("getState returns cached GitHub state without live discovery", async () => 
     assert.equal(states.length, 10);
     assert.equal(
       states[0]?.githubRepositories[0]?.fullName,
-      "example-org/sample-app",
+      "TheYorkshireCoder/FieldRadar",
     );
     assert.equal(states[0]?.github.discovery.stale, false);
     assert.ok(elapsed < 500, `cached state took ${elapsed.toFixed(1)}ms`);
@@ -203,7 +203,7 @@ test("stale GitHub state starts one coalesced background refresh", async () => {
       return [
         {
           defaultBranch: "main",
-          fullName: "example-org/sample-app",
+          fullName: "TheYorkshireCoder/FieldRadar",
           isPrivate: true,
           providerRepositoryId: "repo_1",
         },

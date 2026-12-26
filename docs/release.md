@@ -33,6 +33,21 @@ Before a trusted distribution or any auto-update channel is enabled:
 
 No certificate, credential, or signing key belongs in this repository.
 
+## Microsoft Store
+
+The free route, and the one planned for release: Microsoft signs the package, so
+steps 1 and 2 above aren't needed. On Windows, with Developer Mode on:
+
+- `corepack pnpm --filter @teyrin/desktop pack:store` makes the package to upload. Add
+  `--trial` before the name is reserved.
+- `node apps/desktop/scripts/windows-store.mjs try` installs it on that PC and checks
+  that it opens and where its files went. `remove` takes it off.
+
+The account, listing and what differs in that copy are in
+[`store/microsoft-store.md`](store/microsoft-store.md); the test list is
+[`store/windows-test.md`](store/windows-test.md). If the logo changes, run
+`node scripts/windows-store-icons.mjs` in `apps/desktop`.
+
 # Linux
 
 `corepack pnpm --filter @teyrin/desktop pack:linux` makes `.deb` and `.rpm`

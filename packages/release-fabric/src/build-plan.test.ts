@@ -16,9 +16,9 @@ const EXPO = discoverProject({
     }),
     "app.json": JSON.stringify({
       expo: {
-        name: "SampleApp",
-        android: { package: "com.sampleapp.app" },
-        ios: { bundleIdentifier: "com.sampleapp.app" },
+        name: "ClearGap",
+        android: { package: "com.cleargap.app" },
+        ios: { bundleIdentifier: "com.cleargap.app" },
       },
     }),
     "eas.json": "{}",
@@ -30,7 +30,7 @@ function profile() {
     createdAt: "2026-12-06T10:00:00.000Z",
     profileId: "profile_clear",
     projectId: "project_clear",
-    projectName: "SampleApp",
+    projectName: "ClearGap",
     toolchain: EXPO,
   });
 }

@@ -66,8 +66,8 @@ test("Google Play edits, bundle upload, track assignment and commit use official
     fetchImplementation,
     now: NOW,
   });
-  const edit = await client.createEdit("com.example.app");
-  assert.deepEqual(edit, { editId: "edit_123", packageName: "com.example.app" });
+  const edit = await client.createEdit("com.fieldradar.app");
+  assert.deepEqual(edit, { editId: "edit_123", packageName: "com.fieldradar.app" });
   const upload = await client.uploadBundle(edit, new Uint8Array([1, 2, 3]));
   assert.equal(upload.versionCode, 431);
   await client.assignTrack({
@@ -223,7 +223,7 @@ test("Google Play track assignment preserves unrelated releases", async () => {
     fetchImplementation,
   });
   await client.assignTrack({
-    edit: { editId: "edit_1", packageName: "com.example.app" },
+    edit: { editId: "edit_1", packageName: "com.fieldradar.app" },
     releaseName: "2.4.0",
     status: "completed",
     track: "internal",
@@ -360,10 +360,10 @@ test("Google Play listings are read and updated inside an edit", async () => {
     accessToken: async () => "ya29.token_abcdefghijklmnop",
     fetchImplementation,
   });
-  const listings = await client.listListings("com.example.app");
+  const listings = await client.listListings("com.fieldradar.app");
   assert.equal(listings[0]?.title, "FieldRadar");
   await client.updateListing({
-    edit: { editId: "edit_meta", packageName: "com.example.app" },
+    edit: { editId: "edit_meta", packageName: "com.fieldradar.app" },
     language: "en-US",
     title: "FieldRadar 2",
   });

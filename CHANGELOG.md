@@ -12,6 +12,40 @@ All notable changes are recorded here using the Keep a Changelog structure.
   it or put words around it. On Android, one button pastes the link and pairs, and
   the boxes asking for details the computer never showed are gone.
 
+## 0.10.8 (26 December 2026)
+
+### Added
+
+- **Optional hosted plans & free starter model:** Plus (£12/month inc. VAT,
+  $6.50 wholesale monthly allowance on up to 3 computers), Pro (£30/month inc.
+  VAT, $20 wholesale allowance on up to 5 computers), an optional anonymous free
+  starter model, and optional £10 Extra AI Credit top-ups ($8 wholesale, never
+  spent automatically — only when you set an explicit temporary spending cap in
+  Settings). Powered by zero-retention DeepInfra models (DeepSeek V4.1 Flash,
+  GLM-5.3, Kimi K3.1 Pro, and always-on Nemotron 3.5 Lightning Free) with
+  automatic carryover of unused top-up credit.
+- **Mistral AI provider:** built-in support for Mistral AI API keys (including
+  Mistral Large, Mistral Small, Codestral and live model discovery).
+- **Try an instant offline example on first launch:** explore a realistic
+  interactive quote comparison right away before connecting any AI provider.
+- **Auditable citations & 3-way spreadsheet merge:** per-message citation
+  scoping, clickable workspace source links, stale-file notices when a cited
+  file changes, exact minor-unit quote comparison workbooks, and 3-way merge on
+  revised priced workbooks that preserves unrelated manual edits.
+
+### Fixed
+
+- **Work Studio & Split Pane:** persisted per-sheet drafts, per-file Undo/Redo,
+  direct "Open in Work Studio" for tabular previews, and fixed an infinite
+  reload when opening Work Studio inside the Split Pane.
+- **Workspace undo & safety:** path-scoped Git undo preserves unrelated staged
+  files across HEAD moves, non-Git snapshots verify SHA-256 digests, and
+  streaming replies strip incomplete trailing citation tags cleanly.
+- **Efficiency & cost accuracy:** deduplicated repeat read-only document/file
+  inspections, added resumable batch agent runs, eliminated crash reservation
+  leakage on resumed parallel campaigns, and updated monthly cost-per-task to
+  reflect all-in spend.
+
 ## 0.10.7 (25 December 2026)
 
 ### Added

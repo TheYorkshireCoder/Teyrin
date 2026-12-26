@@ -41,6 +41,7 @@ import { CodeRemoteStatusPill } from "./CodeRemoteStatusPill";
 import { Composer, type ChatMode, type ChatModePreference } from "./Composer";
 import { IncognitoBanner } from "./IncognitoBanner";
 import { MessageItem } from "./MessageItem";
+import { OfflineQuoteExampleCard } from "./OfflineQuoteExampleCard";
 import { SplitPane } from "./SplitPane";
 import { VoiceModeOverlay } from "./VoiceModeOverlay";
 
@@ -208,7 +209,8 @@ export interface ChatViewProps {
   ) => Promise<void> | void;
   readonly onJumpToConversation: (conversationId: string) => void;
   readonly onOpenDrawer: (
-    kind: "artifact" | "browser" | "code" | "decisions" | "sources",
+    kind:
+      "artifact" | "browser" | "code" | "decisions" | "sources" | "work_studio",
     options?: {
       readonly selectedId?: string;
       readonly title?: string;
@@ -245,6 +247,7 @@ export interface ChatViewProps {
   readonly pendingApprovalCount?: number;
   readonly onResumeConversation?: (conversationId: string) => void;
   readonly onOpenReturnArtifact?: (artifact: DesktopArtifactView) => void;
+  readonly openOfflineExampleToken?: number;
 }
 
 export function ChatView({
@@ -340,7 +343,14 @@ export function ChatView({
   pendingApprovalCount = 0,
   onResumeConversation,
   onOpenReturnArtifact,
+  openOfflineExampleToken = 0,
 }: ChatViewProps) {
+  const [showOfflineExample, setShowOfflineExample] = useState(false);
+  useEffect(() => {
+    if (openOfflineExampleToken > 0) {
+      setShowOfflineExample(true);
+    }
+  }, [openOfflineExampleToken]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
@@ -1358,6 +1368,14 @@ export function ChatView({
                     >
                       <Icon name="spark" /> Connect an AI to get started
                     </button>
+                    <button
+                      className="secondary-button"
+                      data-testid="try-offline-example"
+                      onClick={() => setShowOfflineExample(true)}
+                      type="button"
+                    >
+                      Try an offline example
+                    </button>
                   </div>
                 ) : privacyMode === "incognito" ? (
                   <div className="chat-welcome__prompts">
@@ -1420,6 +1438,30 @@ export function ChatView({
                   </div>
                 )}
               </section>
+              {showOfflineExample && (
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "center",
+                    padding: "0 1rem 1rem",
+                  }}
+                >
+                  <OfflineQuoteExampleCard
+                    {...(onConnectAi
+                      ? {
+                          onConnectAi: () => {
+                            setShowOfflineExample(false);
+                            onConnectAi();
+                          },
+                        }
+                      : {})}
+                    onUseOwnFiles={() => {
+                      setShowOfflineExample(false);
+                      onPickFile();
+                    }}
+                  />
+                </div>
+              )}
               {composerNode}
               {privacyMode === "standard" &&
                 (recentReturnArtifact ||
@@ -1535,8 +1577,12 @@ export function ChatView({
                     onApprovePlan={onApprovePlan}
                     onArtifactAction={onArtifactAction}
                     onBranchFromMessage={onBranchFromMessage}
-                    onCitationClick={(citeId) =>
+                    onCitationClick={(citeId, msgCitations) =>
                       onOpenDrawer("sources", {
+                        payload: {
+                          citations: msgCitations,
+                          messageId: message.id,
+                        },
                         selectedId: citeId,
                         title: "Sources",
                       })
@@ -1625,8 +1671,14 @@ export function ChatView({
                     }
                     onConnectAi={onConnectAi}
                     onOpenModelsSettings={onOpenModelsSettings}
-                    onOpenSources={() =>
-                      onOpenDrawer("sources", { title: "Sources" })
+                    onOpenSources={(msgCitations) =>
+                      onOpenDrawer("sources", {
+                        payload: {
+                          citations: msgCitations,
+                          messageId: message.id,
+                        },
+                        title: "Sources",
+                      })
                     }
                     onPreviewArtifact={(artifact, initialPage, previewPages) =>
                       void openRichArtifactPreview(
@@ -1726,6 +1778,43 @@ export function ChatView({
         }
         onDeleteDecision={onDeleteDecision}
         onOpenInCode={onOpenCodeView}
+        projectFiles={mentionableFiles}
+        onOpenFileLocator={(locator) => {
+          const match = /^workspace-file:\/\/([^#?/]+)/iu.exec(locator);
+          const fileId = match?.[1];
+          const matchedFile = fileId
+            ? mentionableFiles.find((f) => f.fileId === fileId)
+            : undefined;
+          const isTabular = Boolean(
+            matchedFile &&
+            [
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              "text/csv",
+            ].includes(matchedFile.mediaType),
+          );
+          if (isTabular && matchedFile) {
+            onOpenDrawer("work_studio", {
+              payload: {
+                projectId:
+                  matchedFile.projectId ?? activeProjectId ?? "general",
+                projectName: activeProjectName ?? "Project",
+                sourceFileId: matchedFile.fileId,
+              },
+              title: "Work Studio",
+            });
+          } else {
+            onOpenProjects?.();
+          }
+        }}
+        onOpenWorkStudio={() =>
+          onOpenDrawer("work_studio", {
+            payload: {
+              projectId: activeProjectId ?? "general",
+              projectName: activeProjectName ?? "Project",
+            },
+            title: "Work Studio",
+          })
+        }
         onShellRunningChange={scopedCodePane?.setShellRunning}
         onAddReviewNote={(location, note) => {
           const context = `Review note for ${JSON.stringify(location)}\n${note}`;

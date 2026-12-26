@@ -1355,7 +1355,7 @@ test("persists and invalidates an account-scoped GitHub discovery cache without 
       repositories: [
         {
           defaultBranch: "main",
-          fullName: "example-org/sample-app",
+          fullName: "TheYorkshireCoder/FieldRadar",
           private: true,
           providerRepositoryId: "repo_1",
         },

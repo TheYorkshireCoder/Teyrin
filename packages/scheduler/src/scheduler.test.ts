@@ -556,3 +556,385 @@ test("non-retryable errors and committed-write failures never retry and redact a
     state.close();
   }
 });
+
+test("Finding 5: pausing, deleting, or rescheduling a queued job during an earlier run prevents it from starting", async () => {
+  const state = fixture(new Date("2026-12-01T08:55:00.000Z"));
+  try {
+    const job1 = state.repository.create({
+      ...baseRequest,
+      cadence: { kind: "daily", localTime: "09:00" },
+      idempotencyKey: "f5_job1",
+      name: "Job 1",
+      timeZone: "UTC",
+    });
+    const job2 = state.repository.create({
+      ...baseRequest,
+      cadence: { kind: "daily", localTime: "09:00" },
+      idempotencyKey: "f5_job2",
+      name: "Job 2 (paused mid-tick)",
+      timeZone: "UTC",
+    });
+    const job3 = state.repository.create({
+      ...baseRequest,
+      cadence: { kind: "daily", localTime: "09:00" },
+      idempotencyKey: "f5_job3",
+      name: "Job 3 (deleted mid-tick)",
+      timeZone: "UTC",
+    });
+    const job4 = state.repository.create({
+      ...baseRequest,
+      cadence: { kind: "daily", localTime: "09:00" },
+      idempotencyKey: "f5_job4",
+      name: "Job 4 (rescheduled mid-tick)",
+      timeZone: "UTC",
+    });
+
+    state.setNow(new Date("2026-12-01T09:00:00.000Z"));
+
+    const started: string[] = [];
+    let releaseFirst!: () => void;
+    const firstBlocked = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstStarted!: () => void;
+    const waitForFirstStart = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+
+    const engine = new ScheduledTasksEngineV1({
+      executionContext: () => ({ deviceId: "device_a", online: true }),
+      executor: {
+        execute: async (schedule) => {
+          started.push(schedule.scheduleId);
+          if (started.length === 1) {
+            firstStarted();
+            await firstBlocked;
+          }
+          return { costUsdCents: 1, outputSummary: "ok", taskId: "task_f5" };
+        },
+      },
+      now: state.clock,
+      repository: state.repository,
+    });
+
+    const tickPromise = engine.tick();
+    await waitForFirstStart;
+
+    // Mutate all other queued jobs while the first job is running.
+    const firstId = started[0]!;
+    for (const candidate of [job1, job2, job3, job4]) {
+      if (candidate.scheduleId === firstId) continue;
+      if (candidate.scheduleId === job2.scheduleId) {
+        state.repository.pause({
+          expectedRevision: candidate.revision,
+          idempotencyKey: "f5_pause_2",
+          scheduleId: candidate.scheduleId,
+        });
+      } else if (candidate.scheduleId === job3.scheduleId) {
+        state.repository.delete({
+          expectedRevision: candidate.revision,
+          idempotencyKey: "f5_del_3",
+          scheduleId: candidate.scheduleId,
+        });
+      } else if (candidate.scheduleId === job4.scheduleId) {
+        state.repository.update(
+          {
+            ...baseRequest,
+            cadence: { kind: "daily", localTime: "18:30" },
+            idempotencyKey: "f5_resched_4",
+            name: candidate.name,
+            timeZone: "UTC",
+          },
+          {
+            expectedRevision: candidate.revision,
+            scheduleId: candidate.scheduleId,
+          },
+        );
+      } else {
+        state.repository.pause({
+          expectedRevision: candidate.revision,
+          idempotencyKey: "f5_pause_1",
+          scheduleId: candidate.scheduleId,
+        });
+      }
+    }
+
+    releaseFirst();
+    await tickPromise;
+
+    assert.deepEqual(started, [firstId]);
+    assert.equal(state.repository.get(job2.scheduleId).status, "paused");
+    assert.equal(state.repository.get(job3.scheduleId).status, "deleted");
+    assert.equal(
+      state.repository.get(job4.scheduleId).nextRunAt,
+      "2026-12-01T18:30:00.000Z",
+    );
+    // Direct claimRun with a stale revision must also fail closed.
+    const staleClaim = state.repository.claimRun(
+      job2,
+      "2026-12-01T09:00:00.000Z",
+    );
+    assert.equal(staleClaim.claimed, false);
+  } finally {
+    state.close();
+  }
+});
+
+test("Finding 6: editing a running job's cadence preserves the new schedule after completion and restart", async () => {
+  const state = fixture(new Date("2026-12-01T08:55:00.000Z"));
+  try {
+    const daily = state.repository.create({
+      ...baseRequest,
+      cadence: { kind: "daily", localTime: "09:00" },
+      idempotencyKey: "f6_daily",
+      name: "Morning briefing",
+      timeZone: "UTC",
+    });
+    const oneOff = state.repository.create({
+      ...baseRequest,
+      cadence: { kind: "one_off", runAt: "2026-12-01T09:00:00.000Z" },
+      idempotencyKey: "f6_once",
+      name: "One-off turned recurring",
+      timeZone: "UTC",
+    });
+
+    state.setNow(new Date("2026-12-01T09:00:00.000Z"));
+    const engine = new ScheduledTasksEngineV1({
+      executionContext: () => ({ deviceId: "device_a", online: true }),
+      executor: {
+        execute: async (schedule) => {
+          if (schedule.scheduleId === daily.scheduleId) {
+            state.repository.update(
+              {
+                ...baseRequest,
+                cadence: { kind: "daily", localTime: "18:30" },
+                idempotencyKey: "f6_daily_edit",
+                name: "Evening briefing",
+                timeZone: "UTC",
+              },
+              {
+                expectedRevision: daily.revision,
+                scheduleId: daily.scheduleId,
+              },
+            );
+          } else if (schedule.scheduleId === oneOff.scheduleId) {
+            state.repository.update(
+              {
+                ...baseRequest,
+                cadence: { kind: "daily", localTime: "14:00" },
+                idempotencyKey: "f6_once_to_daily",
+                name: "Now recurring",
+                timeZone: "UTC",
+              },
+              {
+                expectedRevision: oneOff.revision,
+                scheduleId: oneOff.scheduleId,
+              },
+            );
+          }
+          return { costUsdCents: 1, outputSummary: "done", taskId: "task_f6" };
+        },
+      },
+      now: state.clock,
+      repository: state.repository,
+    });
+
+    await engine.tick();
+
+    const dailyAfter = state.repository.get(daily.scheduleId);
+    assert.equal(dailyAfter.status, "active");
+    assert.equal(dailyAfter.nextRunAt, "2026-12-01T18:30:00.000Z");
+
+    const oneOffAfter = state.repository.get(oneOff.scheduleId);
+    assert.equal(oneOffAfter.status, "active");
+    assert.equal(oneOffAfter.nextRunAt, "2026-12-01T14:00:00.000Z");
+  } finally {
+    state.close();
+  }
+});
+
+test("E05: concurrent overlapping tick calls execute a valid due job exactly once and skip mutated siblings", async () => {
+  const state = fixture(new Date("2026-12-01T08:55:00.000Z"));
+  try {
+    const valid = state.repository.create({
+      ...baseRequest,
+      cadence: { kind: "daily", localTime: "09:00" },
+      idempotencyKey: "e05_valid",
+      name: "Valid job",
+      timeZone: "UTC",
+    });
+    const toPause = state.repository.create({
+      ...baseRequest,
+      cadence: { kind: "daily", localTime: "09:00" },
+      idempotencyKey: "e05_pause",
+      name: "Paused sibling",
+      timeZone: "UTC",
+    });
+    state.setNow(new Date("2026-12-01T09:00:00.000Z"));
+
+    const executed: string[] = [];
+    let releaseFirst!: () => void;
+    const firstBlocked = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstStarted!: () => void;
+    const waitStart = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+
+    const engine = new ScheduledTasksEngineV1({
+      executionContext: () => ({ deviceId: "device_a", online: true }),
+      executor: {
+        execute: async (schedule) => {
+          executed.push(schedule.scheduleId);
+          if (executed.length === 1) {
+            firstStarted();
+            await firstBlocked;
+          }
+          return { costUsdCents: 1, outputSummary: "ok", taskId: "task_e05" };
+        },
+      },
+      now: state.clock,
+      repository: state.repository,
+    });
+
+    const t1 = engine.tick();
+    await waitStart;
+    // Pause the unstarted sibling while the first is still running, then fire a second tick concurrently.
+    const startedId = executed[0]!;
+    const other = startedId === valid.scheduleId ? toPause : valid;
+    state.repository.pause({
+      expectedRevision: other.revision,
+      idempotencyKey: "e05_pause_now",
+      scheduleId: other.scheduleId,
+    });
+    const t2 = engine.tick();
+    releaseFirst();
+    await Promise.all([t1, t2]);
+
+    assert.deepEqual(executed, [startedId]);
+    assert.equal(state.repository.history(startedId).length, 1);
+    assert.equal(state.repository.history(other.scheduleId).length, 0);
+  } finally {
+    state.close();
+  }
+});
+
+test("E06: failed run during cadence edit preserves new schedule across restart and fake clock advance", async () => {
+  const state = fixture(new Date("2026-12-01T08:55:00.000Z"));
+  try {
+    const oneOff = state.repository.create({
+      ...baseRequest,
+      budget: { ...baseRequest.budget, maxRunsPerDay: 3 },
+      cadence: { kind: "one_off", runAt: "2026-12-01T09:00:00.000Z" },
+      idempotencyKey: "e06_once",
+      name: "One-off failing edit",
+      timeZone: "UTC",
+    });
+    const daily = state.repository.create({
+      ...baseRequest,
+      budget: { ...baseRequest.budget, maxRunsPerDay: 3 },
+      cadence: { kind: "daily", localTime: "09:00" },
+      idempotencyKey: "e06_daily",
+      name: "Daily failing edit",
+      timeZone: "UTC",
+    });
+
+    state.setNow(new Date("2026-12-01T09:00:00.000Z"));
+    const firstEngine = new ScheduledTasksEngineV1({
+      executionContext: () => ({ deviceId: "device_a", online: true }),
+      executor: {
+        execute: async (schedule) => {
+          if (schedule.scheduleId === oneOff.scheduleId) {
+            state.repository.update(
+              {
+                ...baseRequest,
+                budget: { ...baseRequest.budget, maxRunsPerDay: 3 },
+                cadence: { kind: "daily", localTime: "14:00" },
+                idempotencyKey: "e06_once_to_daily",
+                name: "Recurring now",
+                timeZone: "UTC",
+              },
+              {
+                expectedRevision: oneOff.revision,
+                scheduleId: oneOff.scheduleId,
+              },
+            );
+          } else {
+            state.repository.update(
+              {
+                ...baseRequest,
+                budget: { ...baseRequest.budget, maxRunsPerDay: 3 },
+                cadence: { kind: "daily", localTime: "18:30" },
+                idempotencyKey: "e06_daily_new_time",
+                name: "Moved evening",
+                timeZone: "UTC",
+              },
+              {
+                expectedRevision: daily.revision,
+                scheduleId: daily.scheduleId,
+              },
+            );
+          }
+          throw new Error("Simulated transient failure");
+        },
+      },
+      now: state.clock,
+      repository: state.repository,
+    });
+    await firstEngine.tick();
+
+    // Simulate restart with a fresh repository + engine over the same store.
+    const reopenedRepo = new ScheduledTasksRepositoryV1(
+      state.store,
+      scope,
+      state.clock,
+    );
+    assert.equal(reopenedRepo.get(oneOff.scheduleId).status, "active");
+    assert.equal(
+      reopenedRepo.get(oneOff.scheduleId).nextRunAt,
+      "2026-12-01T14:00:00.000Z",
+    );
+    assert.equal(
+      reopenedRepo.get(daily.scheduleId).nextRunAt,
+      "2026-12-01T18:30:00.000Z",
+    );
+
+    const laterRuns: string[] = [];
+    const restartedEngine = new ScheduledTasksEngineV1({
+      executionContext: () => ({ deviceId: "device_a", online: true }),
+      executor: {
+        execute: async (schedule) => {
+          laterRuns.push(schedule.scheduleId);
+          return { costUsdCents: 1, outputSummary: "ok", taskId: "task_e06" };
+        },
+      },
+      now: state.clock,
+      repository: reopenedRepo,
+    });
+
+    // Advance past 14:00 -> only oneOff fires; daily stays waiting for 18:30.
+    state.setNow(new Date("2026-12-01T14:05:00.000Z"));
+    await restartedEngine.tick();
+    assert.deepEqual(laterRuns, [oneOff.scheduleId]);
+
+    // Advance past 18:30 -> daily fires once; oneOff does not re-fire.
+    state.setNow(new Date("2026-12-01T18:35:00.000Z"));
+    await restartedEngine.tick();
+    assert.deepEqual(laterRuns, [oneOff.scheduleId, daily.scheduleId]);
+
+    // Original failed run history is preserved on both schedules.
+    assert.equal(reopenedRepo.history(oneOff.scheduleId).length, 2);
+    assert.equal(reopenedRepo.history(daily.scheduleId).length, 2);
+    assert.ok(
+      reopenedRepo
+        .history(oneOff.scheduleId)
+        .some((r) => r.status === "failed"),
+    );
+    assert.ok(
+      reopenedRepo.history(daily.scheduleId).some((r) => r.status === "failed"),
+    );
+  } finally {
+    state.close();
+  }
+});

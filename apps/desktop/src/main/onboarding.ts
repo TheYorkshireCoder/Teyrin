@@ -361,6 +361,24 @@ export async function getOnboardingState(
 
   const localModelsCount = localDiscovery.models.length;
   const runningLocalServer = localDiscovery.servers.some((s) => s.running);
+  const discoveredServerNames = Array.from(
+    new Set(
+      localDiscovery.models
+        .map(
+          (model) =>
+            (model as { readonly server?: string; readonly runtime?: string })
+              .runtime ??
+            (model as { readonly server?: string; readonly runtime?: string })
+              .server ??
+            "",
+        )
+        .filter(Boolean),
+    ),
+  );
+  const serverLabel =
+    discoveredServerNames.length > 0
+      ? ` (${discoveredServerNames.join(", ")})`
+      : "";
   const localAuthStatus: OnboardingProviderAuthStatusV1 =
     localModelsCount > 0 ? "authenticated" : "unavailable";
   providers.push({
@@ -371,7 +389,7 @@ export async function getOnboardingState(
     authStatus: localAuthStatus,
     authSummary:
       localModelsCount > 0
-        ? `${localModelsCount} ${localModelsCount === 1 ? "model" : "models"} on this computer. Free and private.`
+        ? `${localModelsCount} ${localModelsCount === 1 ? "model" : "models"} on this computer${serverLabel}. Free and private.`
         : "No models on this computer yet.",
     command: "ollama",
     confidentialAllowed: true,

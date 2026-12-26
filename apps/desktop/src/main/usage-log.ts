@@ -1203,6 +1203,7 @@ export class UsageLog {
   /** Today's total, the last seven days, the rolling 30-day monthly spend, and cost-per-successful-task. */
   summary(): {
     readonly costPerSuccessfulTaskUsd: number | undefined;
+    readonly directCostPerSuccessfulTaskUsd?: number | undefined;
     readonly month: DayUsageV1;
     readonly partialSpendSuccessfulTasks: number;
     readonly thirtyDays: readonly (DayUsageV1 & { readonly day: string })[];
@@ -1261,6 +1262,10 @@ export class UsageLog {
       month.successfulTasks - month.successfulTasksPartialSpend;
     const costPerSuccessfulTaskUsd =
       completeSuccessfulTasks > 0
+        ? fromMicroUsd(toMicroUsd(month.costUsd) / completeSuccessfulTasks)
+        : undefined;
+    const directCostPerSuccessfulTaskUsd =
+      completeSuccessfulTasks > 0
         ? fromMicroUsd(
             toMicroUsd(month.successfulTasksKnownCostUsd) /
               completeSuccessfulTasks,
@@ -1268,6 +1273,7 @@ export class UsageLog {
         : undefined;
     return {
       costPerSuccessfulTaskUsd,
+      directCostPerSuccessfulTaskUsd,
       month,
       partialSpendSuccessfulTasks: month.successfulTasksPartialSpend,
       thirtyDays,

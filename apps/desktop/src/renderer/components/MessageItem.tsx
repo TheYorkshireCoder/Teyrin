@@ -53,6 +53,7 @@ import {
   type ArtifactPreviewPageV1,
 } from "./ArtifactPreviewDrawer";
 import { OrchestrationCard } from "./OrchestrationCard";
+import { ReportReplyButton, ReportReplyDialog } from "./ReportReply";
 import {
   extractPlanFromMarkdown,
   PlanChecklistCard,
@@ -1006,6 +1007,7 @@ export const MessageItem = memo(function MessageItem({
   const [editDraft, setEditDraft] = useState(message.content);
   const [enablingConfidential, setEnablingConfidential] = useState(false);
   const [memoryUsedOpen, setMemoryUsedOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [routeDisclosureOpen, setRouteDisclosureOpen] = useState(false);
   const routePopoverRef = useRef<HTMLDivElement>(null);
   const routePillRef = useRef<HTMLButtonElement>(null);
@@ -1903,7 +1905,22 @@ export const MessageItem = memo(function MessageItem({
               Actions keep your current privacy and spend limits.
             </p>
           )}
+          {message.content && (
+            <ReportReplyButton
+              onOpen={() => {
+                setRouteDisclosureOpen(false);
+                setReportOpen(true);
+              }}
+            />
+          )}
         </div>
+      )}
+
+      {reportOpen && (
+        <ReportReplyDialog
+          onClose={() => setReportOpen(false)}
+          reply={message.content}
+        />
       )}
 
       {!message.streaming &&

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import {
+  chmod,
   link,
   lstat,
   mkdir,
@@ -2651,19 +2652,65 @@ async function detectHostFileCrlf(
   return crlf > 0 && crlf >= lf;
 }
 
+/** Computes a Git blob SHA-1 OID directly from raw bytes (exact for text and binary). */
+function gitBlobSha1(bytes: Buffer): string {
+  return createHash("sha1")
+    .update(`blob ${bytes.byteLength}\0`, "utf8")
+    .update(bytes)
+    .digest("hex");
+}
+
+async function listCommitTreeOids(
+  hostPath: string,
+  commit: string,
+  run: NonNullable<HostLocalGitV1["runLocalGit"]>,
+  dirs: readonly string[],
+): Promise<Map<string, { readonly mode: string; readonly oid: string }>> {
+  const listed = await run(hostPath, ["ls-tree", "-r", "-z", commit], {
+    maxOutputBytes: 8 * 1024 * 1024,
+    safeDirectories: dirs,
+    timeoutMs: 15_000,
+  });
+  if (listed.exitCode !== 0 || listed.truncated) {
+    throw new HostWorkspaceError(
+      `Undo aborted: could not inspect checkpoint tree ${commit.slice(0, 8)}.`,
+    );
+  }
+  const map = new Map<
+    string,
+    { readonly mode: string; readonly oid: string }
+  >();
+  for (const record of listed.output.split("\0")) {
+    if (!record) continue;
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const meta = record.slice(0, tab).split(" ");
+    const rel = record.slice(tab + 1);
+    const mode = meta[0];
+    const oid = meta[2];
+    if (mode && oid && rel) {
+      map.set(rel, { mode, oid });
+    }
+  }
+  return map;
+}
+
 /**
  * Strictly guarded undo to a checkpoint or `baseCommit` on `hostPath`.
- * Verifies target commits exist BEFORE modifying any working tree files and
- * NEVER wipes untracked files if checkout or restore fails.
+ * Computes the exact paths changed by the undone operations, checks for
+ * external edits or staged conflicts BEFORE touching HEAD/index/files, and
+ * NEVER deletes unrelated untracked work created outside Teyrin.
  */
 export async function hostGitUndoTo(
   hostPath: string,
   targetCommit: string,
   options: {
+    readonly fromCommit?: string;
     readonly hostGit: HostLocalGitV1;
     readonly safeDirectories: readonly string[];
     readonly targetHeadBranch?: string;
     readonly targetHeadCommit?: string;
+    readonly undoneCommits?: readonly string[];
   },
 ): Promise<void> {
   const run = requireLocalGit(options.hostGit);
@@ -2693,88 +2740,322 @@ export async function hostGitUndoTo(
     }
   }
 
-  // 2. Restore HEAD / branch if recorded.
-  if (options.targetHeadCommit && options.targetHeadBranch) {
-    const co = await run(
+  // Resolve the latest Teyrin checkpoint tree we are undoing from.
+  let fromCommit = options.fromCommit;
+  if (!fromCommit) {
+    const refRes = await run(
       hostPath,
-      [
-        "checkout",
-        "-q",
-        "-f",
-        "-B",
-        options.targetHeadBranch,
-        options.targetHeadCommit,
-      ],
-      { safeDirectories: dirs, timeoutMs: 30_000 },
+      ["rev-parse", "--verify", CHECKPOINT_REF],
+      {
+        safeDirectories: dirs,
+        timeoutMs: 10_000,
+      },
     );
-    if (co.exitCode !== 0) {
-      throw new HostWorkspaceError(
-        `Undo failed restoring branch ${options.targetHeadBranch}: ${co.output.trim().slice(0, 300)}`,
-      );
+    if (
+      refRes.exitCode === 0 &&
+      /^[0-9a-f]{40}$/iu.test(refRes.output.trim())
+    ) {
+      fromCommit = refRes.output.trim();
     }
-  } else if (options.targetHeadCommit) {
-    const co = await run(
+  }
+  if (fromCommit) {
+    const verifyFrom = await run(
       hostPath,
-      ["checkout", "--detach", "-q", "-f", options.targetHeadCommit],
-      { safeDirectories: dirs, timeoutMs: 30_000 },
+      ["cat-file", "-e", `${fromCommit}^{commit}`],
+      { safeDirectories: dirs, timeoutMs: 10_000 },
     );
-    if (co.exitCode !== 0) {
+    if (verifyFrom.exitCode !== 0) {
       throw new HostWorkspaceError(
-        `Undo failed restoring HEAD: ${co.output.trim().slice(0, 300)}`,
+        `Undo aborted: current checkpoint commit ${fromCommit.slice(0, 8)} is missing.`,
       );
     }
   }
 
-  // 3. Restore working tree strictly from `targetCommit` via private temp index.
-  const gitDir = await resolveGitDir(hostPath, options.hostGit, dirs);
-  const realRoot = await realpath(resolve(hostPath));
-  await withTempIndexFile(gitDir, "teyrin-restore-index", async (idx) => {
-    const readTree = await run(hostPath, ["read-tree", targetCommit], {
-      indexFile: idx,
+  const headRev = await run(hostPath, ["rev-parse", "--verify", "HEAD"], {
+    safeDirectories: dirs,
+    timeoutMs: 10_000,
+  });
+  const currentHead =
+    headRev.exitCode === 0 && /^[0-9a-f]{40}$/iu.test(headRev.output.trim())
+      ? headRev.output.trim()
+      : undefined;
+  const branchRev = await run(
+    hostPath,
+    ["symbolic-ref", "--short", "-q", "HEAD"],
+    {
       safeDirectories: dirs,
-      timeoutMs: 15_000,
-    });
-    if (readTree.exitCode !== 0) {
-      throw new HostWorkspaceError(
-        `Undo failed reading checkpoint tree: ${readTree.output.trim().slice(0, 300)}`,
-      );
-    }
-    const checkoutIdx = await run(hostPath, ["checkout-index", "-a", "-f"], {
-      indexFile: idx,
-      safeDirectories: dirs,
-      timeoutMs: 30_000,
-    });
-    if (checkoutIdx.exitCode !== 0) {
-      throw new HostWorkspaceError(
-        `Undo failed restoring files: ${checkoutIdx.output.trim().slice(0, 300)}`,
-      );
-    }
+      timeoutMs: 10_000,
+    },
+  );
+  const currentBranch =
+    branchRev.exitCode === 0 ? branchRev.output.trim() || undefined : undefined;
 
-    // 4. ONLY after restore succeeds, remove untracked files not present in `targetCommit`.
-    const others = await run(
+  const targetTree = await listCommitTreeOids(
+    hostPath,
+    targetCommit,
+    run,
+    dirs,
+  );
+  const effectiveFrom = fromCommit ?? targetCommit;
+  const fromTree =
+    effectiveFrom === targetCommit
+      ? targetTree
+      : await listCommitTreeOids(hostPath, effectiveFrom, run, dirs);
+
+  // 2. Compute the exact set of paths touched by the operations being undone.
+  const affectedPaths = new Set<string>();
+  const compareCommits = new Set<string>();
+  if (effectiveFrom !== targetCommit) compareCommits.add(effectiveFrom);
+  for (const commit of options.undoneCommits ?? []) {
+    if (commit && commit !== targetCommit) compareCommits.add(commit);
+  }
+  for (const commit of compareCommits) {
+    const diffRes = await run(
       hostPath,
-      ["ls-files", "-z", "--others", "--exclude-standard"],
+      ["diff-tree", "-r", "-z", "--name-only", targetCommit, commit],
       {
-        indexFile: idx,
         maxOutputBytes: 4 * 1024 * 1024,
         safeDirectories: dirs,
         timeoutMs: 15_000,
       },
     );
-    if (others.exitCode === 0 && !others.truncated && others.output) {
-      for (const rel of others.output.split("\0").filter(Boolean)) {
-        try {
-          const resolved = await resolveHostFilePath(hostPath, rel, {
-            forWrite: true,
-          });
-          await rm(resolved.fullPath, { force: true });
-          await pruneEmptyHostSubdirs(realRoot, resolved.fullPath);
-        } catch {
-          // Never escape root or delete .git / symlinks.
-        }
+    if (diffRes.exitCode !== 0 || diffRes.truncated) {
+      throw new HostWorkspaceError(
+        `Undo aborted: could not determine changed paths from ${commit.slice(0, 8)}.`,
+      );
+    }
+    for (const rel of diffRes.output.split("\0").filter(Boolean)) {
+      affectedPaths.add(rel);
+    }
+  }
+  if (
+    options.targetHeadCommit &&
+    currentHead &&
+    options.targetHeadCommit !== currentHead
+  ) {
+    const headDiff = await run(
+      hostPath,
+      [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        options.targetHeadCommit,
+        currentHead,
+      ],
+      {
+        maxOutputBytes: 4 * 1024 * 1024,
+        safeDirectories: dirs,
+        timeoutMs: 15_000,
+      },
+    );
+    if (headDiff.exitCode === 0 && !headDiff.truncated) {
+      for (const rel of headDiff.output.split("\0").filter(Boolean)) {
+        affectedPaths.add(rel);
       }
     }
-  });
+  }
+
+  // 3. Verify current disk bytes and staged index against Teyrin's last state.
+  //    Refuse BEFORE modifying anything if an affected path was edited outside Teyrin.
+  const headTree = currentHead
+    ? await listCommitTreeOids(hostPath, currentHead, run, dirs)
+    : new Map<string, { readonly mode: string; readonly oid: string }>();
+  const stagedDiff = await run(
+    hostPath,
+    ["diff", "--cached", "-z", "--name-only"],
+    {
+      maxOutputBytes: 4 * 1024 * 1024,
+      safeDirectories: dirs,
+      timeoutMs: 15_000,
+    },
+  );
+  const stagedPaths = new Set(
+    stagedDiff.exitCode === 0 && !stagedDiff.truncated
+      ? stagedDiff.output.split("\0").filter(Boolean)
+      : [],
+  );
+
+  const conflicts: string[] = [];
+  for (const rel of [...affectedPaths].sort()) {
+    const fromOid = fromTree.get(rel)?.oid ?? null;
+    const targetOid = targetTree.get(rel)?.oid ?? null;
+    const headOid = headTree.get(rel)?.oid ?? null;
+    if (stagedPaths.has(rel)) {
+      // A staged edit on an affected path that was not part of the undone HEAD state is a conflict.
+      const stageEntry = await run(
+        hostPath,
+        ["ls-files", "--stage", "-z", "--", rel],
+        {
+          safeDirectories: dirs,
+          timeoutMs: 10_000,
+        },
+      );
+      const stageOid =
+        stageEntry.output.split("\0")[0]?.split(/\s+/u)[1] ?? null;
+      if (
+        stageOid !== fromOid &&
+        stageOid !== targetOid &&
+        stageOid !== headOid
+      ) {
+        conflicts.push(`${rel} (staged changes)`);
+        continue;
+      }
+    }
+    let diskOid: string | null;
+    try {
+      const resolved = await resolveHostFilePath(hostPath, rel);
+      const info = await lstat(resolved.fullPath);
+      if (info.isSymbolicLink() || !info.isFile()) {
+        conflicts.push(rel);
+        continue;
+      }
+      diskOid = gitBlobSha1(await readFile(resolved.fullPath));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") {
+        diskOid = null;
+      } else {
+        conflicts.push(rel);
+        continue;
+      }
+    }
+    if (diskOid !== fromOid && diskOid !== targetOid) {
+      conflicts.push(rel);
+    }
+  }
+
+  if (conflicts.length > 0) {
+    const preview = conflicts.slice(0, 5).join(", ");
+    const more =
+      conflicts.length > 5 ? ` and ${conflicts.length - 5} more` : "";
+    throw new HostWorkspaceError(
+      `Undo stopped because ${preview}${more} changed outside Teyrin since the last checkpoint. Review or back up those changes before undoing.`,
+    );
+  }
+
+  // 4. Restore HEAD / branch safely without clobbering unrelated working-tree files.
+  const headChanged =
+    Boolean(
+      options.targetHeadCommit && options.targetHeadCommit !== currentHead,
+    ) ||
+    Boolean(
+      options.targetHeadBranch && options.targetHeadBranch !== currentBranch,
+    );
+  if (options.targetHeadCommit && headChanged) {
+    if (options.targetHeadBranch) {
+      const branchUpdate = await run(
+        hostPath,
+        [
+          "update-ref",
+          `refs/heads/${options.targetHeadBranch}`,
+          options.targetHeadCommit,
+        ],
+        { safeDirectories: dirs, timeoutMs: 15_000 },
+      );
+      if (branchUpdate.exitCode !== 0) {
+        throw new HostWorkspaceError(
+          `Undo failed restoring branch ${options.targetHeadBranch}: ${branchUpdate.output.trim().slice(0, 300)}`,
+        );
+      }
+      const sym = await run(
+        hostPath,
+        ["symbolic-ref", "HEAD", `refs/heads/${options.targetHeadBranch}`],
+        { safeDirectories: dirs, timeoutMs: 15_000 },
+      );
+      if (sym.exitCode !== 0) {
+        throw new HostWorkspaceError(
+          `Undo failed switching branch ${options.targetHeadBranch}: ${sym.output.trim().slice(0, 300)}`,
+        );
+      }
+    } else {
+      const detach = await run(
+        hostPath,
+        ["update-ref", "--no-deref", "HEAD", options.targetHeadCommit],
+        { safeDirectories: dirs, timeoutMs: 15_000 },
+      );
+      if (detach.exitCode !== 0) {
+        throw new HostWorkspaceError(
+          `Undo failed restoring HEAD: ${detach.output.trim().slice(0, 300)}`,
+        );
+      }
+    }
+    const CHUNK = 100;
+    const sortedAffected = [...affectedPaths].sort();
+    for (let i = 0; i < sortedAffected.length; i += CHUNK) {
+      const chunk = sortedAffected.slice(i, i + CHUNK);
+      const resetIdx = await run(
+        hostPath,
+        ["reset", "-q", options.targetHeadCommit, "--", ...chunk],
+        { safeDirectories: dirs, timeoutMs: 15_000 },
+      );
+      if (resetIdx.exitCode !== 0) {
+        throw new HostWorkspaceError(
+          `Undo failed syncing Git index: ${resetIdx.output.trim().slice(0, 300)}`,
+        );
+      }
+    }
+  }
+
+  // 5. Restore ONLY the affected paths from `targetCommit` (preserving unrelated untracked work).
+  const pathsToRestore: string[] = [];
+  const pathsToDelete: string[] = [];
+  for (const rel of affectedPaths) {
+    if (targetTree.has(rel)) {
+      pathsToRestore.push(rel);
+    } else {
+      pathsToDelete.push(rel);
+    }
+  }
+
+  const gitDir = await resolveGitDir(hostPath, options.hostGit, dirs);
+  const realRoot = await realpath(resolve(hostPath));
+
+  if (pathsToRestore.length > 0) {
+    await withTempIndexFile(gitDir, "teyrin-restore-index", async (idx) => {
+      const readTree = await run(hostPath, ["read-tree", targetCommit], {
+        indexFile: idx,
+        safeDirectories: dirs,
+        timeoutMs: 15_000,
+      });
+      if (readTree.exitCode !== 0) {
+        throw new HostWorkspaceError(
+          `Undo failed reading checkpoint tree: ${readTree.output.trim().slice(0, 300)}`,
+        );
+      }
+      // Checkout in bounded chunks to avoid command-line length limits.
+      const CHUNK = 100;
+      for (let i = 0; i < pathsToRestore.length; i += CHUNK) {
+        const chunk = pathsToRestore.slice(i, i + CHUNK);
+        const checkoutIdx = await run(
+          hostPath,
+          ["checkout-index", "-f", "--", ...chunk],
+          {
+            indexFile: idx,
+            safeDirectories: dirs,
+            timeoutMs: 30_000,
+          },
+        );
+        if (checkoutIdx.exitCode !== 0) {
+          throw new HostWorkspaceError(
+            `Undo failed restoring files: ${checkoutIdx.output.trim().slice(0, 300)}`,
+          );
+        }
+      }
+    });
+  }
+
+  for (const rel of pathsToDelete) {
+    try {
+      const resolved = await resolveHostFilePath(hostPath, rel, {
+        forWrite: true,
+      });
+      await rm(resolved.fullPath, { force: true });
+      await pruneEmptyHostSubdirs(realRoot, resolved.fullPath);
+    } catch {
+      // Never escape root or delete .git / symlinks.
+    }
+  }
 
   await run(hostPath, ["update-ref", CHECKPOINT_REF, targetCommit], {
     safeDirectories: dirs,
@@ -3085,44 +3366,278 @@ export async function hostGitUpdateRemoteRef(
 // (NEVER runs `git init` inside the user's folder!)
 // ---------------------------------------------------------------------------
 
+interface PersistedNonGitStateV1 {
+  readonly baseline: Record<string, string | null>;
+  readonly lastRecorded: Record<string, string | null>;
+  readonly schemaVersion: 1;
+  readonly snapshotOrder: readonly string[];
+  readonly snapshots: Record<string, Record<string, string | null>>;
+}
+
+const MAX_NON_GIT_SNAPSHOT_BYTES = 50 * 1024 * 1024;
+
 export class NonGitHostTracker {
   /** Original pre-Teyrin bytes per relative path (`null` = did not exist). */
   readonly #baseline = new Map<string, Buffer | null>();
+  /** Most recent Teyrin-recorded bytes per path, used to detect external edits. */
+  readonly #lastRecorded = new Map<string, Buffer | null>();
   /** Snapshot state per synthetic 40-hex commit id. */
   readonly #snapshots = new Map<string, Map<string, Buffer | null>>();
+  /** Insertion order of snapshots for bounded eviction. */
+  readonly #snapshotOrder: string[] = [];
+  readonly #storageDir: string | undefined;
+  readonly #maxSnapshotBytes: number;
+  #loaded = false;
 
-  public constructor(private readonly hostPath: string) {}
+  public constructor(
+    private readonly hostPath: string,
+    options: {
+      readonly maxSnapshotBytes?: number;
+      readonly storageDir?: string;
+    } = {},
+  ) {
+    this.#storageDir = options.storageDir;
+    this.#maxSnapshotBytes =
+      options.maxSnapshotBytes ?? MAX_NON_GIT_SNAPSHOT_BYTES;
+  }
+
+  async #ensureLoaded(): Promise<void> {
+    if (this.#loaded) return;
+    this.#loaded = true;
+    if (!this.#storageDir) return;
+    const stateFile = join(this.#storageDir, "state.json");
+    let raw: string;
+    try {
+      raw = await readFile(stateFile, "utf8");
+    } catch {
+      return;
+    }
+    let parsed: PersistedNonGitStateV1;
+    try {
+      parsed = JSON.parse(raw) as PersistedNonGitStateV1;
+    } catch {
+      return;
+    }
+    if (!parsed || parsed.schemaVersion !== 1) return;
+    const blobsDir = join(this.#storageDir, "blobs");
+    const blobCache = new Map<string, Buffer>();
+    const readBlob = async (hash: string | null): Promise<Buffer | null> => {
+      if (hash === null) return null;
+      if (!/^[0-9a-f]{64}$/u.test(hash)) return null;
+      const cached = blobCache.get(hash);
+      if (cached) return cached;
+      const bytes = await readFile(join(blobsDir, hash));
+      const actualHash = createHash("sha256").update(bytes).digest("hex");
+      if (actualHash !== hash) {
+        throw new HostWorkspaceError(
+          `Stored Undo snapshot blob ${hash.slice(0, 12)} failed integrity verification.`,
+        );
+      }
+      blobCache.set(hash, bytes);
+      return bytes;
+    };
+    const loadMap = async (
+      entries: Record<string, string | null> | undefined,
+    ): Promise<Map<string, Buffer | null> | undefined> => {
+      const out = new Map<string, Buffer | null>();
+      if (!entries || typeof entries !== "object") return out;
+      for (const [rel, hash] of Object.entries(entries)) {
+        try {
+          out.set(rel, await readBlob(hash));
+        } catch {
+          return undefined;
+        }
+      }
+      return out;
+    };
+    const baseline = await loadMap(parsed.baseline);
+    if (!baseline) return;
+    const lastRecorded = (await loadMap(parsed.lastRecorded)) ?? new Map();
+    for (const [k, v] of baseline) this.#baseline.set(k, v);
+    for (const [k, v] of lastRecorded) this.#lastRecorded.set(k, v);
+    const order = Array.isArray(parsed.snapshotOrder)
+      ? parsed.snapshotOrder
+      : Object.keys(parsed.snapshots ?? {});
+    for (const commit of order) {
+      const snap = await loadMap(parsed.snapshots?.[commit]);
+      if (snap) {
+        this.#snapshots.set(commit, snap);
+        this.#snapshotOrder.push(commit);
+      }
+    }
+  }
+
+  async #persist(): Promise<void> {
+    if (!this.#storageDir) return;
+    const blobsDir = join(this.#storageDir, "blobs");
+    await mkdir(blobsDir, { mode: 0o700, recursive: true });
+    await chmod(this.#storageDir, 0o700);
+    await chmod(blobsDir, 0o700);
+    const blobBytes = new Map<string, Buffer>();
+    const encodeMap = (
+      map: Map<string, Buffer | null>,
+    ): Record<string, string | null> => {
+      const out: Record<string, string | null> = {};
+      for (const [rel, buf] of map) {
+        if (buf === null) {
+          out[rel] = null;
+        } else {
+          const hash = createHash("sha256").update(buf).digest("hex");
+          blobBytes.set(hash, buf);
+          out[rel] = hash;
+        }
+      }
+      return out;
+    };
+
+    const computeTotalBytes = (): number => {
+      const seen = new Set<string>();
+      let total = 0;
+      const addMap = (m: Map<string, Buffer | null>) => {
+        for (const buf of m.values()) {
+          if (buf === null) continue;
+          const hash = createHash("sha256").update(buf).digest("hex");
+          if (seen.has(hash)) continue;
+          seen.add(hash);
+          total += buf.byteLength;
+        }
+      };
+      addMap(this.#baseline);
+      addMap(this.#lastRecorded);
+      for (const snap of this.#snapshots.values()) addMap(snap);
+      return total;
+    };
+
+    // Bounded retention: prune oldest intermediate snapshots if over budget,
+    // preserving the baseline and the newest snapshot.
+    while (
+      this.#snapshotOrder.length > 1 &&
+      computeTotalBytes() > this.#maxSnapshotBytes
+    ) {
+      const oldest = this.#snapshotOrder.shift();
+      if (oldest) this.#snapshots.delete(oldest);
+    }
+
+    const baselineEnc = encodeMap(this.#baseline);
+    const lastRecordedEnc = encodeMap(this.#lastRecorded);
+    const snapshotsEnc: Record<string, Record<string, string | null>> = {};
+    for (const commit of this.#snapshotOrder) {
+      const snap = this.#snapshots.get(commit);
+      if (snap) snapshotsEnc[commit] = encodeMap(snap);
+    }
+
+    for (const [hash, buf] of blobBytes) {
+      const blobPath = join(blobsDir, hash);
+      try {
+        await lstat(blobPath);
+      } catch {
+        const tmp = `${blobPath}.${randomBytes(4).toString("hex")}.tmp`;
+        await writeFile(tmp, buf, { mode: 0o600 });
+        await rename(tmp, blobPath);
+      }
+    }
+
+    const state: PersistedNonGitStateV1 = {
+      baseline: baselineEnc,
+      lastRecorded: lastRecordedEnc,
+      schemaVersion: 1,
+      snapshotOrder: [...this.#snapshotOrder],
+      snapshots: snapshotsEnc,
+    };
+    const statePath = join(this.#storageDir, "state.json");
+    const tmpState = `${statePath}.${randomBytes(4).toString("hex")}.tmp`;
+    await writeFile(tmpState, JSON.stringify(state), { mode: 0o600 });
+    await rename(tmpState, statePath);
+
+    // Garbage-collect unreferenced blobs.
+    try {
+      const files = await readdir(blobsDir);
+      for (const name of files) {
+        if (!blobBytes.has(name) && !name.endsWith(".tmp")) {
+          await rm(join(blobsDir, name), { force: true });
+        }
+      }
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+
+  /** Reads a host file strictly, distinguishing ENOENT (null) from unreadable files. */
+  async #readStrictHostFile(rel: string): Promise<Buffer | null> {
+    const { fullPath } = await resolveHostFilePath(this.hostPath, rel);
+    try {
+      const info = await lstat(fullPath);
+      if (info.isSymbolicLink()) {
+        throw new HostWorkspaceError(
+          `Refusing to track or restore symbolic link at "${rel}".`,
+        );
+      }
+      if (!info.isFile()) {
+        throw new HostWorkspaceError(
+          `Expected a regular file at "${rel}", found a non-file entry.`,
+        );
+      }
+      return await readFile(fullPath);
+    } catch (error) {
+      if (error instanceof HostWorkspaceError) throw error;
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+      throw new HostWorkspaceError(
+        `Could not read "${rel}" to record Undo baseline: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
 
   /** Records the original pre-edit bytes for `relPaths` before the first mutation. */
   async recordBeforeMutation(relPaths: readonly string[]): Promise<void> {
+    await this.#ensureLoaded();
+    let changed = false;
     for (const raw of relPaths) {
       const rel = assertHostNotGitPath(assertHostRelativePath(raw));
       if (this.#baseline.has(rel)) continue;
       const { fullPath } = await resolveHostFilePath(this.hostPath, rel);
       try {
         const info = await lstat(fullPath);
-        if (info.isFile() && !info.isSymbolicLink()) {
-          this.#baseline.set(rel, await readFile(fullPath));
-        } else if (info.isDirectory() && !info.isSymbolicLink()) {
-          await this.#recordDirectoryBaseline(rel);
-        } else {
-          this.#baseline.set(rel, null);
+        if (info.isSymbolicLink()) {
+          throw new HostWorkspaceError(
+            `Refusing to record Undo baseline for symbolic link "${rel}".`,
+          );
         }
-      } catch {
-        this.#baseline.set(rel, null);
+        if (info.isFile()) {
+          const bytes = await readFile(fullPath);
+          this.#baseline.set(rel, bytes);
+          this.#lastRecorded.set(rel, bytes);
+          changed = true;
+        } else if (info.isDirectory()) {
+          await this.#recordDirectoryBaseline(rel);
+          changed = true;
+        } else {
+          throw new HostWorkspaceError(
+            `Refusing to record Undo baseline for special file "${rel}".`,
+          );
+        }
+      } catch (error) {
+        if (error instanceof HostWorkspaceError) throw error;
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          this.#baseline.set(rel, null);
+          this.#lastRecorded.set(rel, null);
+          changed = true;
+        } else {
+          throw new HostWorkspaceError(
+            `Could not read "${rel}" before editing: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
     }
+    if (changed) await this.#persist();
   }
 
   async #recordDirectoryBaseline(dirRel: string): Promise<void> {
     const { files, realRoot } = await walkHostFiles(this.hostPath, dirRel);
     for (const fileRel of files) {
       if (this.#baseline.has(fileRel)) continue;
-      try {
-        this.#baseline.set(fileRel, await readFile(join(realRoot, fileRel)));
-      } catch {
-        this.#baseline.set(fileRel, null);
-      }
+      const bytes = await readFile(join(realRoot, fileRel));
+      this.#baseline.set(fileRel, bytes);
+      this.#lastRecorded.set(fileRel, bytes);
     }
   }
 
@@ -3138,14 +3653,21 @@ export class NonGitHostTracker {
             ? await readFile(fullPath)
             : null,
         );
-      } catch {
-        state.set(rel, null);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+          state.set(rel, null);
+        } else {
+          throw new HostWorkspaceError(
+            `Could not read "${rel}" while capturing checkpoint: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
     }
     return state;
   }
 
   async checkpoint(label: string): Promise<string | undefined> {
+    await this.#ensureLoaded();
     const current = await this.#captureCurrentState();
     const hash = createHash("sha256");
     hash.update(label, "utf8");
@@ -3156,10 +3678,17 @@ export class NonGitHostTracker {
     }
     const commit = hash.digest("hex").slice(0, 40);
     this.#snapshots.set(commit, current);
+    const existingIdx = this.#snapshotOrder.indexOf(commit);
+    if (existingIdx >= 0) this.#snapshotOrder.splice(existingIdx, 1);
+    this.#snapshotOrder.push(commit);
+    this.#lastRecorded.clear();
+    for (const [rel, buf] of current) this.#lastRecorded.set(rel, buf);
+    await this.#persist();
     return commit;
   }
 
   async status(): Promise<string> {
+    await this.#ensureLoaded();
     const current = await this.#captureCurrentState();
     const lines: string[] = [];
     for (const rel of [...this.#baseline.keys()].sort()) {
@@ -3176,6 +3705,7 @@ export class NonGitHostTracker {
   }
 
   async diff(fromCommit?: string): Promise<string> {
+    await this.#ensureLoaded();
     const base =
       fromCommit && fromCommit !== NON_GIT_BASE_COMMIT
         ? (this.#snapshots.get(fromCommit) ?? this.#baseline)
@@ -3183,7 +3713,10 @@ export class NonGitHostTracker {
     const current = await this.#captureCurrentState();
     const blocks: string[] = [];
     for (const rel of [...this.#baseline.keys()].sort()) {
-      const before = base.get(rel) ?? null;
+      // A path first touched AFTER `fromCommit` still had its original baseline at `fromCommit`.
+      const before = base.has(rel)
+        ? base.get(rel)!
+        : (this.#baseline.get(rel) ?? null);
       const after = current.get(rel) ?? null;
       if (buffersEqual(before, after)) continue;
       blocks.push(buildSimpleUnifiedDiff(rel, before, after));
@@ -3196,6 +3729,7 @@ export class NonGitHostTracker {
   }
 
   async revertFile(relPath: string): Promise<string> {
+    await this.#ensureLoaded();
     const clean = assertHostNotGitPath(assertHostRelativePath(relPath));
     if (!this.#baseline.has(clean)) {
       throw new HostWorkspaceError(
@@ -3204,22 +3738,86 @@ export class NonGitHostTracker {
     }
     const orig = this.#baseline.get(clean) ?? null;
     await this.#restoreFile(clean, orig);
+    this.#lastRecorded.set(clean, orig);
+    await this.#persist();
     return `Reverted ${clean}.`;
   }
 
-  async undoTo(commit: string): Promise<void> {
+  async undoTo(
+    commit: string,
+    options: { readonly expectedCheckpoints?: number } = {},
+  ): Promise<void> {
+    await this.#ensureLoaded();
     const target =
       commit === NON_GIT_BASE_COMMIT
         ? this.#baseline
         : this.#snapshots.get(commit);
-    if (!target) {
+    if (
+      !target ||
+      (commit === NON_GIT_BASE_COMMIT &&
+        (options.expectedCheckpoints ?? 0) > 0 &&
+        this.#baseline.size === 0)
+    ) {
       throw new HostWorkspaceError(
         "That checkpoint snapshot is not available for this non-git folder.",
       );
     }
-    for (const rel of [...this.#baseline.keys()]) {
-      await this.#restoreFile(rel, target.get(rel) ?? null);
+
+    // Pre-flight EVERY tracked path BEFORE modifying disk:
+    // 1) Distinguish missing snapshot entries (fall back to pre-edit baseline) from stored null (deleted).
+    // 2) Refuse to overwrite a file edited outside Teyrin since the last checkpoint.
+    const plan: Array<{ readonly data: Buffer | null; readonly rel: string }> =
+      [];
+    const conflicts: string[] = [];
+    for (const rel of [...this.#baseline.keys()].sort()) {
+      const desired = target.has(rel)
+        ? target.get(rel)!
+        : (this.#baseline.get(rel) ?? null);
+      const onDisk = await this.#readStrictHostFile(rel);
+      if (
+        this.#lastRecorded.has(rel) &&
+        !buffersEqual(onDisk, this.#lastRecorded.get(rel)!) &&
+        !buffersEqual(onDisk, desired)
+      ) {
+        conflicts.push(rel);
+        continue;
+      }
+      if (!buffersEqual(onDisk, desired)) {
+        plan.push({ data: desired, rel });
+      }
     }
+
+    if (conflicts.length > 0) {
+      const preview = conflicts.slice(0, 5).join(", ");
+      const more =
+        conflicts.length > 5 ? ` and ${conflicts.length - 5} more` : "";
+      throw new HostWorkspaceError(
+        `Undo stopped because ${preview}${more} changed outside Teyrin since the last checkpoint. Review or back up those changes before undoing.`,
+      );
+    }
+
+    for (const step of plan) {
+      await this.#restoreFile(step.rel, step.data);
+    }
+
+    // Update lastRecorded to the restored state and prune undone snapshots.
+    for (const rel of this.#baseline.keys()) {
+      const desired = target.has(rel)
+        ? target.get(rel)!
+        : (this.#baseline.get(rel) ?? null);
+      this.#lastRecorded.set(rel, desired);
+    }
+    if (commit === NON_GIT_BASE_COMMIT) {
+      this.#snapshots.clear();
+      this.#snapshotOrder.length = 0;
+    } else {
+      const keepIdx = this.#snapshotOrder.indexOf(commit);
+      if (keepIdx >= 0) {
+        const dropped = this.#snapshotOrder.splice(keepIdx + 1);
+        for (const c of dropped) this.#snapshots.delete(c);
+      }
+    }
+    await this.#persist();
   }
 
   async #restoreFile(rel: string, data: Buffer | null): Promise<void> {

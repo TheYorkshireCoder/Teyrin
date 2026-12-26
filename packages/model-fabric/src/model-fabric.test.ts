@@ -1871,6 +1871,7 @@ test("built-in reviewed models remain eligible for internal tool-calling request
     "deepseek",
     "google",
     "minimax",
+    "mistral",
     "nvidia",
     "openai",
   ] as const;
@@ -1900,6 +1901,9 @@ test("built-in reviewed models remain eligible for internal tool-calling request
     { model: "qwen3-max", provider: "alibaba" },
     { model: "qwen3-plus", provider: "alibaba" },
     { model: "minimax-m2", provider: "minimax" },
+    { model: "mistral-large-latest", provider: "mistral" },
+    { model: "mistral-small-latest", provider: "mistral" },
+    { model: "codestral-latest", provider: "mistral" },
     { model: "deepseek-ai/deepseek-v4-flash", provider: "nvidia" },
     { model: "qwen/qwen3-max", provider: "nvidia" },
     {
@@ -3827,6 +3831,19 @@ test("fetchProviderModels discovers live provider models, sends Google key only 
       );
     }
 
+    if (url === "https://api.mistral.ai/v1/models") {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: "mistral-large-latest" },
+            { id: "mistral-small-latest" },
+            { id: "codestral-latest" },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+
     if (url === "https://api.allmodels.io/oai/models") {
       return new Response(
         JSON.stringify({
@@ -3868,7 +3885,13 @@ test("fetchProviderModels discovers live provider models, sends Google key only 
     ["claude-sonnet-4-5", "claude-haiku-4-5"],
   );
 
-  for (const id of ["deepseek", "alibaba", "nvidia", "allmodels"] as const) {
+  for (const id of [
+    "deepseek",
+    "alibaba",
+    "mistral",
+    "nvidia",
+    "allmodels",
+  ] as const) {
     const res = await fetchProviderModels(id, secretKey, {
       fetchImplementation: mockFetch,
     });
@@ -3903,7 +3926,72 @@ test("fetchProviderModels discovers live provider models, sends Google key only 
       err.code === "invalid_provider_response" &&
       !err.message.includes(secretKey),
   );
-  assert.equal(seenCalls.length, 7);
+  assert.equal(seenCalls.length, 8);
+});
+
+test("Mistral AI adapter omits stream_options so /v1/chat/completions never rejects with 422", async () => {
+  let capturedBody: Record<string, unknown> | undefined;
+  const mistralPolicy: ModelExecutionPolicyV2 = {
+    contractVersion: MODEL_EXECUTION_V2_CONTRACT_VERSION,
+    dataPolicy: {
+      allowedClassifications: ["internal"],
+      allowedResidencies: ["global"],
+      localOnly: false,
+      zeroRetentionRequired: false,
+    },
+    endpointProfile: {
+      dataHandling: {
+        acceptedClassifications: ["internal"],
+        local: false,
+        residencies: ["global"],
+        zeroRetention: false,
+      },
+      endpoint: "https://api.mistral.ai/v1/chat/completions",
+      id: "mistral",
+      kind: "approved_provider",
+      permittedModels: ["mistral-large-latest"],
+      trustPolicy: "approved",
+    },
+    limits: {
+      maxBytes: 100_000,
+      maxChunks: 100,
+      maxCompletionTokens: 2_000,
+      maxEventBytes: 10_000,
+      maxLineBytes: 10_000,
+      maxPromptTokens: 64_000,
+      timeoutMs: 5_000,
+    },
+  };
+  const adapter = createBoundedProviderAdapter({
+    fetchImplementation: async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"Bonjour"},"index":0}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"usage":{"completion_tokens":1,"prompt_tokens":4,"total_tokens":5}}\n\ndata: [DONE]\n\n',
+        { headers: { "Content-Type": "text/event-stream" }, status: 200 },
+      );
+    },
+    policy: mistralPolicy,
+  });
+  let text = "";
+  for await (const event of adapter.stream(
+    {
+      ...request,
+      model: "mistral-large-latest",
+    },
+    { apiKey: "sk-mistral-test" },
+  )) {
+    if (event.type === "response.delta" && event.delta.type === "text") {
+      text += event.delta.text;
+    }
+  }
+  assert.equal(text, "Bonjour");
+  assert.ok(capturedBody);
+  assert.equal("stream_options" in capturedBody, false);
+  assert.equal(capturedBody["model"], "mistral-large-latest");
+  assert.equal(capturedBody["stream"], true);
 });
 
 test("Ollama bounded adapter uses sliding activity timeout across slow SSE chunks and aborts on true idle stall", async () => {
@@ -4288,6 +4376,48 @@ test("three-tier spend provenance tracks provider_reported (OpenRouter usage.cos
   );
   assert.equal(unknownRecord.spendProvenance, "unknown_reserved");
   assert.equal(unknownRecord.costUsd, undefined);
+
+  // 4. DeepInfra usage.estimated_cost is accepted as provider_reported when usage.cost is absent.
+  const deepInfraEvents = await collect(
+    createBoundedProviderAdapter({
+      fetchImplementation: makeOpenRouterSseFetch({
+        completion_tokens: 10,
+        estimated_cost: 0.00187,
+        prompt_tokens: 20,
+        total_tokens: 30,
+      }),
+      policy: openRouterPolicy,
+    }).stream(openRouterRequest, { apiKey: fixtureCredential }),
+  );
+  const deepInfraCompletion = deepInfraEvents.find(
+    (e): e is ModelCompletedEvent => e.type === "response.completed",
+  );
+  assert.ok(deepInfraCompletion);
+  assert.equal(getProviderReportedCostUsd(deepInfraCompletion), 0.00187);
+
+  // 5. extraHeaders forwards custom consent headers without overriding Authorization or Content-Type.
+  let seenHeaders: Record<string, string> = {};
+  const extraEvents = await collect(
+    createBoundedProviderAdapter({
+      extraHeaders: () => ({
+        Authorization: "Bearer spoofed",
+        "X-Teyrin-TopUp-Cap-MicroUsd": "100000",
+      }),
+      fetchImplementation: async (_input, init) => {
+        seenHeaders = (init?.headers ?? {}) as Record<string, string>;
+        return makeOpenRouterSseFetch({
+          completion_tokens: 5,
+          prompt_tokens: 10,
+          total_tokens: 15,
+        })(_input, init);
+      },
+      policy: openRouterPolicy,
+    }).stream(openRouterRequest, { apiKey: fixtureCredential }),
+  );
+  assert.ok(extraEvents.some((e) => e.type === "response.completed"));
+  assert.equal(seenHeaders["X-Teyrin-TopUp-Cap-MicroUsd"], "100000");
+  assert.equal(seenHeaders["Authorization"], `Bearer ${fixtureCredential}`);
+  assert.equal(seenHeaders["Content-Type"], "application/json");
 });
 
 test("routeRequest avoids the Retry Trap when scorecardHints have >= 4 samples", () => {

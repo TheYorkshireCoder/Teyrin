@@ -10,7 +10,7 @@ import {
 } from "./release-manifest-v1.js";
 
 const BASE = {
-  applicationId: "com.example.app",
+  applicationId: "com.fieldradar.app",
   approvalScope: "upload" as const,
   artifactFileName: "app-release.aab",
   artifactId: "build_1.1",
@@ -36,7 +36,7 @@ const BASE = {
   releaseNotes: "Fixed the map crash.",
   rolloutPercentage: 100,
   storeAccount: "google_play_account",
-  storeApplicationId: "com.example.app",
+  storeApplicationId: "com.fieldradar.app",
   track: "internal",
   version: "2.4.0",
   workspaceId: "ws_1",

@@ -6,10 +6,12 @@ import test from "node:test";
 
 import {
   isCoveredByTaskApp,
+  isRoutineComputerAction,
   withRoutineComputerApproval,
 } from "../src/main/computer-approval.js";
 import {
   ComputerControlManagerV1,
+  isWindowsSettings,
   type ComputerControlSessionDriverV1,
   type ComputerUiaElementV1,
   type ComputerWindowInfoV1,
@@ -54,9 +56,17 @@ const element = (
 
 /** An app behind the owner's own, that records what reaches it. */
 function setUp(
-  options: { readonly app?: string; readonly aims?: boolean } = {},
+  options: {
+    readonly aims?: boolean;
+    readonly app?: string;
+    readonly storeCopy?: boolean;
+    readonly title?: string;
+  } = {},
 ) {
-  const app = windowOf(42, options.app ?? "Notes");
+  const app = {
+    ...windowOf(42, options.app ?? "Notes"),
+    ...(options.title === undefined ? {} : { title: options.title }),
+  };
   const calls: string[] = [];
   const state = {
     elements: [element(1, "New", 0), element(2, "Bold", 100)],
@@ -109,6 +119,7 @@ function setUp(
   };
   const manager = new ComputerControlManagerV1({
     driver: { launch: async () => session },
+    refuseWindowsSettings: options.storeCopy === true,
     selfProcessId: 7,
   });
   const asked: ToolWriteRequestV1[] = [];
@@ -163,6 +174,73 @@ test("an app is worked in from behind, and each step says what changed", async (
   const typed = await use("computer.type", { text: "Milk" });
   assert.match(typed.content, /Nothing in the window changed/);
   assert.deepEqual(calls, ["open:true", "click:20", "type:Milk"]);
+});
+
+test("a Store copy never changes Windows settings, and others always ask", async () => {
+  for (const [app, title] of [
+    ["ApplicationFrameHost", "Settings"],
+    ["SystemSettings", "Whatever"],
+    ["explorer", "Control Panel\\All Control Panel Items"],
+    ["regedit", "Registry Editor"],
+  ] as const) {
+    const { calls, manager } = setUp({ app, storeCopy: true, title });
+    await manager.inspectUi();
+    for (const act of [
+      () => manager.typeText("off"),
+      () => manager.pressKey("Tab"),
+      () => manager.click({ x: 20, y: 110 }),
+      () => manager.scroll({ deltaY: 10 }),
+      () => manager.clickElement(element(1, "On", 0)),
+    ]) {
+      await assert.rejects(act, /doesn't change Windows settings/, app);
+    }
+    assert.deepEqual(calls, []);
+  }
+  const store = setUp({ storeCopy: true });
+  for (const name of ["Settings", "Control Panel", "SystemSettings.exe"]) {
+    await assert.rejects(
+      () => store.manager.openApp(name),
+      /doesn't change Windows settings/,
+    );
+  }
+  // With nothing chosen yet, whatever is in front could be Settings.
+  await assert.rejects(() => store.manager.typeText("x"), /look at the screen/);
+  // URI schemes and full paths to settings programs are refused too.
+  for (const raw of [
+    "ms-settings:display",
+    "windowsdefender:",
+    "C:\\Windows\\System32\\control.exe",
+    "C:\\Windows\\regedit.exe",
+  ]) {
+    assert.equal(isWindowsSettings({ processName: raw, title: "" }), true, raw);
+  }
+  // Everyday apps shown the same way still work, except settings shortcuts.
+  const calculator = setUp({
+    app: "ApplicationFrameHost",
+    storeCopy: true,
+    title: "Calculator",
+  });
+  await calculator.manager.openApp("Calculator");
+  await calculator.manager.typeText("2");
+  await calculator.manager.pressKey("Ctrl+c");
+  for (const shortcut of ["Win+i", "Super+u", "Win+x"]) {
+    await assert.rejects(
+      () => calculator.manager.pressKey(shortcut),
+      /doesn't change Windows settings/,
+      shortcut,
+    );
+  }
+  assert.deepEqual(calculator.calls, ["open:true", "type:2", "key:Ctrl+C"]);
+
+  // Another copy may, but never as a routine step.
+  assert.equal(
+    isRoutineComputerAction({
+      action: "computer.click",
+      app: "ApplicationFrameHost",
+      elementName: "Next",
+    }),
+    false,
+  );
 });
 
 test("an app that needs to be in front is brought there", async () => {

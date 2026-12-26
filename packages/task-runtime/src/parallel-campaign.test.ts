@@ -2019,3 +2019,72 @@ test("ParallelCampaignRunnerV1 supports unlimitedBudget while still tracking act
     `Expected total spentUsd ~1.80, got ${run.spentUsd}`,
   );
 });
+
+test("resume releases un-settled crash reservations instead of leaking budget and halts on revoked workspace grant", async () => {
+  const crashedState: ParallelRunStateV1 = {
+    baseBranch: "main",
+    createdAt: "2026-12-26T10:00:00.000Z",
+    elapsedMs: 1_000,
+    goal: "Resume budget recovery",
+    maxConcurrency: 1,
+    maxSpendUsd: 2,
+    reservedSpendUsd: 0.9,
+    runId: "par-crash-reserve",
+    schemaVersion: "parallel-campaign-state-v1",
+    spentUsd: 0.5,
+    status: "paused",
+    steps: [
+      {
+        attempts: 1,
+        dependencies: [],
+        description: "Finish step",
+        id: "step-1",
+        status: "paused",
+        title: "Step 1",
+      },
+    ],
+    updatedAt: "2026-12-26T10:01:00.000Z",
+    workspaceId: "ws-1",
+  };
+
+  // 1. Revoked workspace grant transitions cleanly to needs_reconciliation with 0 step runs.
+  let stepRan = 0;
+  const { runner: revokedRunner, store: revokedStore } = makeHarness({
+    runStep: async () => {
+      stepRan += 1;
+      return { passed: true };
+    },
+    validateWorkspaceGrant: async () => false,
+  });
+  await revokedStore.save(crashedState);
+  const revokedResult = await revokedRunner.resume("par-crash-reserve");
+  assert.equal(revokedResult.status, "needs_reconciliation");
+  assert.match(revokedResult.lastError ?? "", /revoked|changed/iu);
+  assert.equal(stepRan, 0);
+
+  // 2. Valid grant recovers stale reservedSpendUsd (0.90) instead of adding it to spentUsd (0.50).
+  const { runner, store } = makeHarness({
+    runStep: async ({ spendGuard }) => {
+      const r = spendGuard.reserve({ estimatedSpendUsd: 0.8, label: "step" });
+      spendGuard.settle(r.intentId, 0.8);
+      return {
+        changedFiles: ["a.ts"],
+        commitSha: "sha-1",
+        passed: true,
+        spentUsd: 0.8,
+      };
+    },
+    validateWorkspaceGrant: async () => true,
+  });
+  await store.save(crashedState);
+  const resumed = await runner.resume("par-crash-reserve");
+  assert.equal(resumed.status, "completed");
+  assert.ok(
+    Math.abs(resumed.spentUsd - 1.3) < 1e-6,
+    `Expected spentUsd 1.30 (0.50 + 0.80, not leaking 0.90), got ${resumed.spentUsd}`,
+  );
+  assert.ok(
+    Math.abs((resumed.releasedStaleReservationUsd ?? 0) - 0.9) < 1e-6,
+    `Expected releasedStaleReservationUsd 0.90, got ${resumed.releasedStaleReservationUsd}`,
+  );
+});

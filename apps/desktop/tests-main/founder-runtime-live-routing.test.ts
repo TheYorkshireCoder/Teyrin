@@ -2411,19 +2411,19 @@ test("a General chat can discover and read a connected GitHub roadmap without a 
           model,
           "repo-lookup",
           "github__find_repositories",
-          { query: "SampleApp" },
+          { query: "ClearGap" },
         );
       if (index === 1)
         return toolCallReplyResponse(
           model,
           "roadmap-read",
           "github__read_file",
-          { repository: "team/SampleApp", path: "ROADMAP.md" },
+          { repository: "team/ClearGap", path: "ROADMAP.md" },
         );
       assert.match(JSON.stringify(call.body.messages), /Offline reporting/u);
       return textReplyResponse(
         model,
-        "SampleApp's roadmap includes Offline reporting.",
+        "ClearGap's roadmap includes Offline reporting.",
       );
     },
   });
@@ -2439,7 +2439,7 @@ test("a General chat can discover and read a connected GitHub roadmap without a 
         conversationId: "conversation_roadmap",
         chatMode: "ask",
         codeWorkspaceId: null,
-        prompt: "Read the latest SampleApp roadmap",
+        prompt: "Read the latest ClearGap roadmap",
         routeId: "deepseek",
       },
       {
@@ -2455,19 +2455,19 @@ test("a General chat can discover and read a connected GitHub roadmap without a 
               reads.push(query);
               return [
                 {
-                  id: "team/SampleApp",
-                  title: "team/SampleApp",
-                  content: "team/SampleApp",
+                  id: "team/ClearGap",
+                  title: "team/ClearGap",
+                  content: "team/ClearGap",
                 },
               ];
             },
             readFile: async (input) => {
               reads.push(input);
               return {
-                id: "team/SampleApp/ROADMAP.md",
+                id: "team/ClearGap/ROADMAP.md",
                 title: "ROADMAP.md",
                 content: "# Offline reporting",
-                url: "https://github.com/team/SampleApp/blob/main/ROADMAP.md",
+                url: "https://github.com/team/ClearGap/blob/main/ROADMAP.md",
               };
             },
           },
@@ -2476,8 +2476,8 @@ test("a General chat can discover and read a connected GitHub roadmap without a 
     );
     assert.match(result.text, /Offline reporting/u);
     assert.deepEqual(reads, [
-      "SampleApp",
-      { repository: "team/SampleApp", path: "ROADMAP.md" },
+      "ClearGap",
+      { repository: "team/ClearGap", path: "ROADMAP.md" },
     ]);
     const offered = harness.calls[0]?.body.tools?.map(
       (tool) => tool.function?.name ?? tool.name,

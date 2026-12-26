@@ -123,6 +123,18 @@ export function phoneLink(env = process.env) {
   return { schemaVersion: 1, relayUrl: url.origin };
 }
 
+/** Set only by scripts/windows-store.mjs, for the Microsoft Store copy. */
+export function storePackage(env = process.env) {
+  const familyName = env.TEYRIN_STORE_FAMILY_NAME?.trim();
+  if (!familyName) return undefined;
+  if (
+    !/^[A-Za-z0-9][A-Za-z0-9.-]{2,49}_[a-hjkmnp-tv-z0-9]{13}$/u.test(familyName)
+  ) {
+    throw new Error("TEYRIN_STORE_FAMILY_NAME isn't a package family name.");
+  }
+  return { schemaVersion: 1, familyName };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const target = join(desktopRoot, "dist", "main", "build-info.json");
   mkdirSync(dirname(target), { recursive: true });
@@ -131,6 +143,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ["release-channel.json", releaseChannel()],
     ["billing-channel.json", billingChannel()],
     ["phone-link.json", phoneLink()],
+    ["windows-store.json", storePackage()],
   ]) {
     const file = join(dirname(target), name);
     if (channel) writeFileSync(file, JSON.stringify(channel, null, 2) + "\n");

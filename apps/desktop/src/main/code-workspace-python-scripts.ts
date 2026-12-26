@@ -93,7 +93,7 @@ teyrin_is_git_rel() {
   local -a _segs=()
   IFS='/' read -r -a _segs <<< "$_rel"
   for _seg in "\${_segs[@]}"; do
-    _lower="\${_seg,,}"
+    _lower=$(printf '%s' "$_seg" | tr '[:upper:]' '[:lower:]')
     while [[ "$_lower" == *"." || "$_lower" == *" " ]]; do
       _lower="\${_lower%?}"
     done

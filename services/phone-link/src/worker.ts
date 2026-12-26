@@ -30,7 +30,7 @@ function answer(status: number, error: string): Response {
 
 async function takeReport(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") return answer(405, "post_required");
-  // Only the Teyrin apps send reports, and neither is a web page.
+  // Only the Teyrin apps send reports, and none of them is a web page.
   if (request.headers.has("Origin")) return answer(403, "no_web_pages");
   const { success } = await env.REPORTS.limit({
     key: request.headers.get("CF-Connecting-IP") ?? "unknown",

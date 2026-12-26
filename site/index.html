@@ -89,7 +89,7 @@
                 "name": "Plus",
                 "price": "12.00",
                 "priceCurrency": "GBP",
-                "description": "Optional monthly plan including zero-retention AI models and always-on free overflow models on up to three computers (inc. VAT)."
+                "description": "Optional monthly plan including zero-retention AI models and an always-on free overflow model on up to three computers (inc. VAT)."
               },
               {
                 "@type": "Offer",
@@ -116,7 +116,7 @@
                 "name": "How is Teyrin priced?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Every desktop feature and companion app is free under Apache-2.0 with your own API keys, supported subscriptions or local models. Optional zero-retention plans (Plus £12/month and Pro £30/month, with yearly options and £10 Extra AI Credit top-ups buying $8 of wholesale AI usage, all including VAT) are rolling out next."
+                  "text": "Every desktop feature and companion app is free under Apache-2.0 with your own API keys, supported subscriptions or local models. Optional zero-retention plans (Plus £12/month and Pro £30/month, monthly-only at launch, and £10 Extra AI Credit top-ups buying $8 of wholesale AI usage, all including VAT) plus an optional free starter model are available now inside Teyrin 0.10.8."
                 }
               },
               {
@@ -182,6 +182,7 @@
         </a>
         <nav class="site-nav" aria-label="Primary navigation">
           <a href="/features">Features</a>
+          <a href="/developers">Developers</a>
           <a href="/industries">Industries</a>
           <a href="/open-source">Open Source</a>
           <a href="/security">Security</a>
@@ -194,6 +195,7 @@
             <summary aria-label="Open navigation menu">Menu</summary>
             <nav class="mobile-nav-panel" aria-label="Mobile navigation">
               <a href="/features">Features</a>
+              <a href="/developers">Developers</a>
               <a href="/industries">Industries</a>
               <a href="/open-source">Open Source</a>
               <a href="/security">Security</a>
@@ -248,10 +250,12 @@
             />
             <input class="pick" type="radio" name="job" id="job-proposal" />
             <input class="pick" type="radio" name="job" id="job-schedule" />
+            <input class="pick" type="radio" name="job" id="job-code" />
             <div class="jobs" role="tablist" aria-label="Choose an example">
               <label for="job-quotes">Quote comparison</label>
               <label for="job-proposal">Client proposal</label>
               <label for="job-schedule">Scheduled work</label>
+              <label for="job-code">Coding team</label>
             </div>
 
             <figure class="panel panel-quotes">
@@ -395,6 +399,55 @@
                 for a task to start. Sample data.
               </figcaption>
             </figure>
+
+            <figure class="panel panel-code">
+              <div class="stage">
+                <div class="mac-window">
+                  <div class="mac-titlebar" aria-hidden="true">
+                    <span class="mac-dots">
+                      <span></span><span></span><span></span>
+                    </span>
+                    <span class="mac-title">Teyrin — payments-api · main</span>
+                    <span></span>
+                  </div>
+                  <picture class="shot-dark">
+                    <source
+                      srcset="/img/code-small-dark.webp"
+                      media="(max-width: 640px)"
+                      width="840"
+                      height="896"
+                    />
+                    <img
+                      src="/img/code-dark.webp"
+                      width="2360"
+                      height="1660"
+                      loading="lazy"
+                      alt="Teyrin Orchestrate team plan showing parallel Git worktrees, independent checker verification and exact-commit merge approval."
+                    />
+                  </picture>
+                  <picture class="shot-light">
+                    <source
+                      srcset="/img/code-small-light.webp"
+                      media="(max-width: 640px)"
+                      width="840"
+                      height="896"
+                    />
+                    <img
+                      src="/img/code-light.webp"
+                      width="2360"
+                      height="1660"
+                      loading="lazy"
+                      alt="Teyrin Orchestrate team plan showing parallel Git worktrees, independent checker verification and exact-commit merge approval."
+                    />
+                  </picture>
+                </div>
+              </div>
+              <figcaption>
+                Parallel Git worktrees verified by an independent checker before
+                merge approval. Sample data.
+                <a href="/developers">Explore Teyrin for Developers</a>
+              </figcaption>
+            </figure>
           </div>
         </section>
       </div>
@@ -410,6 +463,14 @@
             </p>
           </div>
           <ul class="feature-grid">
+            <li class="feature-card">
+              <h3><a href="/developers">Software &amp; Developers</a></h3>
+              <p>
+                Parallel coding agents in isolated Git worktrees, independent
+                verification checks, exact-commit merge approval, direct or OS
+                sandbox execution and MCP connectors.
+              </p>
+            </li>
             <li class="feature-card">
               <h3><a href="/industries#construction">Construction</a></h3>
               <p>
@@ -453,13 +514,6 @@
               <p>
                 Operating procedures, corrective action reports, food safety
                 plans and recipe costing.
-              </p>
-            </li>
-            <li class="feature-card">
-              <h3><a href="/industries#software">Software</a></h3>
-              <p>
-                Parallel coding agents in separate Git worktrees, with
-                independent checks and approval before merging.
               </p>
             </li>
           </ul>
@@ -862,6 +916,9 @@
               <span class="provider-dot" aria-hidden="true"></span>DeepSeek
             </li>
             <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>Mistral AI
+            </li>
+            <li class="provider-pill">
               <span class="provider-dot" aria-hidden="true"></span>OpenRouter
             </li>
             <li class="provider-pill">
@@ -1005,7 +1062,9 @@
                 <tr role="row">
                   <th role="rowheader" scope="row">Beta status</th>
                   <td role="cell">Public beta</td>
-                  <td role="cell">Private beta</td>
+                  <td role="cell">
+                    Private beta (on request, pending PC verification)
+                  </td>
                   <td role="cell">Preview</td>
                 </tr>
                 <tr role="row">
@@ -1097,41 +1156,42 @@
               <p>
                 The complete desktop and companion apps with your own API keys,
                 Claude, ChatGPT or Gemini plans, or local models — plus optional
-                zero-retention free starter models under a daily fair-use limit.
+                zero-retention free starter model under a daily fair-use limit.
               </p>
             </li>
             <li class="bento-card pricing-card pricing-featured">
               <h3>Plus</h3>
               <p class="pricing-price">£12<span>/month</span></p>
-              <p class="pricing-cycle">
-                Or £120/year (2 months free) · inc. VAT
-              </p>
+              <p class="pricing-cycle">Monthly plan · inc. VAT</p>
               <p>
-                Monthly zero-retention AI allowance across DeepSeek V4.1 Flash,
-                MiniMax M3.1 Flash, GLM-5.3 and Kimi K3.1 Pro, plus always-on
-                free overflow models, on up to three computers. Optional £10
-                top-ups (inc. VAT) add $8 of wholesale AI usage that rolls over
-                while your plan is active.
+                Monthly zero-retention AI allowance ($6.50 wholesale) across
+                DeepSeek V4.1 Flash, GLM-5.3 and Kimi K3.1 Pro, plus an
+                always-on free overflow model, on up to three computers.
+                Optional £10 top-ups (inc. VAT) add $8 of wholesale AI usage
+                that is never spent automatically — only when you set a
+                temporary limit in Settings.
               </p>
             </li>
             <li class="bento-card pricing-card">
               <h3>Pro</h3>
               <p class="pricing-price">£30<span>/month</span></p>
-              <p class="pricing-cycle">
-                Or £300/year (2 months free) · inc. VAT
-              </p>
+              <p class="pricing-cycle">Monthly plan · inc. VAT</p>
               <p>
-                More than three times the monthly Plus allowance across the same
-                zero-retention models, plus always-on free overflow models, on
-                up to five computers. Optional £10 top-ups (inc. VAT) add $8 of
-                wholesale AI usage that rolls over while your plan is active.
+                Monthly zero-retention AI allowance ($20 wholesale, more than
+                three times Plus) across the same zero-retention models, plus an
+                always-on free overflow model, on up to five computers. Optional
+                £10 top-ups (inc. VAT) add $8 of wholesale AI usage that is
+                never spent automatically — only when you set a temporary limit
+                in Settings.
               </p>
             </li>
           </ul>
           <p class="pricing-note">
-            All paid plan prices include VAT. Paid plans and optional free
-            starter models are rolling out in the next desktop update; today’s
-            download includes the complete free Personal edition. Optional paid
+            All paid plan prices include VAT. Paid plans launch monthly-only
+            first while real-world usage margins are confirmed; annual plans may
+            follow later. Paid plans and the optional free starter model are
+            available now in Teyrin 0.10.8 (Settings → About); Personal remains
+            complete and free with your own keys or local models. Optional paid
             plans are sold through Onelink (Stripe Managed Payments) acting as
             Merchant of Record on behalf of FIELDRADAR LTD (shown as “Sold
             through Onelink” at checkout). Cancel any time — see our
@@ -1174,9 +1234,10 @@
                 The desktop and companion apps are free with your own API keys,
                 supported subscriptions or local models. Optional zero-retention
                 plans (<a href="#pricing">Plus £12/month and Pro £30/month</a>,
-                with yearly options and £10 Extra AI Credit top-ups buying $8 of
-                wholesale AI usage, all including VAT) are rolling out next. See
-                our <a href="/terms">Terms</a> and
+                monthly-only at launch, and £10 Extra AI Credit top-ups buying
+                $8 of wholesale AI usage, all including VAT) plus an optional
+                free starter model are available now in Teyrin 0.10.8. See our
+                <a href="/terms">Terms</a> and
                 <a href="/refunds">Refund policy</a>.
               </p>
             </details>
@@ -1280,6 +1341,7 @@
             <h2>Product</h2>
             <ul>
               <li><a href="/features">Features</a></li>
+              <li><a href="/developers">Developers</a></li>
               <li><a href="/industries">Industries</a></li>
               <li><a href="/open-source">Open Source</a></li>
               <li><a href="/security">Security</a></li>

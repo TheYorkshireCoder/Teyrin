@@ -949,7 +949,7 @@ class CompanionRepository(
             val cachedMessages = cached?.messages ?: emptyList()
             val cachedIds = cachedMessages.mapTo(mutableSetOf()) { it.id }
             val queuedForThis = state.outbox
-                .filter { it.conversationId == conversationId && it.id !in cachedIds }
+                .filter { !it.rejected && it.conversationId == conversationId && it.id !in cachedIds }
                 .map { outboxToMessage(it) }
             state.copy(
                 activeConversationId = conversationId,
@@ -1032,7 +1032,7 @@ class CompanionRepository(
                 } else {
                     val known = detail.messages.mapTo(mutableSetOf()) { it.id }
                     val queuedForThis = state.outbox
-                        .filter { it.conversationId == conversationId && it.id !in known }
+                        .filter { !it.rejected && it.conversationId == conversationId && it.id !in known }
                         .map { outboxToMessage(it) }
                     state.copy(
                         activeConversationTitle = detail.title,
@@ -1257,6 +1257,61 @@ class CompanionRepository(
         scope.launch { returnQueuedToDraft(creds) { it.id == messageId } }
     }
 
+    /** Retries a previously rejected queued draft when the user explicitly taps Retry. */
+    fun retryRejectedDraft(itemId: String) {
+        val creds = credentialStore.loadCredentials() ?: return
+        scope.launch {
+            flushMutex.withLock {
+                if (credentialStore.loadCredentials() != creds) return@withLock
+                val item = cacheStore.listOutbox().find { it.id == itemId && it.rejected } ?: return@withLock
+                cacheStore.enqueueOutbox(item.copy(rejected = false, waitForRun = false, error = null))
+                _uiState.update { state ->
+                    state.copy(
+                        outbox = cacheStore.listOutbox(),
+                        errorMessage = null,
+                    )
+                }
+            }
+            flushOutbox()
+        }
+    }
+
+    /** Moves a rejected draft back into the composer without clobbering any existing text or attachments. */
+    fun restoreRejectedDraft(itemId: String) {
+        val creds = credentialStore.loadCredentials() ?: return
+        scope.launch {
+            flushMutex.withLock {
+                if (credentialStore.loadCredentials() != creds) return@withLock
+                val item = cacheStore.listOutbox().find { it.id == itemId && it.rejected } ?: return@withLock
+                cacheStore.removeOutbox(item.id)
+                _uiState.update { state ->
+                    val mergedDraft = listOfNotNull(
+                        state.restorableDraft?.takeIf { it.isNotBlank() },
+                        item.prompt.takeIf { it.isNotBlank() },
+                    ).joinToString("\n\n").ifBlank { null }
+                    state.copy(
+                        outbox = cacheStore.listOutbox(),
+                        pendingAttachments = state.pendingAttachments + item.attachments,
+                        restorableDraft = mergedDraft,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Permanently removes a rejected draft when the user explicitly dismisses it. */
+    fun dismissRejectedDraft(itemId: String) {
+        val creds = credentialStore.loadCredentials() ?: return
+        scope.launch {
+            flushMutex.withLock {
+                if (credentialStore.loadCredentials() != creds) return@withLock
+                val item = cacheStore.listOutbox().find { it.id == itemId && it.rejected } ?: return@withLock
+                cacheStore.removeOutbox(item.id)
+                _uiState.update { it.copy(outbox = cacheStore.listOutbox()) }
+            }
+        }
+    }
+
     private suspend fun submitNormalMessage(creds: CompanionCredentials, item: OutboxItem) = flushMutex.withLock {
         if (credentialStore.loadCredentials() != creds) return@withLock
         try {
@@ -1318,10 +1373,14 @@ class CompanionRepository(
 
     private fun restoreFailedSubmission(item: OutboxItem, message: String) {
         _uiState.update { state ->
+            val mergedDraft = listOfNotNull(
+                state.restorableDraft?.takeIf { it.isNotBlank() },
+                item.prompt.takeIf { it.isNotBlank() },
+            ).joinToString("\n\n").ifBlank { null }
             state.copy(
                 activeMessages = state.activeMessages.filterNot { it.id == item.id },
-                pendingAttachments = state.pendingAttachments.ifEmpty { item.attachments },
-                restorableDraft = item.prompt,
+                pendingAttachments = state.pendingAttachments + item.attachments,
+                restorableDraft = mergedDraft,
                 errorMessage = message,
             )
         }
@@ -1563,7 +1622,7 @@ class CompanionRepository(
     suspend fun flushOutbox() {
         val creds = credentialStore.loadCredentials() ?: return
         flushMutex.withLock {
-            val pending = cacheStore.listOutbox()
+            val pending = cacheStore.listOutbox().filterNot { it.rejected }
             if (pending.isEmpty()) return
             for (item in pending) {
                 if (item.waitForRun && isConversationRunning(item.conversationId)) continue
@@ -1609,20 +1668,26 @@ class CompanionRepository(
                         }
                     }
                     if (err.statusCode in 400..499 && !err.isRetryableSubmissionFailure()) {
-                        cacheStore.removeOutbox(item.id)
                         busyRetries.remove(item.id)
                         val isMismatch = err.isProjectOrWorkspaceMismatch()
                         val message = if (isMismatch) {
-                            "The project or folder changed on your computer. Tap Send to try again."
+                            "The project or folder changed on your computer. Tap Retry or Edit to send again."
                         } else {
                             err.message ?: "Your computer refused the upload (${err.statusCode})."
                         }
+                        // Retain each rejected item individually with its own prompt, attachments
+                        // and conversation until the user retries, edits or dismisses it.
+                        cacheStore.enqueueOutbox(
+                            item.copy(
+                                rejected = true,
+                                waitForRun = false,
+                                error = message,
+                            ),
+                        )
                         _uiState.update { state ->
                             state.copy(
                                 outbox = cacheStore.listOutbox(),
                                 activeMessages = state.activeMessages.filterNot { it.id == item.id },
-                                pendingAttachments = state.pendingAttachments.ifEmpty { item.attachments },
-                                restorableDraft = item.prompt,
                                 errorMessage = message,
                             )
                         }

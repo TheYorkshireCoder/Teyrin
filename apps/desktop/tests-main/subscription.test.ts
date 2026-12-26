@@ -298,11 +298,9 @@ test("a chat gets the plan's models and proof only while the plan is current", a
         endpoint: "https://billing.example/v1/chat/completions",
         models: [
           "deepseek-v4.1-flash",
-          "minimax-m3.1-flash",
           "glm-5.3",
           "kimi-k3.1-pro",
           "nemotron-3.5-lightning-free",
-          "minimax-m3.1-flash-free",
         ],
       });
       assert.match(await runtime.licence(), /^teyrin1\./u);
@@ -360,10 +358,7 @@ test("free starter models require opt-in, verify signature, and never call billi
       }),
       plans: () => ({
         body: {
-          freeModels: [
-            "nemotron-3.5-lightning-free",
-            "minimax-m3.1-flash-free",
-          ],
+          freeModels: ["nemotron-3.5-lightning-free"],
           freeModelsAvailable: true,
           plans: [
             {
@@ -398,7 +393,7 @@ test("free starter models require opt-in, verify signature, and never call billi
       assert.equal(enabled.freeModelsEnabled, true);
       assert.deepEqual(runtime.current(), {
         endpoint: "https://billing.example/v1/chat/completions",
-        models: ["nemotron-3.5-lightning-free", "minimax-m3.1-flash-free"],
+        models: ["nemotron-3.5-lightning-free"],
       });
       assert.match(await runtime.licence(), /^teyrinf1\./u);
       assert.equal((await runtime.usage()).mode, "free");

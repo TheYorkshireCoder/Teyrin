@@ -6,7 +6,7 @@
     <title>AI Models, Auto Routing &amp; Local AI Discovery · Teyrin</title>
     <meta
       name="description"
-      content="Auto-discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan. Connect Claude, ChatGPT, Gemini, DeepSeek or OpenRouter — with five smart Auto presets, Custom team roles, GBP/USD cost disclosure and optional zero-retention plans."
+      content="Auto-discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan. Connect Claude, ChatGPT, Gemini, DeepSeek, Mistral AI or OpenRouter — with five smart Auto presets, Custom team roles, GBP/USD cost disclosure and optional zero-retention plans."
     />
     <link rel="canonical" href="https://teyrin.app/models" />
     <link rel="icon" type="image/png" href="/img/icon.png" />
@@ -19,7 +19,7 @@
     />
     <meta
       property="og:description"
-      content="Auto-discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan. Connect Claude, ChatGPT, Gemini, DeepSeek or OpenRouter — with five smart Auto presets, Custom team roles, GBP/USD cost disclosure and optional zero-retention plans."
+      content="Auto-discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan. Connect Claude, ChatGPT, Gemini, DeepSeek, Mistral AI or OpenRouter — with five smart Auto presets, Custom team roles, GBP/USD cost disclosure and optional zero-retention plans."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://teyrin.app/models" />
@@ -37,7 +37,7 @@
     />
     <meta
       name="twitter:description"
-      content="Auto-discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan. Connect Claude, ChatGPT, Gemini, DeepSeek or OpenRouter — with five smart Auto presets, Custom team roles, GBP/USD cost disclosure and optional zero-retention plans."
+      content="Auto-discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan. Connect Claude, ChatGPT, Gemini, DeepSeek, Mistral AI or OpenRouter — with five smart Auto presets, Custom team roles, GBP/USD cost disclosure and optional zero-retention plans."
     />
     <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
     <meta name="theme-color" content="#0a0e14" />
@@ -103,7 +103,7 @@
                 "name": "Do I have to buy a Teyrin plan to use Claude, ChatGPT or Gemini?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. Teyrin is free with your own API keys, supported Claude, ChatGPT or Gemini plans (via each company’s own software), OpenRouter, DeepSeek or local on-device models."
+                  "text": "No. Teyrin is free with your own API keys, supported Claude, ChatGPT or Gemini plans (via each company’s own software), Mistral AI, OpenRouter, DeepSeek or local on-device models."
                 }
               },
               {
@@ -111,7 +111,7 @@
                 "name": "What happens if I use up my monthly allowance on Plus or Pro?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "You can keep working on the included always-on free overflow models at no extra charge, connect your own API key or local model, or add an optional £10 Extra AI Credit top-up ($8 of wholesale AI usage) that rolls over while your plan is active."
+                  "text": "You can keep working on the included always-on free overflow model at no extra charge, connect your own API key or local model, or add an optional £10 Extra AI Credit top-up ($8 of wholesale AI usage) that rolls over while your plan is active."
                 }
               }
             ]
@@ -145,6 +145,7 @@
         </a>
         <nav class="site-nav" aria-label="Primary navigation">
           <a href="/features">Features</a>
+          <a href="/developers">Developers</a>
           <a href="/industries">Industries</a>
           <a href="/open-source">Open Source</a>
           <a href="/security">Security</a>
@@ -157,6 +158,7 @@
             <summary aria-label="Open navigation menu">Menu</summary>
             <nav class="mobile-nav-panel" aria-label="Mobile navigation">
               <a href="/features">Features</a>
+              <a href="/developers">Developers</a>
               <a href="/industries">Industries</a>
               <a href="/open-source">Open Source</a>
               <a href="/security">Security</a>
@@ -240,6 +242,9 @@
               <span class="provider-dot" aria-hidden="true"></span>DeepSeek
             </li>
             <li class="provider-pill">
+              <span class="provider-dot" aria-hidden="true"></span>Mistral AI
+            </li>
+            <li class="provider-pill">
               <span class="provider-dot" aria-hidden="true"></span>OpenRouter
             </li>
             <li class="provider-pill">
@@ -260,15 +265,13 @@
       <section class="section band">
         <div class="wrap">
           <div class="section-head">
-            <p class="eyebrow-plain">
-              Optional Teyrin plans (rolling out next)
-            </p>
+            <p class="eyebrow-plain">Optional Teyrin plans (live in 0.10.8)</p>
             <h2>Curated zero-retention model roster</h2>
             <p>
               For anyone who wants Teyrin to work straight away without managing
-              separate API keys, Plus and Pro include these six zero-retention
-              models. Paid plans and optional free starter models are rolling
-              out in an upcoming desktop update.
+              separate API keys, Plus and Pro include these four zero-retention
+              models — available now inside Teyrin 0.10.8 under Settings →
+              About.
             </p>
           </div>
           <div class="compare-scroll">
@@ -292,14 +295,6 @@
                   <td>Zero data retention</td>
                 </tr>
                 <tr>
-                  <th scope="row">MiniMax M3.1 Flash</th>
-                  <td>
-                    Fast tool loops and long-context jobs (1M context window)
-                  </td>
-                  <td>Plus &amp; Pro allowance</td>
-                  <td>Zero data retention</td>
-                </tr>
-                <tr>
                   <th scope="row">GLM-5.3</th>
                   <td>
                     Complex multi-step reasoning and harder drafting tasks
@@ -316,12 +311,6 @@
                   <td>Zero data retention</td>
                 </tr>
                 <tr>
-                  <th scope="row">MiniMax M3.1 Flash (Free)</th>
-                  <td>Always-on overflow and optional free starter model</td>
-                  <td>Free daily cap (fair use)</td>
-                  <td>Zero data retention</td>
-                </tr>
-                <tr>
                   <th scope="row">Nemotron 3.5 Lightning (Free)</th>
                   <td>
                     Fast always-on overflow and optional free starter model
@@ -334,7 +323,9 @@
           </div>
           <p class="meta-note">
             Premium proprietary models stay on your own API key or subscription
-            so you never pay a markup on them. See
+            so you never pay a markup on them. Full data-handling details for
+            included models, including legal, security and abuse exceptions, are
+            set out in our <a href="/privacy">Privacy policy</a>. See
             <a href="/pricing">full pricing and allowance details</a>.
           </p>
         </div>
@@ -385,7 +376,7 @@
               <p>
                 No. Teyrin is free with your own API keys, supported Claude,
                 ChatGPT or Gemini plans (via each company’s own software),
-                OpenRouter, DeepSeek or local on-device models.
+                OpenRouter, DeepSeek, Mistral AI or local on-device models.
               </p>
             </details>
             <details>
@@ -446,6 +437,7 @@
             <h2>Product</h2>
             <ul>
               <li><a href="/features">Features</a></li>
+              <li><a href="/developers">Developers</a></li>
               <li><a href="/industries">Industries</a></li>
               <li><a href="/open-source">Open Source</a></li>
               <li><a href="/security">Security</a></li>

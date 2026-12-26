@@ -68,7 +68,7 @@ test("renders canonical GitHub account and per-repository health without hiding 
             available: true,
             connectionId: "conn_github_canonical",
             defaultBranch: "main",
-            displayName: "example-org/sample-app",
+            displayName: "TheYorkshireCoder/FieldRadar",
             evidence: "complete",
             grantId: "grant_fieldradar",
             lastSuccessfulSyncAt: "2026-08-22T11:55:00.000Z",
@@ -114,7 +114,7 @@ test("renders canonical GitHub account and per-repository health without hiding 
         {
           connectionId: "conn_github_canonical",
           defaultBranch: "main",
-          fullName: "example-org/sample-app",
+          fullName: "TheYorkshireCoder/FieldRadar",
           private: true,
           providerRepositoryId: "repo_fieldradar",
         },
@@ -300,7 +300,7 @@ test("renders canonical GitHub account and per-repository health without hiding 
       .locator(".."),
   ).toContainText("1");
   await expect(github).not.toContainText("stale-login");
-  await expect(github).toContainText("example-org/sample-app");
+  await expect(github).toContainText("TheYorkshireCoder/FieldRadar");
   await expect(github).toContainText("Readable");
   await expect(github).toContainText("TheYorkshireCoder/RemovedRepository");
   await expect(github).toContainText("Approval retained · not exposed");

@@ -174,6 +174,7 @@ export interface MainWorkspaceContentProps {
   readonly selectChatProject: (projectId: string | null) => Promise<void>;
   readonly setProjectPageId: Dispatch<SetStateAction<string | null>>;
   readonly openConversation: (conversationId: string) => Promise<void>;
+  readonly openOfflineExampleToken?: number;
   readonly openVaultChat: (vaultConversationId: string) => Promise<void>;
   readonly otherChatApprovals: readonly PendingApprovalItem[];
   readonly pastedImages: readonly PastedImageItem[];
@@ -309,6 +310,7 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
     messages,
     modelOptions,
     openConversation,
+    openOfflineExampleToken,
     openVaultChat,
     otherChatApprovals,
     pastedImages,
@@ -432,6 +434,7 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
           onOpenCodeView={() => {
             setDestination("code");
           }}
+          openOfflineExampleToken={openOfflineExampleToken}
           onRefreshRunStatus={
             activeConversationId
               ? () => void openConversation(activeConversationId)

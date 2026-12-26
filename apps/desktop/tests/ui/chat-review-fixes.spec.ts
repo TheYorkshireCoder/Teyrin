@@ -862,13 +862,13 @@ test("Chat starts in General, links a folder explicitly, and starts or opens pro
     const linked = folder("new-folder", "My standalone folder");
     const projectFolder = folder(
       "clear-folder",
-      "SampleApp repository",
+      "ClearGap repository",
       "clear",
     );
     const catalogue = () => ({
       revision: 1,
       selectedProjectId,
-      projects: [{ id: "clear", name: "SampleApp", status: "active" }],
+      projects: [{ id: "clear", name: "ClearGap", status: "active" }],
     });
     const chats = [
       {
@@ -924,7 +924,7 @@ test("Chat starts in General, links a folder explicitly, and starts or opens pro
   await page.goto("/");
   const projectChats = page.getByRole("region", { name: "Project chats" });
   await expect(
-    projectChats.getByRole("button", { name: "New chat in SampleApp" }),
+    projectChats.getByRole("button", { name: "New chat in ClearGap" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "New chat", exact: true }).click();
   await expect(page.getByLabel("Active folder")).toHaveCount(0);
@@ -939,10 +939,10 @@ test("Chat starts in General, links a folder explicitly, and starts or opens pro
   await page.getByRole("button", { name: "New chat", exact: true }).click();
   await expect(page.getByLabel("Active folder")).toHaveCount(0);
   await projectChats
-    .getByRole("button", { name: "New chat in SampleApp" })
+    .getByRole("button", { name: "New chat in ClearGap" })
     .click();
   await expect(page.getByLabel("Active folder")).toContainText(
-    "SampleApp repository",
+    "ClearGap repository",
   );
   await projectChats
     .getByRole("button", { exact: true, name: "Roadmap discussion" })

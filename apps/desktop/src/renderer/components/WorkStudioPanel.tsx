@@ -6,11 +6,63 @@ interface WorkStudioPanelProps {
   readonly onOpenArtifact?: (artifact: DesktopArtifactView) => void;
   readonly projectId?: string;
   readonly projectName?: string;
+  readonly initialSourceFileId?: string;
 }
 
 type WorkStudioTab = "overview" | "table" | "xml" | "sources";
 
 const WORK_STUDIO_VIEW_STATE_PREFIX = "teyrin.workStudio.viewState.v1.";
+const WORK_STUDIO_DRAFTS_PREFIX = "teyrin.workStudio.drafts.v1.";
+
+function readWorkStudioDrafts(
+  projectId: string,
+): Record<string, Readonly<Record<string, number>>> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(
+      `${WORK_STUDIO_DRAFTS_PREFIX}${projectId}`,
+    );
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, Readonly<Record<string, number>>> = {};
+    for (const [sheetKey, cells] of Object.entries(parsed)) {
+      if (!cells || typeof cells !== "object") continue;
+      const cleanCells: Record<string, number> = {};
+      for (const [cellRef, val] of Object.entries(
+        cells as Record<string, unknown>,
+      )) {
+        if (typeof val === "number" && Number.isFinite(val)) {
+          cleanCells[cellRef] = val;
+        }
+      }
+      if (Object.keys(cleanCells).length > 0) {
+        out[sheetKey] = cleanCells;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeWorkStudioDrafts(
+  projectId: string,
+  drafts: Readonly<Record<string, Readonly<Record<string, number>>>>,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const entries = Object.entries(drafts).filter(
+      ([, cells]) => Object.keys(cells).length > 0,
+    );
+    window.localStorage.setItem(
+      `${WORK_STUDIO_DRAFTS_PREFIX}${projectId}`,
+      JSON.stringify(Object.fromEntries(entries)),
+    );
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}
 
 interface WorkStudioPersistedViewStateV1 {
   readonly activeTab: WorkStudioTab;
@@ -243,9 +295,13 @@ function formatControlNumber(
   return unit ? `${sign}${formatted} ${unit}` : `${sign}${formatted}`;
 }
 
+const EMPTY_ARTIFACTS: readonly DesktopArtifactView[] = [];
+const EMPTY_FILES: readonly WorkspaceFileSummaryView[] = [];
+
 export function WorkStudioPanel({
-  artifacts = [],
-  files = [],
+  artifacts = EMPTY_ARTIFACTS,
+  files = EMPTY_FILES,
+  initialSourceFileId,
   onOpenArtifact,
   projectId = "general",
   projectName = "Project",
@@ -256,9 +312,9 @@ export function WorkStudioPanel({
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [draftValues, setDraftValues] = useState<
-    Readonly<Record<string, number>>
-  >({});
+  const [draftsBySheet, setDraftsBySheet] = useState<
+    Readonly<Record<string, Readonly<Record<string, number>>>>
+  >(() => readWorkStudioDrafts(projectId));
   const [activeTab, setActiveTab] = useState<WorkStudioTab>("overview");
   const [compareOpen, setCompareOpen] = useState(false);
   const [createCopyOnApply, setCreateCopyOnApply] = useState(false);
@@ -320,7 +376,6 @@ export function WorkStudioPanel({
           sheets: [],
           xmlPreview: "",
         });
-        setDraftValues({});
         setLoading(false);
         return;
       }
@@ -335,7 +390,6 @@ export function WorkStudioPanel({
           ...(opts?.sourceFileId ? { sourceFileId: opts.sourceFileId } : {}),
         });
         setStudioState(next);
-        setDraftValues({});
       } catch (err) {
         setErrorMessage(
           err instanceof Error
@@ -354,14 +408,27 @@ export function WorkStudioPanel({
     setActiveTab(saved.activeTab ?? "overview");
     setCompareOpen(saved.compareOpen ?? false);
     setStatusMessage(null);
-    setDraftValues({});
+    setDraftsBySheet(readWorkStudioDrafts(projectId));
     setTableFilter(saved.tableFilter ?? "");
     setTableSort(saved.tableSort ?? null);
     setSelectedCellRef(saved.selectedCellRef ?? null);
     setXmlMode(saved.xmlMode ?? "source");
     hydratedProjectRef.current = projectId;
-    void loadStudio();
-  }, [projectId, filesSignature, artifactsSignature, loadStudio]);
+    void loadStudio(
+      initialSourceFileId ? { sourceFileId: initialSourceFileId } : undefined,
+    );
+  }, [
+    projectId,
+    filesSignature,
+    artifactsSignature,
+    initialSourceFileId,
+    loadStudio,
+  ]);
+
+  useEffect(() => {
+    if (hydratedProjectRef.current !== projectId) return;
+    writeWorkStudioDrafts(projectId, draftsBySheet);
+  }, [projectId, draftsBySheet]);
 
   useEffect(() => {
     if (hydratedProjectRef.current !== projectId) return;
@@ -391,6 +458,48 @@ export function WorkStudioPanel({
       ) ?? studioState?.sheets[0],
     [studioState],
   );
+
+  const activeDraftKey = `${studioState?.selectedSourceFileId ?? "default"}::${activeSheet?.name ?? "default"}`;
+  const draftValues = useMemo(
+    () => draftsBySheet[activeDraftKey] ?? {},
+    [activeDraftKey, draftsBySheet],
+  );
+  const setActiveSheetDraft = useCallback(
+    (
+      updater: (
+        prev: Readonly<Record<string, number>>,
+      ) => Readonly<Record<string, number>>,
+    ) => {
+      setDraftsBySheet((prev) => {
+        const nextSheet = updater(prev[activeDraftKey] ?? {});
+        if (Object.keys(nextSheet).length === 0) {
+          const copy = { ...prev };
+          delete copy[activeDraftKey];
+          return copy;
+        }
+        return { ...prev, [activeDraftKey]: nextSheet };
+      });
+    },
+    [activeDraftKey],
+  );
+  const clearActiveSheetDraft = useCallback(() => {
+    setDraftsBySheet((prev) => {
+      if (!(activeDraftKey in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[activeDraftKey];
+      return copy;
+    });
+  }, [activeDraftKey]);
+  const dirtyFileIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [key, cells] of Object.entries(draftsBySheet)) {
+      if (Object.keys(cells).length > 0) {
+        const fileId = key.split("::")[0];
+        if (fileId) ids.add(fileId);
+      }
+    }
+    return ids;
+  }, [draftsBySheet]);
 
   const pendingEdits = useMemo(() => {
     if (!studioState || !activeSheet) return [];
@@ -441,7 +550,7 @@ export function WorkStudioPanel({
         sourceFileId: studioState.selectedSourceFileId,
       });
       setStudioState(updated);
-      setDraftValues({});
+      clearActiveSheetDraft();
       setStatusMessage(
         createCopyOnApply
           ? `Applied revision ${updated.currentRevision} and saved an edited copy.`
@@ -458,7 +567,7 @@ export function WorkStudioPanel({
 
   async function handleUndo() {
     if (isDraftModified) {
-      setDraftValues({});
+      clearActiveSheetDraft();
       setStatusMessage("Reverted unsaved draft values.");
       return;
     }
@@ -476,7 +585,7 @@ export function WorkStudioPanel({
           : {}),
       });
       setStudioState(updated);
-      setDraftValues({});
+      clearActiveSheetDraft();
       setStatusMessage(`Restored revision ${updated.currentRevision}.`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Could not undo.");
@@ -500,7 +609,7 @@ export function WorkStudioPanel({
           : {}),
       });
       setStudioState(updated);
-      setDraftValues({});
+      clearActiveSheetDraft();
       setStatusMessage(`Reapplied revision ${updated.currentRevision}.`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Could not redo.");
@@ -529,7 +638,7 @@ export function WorkStudioPanel({
         sourceFileId: studioState.selectedSourceFileId,
       });
       setStudioState(updated);
-      setDraftValues({});
+      clearActiveSheetDraft();
       setStatusMessage("Reloaded latest file data from source.");
     } catch (err) {
       setErrorMessage(
@@ -882,13 +991,69 @@ export function WorkStudioPanel({
         </div>
       )}
 
+      {studioState.sources.length > 1 && (
+        <div
+          aria-label="Open source workbooks"
+          className="work-studio__tabs"
+          data-testid="work-studio-file-tabs"
+          role="tablist"
+        >
+          {studioState.sources.map((src) => {
+            const active = src.fileId === studioState.selectedSourceFileId;
+            const dirty = dirtyFileIds.has(src.fileId);
+            return (
+              <button
+                aria-selected={active}
+                className={
+                  active
+                    ? "work-studio__tab work-studio__tab--active"
+                    : "work-studio__tab"
+                }
+                key={src.fileId}
+                onClick={() => void loadStudio({ sourceFileId: src.fileId })}
+                role="tab"
+                type="button"
+              >
+                {src.displayName}
+                {dirty ? " ●" : ""}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div className="work-studio__split">
         <div className="work-studio__source panel-card">
           <div className="work-studio__source-head">
             <span className="work-studio__eyebrow">
               {studioState.projectName} · Source data
             </span>
-            <strong>{selectedSource?.displayName ?? "Workbook"}</strong>
+            <div
+              style={{
+                alignItems: "center",
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "0.45rem",
+              }}
+            >
+              <strong>{selectedSource?.displayName ?? "Workbook"}</strong>
+              <span
+                className={
+                  studioState.sourceModifiedExternally || isDraftModified
+                    ? "pill pill--warning"
+                    : "pill"
+                }
+                data-testid="work-studio-save-status"
+              >
+                {busy
+                  ? "Saving…"
+                  : studioState.sourceModifiedExternally
+                    ? "External change"
+                    : isDraftModified
+                      ? "Unsaved edits"
+                      : `Saved · Rev ${studioState.currentRevision}`}
+              </span>
+            </div>
           </div>
 
           {studioState.sources.length > 1 && (
@@ -967,7 +1132,7 @@ export function WorkStudioPanel({
                       onChange={(event) => {
                         const next = Number(event.target.value);
                         if (Number.isFinite(next)) {
-                          setDraftValues((prev) => ({
+                          setActiveSheetDraft((prev) => ({
                             ...prev,
                             [ctrl.cellRef]: next,
                           }));
@@ -1326,28 +1491,30 @@ export function WorkStudioPanel({
                   type="search"
                   value={tableFilter}
                 />
-                <div className="work-studio__actions">
-                  <button
-                    className="secondary-button"
-                    data-testid="work-studio-export-view-csv"
-                    onClick={() => handleDownloadCsv("view")}
-                    type="button"
+                <details className="work-studio__export-menu">
+                  <summary className="secondary-button">Export</summary>
+                  <div
+                    className="work-studio__actions"
+                    style={{ marginTop: "0.4rem" }}
                   >
-                    Export view CSV
-                  </button>
-                  <button
-                    className="secondary-button"
-                    data-testid="work-studio-export-full-csv"
-                    onClick={() => handleDownloadCsv("full")}
-                    type="button"
-                  >
-                    Export full CSV
-                  </button>
-                  <span className="muted">
-                    {filteredSortedTableRows.length} of{" "}
-                    {Math.max(0, activeSheet.rows.length - 1)} rows
-                  </span>
-                </div>
+                    <button
+                      className="secondary-button"
+                      data-testid="work-studio-export-view-csv"
+                      onClick={() => handleDownloadCsv("view")}
+                      type="button"
+                    >
+                      Export view CSV
+                    </button>
+                    <button
+                      className="secondary-button"
+                      data-testid="work-studio-export-full-csv"
+                      onClick={() => handleDownloadCsv("full")}
+                      type="button"
+                    >
+                      Export full CSV
+                    </button>
+                  </div>
+                </details>
               </div>
               {inspectedCell && (
                 <div

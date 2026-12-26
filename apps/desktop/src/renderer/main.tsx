@@ -82,6 +82,7 @@ function App() {
   const [projectPageId, setProjectPageId] = useState<string | null>(null);
   // Counts the times it was asked for, so it works again after "Show fewer".
   const [projectPageAllChats, setProjectPageAllChats] = useState(0);
+  const [openOfflineExampleToken, setOpenOfflineExampleToken] = useState(0);
   const [focusScheduleId, setFocusScheduleId] = useState<string | null>(null);
   useEffect(
     () =>
@@ -819,6 +820,7 @@ function App() {
         messages={messages}
         modelOptions={modelOptions}
         openConversation={openConversation}
+        openOfflineExampleToken={openOfflineExampleToken}
         openProjectPage={openProjectPage}
         projectPageAllChats={projectPageAllChats}
         projectPageId={projectPageId}
@@ -961,6 +963,11 @@ function App() {
             ]);
           }}
           onDismissed={() => setOnboardingState(null)}
+          onTryExample={() => {
+            setOnboardingState(null);
+            setDestination("chats");
+            setOpenOfflineExampleToken((n) => n + 1);
+          }}
           onUseApiKey={() => {
             setOnboardingState(null);
             setSettingsTab("models");

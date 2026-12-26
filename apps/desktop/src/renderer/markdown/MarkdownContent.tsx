@@ -1764,7 +1764,10 @@ export const MarkdownContent = memo(function MarkdownContent({
   onOpenArtifact,
   onAskAboutSelection,
 }: MarkdownContentProps) {
-  const blocks = useMemo(() => parseMarkdown(content), [content]);
+  const blocks = useMemo(
+    () => parseMarkdown(content, streaming ? { streaming: true } : undefined),
+    [content, streaming],
+  );
   const callbacks = useMemo<RenderCallbacks>(
     () => ({
       citationLabels,

@@ -118,6 +118,8 @@ export interface OpenAiCompatibleBoundedAdapterOptions extends BoundedProviderAd
    * Defaults to 75,000 ms and is always bounded by `effectiveLimits.timeoutMs`.
    */
   readonly cloudIdleTimeoutMs?: number;
+  /** Optional extra HTTP headers (never allowed to override Authorization or Content-Type). */
+  readonly extraHeaders?: () => Readonly<Record<string, string>> | undefined;
   /** For a local Ollama: how many tokens a model should hold for a chat. */
   readonly ollamaContextTokensFor?: (model: string) => number;
 }
@@ -497,6 +499,10 @@ function providerRequestBody(
     /^qwen3(?:\.\d+)?(?::|$)/iu.test(request.model) &&
     isOllamaOpenAiCompatibleRoute(endpoint, routeId);
 
+  const isMistral =
+    routeId === "mistral" ||
+    endpoint.hostname.toLowerCase() === "api.mistral.ai";
+
   return {
     messages,
     ...promptCacheExtensions,
@@ -506,7 +512,9 @@ function providerRequestBody(
     model: request.model,
     ...providerToolOptions(request, useCacheBreakpoints, codec),
     stream: true,
-    stream_options: { include_usage: true },
+    // Mistral's /v1/chat/completions rejects unknown fields such as stream_options
+    // with HTTP 422 and already reports usage on the final streaming chunk.
+    ...(isMistral ? {} : { stream_options: { include_usage: true } }),
   };
 }
 
@@ -643,7 +651,9 @@ function isNonNegativeTokenNumber(value: unknown): value is number {
 function extractProviderReportedCostUsd(
   usage: OpenAiChunk["usage"],
 ): number | undefined {
-  const cost = usage?.cost;
+  const cost =
+    usage?.cost ??
+    (usage as { estimated_cost?: unknown } | undefined)?.estimated_cost;
   return typeof cost === "number" && Number.isFinite(cost) && cost >= 0
     ? cost
     : undefined;
@@ -1998,6 +2008,7 @@ function createBoundedProviderAdapterInternal(
               ),
             ),
             headers: {
+              ...(options.extraHeaders?.() ?? {}),
               Authorization: "Bearer " + credentials.apiKey,
               "Content-Type": "application/json",
             },

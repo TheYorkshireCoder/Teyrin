@@ -24,6 +24,7 @@ import { formatArtifactDisplayFilename } from "../utils/artifact-filename";
 import { ArtifactPreviewPane } from "./ArtifactPreviewPane";
 import { CodeDiffViewer } from "./CodeDiffViewer";
 import { SplitPaneCodeFooter } from "./SplitPaneCodeFooter";
+import { WorkStudioPanel } from "./WorkStudioPanel";
 
 const CODE_TABS = [
   { id: "diff", label: "Changes" },
@@ -66,6 +67,12 @@ export interface SplitPaneProps {
   readonly onCodeCommit?: (message: string) => Promise<string | undefined>;
   readonly onCodePush?: (branch?: string) => Promise<string | undefined>;
   readonly onOpenInCode?: () => void;
+  readonly onOpenFileLocator?: (locator: string) => void;
+  readonly onOpenWorkStudio?: (artifact: RichArtifactRef) => void;
+  readonly projectFiles?: readonly (WorkspaceFileSummaryView & {
+    readonly checksum?: string;
+    readonly revision?: number;
+  })[];
   readonly onShellRunningChange?: (
     workspaceId: string,
     running: boolean,
@@ -119,6 +126,9 @@ export function SplitPane({
   onCodeCommit,
   onCodePush,
   onOpenInCode,
+  onOpenFileLocator,
+  onOpenWorkStudio,
+  projectFiles = [],
   onShellRunningChange,
   onClose,
   onOpenLink,
@@ -176,6 +186,37 @@ export function SplitPane({
   const [editDecision, setEditDecision] = useState("");
   const [editRationale, setEditRationale] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasSourcesOpenRef = useRef(false);
+
+  useEffect(() => {
+    const isSourcesOpen = drawer.kind === "sources";
+    if (isSourcesOpen && !wasSourcesOpenRef.current) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    } else if (!isSourcesOpen && wasSourcesOpenRef.current) {
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (target && target.isConnected) {
+        window.requestAnimationFrame(() => target.focus());
+      }
+    }
+    wasSourcesOpenRef.current = isSourcesOpen;
+  }, [drawer.kind]);
+
+  useEffect(() => {
+    if (drawer.kind !== "sources") return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [drawer.kind, onClose]);
 
   if (drawer.kind === "none") return null;
 
@@ -197,7 +238,9 @@ export function SplitPane({
             ? "Changes"
             : drawer.kind === "browser"
               ? "Browser"
-              : "Project decisions");
+              : drawer.kind === "work_studio"
+                ? "Work Studio"
+                : "Project decisions");
 
   if (interactiveArtifact) {
     return (
@@ -344,6 +387,23 @@ export function SplitPane({
         {drawer.kind === "browser" && (
           <BrowserPane onAddReference={onAddReviewNote} />
         )}
+        {drawer.kind === "work_studio" &&
+          (() => {
+            const payload = (drawer.payload ?? {}) as {
+              readonly projectId?: string;
+              readonly projectName?: string;
+              readonly sourceFileId?: string;
+            };
+            return (
+              <WorkStudioPanel
+                {...(payload.sourceFileId
+                  ? { initialSourceFileId: payload.sourceFileId }
+                  : {})}
+                projectId={payload.projectId ?? "general"}
+                projectName={payload.projectName ?? "Project"}
+              />
+            );
+          })()}
         {drawer.kind === "artifact" &&
           (() => {
             const artifact = drawer.payload as RichArtifactRef | undefined;
@@ -401,6 +461,19 @@ export function SplitPane({
                       </button>
                     </>
                   )}
+                  {onOpenWorkStudio &&
+                    ["xlsx", "xls", "csv", "tsv"].includes(
+                      artifact.format.toLowerCase(),
+                    ) && (
+                      <button
+                        className="secondary-button"
+                        data-testid="artifact-open-work-studio"
+                        onClick={() => onOpenWorkStudio(artifact)}
+                        type="button"
+                      >
+                        Open in Work Studio
+                      </button>
+                    )}
                   {onReviseArtifact && (
                     <button
                       className="secondary-button"
@@ -415,60 +488,107 @@ export function SplitPane({
             );
           })()}
 
-        {drawer.kind === "sources" && (
-          <>
-            {citations.length === 0 ? (
-              <div className="empty-state">
-                <Icon name="book" />
-                <p>No sources cited in this conversation yet.</p>
-              </div>
-            ) : (
-              citations.map((cite, idx) => {
-                const cid = cite.id ?? `cite-${idx + 1}`;
-                const selected =
-                  drawer.selectedId === cid ||
-                  drawer.selectedId === String(idx + 1);
-                const isWeb = /^https?:\/\//iu.test(cite.locator);
-                return (
-                  <article
-                    className={
-                      selected
-                        ? "source-item source-item--selected"
-                        : "source-item"
-                    }
-                    key={`${cid}-${idx}`}
+        {drawer.kind === "sources" &&
+          (() => {
+            const payload = drawer.payload as
+              { readonly citations?: readonly RichCitation[] } | undefined;
+            const scopedCitations = Array.isArray(payload?.citations)
+              ? payload.citations
+              : citations;
+            if (scopedCitations.length === 0) {
+              return (
+                <div className="empty-state">
+                  <Icon name="book" />
+                  <p>No sources cited in this conversation yet.</p>
+                </div>
+              );
+            }
+            const fileById = new Map(projectFiles.map((f) => [f.fileId, f]));
+            return scopedCitations.map((cite, idx) => {
+              const cid = cite.id ?? `cite-${idx + 1}`;
+              const selected =
+                drawer.selectedId === cid ||
+                drawer.selectedId === String(idx + 1) ||
+                drawer.selectedId === `cite-${idx + 1}`;
+              const isWeb = /^https?:\/\//iu.test(cite.locator);
+              const fileMatch = /^workspace-file:\/\/([^#?/]+)/iu.exec(
+                cite.locator,
+              );
+              const workspaceFileId = fileMatch?.[1];
+              const currentFile = workspaceFileId
+                ? fileById.get(workspaceFileId)
+                : undefined;
+              const revMatch = /\.r([1-9][0-9]*)$/u.exec(cite.versionId ?? "");
+              const citedRevision = revMatch ? Number(revMatch[1]) : undefined;
+              const isStale = Boolean(
+                currentFile &&
+                (currentFile.status === "deleted" ||
+                  (cite.checksum &&
+                    currentFile.checksum &&
+                    cite.checksum !== currentFile.checksum) ||
+                  (citedRevision !== undefined &&
+                    currentFile.revision !== undefined &&
+                    citedRevision !== currentFile.revision)),
+              );
+              return (
+                <article
+                  className={
+                    selected
+                      ? "source-item source-item--selected"
+                      : "source-item"
+                  }
+                  data-selected={selected ? "true" : "false"}
+                  key={`${cid}-${idx}`}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      gap: "8px",
+                    }}
                   >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: "8px",
-                      }}
+                    <span className="source-item__title">
+                      [{idx + 1}] {citationTitleLabel(cite)}
+                    </span>
+                    <span className="pill">{cite.classification}</span>
+                  </div>
+                  {isStale && (
+                    <span
+                      className="pill pill--warning"
+                      data-testid="source-stale-badge"
                     >
-                      <span className="source-item__title">
-                        [{idx + 1}] {citationTitleLabel(cite)}
-                      </span>
-                      <span className="pill">{cite.classification}</span>
+                      File updated since cited
+                    </span>
+                  )}
+                  <span className="source-item__locator">{cite.locator}</span>
+                  {cite.snippet && <p className="muted">{cite.snippet}</p>}
+                  {isWeb && onOpenLink && (
+                    <div>
+                      <button
+                        className="text-button"
+                        onClick={() => onOpenLink(cite.locator)}
+                        type="button"
+                      >
+                        Open link
+                      </button>
                     </div>
-                    <span className="source-item__locator">{cite.locator}</span>
-                    {cite.snippet && <p className="muted">{cite.snippet}</p>}
-                    {isWeb && onOpenLink && (
-                      <div>
-                        <button
-                          className="text-button"
-                          onClick={() => onOpenLink(cite.locator)}
-                          type="button"
-                        >
-                          Open link
-                        </button>
-                      </div>
-                    )}
-                  </article>
-                );
-              })
-            )}
-          </>
-        )}
+                  )}
+                  {workspaceFileId && onOpenFileLocator && (
+                    <div>
+                      <button
+                        className="text-button"
+                        data-testid="source-open-file"
+                        onClick={() => onOpenFileLocator(cite.locator)}
+                        type="button"
+                      >
+                        Open source
+                      </button>
+                    </div>
+                  )}
+                </article>
+              );
+            });
+          })()}
 
         {drawer.kind === "code" &&
           (() => {

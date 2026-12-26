@@ -273,3 +273,50 @@ test("a version released while Teyrin is open is offered when the window is used
       path: `${process.env["TEYRIN_SHOTS"]}/update.png`,
     });
 });
+
+test("a copy from the Microsoft Store leaves updates to the Store", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const calls: string[] = [];
+    Object.assign(window, { __storeCalls: calls });
+    (window as unknown as { teyrin: unknown }).teyrin = {
+      appUpdate: {
+        chooseFolder: async () => ({ cancelled: true }),
+        install: async () => {
+          calls.push("store");
+          return { opened: true };
+        },
+        ready: async () => null,
+        status: async () => ({
+          current: {
+            builtAt: "2026-12-25T13:32:09.487Z",
+            commit: "abcdef123456",
+            version: "0.10.8",
+          },
+          folderChosen: false,
+          message: "The Microsoft Store keeps Teyrin up to date.",
+          schemaVersion: 1,
+          source: "store",
+          state: "up_to_date",
+        }),
+      },
+    };
+  });
+  await page.goto("/");
+  await page.locator(".sidebar__settings").click();
+  await page.getByRole("tab", { name: "About" }).click();
+  const card = page.locator('section[aria-labelledby="app-update-heading"]');
+  await expect(card).toContainText("The Microsoft Store keeps Teyrin");
+  await expect(
+    card.getByRole("button", { name: "Check for updates" }),
+  ).toHaveCount(0);
+  await card.getByRole("button", { name: "Open the Microsoft Store" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { __storeCalls: string[] }).__storeCalls,
+      ),
+    )
+    .toEqual(["store"]);
+});

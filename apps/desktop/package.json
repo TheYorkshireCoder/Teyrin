@@ -1,6 +1,6 @@
 {
   "name": "@teyrin/desktop",
-  "version": "0.10.7",
+  "version": "0.10.8",
   "private": true,
   "description": "Teyrin desktop application",
   "desktopName": "teyrin.desktop",
@@ -15,6 +15,7 @@
     "dev": "vite",
     "pack:mac": "corepack pnpm run build && electron-builder --mac dmg --arm64 --publish never && node ../../scripts/check-package-artifact.mjs release/mac-arm64/Teyrin.app/Contents/Resources/app.asar",
     "pack:win": "corepack pnpm run build && electron-builder --win nsis --publish never && node ../../scripts/check-package-artifact.mjs release/win-unpacked/resources/app.asar",
+    "pack:store": "node scripts/windows-store.mjs pack",
     "pack:linux": "corepack pnpm run build && electron-builder --linux deb rpm --x64 --arm64 --publish never && node ../../scripts/check-package-artifact.mjs release/linux-unpacked/resources/app.asar && node ../../scripts/check-package-artifact.mjs release/linux-arm64-unpacked/resources/app.asar",
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
     "test": "node -e \"const fs=require('node:fs');if(fs.existsSync('test-dist/tests-main')){for(const f of fs.readdirSync('test-dist/tests-main')){if(f.endsWith('.test.js')&&!fs.existsSync('tests-main/'+f.slice(0,-3)+'.ts'))fs.rmSync('test-dist/tests-main/'+f,{force:true})}}\" && tsc -p tsconfig.main-test.json && node scripts/run-main-tests.mjs && node --test scripts/*.test.mjs",

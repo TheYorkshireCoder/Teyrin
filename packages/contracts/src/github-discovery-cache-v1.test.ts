@@ -15,7 +15,7 @@ const cache = () => ({
   repositories: [
     {
       defaultBranch: "main",
-      fullName: "example-org/sample-app",
+      fullName: "TheYorkshireCoder/FieldRadar",
       private: true,
       providerRepositoryId: "repo_1",
     },

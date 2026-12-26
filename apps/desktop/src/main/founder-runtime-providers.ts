@@ -747,6 +747,7 @@ const LIVE_DISCOVERABLE_PROVIDER_IDS = new Set<string>([
   "deepseek",
   "google",
   "minimax",
+  "mistral",
   "nvidia",
   "openai",
 ]);

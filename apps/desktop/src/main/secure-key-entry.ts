@@ -16,6 +16,7 @@ export type SecureKeyEntryTarget =
   | "mcp_env"
   | "mcp_token"
   | "minimax"
+  | "mistral"
   | "netlify"
   | "notion"
   | "nvidia"

@@ -587,7 +587,14 @@ export async function* streamChat(
         providerId: definition.id,
       });
     }
-    return createBoundedProviderAdapter({ policy });
+    return createBoundedProviderAdapter({
+      ...(definition.id === "teyrin"
+        ? {
+            extraHeaders: () => ctx.state.planModels?.topUpConsentHeaders?.(),
+          }
+        : {}),
+      policy,
+    });
   };
   const streamAdapterFor = (
     definition: RuntimeProviderDefinition,

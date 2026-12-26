@@ -78,6 +78,7 @@ export interface SubagentTaskResultV1 {
   readonly errorCode?: string;
   readonly id: string;
   readonly label?: string;
+  readonly reused?: boolean;
   readonly rounds: number;
   readonly status: "cancelled" | "completed" | "failed";
   readonly summary: string;
@@ -276,6 +277,13 @@ function agentsRunDefinition(maxConcurrent: number): ModelToolDefinition {
           minItems: 0,
           type: "array",
         },
+        batchId: {
+          description:
+            "Optional identifier for resuming a multi-item batch without re-running already completed items.",
+          maxLength: 80,
+          minLength: 1,
+          type: "string",
+        },
         label: {
           description: "Optional short label for a single subagent task.",
           maxLength: 120,
@@ -448,6 +456,36 @@ export function createSubagentToolsV1(
   const mainAllowedWriteTools = new Set(input.allowedWriteTools ?? []);
   const baseClassification: DataClassification =
     input.inputClassification ?? "internal";
+  const batchCheckpoints = new Map<
+    string,
+    Map<
+      string,
+      {
+        readonly citations: readonly SourceCitation[];
+        readonly result: SubagentTaskResultV1;
+      }
+    >
+  >();
+  const batchKey = (batchId: string) =>
+    `${input.session.scope.tenantId}:${input.session.scope.userId}:${input.session.scope.workspaceId}:${batchId}`;
+  const itemFingerprint = (
+    batchId: string,
+    task: SubagentTaskInputV1,
+    index: number,
+  ) =>
+    createHash("sha256")
+      .update(
+        JSON.stringify({
+          allowedTools: task.allowedTools
+            ? [...task.allowedTools].sort()
+            : undefined,
+          batchId,
+          id: task.id ?? `subagent_${index + 1}`,
+          prompt: task.prompt,
+        }),
+        "utf8",
+      )
+      .digest("hex");
 
   const tool: TrustedChatToolV1 = {
     applicableClassifications: ALL_DATA_CLASSIFICATIONS,
@@ -488,6 +526,18 @@ export function createSubagentToolsV1(
         };
       }
 
+      const batchId =
+        typeof argumentsValue.batchId === "string" &&
+        argumentsValue.batchId.trim().length > 0
+          ? argumentsValue.batchId.trim()
+          : undefined;
+      const savedBatch = batchId
+        ? (batchCheckpoints.get(batchKey(batchId)) ?? new Map())
+        : undefined;
+      if (batchId && savedBatch) {
+        batchCheckpoints.set(batchKey(batchId), savedBatch);
+      }
+
       const callKey = metadata?.toolCallId ?? randomBytes(8).toString("hex");
       const citations: SourceCitation[] = [];
 
@@ -495,6 +545,14 @@ export function createSubagentToolsV1(
         tasks,
         maxConcurrent,
         async (task, index): Promise<SubagentTaskResultV1> => {
+          const itemKey = batchId
+            ? itemFingerprint(batchId, task, index)
+            : undefined;
+          if (itemKey && savedBatch?.has(itemKey)) {
+            const cached = savedBatch.get(itemKey)!;
+            citations.push(...cached.citations);
+            return { ...cached.result, reused: true };
+          }
           const promptClassification = input.classifyPrompt
             ? input.classifyPrompt(task.prompt)
             : liveFloor;
@@ -574,6 +632,7 @@ export function createSubagentToolsV1(
 
           let text = "";
           let subRunId: string | undefined;
+          const itemCitations: SourceCitation[] = [];
           try {
             for await (const event of loop.stream(requestInput, {
               onRunStarted: (id) => {
@@ -587,6 +646,7 @@ export function createSubagentToolsV1(
                 text = "";
               } else if (event.type === "chat.citation" && event.citation) {
                 citations.push(event.citation.citation);
+                itemCitations.push(event.citation.citation);
               }
             }
             const ledger = subRunId
@@ -603,7 +663,7 @@ export function createSubagentToolsV1(
               loop.lastRunUsage?.totalTokens ??
               terminal?.budget.totalTokens ??
               0;
-            return {
+            const completedResult: SubagentTaskResultV1 = {
               classification: maxClassification(
                 taskClassification,
                 finalClassification,
@@ -616,6 +676,13 @@ export function createSubagentToolsV1(
               toolCalls,
               totalTokens,
             };
+            if (itemKey && savedBatch) {
+              savedBatch.set(itemKey, {
+                citations: itemCitations,
+                result: completedResult,
+              });
+            }
+            return completedResult;
           } catch (error) {
             if (signal?.aborted) {
               throw error;
@@ -692,6 +759,7 @@ export function createSubagentToolsV1(
               ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
               id: entry.id,
               ...(entry.label ? { label: entry.label } : {}),
+              ...(entry.reused ? { reused: true } : {}),
               rounds: entry.rounds,
               status: entry.status,
               summary: entry.summary,

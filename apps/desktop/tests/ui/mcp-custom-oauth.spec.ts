@@ -37,7 +37,7 @@ test("Custom remote MCP OAuth sign-in works on existing server cards, Add server
         id: "mcp-fieldradar-existing",
         name: "FieldRadar",
         status: "error",
-        target: "https://mcp.example.org/mcp",
+        target: "https://mcp.fieldradar.co.uk/mcp",
         tools: [],
         transport: "http",
       },
@@ -275,7 +275,7 @@ test("Custom remote MCP OAuth sign-in works on existing server cards, Add server
   await drawer.getByLabel("Connector name").fill("FieldRadar Cloud");
   await drawer
     .getByLabel("Remote MCP server URL")
-    .fill("https://cloud.example.org/mcp");
+    .fill("https://cloud.fieldradar.co.uk/mcp");
   await drawer
     .getByRole("radio", { name: /Sign in in browser \(OAuth\)/ })
     .click();
@@ -302,7 +302,7 @@ test("Custom remote MCP OAuth sign-in works on existing server cards, Add server
     mcpOAuth: [
       {
         name: "FieldRadar",
-        url: "https://mcp.example.org/mcp",
+        url: "https://mcp.fieldradar.co.uk/mcp",
       },
       {
         clientId: "pocket-client-123",
@@ -311,7 +311,7 @@ test("Custom remote MCP OAuth sign-in works on existing server cards, Add server
       },
       {
         name: "FieldRadar Cloud",
-        url: "https://cloud.example.org/mcp",
+        url: "https://cloud.fieldradar.co.uk/mcp",
       },
     ],
   });

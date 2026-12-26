@@ -184,8 +184,8 @@
       "verificationCommands": ["npm test -- geofence"]
     },
     {
-      "taskId": "sampleapp-01",
-      "repo": "sampleapp",
+      "taskId": "cleargap-01",
+      "repo": "cleargap",
       "difficulty": "easy",
       "title": "Fix rounding precision in VAT breakdown summary",
       "boundToLocalRepo": false,
@@ -198,8 +198,8 @@
       "verificationCommands": ["npm test -- vat"]
     },
     {
-      "taskId": "sampleapp-02",
-      "repo": "sampleapp",
+      "taskId": "cleargap-02",
+      "repo": "cleargap",
       "difficulty": "easy",
       "title": "Reject negative gap duration in scheduling rule",
       "boundToLocalRepo": false,
@@ -212,8 +212,8 @@
       "verificationCommands": ["npm test -- duration"]
     },
     {
-      "taskId": "sampleapp-03",
-      "repo": "sampleapp",
+      "taskId": "cleargap-03",
+      "repo": "cleargap",
       "difficulty": "medium",
       "title": "Preserve filter state across report pagination",
       "boundToLocalRepo": false,
@@ -226,8 +226,8 @@
       "verificationCommands": ["npm test -- pagination"]
     },
     {
-      "taskId": "sampleapp-04",
-      "repo": "sampleapp",
+      "taskId": "cleargap-04",
+      "repo": "cleargap",
       "difficulty": "medium",
       "title": "Handle DST transition inside weekly slot builder",
       "boundToLocalRepo": false,
@@ -240,8 +240,8 @@
       "verificationCommands": ["npm test -- dst"]
     },
     {
-      "taskId": "sampleapp-05",
-      "repo": "sampleapp",
+      "taskId": "cleargap-05",
+      "repo": "cleargap",
       "difficulty": "hard",
       "title": "Reconcile partial credit note allocation entries",
       "boundToLocalRepo": false,
@@ -254,8 +254,8 @@
       "verificationCommands": ["npm test -- credit-notes"]
     },
     {
-      "taskId": "sampleapp-06",
-      "repo": "sampleapp",
+      "taskId": "cleargap-06",
+      "repo": "cleargap",
       "difficulty": "hard",
       "title": "Prevent race condition during concurrent draft save",
       "boundToLocalRepo": false,

@@ -385,12 +385,17 @@ export class CodeWorkspaces {
     }
   >();
 
+  readonly #snapshotRootDir: string | undefined;
+
   public constructor(
     public readonly sandbox: CodeSandboxV1,
     private readonly store: CodeWorkspaceStoreV1,
     private readonly hostGit: CodeWorkspaceHostGitV1,
     private readonly now: () => Date = () => new Date(),
-  ) {}
+    options: { readonly snapshotRootDir?: string } = {},
+  ) {
+    this.#snapshotRootDir = options.snapshotRootDir;
+  }
 
   #hostRunner: HostCommandRunnerV1 | undefined;
 
@@ -887,6 +892,12 @@ export class CodeWorkspaces {
     const wasSynced = (this.#sandboxSync.get(id)?.syncedGeneration ?? 0) > 0;
     this.#sandboxSync.delete(id);
     this.#nonGitTrackers.delete(id);
+    if (this.#snapshotRootDir) {
+      await rm(join(this.#snapshotRootDir, id), {
+        force: true,
+        recursive: true,
+      }).catch(() => undefined);
+    }
     if (!direct || wasSynced) {
       await this.sandbox.removeWorkspace(id);
     }
@@ -1260,19 +1271,20 @@ export class CodeWorkspaces {
         SANDBOX_PATH_GUARD_SH,
         `f=${sh(file)}`,
         `teyrin_check_path write "$f" || exit $?`,
-        `mkdir -p -- "$(dirname -- "$f")"`,
+        `mkdir -p -- "$(dirname -- "$f")" || exit 2`,
         `teyrin_check_path write "$f" || exit $?`,
         `if [ -d "$f" ]; then echo "Target is a directory: $f"; exit 2; fi`,
         `tmp="$(dirname -- "$f")/.teyrin-tmp-$$-$RANDOM"`,
         `trap 'rm -f -- "$tmp"' EXIT`,
-        `cat > "$tmp"`,
+        `cat > "$tmp" || exit 2`,
         `teyrin_check_path write "$f" || exit $?`,
+        `if [ -d "$f" ] || [ -L "$f" ]; then echo "Refusing to overwrite directory or symlink: $f"; exit 2; fi`,
         ...(options?.createOnly
           ? [
-              `if ! ln -T -- "$tmp" "$f"; then echo "Could not create $f. If it already exists, use code.replace or send a unified patch."; exit 2; fi`,
-              `rm -f -- "$tmp"`,
+              `if [ -e "$f" ] || ! ln -- "$tmp" "$f" 2>/dev/null; then echo "Could not create $f. If it already exists, use code.replace or send a unified patch."; exit 2; fi`,
+              `rm -f -- "$tmp" || exit 2`,
             ]
-          : [`mv -f -T -- "$tmp" "$f"`]),
+          : [`mv -f -- "$tmp" "$f" || exit 2`]),
         `trap - EXIT`,
       ].join("\n"),
       {
@@ -1393,23 +1405,27 @@ export class CodeWorkspaces {
         SANDBOX_PATH_GUARD_SH,
         `f=${sh(path)}`,
         `teyrin_check_path write "$f" || exit $?`,
-        `mkdir -p -- "$(dirname -- "$f")"`,
+        `mkdir -p -- "$(dirname -- "$f")" || exit 2`,
         `teyrin_check_path write "$f" || exit $?`,
         `known=${sh(replaceSha256 ?? "")}`,
-        `if [ -e "$f" ] || [ -L "$f" ]; then`,
-        `  [ -n "$known" ] && [ -f "$f" ] && [ ! -L "$f" ] || { echo TAKEN; exit 0; }`,
-        `  now=$( (sha256sum -- "$f" 2>/dev/null || shasum -a 256 -- "$f") | cut -d' ' -f1 | tr -d '\\\\')`,
-        `  [ "$now" = "$known" ] || { echo TAKEN; exit 0; }`,
-        `  said=REPLACED`,
-        `else`,
-        `  (set -C; : > "$f") 2>/dev/null || { [ -e "$f" ] && { echo TAKEN; exit 0; }; echo "cannot create $f"; exit 2; }`,
-        `  said=CREATED`,
-        `fi`,
         `tmp="$(dirname -- "$f")/.teyrin-tmp-$$-$RANDOM"`,
         `trap 'rm -f -- "$tmp"' EXIT`,
         `cat > "$tmp" || exit 2`,
         `teyrin_check_path write "$f" || exit $?`,
-        `mv -f -T -- "$tmp" "$f" || exit 2`,
+        `if [ -e "$f" ] || [ -L "$f" ]; then`,
+        `  [ -n "$known" ] && [ -f "$f" ] && [ ! -L "$f" ] || { echo TAKEN; exit 0; }`,
+        `  now=$( (sha256sum -- "$f" 2>/dev/null || shasum -a 256 -- "$f") | cut -d' ' -f1 | tr -d '\\\\')`,
+        `  [ "$now" = "$known" ] || { echo TAKEN; exit 0; }`,
+        `  mv -f -- "$tmp" "$f" || exit 2`,
+        `  said=REPLACED`,
+        `else`,
+        `  if ! ln -- "$tmp" "$f" 2>/dev/null; then`,
+        `    [ -e "$f" ] || [ -L "$f" ] && { echo TAKEN; exit 0; }`,
+        `    echo "cannot create $f"; exit 2`,
+        `  fi`,
+        `  rm -f -- "$tmp" || exit 2`,
+        `  said=CREATED`,
+        `fi`,
         `trap - EXIT`,
         `echo "$said"`,
       ].join("\n"),
@@ -3006,14 +3022,18 @@ export class CodeWorkspaces {
         "head_commit=$(git rev-parse HEAD 2>/dev/null || true)",
         "head_branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)",
         `if [ "$(git rev-parse "$parent^{tree}")" = "$tree" ] && [ "$head_commit" = ${sh(prevHeadCommit)} ] && [ "$head_branch" = ${sh(prevHeadBranch)} ]; then echo "unchanged"; exit 0; fi`,
-        `c=$(git commit-tree "$tree" -p "$parent" -m ${sh(label.slice(0, 200))}) && git update-ref ${CHECKPOINT_REF} "$c" && printf '%s\\n%s\\n%s\\n' "$c" "$head_commit" "$head_branch"`,
+        `c=$(git commit-tree "$tree" -p "$parent" -m ${sh(label.slice(0, 200))}) && git update-ref ${CHECKPOINT_REF} "$c" && printf '__TEYRIN_CP__:%s\\t%s\\t%s\\n' "$c" "$head_commit" "$head_branch"`,
       ].join("\n"),
     );
-    const [commit = "", rawHeadCommit = "", rawHeadBranch = ""] = result.output
-      .trim()
-      .split(/\r?\n/u);
-    if (result.exitCode !== 0 || !/^[a-f0-9]{40}$/u.test(commit))
-      return undefined;
+    if (result.exitCode !== 0) return undefined;
+    const markerLine = result.output
+      .split(/\r?\n/u)
+      .find((line) => line.startsWith("__TEYRIN_CP__:"));
+    if (!markerLine) return undefined;
+    const [commit = "", rawHeadCommit = "", rawHeadBranch = ""] = markerLine
+      .slice("__TEYRIN_CP__:".length)
+      .split("\t");
+    if (!/^[a-f0-9]{40}$/u.test(commit)) return undefined;
     const headCommit = /^[a-f0-9]{40}$/u.test(rawHeadCommit.trim())
       ? rawHeadCommit.trim()
       : undefined;
@@ -3067,17 +3087,26 @@ export class CodeWorkspaces {
     const direct = this.#directHost(workspace);
     if (direct) {
       if (direct.isGit) {
+        const fromCommit =
+          workspace.checkpoints.at(-1)?.commit ?? workspace.baseCommit;
+        const undoneCommits = workspace.checkpoints
+          .slice(index + 1)
+          .map((entry) => entry.commit);
         await this.#wrapHost(() =>
           hostGitUndoTo(direct.hostPath, target, {
+            fromCommit,
             hostGit: this.#hostGitLocal(),
             safeDirectories: direct.safeDirectories,
             ...(targetHeadBranch ? { targetHeadBranch } : {}),
             ...(targetHeadCommit ? { targetHeadCommit } : {}),
+            undoneCommits,
           }),
         );
       } else {
         await this.#wrapHost(() =>
-          this.#nonGitTracker(id, direct.hostPath).undoTo(target),
+          this.#nonGitTracker(id, direct.hostPath).undoTo(target, {
+            expectedCheckpoints: workspace.checkpoints.length,
+          }),
         );
       }
       this.#markHostDirty(id);
@@ -4121,7 +4150,11 @@ export class CodeWorkspaces {
   #nonGitTracker(id: string, hostPath: string): NonGitHostTracker {
     let tracker = this.#nonGitTrackers.get(id);
     if (!tracker) {
-      tracker = new NonGitHostTracker(hostPath);
+      tracker = new NonGitHostTracker(hostPath, {
+        ...(this.#snapshotRootDir
+          ? { storageDir: join(this.#snapshotRootDir, id) }
+          : {}),
+      });
       this.#nonGitTrackers.set(id, tracker);
     }
     return tracker;

@@ -217,7 +217,7 @@ test("assertManifestCompletenessV1 rejects missing rows, partial arms, missing r
     () =>
       assertManifestCompletenessV1(
         manifest,
-        [...complete, mk("sampleapp-01", "teyrin", "D", 1)],
+        [...complete, mk("cleargap-01", "teyrin", "D", 1)],
         ["D", "F"],
         1,
       ),

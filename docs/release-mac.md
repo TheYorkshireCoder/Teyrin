@@ -40,7 +40,7 @@ Apple account, hosting or approval; only the certificate and the notarisation si
 ## Each release
 
 1. Raise `version` in `apps/desktop/package.json`, update `CHANGELOG.md`, commit,
-   and run `corepack pnpm check`.
+   and run every check in `AGENTS.md`.
 2. Build, sign and notarise from that clean commit:
 
    ```bash

@@ -1452,6 +1452,8 @@ declare global {
     readonly running: boolean;
     readonly serverUrl: string | null;
     readonly startWithWindows: boolean;
+    /** A copy from the Microsoft Store: only Windows can change it. */
+    readonly startsFromWindowsSettings?: true;
     readonly tailscaleDnsName: string | null;
     readonly tailscaleServeActive: boolean;
   }
@@ -1683,6 +1685,7 @@ declare global {
       | "generic"
       | "google"
       | "minimax"
+      | "mistral"
       | "nvidia"
       | "openai"
       | "openrouter"
@@ -1703,6 +1706,7 @@ declare global {
         | "generic"
         | "google"
         | "minimax"
+        | "mistral"
         | "nvidia"
         | "openai"
         | "openrouter"
@@ -1945,6 +1949,7 @@ declare global {
         | "generic"
         | "google"
         | "minimax"
+        | "mistral"
         | "nvidia"
         | "ollama"
         | "openai"
@@ -2165,10 +2170,12 @@ declare global {
     readonly author?: PersistedRunAuthorV1;
     readonly chatMode?: PersistedChatModeV1;
     readonly citations: readonly {
+      readonly checksum?: string;
       readonly classification: string;
       readonly locator: string;
       readonly sourceId?: string;
       readonly title: string;
+      readonly versionId?: string;
     }[];
     readonly errorMessage?: string;
     readonly memorySaved?: readonly MemorySavedTelemetryView[];
@@ -3204,6 +3211,7 @@ declare global {
             | "generic"
             | "google"
             | "minimax"
+            | "mistral"
             | "nvidia"
             | "ollama"
             | "openai"
@@ -3272,6 +3280,7 @@ declare global {
               | "generic"
               | "google"
               | "minimax"
+              | "mistral"
               | "nvidia"
               | "ollama"
               | "openai"

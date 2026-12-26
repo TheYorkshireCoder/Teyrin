@@ -333,7 +333,8 @@ test("Work Studio supports metric and chart drill-to-source, view/full CSV expor
     "=SUM(B2:B3)",
   );
 
-  // Export view CSV & full CSV buttons are visible and operable without errors.
+  // Export view CSV & full CSV buttons live under the compact Export disclosure menu.
+  await page.locator(".work-studio__export-menu > summary").click();
   await expect(page.getByTestId("work-studio-export-view-csv")).toBeVisible();
   await expect(page.getByTestId("work-studio-export-full-csv")).toBeVisible();
   await page.getByTestId("work-studio-export-view-csv").click();

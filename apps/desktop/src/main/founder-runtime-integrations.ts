@@ -122,6 +122,7 @@ import { getActiveCodeWorkspace } from "./founder-runtime-workspaces.js";
 import type { CodeWorkspaceV1 } from "./code-workspaces.js";
 import type { ComputerTestCopyContextV1 } from "./computer-tools.js";
 import { TestCopyProcessV1, planTestCopyLaunch } from "./test-copy.js";
+import { isStoreCopy } from "./windows-store.js";
 import {
   type FounderChatEvidenceSource,
   type FounderChatInput,
@@ -1346,6 +1347,7 @@ export function rtComputerControlManager(
             }),
           }
         : {}),
+    refuseWindowsSettings: isStoreCopy(),
     onStateChange: (state) => {
       for (const listener of ctx.state.computerControlListeners) {
         try {

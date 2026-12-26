@@ -718,7 +718,7 @@ export async function completeInBackground(
           outputTokens: completionTokens,
           provider: definition.displayName,
           roundId: `${id}_bg`,
-          runId: id,
+          runId: input.parentRunId ?? id,
         });
       } catch (error) {
         console.warn(
@@ -1072,7 +1072,6 @@ export function rtRecordRouteFailure(
     // plan models so Auto can continue seamlessly on the always-free models.
     for (const paidModel of [
       "deepseek-v4.1-flash",
-      "minimax-m3.1-flash",
       "glm-5.3",
       "kimi-k3.1-pro",
     ]) {
