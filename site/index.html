@@ -233,6 +233,104 @@
             Apache-2.0 licensed · Free with your own keys or local models · No
             account required
           </p>
+
+          <div
+            class="term-install"
+            aria-label="Install Teyrin from the terminal"
+          >
+            <input
+              class="term-pick term-pick-curl"
+              type="radio"
+              name="home-term"
+              id="home-term-curl"
+              checked
+            />
+            <input
+              class="term-pick term-pick-brew"
+              type="radio"
+              name="home-term"
+              id="home-term-brew"
+            />
+            <div class="term-head">
+              <div class="term-tabs" role="tablist" aria-label="Install method">
+                <label class="term-tab-curl" for="home-term-curl"
+                  >curl (macOS &amp; Linux)</label
+                >
+                <label class="term-tab-brew" for="home-term-brew"
+                  >Homebrew (macOS)</label
+                >
+              </div>
+              <div class="term-meta">
+                <span class="term-badge">SHA-256 verified</span>
+                <a href="/install.sh">View script</a>
+              </div>
+            </div>
+            <div class="term-panel term-panel-curl">
+              <div class="term-row">
+                <div class="term-code">
+                  <span class="term-prompt" aria-hidden="true">$</span>
+                  <code class="term-cmd-text"
+                    >curl <span class="tok-flag">-fsSL</span>
+                    <span class="tok-url">https://teyrin.app/install.sh</span> |
+                    sh</code
+                  >
+                </div>
+                <button
+                  class="term-copy"
+                  type="button"
+                  data-copy-command="curl -fsSL https://teyrin.app/install.sh | sh"
+                  aria-label="Copy curl install command"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    aria-hidden="true"
+                  >
+                    <rect x="5" y="5" width="9" height="9" rx="1.8" />
+                    <path
+                      d="M3 11H2.8A1.8 1.8 0 0 1 1 9.2V2.8A1.8 1.8 0 0 1 2.8 1h6.4A1.8 1.8 0 0 1 11 2.8V3"
+                    />
+                  </svg>
+                  <span data-copy-label>Copy</span>
+                </button>
+              </div>
+            </div>
+            <div class="term-panel term-panel-brew">
+              <div class="term-row">
+                <div class="term-code">
+                  <span class="term-prompt" aria-hidden="true">$</span>
+                  <code class="term-cmd-text"
+                    >brew install <span class="tok-flag">--cask</span>
+                    <span class="tok-url"
+                      >theyorkshirecoder/teyrin/teyrin</span
+                    ></code
+                  >
+                </div>
+                <button
+                  class="term-copy"
+                  type="button"
+                  data-copy-command="brew install --cask theyorkshirecoder/teyrin/teyrin"
+                  aria-label="Copy Homebrew install command"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    aria-hidden="true"
+                  >
+                    <rect x="5" y="5" width="9" height="9" rx="1.8" />
+                    <path
+                      d="M3 11H2.8A1.8 1.8 0 0 1 1 9.2V2.8A1.8 1.8 0 0 1 2.8 1h6.4A1.8 1.8 0 0 1 11 2.8V3"
+                    />
+                  </svg>
+                  <span data-copy-label>Copy</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <section
@@ -253,9 +351,9 @@
             <input class="pick" type="radio" name="job" id="job-code" />
             <div class="jobs" role="tablist" aria-label="Choose an example">
               <label for="job-quotes">Quote comparison</label>
+              <label for="job-code">Coding team</label>
               <label for="job-proposal">Client proposal</label>
               <label for="job-schedule">Scheduled work</label>
-              <label for="job-code">Coding team</label>
             </div>
 
             <figure class="panel panel-quotes">
@@ -1404,5 +1502,6 @@
         </div>
       </div>
     </footer>
+    <script src="/copy.js" defer></script>
   </body>
 </html>

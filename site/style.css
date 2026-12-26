@@ -2253,3 +2253,269 @@ section[id],
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---------- Sleek Tabbed Terminal Install Widget ---------- */
+.term-install {
+  position: relative;
+  width: 100%;
+  max-width: 630px;
+  margin: 22px auto 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--surface-raised) 92%, var(--accent) 8%) 0%,
+    var(--surface) 100%
+  );
+  box-shadow:
+    0 12px 34px rgb(0 0 0 / 22%),
+    inset 0 1px 0 rgb(255 255 255 / 8%);
+  overflow: hidden;
+  text-align: left;
+}
+
+.policy .term-install,
+.page-hero .term-install {
+  margin: 20px 0 8px;
+}
+
+.policy .term-install {
+  max-width: 100%;
+}
+
+.page-hero .hero-actions {
+  justify-content: flex-start;
+}
+
+.term-pick {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.term-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+}
+
+.term-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+}
+
+.term-tabs label {
+  padding: 4px 12px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.term-tabs label:hover {
+  color: var(--ink);
+}
+
+.term-pick-curl:checked ~ .term-head .term-tab-curl,
+.term-pick-brew:checked ~ .term-head .term-tab-brew {
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+  box-shadow: 0 1px 6px rgb(14 101 133 / 28%);
+}
+
+.term-pick-curl:focus-visible ~ .term-head .term-tab-curl,
+.term-pick-brew:focus-visible ~ .term-head .term-tab-brew {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.term-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.78rem;
+  color: var(--subtle);
+}
+
+.term-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--subtle);
+}
+
+.term-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.term-meta a {
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.term-meta a:hover {
+  text-decoration: underline;
+}
+
+.term-panel {
+  display: none;
+}
+
+.term-pick-curl:checked ~ .term-panel-curl,
+.term-pick-brew:checked ~ .term-panel-brew {
+  display: block;
+}
+
+.term-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 14px 13px 16px;
+}
+
+.term-code {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.87rem;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.term-code::-webkit-scrollbar {
+  display: none;
+}
+
+.term-prompt {
+  color: var(--accent);
+  font-weight: 600;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.term-cmd-text {
+  color: var(--ink);
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.term-cmd-text .tok-url {
+  color: var(--accent);
+}
+
+.term-cmd-text .tok-flag {
+  color: var(--muted);
+}
+
+.term-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.term-copy:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.term-copy[data-copied="true"] {
+  border-color: var(--accent);
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+}
+
+.term-copy svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.term-foot {
+  padding: 0 16px 12px;
+  color: var(--subtle);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.term-foot code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .jobs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    border-radius: 18px;
+    padding: 5px;
+    gap: 4px;
+  }
+
+  .jobs label {
+    padding: 9px 10px;
+    text-align: center;
+    font-size: 0.88rem;
+  }
+
+  .term-head {
+    padding: 9px 12px;
+  }
+
+  .term-row {
+    gap: 8px;
+    padding: 11px 10px 11px 12px;
+  }
+
+  .term-code {
+    font-size: 0.75rem;
+    gap: 6px;
+  }
+
+  .term-copy {
+    padding: 5px 9px;
+    font-size: 0.76rem;
+  }
+}

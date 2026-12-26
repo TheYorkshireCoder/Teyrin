@@ -88,3 +88,15 @@ docs/             User guide, privacy policy, release guides and third-party lic
 - **Privacy policy:** [docs/PRIVACY.md](docs/PRIVACY.md)
 - **Third-party notices:** [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [docs/licence-ledger.md](docs/licence-ledger.md)
 - **Contact:** [hello@teyrin.app](mailto:hello@teyrin.app)
+
+### Install from the terminal
+
+**macOS (Homebrew):**
+```bash
+brew install --cask theyorkshirecoder/teyrin/teyrin
+```
+
+**Linux & macOS (SHA-256 verified script — [view script](https://teyrin.app/install.sh)):**
+```bash
+curl -fsSL https://teyrin.app/install.sh | sh
+```
