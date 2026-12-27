@@ -4,6 +4,24 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.17 (27 December 2026)
+
+### Added
+
+- **End-to-end encrypted Cloud Sync & Encrypted Cloud Backups interface (`Settings → Backup & Data`):**
+  - Full desktop `CloudSyncRuntime` and Settings UI (`CloudSyncCard`) connected to `sync.teyrin.app`: create a new encrypted sync vault (256-bit recovery key stored only in OS `safeStorage`), connect an existing vault through Teyrin's isolated Secure Key Entry window, sync chats, projects and custom skills across computers automatically and on demand, preserve divergent offline edits as labelled sync copies without overwriting local messages, create and restore point-in-time encrypted cloud backups (30-day retention on Cloud Sync and Plus; 365-day on Pro), inspect and remotely revoke connected computers, turn off sync on one computer, or permanently delete all synced cloud data.
+  - Per-record client-side secret screening holds back only chats containing API keys, private keys, OAuth tokens or database credentials while syncing all clean items normally.
+  - Wired `TEYRIN_SYNC_URL=https://sync.teyrin.app` into packaged releases and re-enabled the **Cloud Sync (£7/month inc. VAT)** subscription alongside **Plus (£12/month)** and **Pro (£30/month)**.
+
+### Fixed
+
+- **Hardened read-only MCP auto-run (`mcp-hub.ts`):** Replaced loose word-boundary checks with camelCase/snake_case word splitting, a strict safe read-only verb-prefix allowlist paired with an exhaustive unsafe-verb deny-list, digest-pinned per-tool approval snapshots at toggle time (newly added or mutated tools fail closed and ask again), and an in-memory audit trail (`listAutoReadOnlyRuns()`).
+- **Hardened Cloud Sync service & client (`packages/cloud-sync`, `services/sync`):** Preserved conflicting offline edits across devices by scoping envelope uniqueness per device; expanded client-side secret blocking to OpenAI/DeepSeek, Anthropic, AWS, Google, GitHub, Slack, PEM private keys and credentialed database URIs; chunked large encrypted backup snapshots across `sync_snapshot_chunks` so backups never hit D1 row limits; enforced strict payload and snapshot count caps (`413`/`409`); added `DELETE /v1/sync/data` and scheduled expired-backup cleanup; disabled unfinished plaintext cloud automations (`501`).
+- **Companion `/api/v1/connections` redaction & Postgres secret storage (`main-runtime-lifecycle.ts`, `mcp-hub.ts`, `connector-directory.ts`, `ConnectorSetupDrawer.tsx`):** Stripped all CLI arguments and credentials from target strings sent to mobile companions and moved PostgreSQL `DSN` configuration into Teyrin's secure environment secret window.
+- **Follow-up MCP tool continuity & zero false-positive triggers (`mcp-hub.ts`, `founder-runtime-chat-tools.ts`):** `selectRelevantMcpTools` now considers the last 4 turns and recently used MCP tools with stable ordering so follow-ups like `"yes, go ahead"` keep active tools loaded; `isMcpToolExplicitlyRequested` blocks ambiguous English false positives (e.g. `"linear gradient"`, `"board layout"`, `"database helper"`, `"crashes"`).
+- **Android multi-PC outbox isolation & single-computer revocation (`CompanionRepository.kt`, `LocalCacheStore.kt`, `ProtocolModels.kt`):** Bound every queued outbox item, snapshot, conversation cache and replay cursor to its target `computerId` so offline messages for Computer A are never sent to Computer B; revoking one computer removes only that pairing and switches cleanly to remaining paired computers.
+- **Desktop UI polish (`AutomationsView.tsx`, `Sidebar.tsx`, Google drawers):** Added two-step confirmation before deleting paused automations, hid archived chats from project groups in the sidebar, and added clear Google Data Access verification-in-progress guidance on in-app Google sign-in cards.
+
 ## 0.10.16 (27 December 2026)
 
 ### Added

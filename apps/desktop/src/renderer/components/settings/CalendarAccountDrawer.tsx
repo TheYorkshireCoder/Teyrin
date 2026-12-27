@@ -394,7 +394,7 @@ export function CalendarAccountDrawer({
           <span className="conn-drawer__hint">
             {googleNeedsSetup
               ? "Google browser sign-in needs to be configured for this installation first. Calendar, Gmail and Drive share the same setup."
-              : "Use your Google account for Calendar, Gmail and Drive. Manage access in Connections."}
+              : "Google sign-in is currently awaiting Google's verification for general accounts. Until approved, use CalDAV/calendar feed below or request tester access at hello@teyrin.app."}
           </span>
           <button
             className="primary-button"

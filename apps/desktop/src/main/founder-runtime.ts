@@ -1547,6 +1547,18 @@ export class FounderDesktopRuntime {
     return executionOps.getConversations(this.#ctx);
   }
 
+  public exportCloudSyncConversations(
+    projectIds: readonly string[],
+  ): readonly executionOps.CloudSyncConversationRecordV1[] {
+    return executionOps.exportCloudSyncConversations(this.#ctx, projectIds);
+  }
+
+  public applyCloudSyncConversation(
+    record: executionOps.CloudSyncConversationRecordV1,
+  ): executionOps.CloudSyncApplyConversationResultV1 {
+    return executionOps.applyCloudSyncConversation(this.#ctx, record);
+  }
+
   public reserveAttachmentConversation(): string {
     return executionOps.reserveAttachmentConversation(this.#ctx);
   }

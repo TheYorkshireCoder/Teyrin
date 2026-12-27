@@ -54,6 +54,30 @@ test("Phase S2 E2EE: round-trips encrypted records, rejects tampering, and block
       }),
     /API key/u,
   );
+  // Expanded secret screening: OpenAI/DeepSeek, Anthropic, AWS, Google, GitHub, Slack, PEM, DB URI
+  const forbiddenSamples = [
+    ["sk", "1234567890abcdef1234567890"].join("-"),
+    ["sk", "proj", "1234567890abcdef1234567890"].join("-"),
+    ["sk", "ant", "api03", "1234567890abcdef1234567890"].join("-"),
+    ["AKIA", "IOSFODNN7EXAMPLE"].join(""),
+    ["AIza", "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe"].join(""),
+    ["GOCSPX", "1234567890abcdefghij"].join("-"),
+    ["ghp", "1234567890abcdef1234567890abcdef1234"].join("_"),
+    ["xoxb", "1234567890", "1234567890", "abcdefghijklmnop"].join("-"),
+    ["-----BEGIN", "OPENSSH PRIVATE KEY-----"].join(" "),
+    "postgres://app:supersecret99@db.example.com:5432/prod",
+  ];
+  for (const sample of forbiddenSamples) {
+    assert.throws(
+      () =>
+        encryptSyncRecord(keys, {
+          ...record,
+          payload: { note: `contains ${sample}` },
+        }),
+      /API key|secret/iu,
+      `expected secret scanner to reject sample starting with ${sample.slice(0, 12)}`,
+    );
+  }
   assert.throws(
     () =>
       encryptSyncRecord(keys, {

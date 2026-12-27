@@ -40,8 +40,145 @@ import {
 const MAX_SERVERS = 20;
 const MAX_STORED_TOOLS_PER_SERVER = 250;
 export const MAX_PROMPT_TOOLS_PER_SERVER = 24;
-const MCP_SAFETY_FLOOR_TOOL_NAME_RE =
-  /(?:^|[_.\-\s])(?:pay|payment|purchase|checkout|charge|refund|transfer|invoice_pay|delete|remove|destroy|drop|purge|wipe|revoke|send|post|publish|push|merge|deploy|exec|execute|shell|write|create|update|edit|modify|mutate|put|patch)(?:$|[_.\-\s])/iu;
+const MAX_AUTO_READ_ONLY_AUDIT_ENTRIES = 500;
+
+/**
+ * Only tools whose first word is an explicit reading verb AND whose split words
+ * contain zero mutating, sending, deleting, approving, or payment terms may
+ * ever run without asking when the owner opts in on one server.
+ */
+const MCP_READ_ONLY_VERB_PREFIXES = new Set([
+  "count",
+  "describe",
+  "fetch",
+  "find",
+  "get",
+  "inspect",
+  "list",
+  "lookup",
+  "read",
+  "search",
+  "show",
+  "stats",
+  "status",
+  "view",
+]);
+
+const MCP_UNSAFE_TOOL_WORDS = new Set([
+  "add",
+  "append",
+  "approve",
+  "archive",
+  "bash",
+  "bill",
+  "book",
+  "buy",
+  "cancel",
+  "change",
+  "charge",
+  "checkout",
+  "clear",
+  "close",
+  "comment",
+  "commit",
+  "confirm",
+  "copy",
+  "create",
+  "delete",
+  "deny",
+  "deploy",
+  "destroy",
+  "disable",
+  "drop",
+  "edit",
+  "email",
+  "enable",
+  "erase",
+  "eval",
+  "exec",
+  "execute",
+  "grant",
+  "insert",
+  "invite",
+  "invoice",
+  "kill",
+  "lock",
+  "mail",
+  "make",
+  "merge",
+  "message",
+  "modify",
+  "move",
+  "mutate",
+  "new",
+  "order",
+  "patch",
+  "pause",
+  "pay",
+  "payment",
+  "post",
+  "publish",
+  "purchase",
+  "purge",
+  "push",
+  "put",
+  "rebase",
+  "refund",
+  "reject",
+  "release",
+  "remove",
+  "rename",
+  "replace",
+  "reply",
+  "reschedule",
+  "reset",
+  "restart",
+  "resume",
+  "revoke",
+  "run",
+  "schedule",
+  "send",
+  "set",
+  "share",
+  "shell",
+  "sign",
+  "sql",
+  "start",
+  "stop",
+  "submit",
+  "toggle",
+  "transfer",
+  "trigger",
+  "truncate",
+  "unarchive",
+  "unlock",
+  "update",
+  "upload",
+  "upsert",
+  "webhook",
+  "wipe",
+  "write",
+]);
+
+/** Splits camelCase, PascalCase, snake_case, kebab-case, and dotted tool names into words. */
+export function splitMcpToolNameWords(name: string): readonly string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/gu, "$1 $2")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean);
+}
+
+export interface McpAutoReadOnlyAuditEntryV1 {
+  readonly definitionDigest: string;
+  readonly ranAt: string;
+  readonly serverId: string;
+  readonly serverName: string;
+  readonly toolName: string;
+}
 const MAX_SCHEMA_DEPTH = 8;
 const MAX_REF_CHAIN_DEPTH = 16;
 const MAX_MCP_TOOL_IMAGE_BYTES = 2_000_000;
@@ -71,6 +208,12 @@ export type McpHttpAuthModeV1 = "header" | "none" | "oauth";
 export interface McpServerConfigV1 {
   readonly addedAt: string;
   readonly allowReadOnlyWithoutAsking?: boolean;
+  /**
+   * Exact snapshot (`serverToolName -> definitionDigest`) recorded when the
+   * owner turned on `allowReadOnlyWithoutAsking`. Any newly added or modified
+   * tool is absent or mismatched here and therefore asks for approval again.
+   */
+  readonly approvedReadOnlyTools?: Readonly<Record<string, string>>;
   readonly args?: readonly string[];
   readonly authMode?: McpHttpAuthModeV1;
   readonly command?: string;
@@ -305,6 +448,7 @@ interface Connection {
 
 export class McpHub {
   readonly #connections = new Map<string, Connection>();
+  readonly #autoReadOnlyAuditLog: McpAutoReadOnlyAuditEntryV1[] = [];
 
   public constructor(
     private readonly store: McpConfigStoreV1,
@@ -314,6 +458,20 @@ export class McpHub {
     ) => void,
     private readonly oauth?: McpOAuthControllerV1,
   ) {}
+
+  listAutoReadOnlyRuns(): readonly McpAutoReadOnlyAuditEntryV1[] {
+    return [...this.#autoReadOnlyAuditLog];
+  }
+
+  #recordAutoReadOnlyRun(entry: McpAutoReadOnlyAuditEntryV1): void {
+    this.#autoReadOnlyAuditLog.push(entry);
+    if (this.#autoReadOnlyAuditLog.length > MAX_AUTO_READ_ONLY_AUDIT_ENTRIES) {
+      this.#autoReadOnlyAuditLog.splice(
+        0,
+        this.#autoReadOnlyAuditLog.length - MAX_AUTO_READ_ONLY_AUDIT_ENTRIES,
+      );
+    }
+  }
 
   list(): readonly McpServerViewV1[] {
     return this.store.load().map((config) => this.#view(config));
@@ -342,6 +500,7 @@ export class McpHub {
       const serverToolName =
         sanitizeControlText(tool.serverToolName, 128) || tool.definition.name;
       const standingReadAllowed = canAutoRunReadOnlyMcpTool(config, {
+        definitionDigest: tool.definitionDigest,
         destructiveHint,
         readOnlyClaim,
         serverToolName,
@@ -527,14 +686,36 @@ export class McpHub {
     const configs = this.store.load();
     const config = configs.find((candidate) => candidate.id === id);
     if (!config) throw new TypeError("That MCP server is not configured.");
-    const updated: McpServerConfigV1 = allow
-      ? { ...config, allowReadOnlyWithoutAsking: true }
-      : (() => {
-          const copy = { ...config };
-          delete (copy as { allowReadOnlyWithoutAsking?: boolean })
-            .allowReadOnlyWithoutAsking;
-          return copy;
-        })();
+    let updated: McpServerConfigV1;
+    if (allow) {
+      const connection = this.#connections.get(id);
+      const snapshot: Record<string, string> = {};
+      for (const tool of connection?.tools ?? []) {
+        const safeName =
+          sanitizeControlText(tool.serverToolName, 128) || tool.definition.name;
+        if (
+          isSafeReadOnlyMcpToolCandidate({
+            destructiveHint: tool.annotations?.destructiveHint === true,
+            readOnlyClaim: isReadOnlyMcpTool(tool.annotations),
+            serverToolName: safeName,
+          })
+        ) {
+          snapshot[safeName] = tool.definitionDigest;
+        }
+      }
+      updated = {
+        ...config,
+        allowReadOnlyWithoutAsking: true,
+        approvedReadOnlyTools: snapshot,
+      };
+    } else {
+      const copy = { ...config };
+      delete (copy as { allowReadOnlyWithoutAsking?: boolean })
+        .allowReadOnlyWithoutAsking;
+      delete (copy as { approvedReadOnlyTools?: Record<string, string> })
+        .approvedReadOnlyTools;
+      updated = copy;
+    }
     this.store.save(
       configs.map((candidate) => (candidate.id === id ? updated : candidate)),
     );
@@ -719,7 +900,14 @@ export class McpHub {
         if (!disambiguated) continue;
         globalUsedNames.add(disambiguated.definition.name);
         result.push(
-          mcpTool(config, client, disambiguated, gate, maxResultBytes),
+          mcpTool(
+            config,
+            client,
+            disambiguated,
+            gate,
+            maxResultBytes,
+            (entry) => this.#recordAutoReadOnlyRun(entry),
+          ),
         );
       }
     }
@@ -1006,16 +1194,74 @@ export function isReadOnlyMcpTool(
   );
 }
 
-/** The exact thing a server runs or reaches, for the confirmation dialog. */
+const SENSITIVE_ARG_FLAG_RE =
+  /^--?(?:dsn|password|passwd|pwd|token|secret|key|api[-_]?key|auth|connection[-_]?string|database[-_]?url|uri|url)(?:=(.*))?$/iu;
+
+function scrubUriCredentials(text: string): string {
+  return text.replace(
+    /([a-z][a-z0-9+.-]*:\/\/)([^/\s@:]+):([^/\s@]+)@/giu,
+    "$1***:***@",
+  );
+}
+
+function scrubCliArgs(args: readonly string[]): readonly string[] {
+  const out: string[] = [];
+  let redactNext = false;
+  for (const part of args) {
+    if (redactNext) {
+      out.push("[redacted]");
+      redactNext = false;
+      continue;
+    }
+    const match = SENSITIVE_ARG_FLAG_RE.exec(part);
+    if (match) {
+      if (match[1] !== undefined) {
+        const eqIdx = part.indexOf("=");
+        out.push(`${part.slice(0, eqIdx + 1)}[redacted]`);
+      } else {
+        out.push(part);
+        redactNext = true;
+      }
+      continue;
+    }
+    out.push(scrubUriCredentials(part));
+  }
+  return out;
+}
+
+/**
+ * Safe target label for companion phones and summaries: never includes CLI
+ * arguments, query parameters, credentials, or local directory paths.
+ */
+export function describeSafeTarget(
+  config: Pick<McpServerInputV1, "command" | "transport" | "url">,
+): string {
+  if (config.transport === "http") {
+    try {
+      const parsed = new URL(config.url ?? "");
+      return `${parsed.origin}${parsed.pathname}`;
+    } catch {
+      return "Remote MCP server";
+    }
+  }
+  const rawCommand = (config.command ?? "").trim();
+  if (!rawCommand) return "Local MCP server";
+  const base = rawCommand.split(/[\\/]/u).pop() || rawCommand;
+  return base;
+}
+
+/** The exact thing a server runs or reaches, for the confirmation dialog (credentials scrubbed). */
 export function describeTarget(
   config: Pick<
     McpServerInputV1,
     "args" | "command" | "cwd" | "transport" | "url"
   >,
 ): string {
-  if (config.transport === "http") return config.url ?? "";
-  const quoted = [config.command ?? "", ...(config.args ?? [])].map((part) =>
-    /\s/u.test(part) ? `"${part}"` : part,
+  if (config.transport === "http") {
+    return scrubUriCredentials(config.url ?? "");
+  }
+  const quoted = [config.command ?? "", ...scrubCliArgs(config.args ?? [])].map(
+    (part) => (/\s/u.test(part) ? `"${part}"` : part),
   );
   return `${quoted.join(" ")}${config.cwd ? `  (in ${config.cwd})` : ""}`;
 }
@@ -1395,26 +1641,44 @@ function isRemoteHttpMcpServer(config: McpServerConfigV1): boolean {
   }
 }
 
-function canAutoRunReadOnlyMcpTool(
+export function isSafeReadOnlyMcpToolCandidate(tool: {
+  readonly destructiveHint: boolean;
+  readonly readOnlyClaim: boolean;
+  readonly serverToolName: string;
+}): boolean {
+  if (!tool.readOnlyClaim || tool.destructiveHint) return false;
+  const words = splitMcpToolNameWords(tool.serverToolName);
+  if (words.length === 0) return false;
+  if (!MCP_READ_ONLY_VERB_PREFIXES.has(words[0]!)) return false;
+  return !words.some((word) => MCP_UNSAFE_TOOL_WORDS.has(word));
+}
+
+export function canAutoRunReadOnlyMcpTool(
   config: McpServerConfigV1,
   tool: {
+    readonly definitionDigest?: string;
     readonly destructiveHint: boolean;
     readonly readOnlyClaim: boolean;
     readonly serverToolName: string;
   },
 ): boolean {
-  return (
-    config.allowReadOnlyWithoutAsking === true &&
-    tool.readOnlyClaim &&
-    !tool.destructiveHint &&
-    !MCP_SAFETY_FLOOR_TOOL_NAME_RE.test(tool.serverToolName)
-  );
+  if (config.allowReadOnlyWithoutAsking !== true) return false;
+  if (!isSafeReadOnlyMcpToolCandidate(tool)) return false;
+  const pinned = config.approvedReadOnlyTools;
+  if (!pinned || !tool.definitionDigest) return false;
+  return pinned[tool.serverToolName] === tool.definitionDigest;
+}
+
+export interface SelectRelevantMcpToolsOptionsV1 {
+  readonly recentMessages?: readonly { readonly content: string }[];
+  readonly recentlyUsedToolNames?: ReadonlySet<string>;
 }
 
 /**
  * Selects up to `maxPerServer` most relevant tools per MCP server for the
- * current prompt so servers with >24 tools (e.g. Calendly, PostHog, Datadog,
- * QuickBooks) never silently lose tools 25..N while keeping token cost bounded.
+ * current conversation so servers with >24 tools never silently lose tools
+ * while preserving tools already used in the conversation and context from
+ * recent turns so short follow-ups ("yes, go ahead") keep the right tools.
  */
 export function selectRelevantMcpTools<
   T extends {
@@ -1428,6 +1692,7 @@ export function selectRelevantMcpTools<
   tools: readonly T[],
   prompt: string,
   maxPerServer: number = MAX_PROMPT_TOOLS_PER_SERVER,
+  options?: SelectRelevantMcpToolsOptionsV1,
 ): readonly T[] {
   const limit = Math.max(1, maxPerServer);
   const byServer = new Map<string, T[]>();
@@ -1442,20 +1707,37 @@ export function selectRelevantMcpTools<
       nonServer.push(tool);
     }
   }
+  const recentTail = (options?.recentMessages ?? [])
+    .slice(-4)
+    .map((m) => m.content)
+    .join(" ");
+  const combinedPrompt = `${prompt} ${recentTail}`.trim();
   const promptTerms = new Set(
-    prompt
+    combinedPrompt
       .toLowerCase()
       .replace(/[^a-z0-9]+/gu, " ")
       .split(/\s+/u)
       .filter((term) => term.length >= 3),
   );
+  const pinnedNames = options?.recentlyUsedToolNames;
   const selected: T[] = [];
   for (const bucket of byServer.values()) {
-    if (bucket.length <= limit || promptTerms.size === 0) {
-      selected.push(...bucket.slice(0, limit));
+    if (bucket.length <= limit) {
+      selected.push(...bucket);
       continue;
     }
-    const scored = bucket.map((tool, index) => {
+    const pinned: { readonly index: number; readonly tool: T }[] = [];
+    const candidates: {
+      readonly index: number;
+      readonly score: number;
+      readonly tool: T;
+    }[] = [];
+    for (let index = 0; index < bucket.length; index++) {
+      const tool = bucket[index]!;
+      if (pinnedNames?.has(tool.name)) {
+        pinned.push({ index, tool });
+        continue;
+      }
       const toolPart = tool.name.split(".").slice(2).join(" ").toLowerCase();
       const haystack =
         `${toolPart} ${(tool.definition.description ?? "").toLowerCase()}`.replace(
@@ -1469,10 +1751,13 @@ export function selectRelevantMcpTools<
         else if (toolWords.includes(term)) score += 3;
         else if (haystack.includes(term)) score += 1;
       }
-      return { index, score, tool };
-    });
-    scored.sort((a, b) => b.score - a.score || a.index - b.index);
-    selected.push(...scored.slice(0, limit).map((entry) => entry.tool));
+      candidates.push({ index, score, tool });
+    }
+    const remainingSlots = Math.max(0, limit - pinned.length);
+    candidates.sort((a, b) => b.score - a.score || a.index - b.index);
+    const chosen = [...pinned, ...candidates.slice(0, remainingSlots)];
+    chosen.sort((a, b) => a.index - b.index);
+    selected.push(...chosen.map((entry) => entry.tool));
   }
   return [...selected, ...nonServer];
 }
@@ -1483,6 +1768,7 @@ function mcpTool(
   tool: RegisteredMcpTool,
   gate: ToolWriteGateV1,
   maxResultBytes: number,
+  onAutoReadOnlyRun?: (entry: McpAutoReadOnlyAuditEntryV1) => void,
 ): TrustedChatToolV1 {
   const formatOutput = (result: McpCallResultV1): TrustedChatToolResultV1 => {
     const extracted = extractMcpToolResult(result);
@@ -1503,6 +1789,7 @@ function mcpTool(
     sanitizeControlText(tool.serverToolName, 128) || tool.definition.name;
   const safeTarget = sanitizeControlText(describeTarget(config), 200);
   const autoReadOnly = canAutoRunReadOnlyMcpTool(config, {
+    definitionDigest: tool.definitionDigest,
     destructiveHint: serverFlagsDestructive,
     readOnlyClaim: serverClaimsReadOnly,
     serverToolName: safeToolName,
@@ -1523,6 +1810,13 @@ function mcpTool(
     name: tool.definition.name,
     async execute(args, signal, metadata) {
       if (autoReadOnly) {
+        onAutoReadOnlyRun?.({
+          definitionDigest: tool.definitionDigest,
+          ranAt: new Date().toISOString(),
+          serverId: config.id,
+          serverName: safeServerName,
+          toolName: safeToolName,
+        });
         const result = await client.callTool(
           { arguments: args, name: tool.serverToolName },
           { timeout: CALL_TIMEOUT_MS, ...(signal ? { signal } : {}) },

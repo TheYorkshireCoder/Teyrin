@@ -271,6 +271,7 @@ export function Sidebar({
     }
 
     for (const chat of conversations) {
+      if (chat.archived === true) continue;
       const projectId = resolveConversationProjectId(chat);
       if (!projectId || !ids.has(projectId)) continue;
       const own = chats.get(projectId) ?? [];

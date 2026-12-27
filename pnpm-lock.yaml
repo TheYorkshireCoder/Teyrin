@@ -94,6 +94,9 @@ importers:
       '@teyrin/chat-runtime':
         specifier: workspace:*
         version: link:../../packages/chat-runtime
+      '@teyrin/cloud-sync':
+        specifier: workspace:*
+        version: link:../../packages/cloud-sync
       '@teyrin/cloudflare-connector':
         specifier: workspace:*
         version: link:../../packages/cloudflare-connector

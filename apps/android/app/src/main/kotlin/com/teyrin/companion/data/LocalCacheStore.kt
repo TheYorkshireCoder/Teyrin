@@ -10,15 +10,32 @@ import kotlinx.serialization.json.Json
 interface CompanionCacheStore {
     fun saveSnapshot(snapshot: CachedSnapshot)
     fun loadSnapshot(): CachedSnapshot?
+    fun saveSnapshotForComputer(computerId: String, snapshot: CachedSnapshot) =
+        saveSnapshot(snapshot.copy(computerId = computerId))
+    fun loadSnapshotForComputer(computerId: String): CachedSnapshot? =
+        loadSnapshot()?.takeIf { it.computerId == null || it.computerId == computerId }
     fun saveConversation(detail: ConversationDetailDto)
     fun loadConversation(conversationId: String): ConversationDetailDto?
     fun deleteConversation(conversationId: String) {}
+    fun saveConversationForComputer(computerId: String, detail: ConversationDetailDto) =
+        saveConversation(detail)
+    fun loadConversationForComputer(computerId: String, conversationId: String): ConversationDetailDto? =
+        loadConversation(conversationId)
+    fun deleteConversationForComputer(computerId: String, conversationId: String) =
+        deleteConversation(conversationId)
     fun saveLastSeq(seq: Long)
     fun loadLastSeq(): Long
+    fun saveLastSeqForComputer(computerId: String, seq: Long) = saveLastSeq(seq)
+    fun loadLastSeqForComputer(computerId: String): Long = loadLastSeq()
     fun enqueueOutbox(item: OutboxItem)
     fun listOutbox(): List<OutboxItem>
+    fun listOutboxForComputer(computerId: String): List<OutboxItem> =
+        listOutbox().filter { it.computerId == computerId }
     fun removeOutbox(id: String)
     fun updateOutboxError(id: String, error: String?)
+    fun clearComputerData(computerId: String) {
+        listOutbox().filter { it.computerId == computerId }.forEach { removeOutbox(it.id) }
+    }
     fun clearAll()
 }
 
@@ -93,6 +110,28 @@ class SqliteCacheStore internal constructor(context: Context, databaseName: Stri
     }
 
     @Synchronized
+    override fun saveSnapshotForComputer(computerId: String, snapshot: CachedSnapshot) {
+        val scopedKey = "$KEY_SNAPSHOT:$computerId"
+        writePayload(
+            writableDatabase,
+            "kv_state",
+            "k",
+            "v",
+            scopedKey,
+            json.encodeToString(snapshot.copy(computerId = computerId)),
+        )
+    }
+
+    @Synchronized
+    override fun loadSnapshotForComputer(computerId: String): CachedSnapshot? {
+        val scopedRaw = loadPayload("kv_state", "k", "v", "$KEY_SNAPSHOT:$computerId")
+        if (scopedRaw != null) {
+            return runCatching { json.decodeFromString<CachedSnapshot>(scopedRaw) }.getOrNull()
+        }
+        return loadSnapshot()?.takeIf { it.computerId == null || it.computerId == computerId }
+    }
+
+    @Synchronized
     override fun saveConversation(detail: ConversationDetailDto) {
         val values = ContentValues().apply {
             put("id", detail.id)
@@ -119,12 +158,70 @@ class SqliteCacheStore internal constructor(context: Context, databaseName: Stri
     }
 
     @Synchronized
+    override fun saveConversationForComputer(computerId: String, detail: ConversationDetailDto) {
+        val scopedId = "$computerId:${detail.id}"
+        val values = ContentValues().apply {
+            put("id", scopedId)
+            put("updated_at", detail.updatedAt)
+            put("payload", cipher.encrypt(json.encodeToString(detail), "conversations_cache:$scopedId"))
+        }
+        check(
+            writableDatabase.insertWithOnConflict(
+                "conversations_cache",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE,
+            ) != -1L,
+        )
+    }
+
+    @Synchronized
+    override fun loadConversationForComputer(computerId: String, conversationId: String): ConversationDetailDto? {
+        val scopedRaw = loadPayload("conversations_cache", "id", "payload", "$computerId:$conversationId")
+        if (scopedRaw != null) {
+            return runCatching { json.decodeFromString<ConversationDetailDto>(scopedRaw) }.getOrNull()
+        }
+        return loadConversation(conversationId)
+    }
+
+    @Synchronized
+    override fun deleteConversationForComputer(computerId: String, conversationId: String) {
+        writableDatabase.delete("conversations_cache", "id = ?", arrayOf("$computerId:$conversationId"))
+    }
+
+    @Synchronized
     override fun saveLastSeq(seq: Long) {
         putKv(KEY_LAST_SEQ, seq.toString())
     }
 
     @Synchronized
     override fun loadLastSeq(): Long = getKv(KEY_LAST_SEQ)?.toLongOrNull() ?: 0L
+
+    @Synchronized
+    override fun saveLastSeqForComputer(computerId: String, seq: Long) {
+        putKv("$KEY_LAST_SEQ:$computerId", seq.toString())
+    }
+
+    @Synchronized
+    override fun loadLastSeqForComputer(computerId: String): Long =
+        getKv("$KEY_LAST_SEQ:$computerId")?.toLongOrNull() ?: 0L
+
+    @Synchronized
+    override fun clearComputerData(computerId: String) {
+        val db = writableDatabase
+        val toRemove = listOutbox().filter { it.computerId == computerId }.map { it.id }
+        db.beginTransaction()
+        try {
+            db.delete("kv_state", "k = ? OR k = ?", arrayOf("$KEY_SNAPSHOT:$computerId", "$KEY_LAST_SEQ:$computerId"))
+            db.delete("conversations_cache", "id LIKE ?", arrayOf("$computerId:%"))
+            for (id in toRemove) {
+                db.delete("outbox_queue", "id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     @Synchronized
     override fun enqueueOutbox(item: OutboxItem) {

@@ -24,38 +24,100 @@ import org.junit.Test
 
 private class InMemoryCredStore : CompanionCredentialStore {
     var creds: CompanionCredentials? = null
+    val computers = mutableListOf<CompanionCredentials>()
     var prefs = CompanionPreferences()
     override fun loadCredentials() = creds
-    override fun saveCredentials(credentials: CompanionCredentials) { creds = credentials }
-    override fun clearCredentials() { creds = null }
+    override fun saveCredentials(credentials: CompanionCredentials) {
+        creds = credentials
+        computers.removeAll { it.deviceId == credentials.deviceId }
+        computers.add(credentials)
+    }
+    override fun clearCredentials() {
+        creds = null
+        computers.clear()
+    }
+    override fun loadPairedComputers() = computers.toList()
+    override fun savePairedComputer(credentials: CompanionCredentials) = saveCredentials(credentials)
+    override fun setActiveComputer(deviceId: String): CompanionCredentials? {
+        val found = computers.firstOrNull { it.deviceId == deviceId } ?: return null
+        creds = found
+        return found
+    }
+    override fun removePairedComputer(deviceId: String): CompanionCredentials? {
+        computers.removeAll { it.deviceId == deviceId }
+        if (creds?.deviceId == deviceId) {
+            creds = computers.firstOrNull()
+        }
+        return creds
+    }
     override fun loadPreferences() = prefs
     override fun savePreferences(preferences: CompanionPreferences) { prefs = preferences }
 }
 
 private class InMemoryCacheStore : CompanionCacheStore {
     var snapshot: CachedSnapshot? = null
+    val snapshotsByComputer = mutableMapOf<String, CachedSnapshot>()
     val convs = mutableMapOf<String, ConversationDetailDto>()
+    val convsByComputer = mutableMapOf<String, MutableMap<String, ConversationDetailDto>>()
     var seq = 0L
+    val seqByComputer = mutableMapOf<String, Long>()
     val outbox = mutableListOf<OutboxItem>()
 
     override fun saveSnapshot(snapshot: CachedSnapshot) { this.snapshot = snapshot }
     override fun loadSnapshot() = snapshot
+    override fun saveSnapshotForComputer(computerId: String, snapshot: CachedSnapshot) {
+        val scoped = snapshot.copy(computerId = computerId)
+        snapshotsByComputer[computerId] = scoped
+        this.snapshot = scoped
+    }
+    override fun loadSnapshotForComputer(computerId: String): CachedSnapshot? =
+        snapshotsByComputer[computerId]
     override fun saveConversation(detail: ConversationDetailDto) { convs[detail.id] = detail }
     override fun loadConversation(conversationId: String) = convs[conversationId]
     override fun deleteConversation(conversationId: String) { convs.remove(conversationId) }
-    override fun saveLastSeq(seq: Long) { this.seq = seq }
+    override fun saveConversationForComputer(computerId: String, detail: ConversationDetailDto) {
+        convsByComputer.getOrPut(computerId) { mutableMapOf() }[detail.id] = detail
+        convs[detail.id] = detail
+    }
+    override fun loadConversationForComputer(computerId: String, conversationId: String) =
+        convsByComputer[computerId]?.get(conversationId)
+    override fun deleteConversationForComputer(computerId: String, conversationId: String) {
+        convsByComputer[computerId]?.remove(conversationId)
+        convs.remove(conversationId)
+    }
+    override fun saveLastSeq(seq: Long) {
+        this.seq = seq
+        seqByComputer.keys.toList().forEach { seqByComputer[it] = seq }
+    }
     override fun loadLastSeq() = seq
+    override fun saveLastSeqForComputer(computerId: String, seq: Long) {
+        seqByComputer[computerId] = seq
+        this.seq = seq
+    }
+    override fun loadLastSeqForComputer(computerId: String) = seqByComputer[computerId] ?: seq
     override fun enqueueOutbox(item: OutboxItem) {
         outbox.removeAll { it.id == item.id }
         outbox.add(item)
     }
     override fun listOutbox() = outbox.toList()
+    override fun listOutboxForComputer(computerId: String) =
+        outbox.filter { it.computerId == computerId }
     override fun removeOutbox(id: String) { outbox.removeAll { it.id == id } }
     override fun updateOutboxError(id: String, error: String?) {}
+    override fun clearComputerData(computerId: String) {
+        snapshotsByComputer.remove(computerId)
+        convsByComputer.remove(computerId)
+        seqByComputer.remove(computerId)
+        outbox.removeAll { it.computerId == computerId }
+        if (snapshot?.computerId == computerId) snapshot = null
+    }
     override fun clearAll() {
         snapshot = null
+        snapshotsByComputer.clear()
         convs.clear()
+        convsByComputer.clear()
         seq = 0L
+        seqByComputer.clear()
         outbox.clear()
     }
 }
@@ -90,7 +152,7 @@ private class FakeSocket(var autoConnect: Boolean = true) : CompanionSocket {
     }
 }
 
-private class FakeApi : CompanionApi {
+private open class FakeApi : CompanionApi {
     var failBootstrap = false
     var supportsChatModes = true
     var supportsCodeWorkspaces = true
@@ -2681,6 +2743,124 @@ class CompanionRepositoryTest {
             childScope.advanceUntilIdle()
             assertTrue(cache.listOutbox().none { it.id == "q_retry" })
             assertTrue(api.startRequests.any { it.prompt == "Retry me" })
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `review finding 3 - queued outbox message for Office Mac is never sent to Home PC`() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val credStore = InMemoryCredStore()
+        val cache = InMemoryCacheStore()
+        val sentByComputer = mutableListOf<Pair<String, String>>()
+        val officeMac = CompanionCredentials(
+            serverUrl = "https://office-mac.example.ts.net",
+            deviceId = "dev_office_mac",
+            accessToken = "tyc_" + "a".repeat(24),
+            hostName = "Office Mac",
+            fingerprint = "fp_mac",
+        )
+        val homePc = CompanionCredentials(
+            serverUrl = "https://home-pc.example.ts.net",
+            deviceId = "dev_home_pc",
+            accessToken = "tyc_" + "b".repeat(24),
+            hostName = "Home PC",
+            fingerprint = "fp_pc",
+        )
+        credStore.savePairedComputer(homePc)
+        credStore.savePairedComputer(officeMac)
+        val api = object : FakeApi() {
+            override suspend fun startChat(creds: CompanionCredentials, request: ChatStartRequestDto): ChatStartResponseDto {
+                sentByComputer.add(creds.deviceId to request.prompt)
+                return super.startChat(creds, request)
+            }
+        }
+        val socket = FakeSocket()
+        val cacheDir = kotlin.io.path.createTempDirectory("teyrin-f3-").toFile()
+        try {
+            val repo = CompanionRepository(childScope, credStore, cache, api, socket, cacheDir)
+            repo.start()
+            childScope.advanceUntilIdle()
+
+            // Office Mac goes offline; user queues a work note intended for Office Mac.
+            socket.emitState(ConnectionState.OFFLINE)
+            repo.sendMessage("Work note meant for the office Mac")
+            childScope.advanceUntilIdle()
+            assertEquals(1, cache.listOutboxForComputer("dev_office_mac").size)
+            assertTrue(sentByComputer.isEmpty())
+
+            // Switch to Home PC (online!) -> flushOutbox MUST send ZERO messages to Home PC!
+            repo.switchComputer("dev_home_pc")
+            childScope.advanceUntilIdle()
+            repo.flushOutbox()
+            childScope.advanceUntilIdle()
+            assertTrue(
+                "Queued Office Mac message must NEVER cross-send to Home PC",
+                sentByComputer.none { it.first == "dev_home_pc" },
+            )
+            assertEquals(1, cache.listOutboxForComputer("dev_office_mac").size)
+
+            // Switch back to Office Mac (now online) -> message delivers cleanly to Office Mac!
+            repo.switchComputer("dev_office_mac")
+            childScope.advanceUntilIdle()
+            assertEquals(
+                listOf("dev_office_mac" to "Work note meant for the office Mac"),
+                sentByComputer,
+            )
+            assertTrue(cache.listOutboxForComputer("dev_office_mac").isEmpty())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `review finding 4 - revoking Office Mac preserves Home PC pairing and switches cleanly`() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val credStore = InMemoryCredStore()
+        val cache = InMemoryCacheStore()
+        val officeMac = CompanionCredentials(
+            serverUrl = "https://office-mac.example.ts.net",
+            deviceId = "dev_office_mac",
+            accessToken = "tyc_" + "a".repeat(24),
+            hostName = "Office Mac",
+            fingerprint = "fp_mac",
+        )
+        val homePc = CompanionCredentials(
+            serverUrl = "https://home-pc.example.ts.net",
+            deviceId = "dev_home_pc",
+            accessToken = "tyc_" + "b".repeat(24),
+            hostName = "Home PC",
+            fingerprint = "fp_pc",
+        )
+        credStore.savePairedComputer(homePc)
+        credStore.savePairedComputer(officeMac)
+        var revokeOfficeMac = false
+        val api = object : FakeApi() {
+            override suspend fun bootstrap(creds: CompanionCredentials): BootstrapResponseDto {
+                if (creds.deviceId == "dev_office_mac" && revokeOfficeMac) {
+                    throw CompanionUnauthorizedException("Office Mac revoked")
+                }
+                return super.bootstrap(creds).copy(hostName = creds.hostName)
+            }
+        }
+        val socket = FakeSocket()
+        val cacheDir = kotlin.io.path.createTempDirectory("teyrin-f4-").toFile()
+        try {
+            val repo = CompanionRepository(childScope, credStore, cache, api, socket, cacheDir)
+            repo.start()
+            childScope.advanceUntilIdle()
+            assertEquals("dev_office_mac", credStore.loadCredentials()?.deviceId)
+
+            // Office Mac gets revoked -> ONLY Office Mac is removed; Home PC stays paired & active!
+            revokeOfficeMac = true
+            socket.emit(WsEnvelopeDto(seq = 1, type = "conversations.changed"))
+            childScope.advanceUntilIdle()
+
+            assertEquals(listOf("dev_home_pc"), credStore.loadPairedComputers().map { it.deviceId })
+            assertEquals("dev_home_pc", credStore.loadCredentials()?.deviceId)
+            assertEquals(ConnectionState.CONNECTED, repo.uiState.value.connectionState)
+            assertEquals("Home PC", repo.uiState.value.hostName)
         } finally {
             cacheDir.deleteRecursively()
         }

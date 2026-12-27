@@ -528,6 +528,26 @@ export function useWorkspaceBootstrap(input: UseWorkspaceBootstrapInput) {
     setPastedImages,
   ]);
 
+  useEffect(() => {
+    const cloudSync = (
+      window.teyrin as
+        | {
+            readonly cloudSync?: {
+              readonly onUpdated?: (
+                listener: (payload: { readonly updatedAt: string }) => void,
+              ) => () => void;
+            };
+          }
+        | undefined
+    )?.cloudSync;
+    if (!cloudSync?.onUpdated) return;
+    return cloudSync.onUpdated(() => {
+      void refreshProjects();
+      void refreshConversations();
+      void refreshSkills();
+    });
+  }, [refreshConversations, refreshProjects, refreshSkills]);
+
   return {
     refreshArtifacts,
     refreshConversations,

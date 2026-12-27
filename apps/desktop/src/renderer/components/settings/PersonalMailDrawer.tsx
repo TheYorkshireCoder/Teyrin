@@ -560,6 +560,11 @@ export function PersonalMailDrawer({
                 sign-in. Reading and drafting are automatic; sending email or
                 changing events always asks for your approval.
               </p>
+              <p className="conn-drawer__hint">
+                Note: Google is currently reviewing Teyrin for general accounts.
+                If Google shows a verification block, use the App Password
+                option below or contact hello@teyrin.app for tester access.
+              </p>
               <div className="conn-google-services">
                 {includedGoogleServices.map((service) => (
                   <span className="conn-mail-badge" key={service}>

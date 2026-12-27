@@ -283,6 +283,34 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
     throw new Error("This computer has no plan.");
   }
 
+  /**
+   * Returns active/grace paid subscription licence details for Cloud Sync.
+   * Never returns an anonymous free starter pass.
+   */
+  async paidLicence(): Promise<
+    | {
+        readonly deviceId: string;
+        readonly planId: LicensingModule.PaidPlanIdV1;
+        readonly planName: string;
+        readonly state: "active" | "grace";
+        readonly token: string;
+      }
+    | undefined
+  > {
+    const saved = await this.#load();
+    const { licence, token } = this.#licence(saved);
+    if (!licence || !token) return undefined;
+    const state = this.#licensing.licenceState(licence, this.#now());
+    if (state === "ended") return undefined;
+    return {
+      deviceId: licence.deviceId,
+      planId: licence.plan,
+      planName: this.#licensing.PLANS[licence.plan].name,
+      state,
+      token,
+    };
+  }
+
   /** Available plans, intervals, free models, and top-up status from billing. */
   async plans(): Promise<PlanCatalogV1> {
     if (!this.#options.channel) {

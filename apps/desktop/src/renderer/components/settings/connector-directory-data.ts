@@ -519,9 +519,10 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       kind: "mcp_stdio",
       command: "npx",
       args: ["@bytebase/dbhub@2.1.0", "--readonly"],
+      secretEnvNames: ["DSN"],
       docsUrl: "https://dbhub.ai/",
       authHint:
-        "Runs locally using pinned @bytebase/dbhub@2.1.0 in read-only mode. Append --dsn with your PostgreSQL URI.",
+        "Runs locally using pinned @bytebase/dbhub@2.1.0 in read-only mode. Enter your PostgreSQL DSN in Teyrin's secure key window (never in command arguments).",
     },
     {
       id: "context7",

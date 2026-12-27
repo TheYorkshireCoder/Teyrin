@@ -1255,12 +1255,36 @@ export function storedMcpServer(
     typeof record["addedAt"] !== "string"
   )
     throw new TypeError("Stored MCP server is invalid.");
+  const rawApproved = record["approvedReadOnlyTools"];
+  let approvedReadOnlyTools: Record<string, string> | undefined;
+  if (
+    rawApproved &&
+    typeof rawApproved === "object" &&
+    !Array.isArray(rawApproved)
+  ) {
+    const parsed: Record<string, string> = {};
+    for (const [k, v] of Object.entries(
+      rawApproved as Record<string, unknown>,
+    )) {
+      if (
+        typeof k === "string" &&
+        k.length > 0 &&
+        k.length <= 128 &&
+        typeof v === "string" &&
+        /^[0-9a-f]{16,128}$/iu.test(v)
+      ) {
+        parsed[k] = v;
+      }
+    }
+    approvedReadOnlyTools = parsed;
+  }
   return {
     ...checked,
     addedAt: record["addedAt"],
     ...(record["allowReadOnlyWithoutAsking"] === true
       ? { allowReadOnlyWithoutAsking: true }
       : {}),
+    ...(approvedReadOnlyTools ? { approvedReadOnlyTools } : {}),
     enabled: record["enabled"],
     id: record["id"],
   };

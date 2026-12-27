@@ -708,6 +708,8 @@ data class OutboxItem(
     val waitForRun: Boolean = false,
     /** Kept locally after a permanent rejection until the user retries, edits or dismisses it. */
     val rejected: Boolean = false,
+    /** Identifies which paired computer owns this queued message so switching PCs never cross-sends. */
+    val computerId: String? = null,
 )
 
 enum class ConnectionState {
@@ -738,6 +740,7 @@ data class CachedSnapshot(
     val briefings: List<BriefingSummaryDto> = emptyList(),
     val automations: List<AutomationDto> = emptyList(),
     val lastUpdatedAt: String? = null,
+    val computerId: String? = null,
 )
 
 data class CompanionUiState(

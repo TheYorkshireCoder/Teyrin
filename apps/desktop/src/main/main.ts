@@ -125,6 +125,7 @@ import {
   registerChatAndFilesIpc,
 } from "./main-ipc-chat.js";
 import { registerAppUpdateIpc } from "./main-ipc-app-update.js";
+import { registerCloudSyncIpc } from "./main-ipc-cloud-sync.js";
 import {
   openSubscription,
   registerSubscriptionIpc,
@@ -1590,6 +1591,7 @@ if (ownsDesktopInstance) {
     registerBuildReleaseIpc(mainIpcContext);
     registerAppUpdateIpc(mainIpcContext);
     registerSubscriptionIpc(mainIpcContext);
+    registerCloudSyncIpc(mainIpcContext);
     registerChatAndFilesIpc(mainIpcContext);
     registerSettingsAndMemoryIpc(mainIpcContext);
     registerPersistentAgentsIpc(mainIpcContext);

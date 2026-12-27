@@ -502,7 +502,9 @@ export function ConnectorSetupDrawer({
   const [needsToken, setNeedsToken] = useState(true);
   const [stdioCommand, setStdioCommand] = useState(entry.command ?? "npx");
   const [stdioArgs, setStdioArgs] = useState((entry.args ?? []).join("\n"));
-  const [stdioEnv, setStdioEnv] = useState("");
+  const [stdioEnv, setStdioEnv] = useState(
+    (entry.secretEnvNames ?? []).join("\n"),
+  );
 
   const isDeployProvider = entry.id === "vercel" || entry.id === "netlify";
   const deployConfigured =
@@ -1207,9 +1209,7 @@ export function ConnectorSetupDrawer({
             <span className="route-copy">
               {googleOAuthStatus?.hasCustomClientId
                 ? `Custom Desktop OAuth Client ID (${googleOAuthStatus.clientIdPreview ?? "saved"})${googleOAuthStatus.hasClientSecret ? " · Client Secret saved" : " · No Client Secret saved"}`
-                : googleOAuthStatus?.hasClientSecret
-                  ? "Using built-in Google OAuth Client with Client Secret saved (Gmail, Calendar & Drive)."
-                  : "Sign in once to connect Gmail, Google Calendar, and Google Drive together."}
+                : "Google is currently reviewing Teyrin for general accounts. Until approved, use an App Password on the Gmail card, request tester access at hello@teyrin.app, or enter your own Google OAuth credentials below."}
             </span>
             <button
               className="primary-button"

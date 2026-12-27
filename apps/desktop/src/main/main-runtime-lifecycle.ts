@@ -575,6 +575,35 @@ export function createCompanionLifecycleController(deps: {
                   }),
             };
           });
+        const sanitizeCompanionTarget = (rawTarget: string): string => {
+          const trimmed = rawTarget.trim();
+          if (!trimmed) return "Local server";
+          if (/^https?:\/\//iu.test(trimmed)) {
+            try {
+              const parsed = new URL(trimmed);
+              return `${parsed.origin}${parsed.pathname}`;
+            } catch {
+              return "Remote server";
+            }
+          }
+          const firstToken = trimmed.split(/\s+/u)[0] ?? trimmed;
+          return (
+            firstToken
+              .replace(/^["']|["']$/gu, "")
+              .split(/[\\/]/u)
+              .pop() || "Local server"
+          );
+        };
+        const sanitizeCompanionError = (rawError: string): string =>
+          rawError
+            .replace(
+              /([a-z][a-z0-9+.-]*:\/\/)([^/\s@:]+):([^/\s@]+)@/giu,
+              "$1***:***@",
+            )
+            .replace(
+              /(--?(?:dsn|password|passwd|pwd|token|secret|key|api[-_]?key|auth)=?)(\S+)/giu,
+              "$1[redacted]",
+            );
         const customMcpItems = mcpServers
           .filter((server) => !matchedMcpIds.has(server.id))
           .map((server) => ({
@@ -582,8 +611,8 @@ export function createCompanionLifecycleController(deps: {
             name: server.name,
             description:
               server.error && server.status === "error"
-                ? `Error: ${server.error}`
-                : `${server.tools.length} tool${server.tools.length === 1 ? "" : "s"} · ${server.target}`,
+                ? `Error: ${sanitizeCompanionError(server.error)}`
+                : `${server.tools.length} tool${server.tools.length === 1 ? "" : "s"} · ${sanitizeCompanionTarget(server.target)}`,
             category: "custom",
             kind: "mcp_custom",
             connected: server.enabled && server.status === "ready",

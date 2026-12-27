@@ -12,6 +12,7 @@ export type SecureKeyEntryTarget =
   | "google_oauth"
   | "backup_passphrase"
   | "calendar_password"
+  | "cloud_sync_recovery_key"
   | "mail_password"
   | "mcp_env"
   | "mcp_token"

@@ -179,6 +179,8 @@ export function AutomationsView({
     }
   }
 
+  const [confirmClearPaused, setConfirmClearPaused] = useState(false);
+
   const pausedSchedules = useMemo(
     () => rows.filter(({ schedule }) => schedule.status === "paused"),
     [rows],
@@ -187,6 +189,7 @@ export function AutomationsView({
   async function deletePausedSchedules() {
     const api = window.teyrin?.schedule;
     if (!api || pausedSchedules.length === 0) return;
+    setConfirmClearPaused(false);
     setBusy(true);
     setStatus(null);
     try {
@@ -259,16 +262,40 @@ export function AutomationsView({
           <section aria-labelledby="schedules-heading" className="block">
             <header className="block__head">
               <h2 id="schedules-heading">Scheduled ({rows.length})</h2>
-              {pausedSchedules.length > 0 && (
-                <button
-                  className="text-button"
-                  disabled={busy}
-                  onClick={() => void deletePausedSchedules()}
-                  type="button"
-                >
-                  Clear paused ({pausedSchedules.length})
-                </button>
-              )}
+              {pausedSchedules.length > 0 &&
+                (confirmClearPaused ? (
+                  <div className="action-row" role="group">
+                    <span className="muted">
+                      Delete {pausedSchedules.length} paused automation
+                      {pausedSchedules.length === 1 ? "" : "s"} permanently?
+                    </span>
+                    <button
+                      className="secondary-button"
+                      disabled={busy}
+                      onClick={() => void deletePausedSchedules()}
+                      type="button"
+                    >
+                      Delete paused
+                    </button>
+                    <button
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => setConfirmClearPaused(false)}
+                      type="button"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    className="text-button"
+                    disabled={busy}
+                    onClick={() => setConfirmClearPaused(true)}
+                    type="button"
+                  >
+                    Clear paused ({pausedSchedules.length})
+                  </button>
+                ))}
             </header>
             <ul aria-label="Your automations" className="rows">
               {rows.map(({ blocker, schedule }) => (

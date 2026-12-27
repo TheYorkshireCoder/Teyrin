@@ -2838,3 +2838,288 @@ export function rtRestoredCitations(
     return [];
   });
 }
+
+export interface CloudSyncConversationMessageV1 {
+  readonly content: string;
+  readonly role: "assistant" | "user";
+}
+
+export interface CloudSyncConversationRecordV1 {
+  readonly archived: boolean;
+  readonly id: string;
+  readonly messages: readonly CloudSyncConversationMessageV1[];
+  readonly pinned: boolean;
+  readonly projectId: string | null;
+  readonly title: string;
+  readonly updatedAt: string;
+}
+
+export interface CloudSyncApplyConversationResultV1 {
+  readonly action: "conflict_copy" | "created" | "unchanged" | "updated";
+  readonly conversationId: string;
+}
+
+/**
+ * Exports all non-incognito conversations for encrypted cloud sync across
+ * root and every supplied project partition.
+ */
+export function exportCloudSyncConversations(
+  ctx: FounderRuntimeContext,
+  projectIds: readonly string[],
+): readonly CloudSyncConversationRecordV1[] {
+  const seenIds = new Set<string>();
+  const out: CloudSyncConversationRecordV1[] = [];
+  const scopes: readonly (string | null)[] = [null, ...projectIds];
+
+  for (const projectId of scopes) {
+    let targetCtx: FounderRuntimeContext;
+    try {
+      targetCtx = resolveProjectContext(ctx, projectId);
+    } catch {
+      continue;
+    }
+    const summaries = targetCtx.state.founderState.listConversations("all");
+    for (const summary of summaries) {
+      const id = summary.conversationId;
+      if (
+        !id ||
+        seenIds.has(id) ||
+        id.startsWith("incog_") ||
+        id.startsWith("private_")
+      ) {
+        continue;
+      }
+      seenIds.add(id);
+      const projected = targetCtx.state.founderState
+        .loadConversation(id)
+        .project(targetCtx.state.session.scope, id);
+      const messages: CloudSyncConversationMessageV1[] = [];
+      for (const entry of projected) {
+        if (
+          (entry.message.role === "user" ||
+            entry.message.role === "assistant") &&
+          typeof entry.message.content === "string"
+        ) {
+          messages.push({
+            content: entry.message.content,
+            role: entry.message.role,
+          });
+        }
+      }
+      if (messages.length === 0) continue;
+      out.push({
+        archived: summary.archived === true,
+        id,
+        messages,
+        pinned: summary.pinned === true,
+        projectId: projectId ?? summary.projectId ?? null,
+        title: summary.title,
+        updatedAt: summary.updatedAt,
+      });
+    }
+  }
+  return out;
+}
+
+function messagesPrefixMatch(
+  shorter: readonly CloudSyncConversationMessageV1[],
+  longer: readonly CloudSyncConversationMessageV1[],
+): boolean {
+  if (shorter.length > longer.length) return false;
+  for (let i = 0; i < shorter.length; i += 1) {
+    if (
+      shorter[i]?.role !== longer[i]?.role ||
+      shorter[i]?.content !== longer[i]?.content
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Applies a decrypted synced conversation record into local storage.
+ * - Creates missing conversations cleanly.
+ * - Appends strictly newer continuation messages cleanly.
+ * - Preserves divergent offline edits from another computer as a labelled
+ *   conflict copy instead of overwriting local messages.
+ */
+export function applyCloudSyncConversation(
+  ctx: FounderRuntimeContext,
+  record: CloudSyncConversationRecordV1,
+): CloudSyncApplyConversationResultV1 {
+  const safeId = /^[A-Za-z0-9_-]{1,120}$/u.test(record.id)
+    ? record.id
+    : `sync_${createHash("sha256").update(record.id).digest("hex").slice(0, 16)}`;
+  if (safeId.startsWith("incog_") || safeId.startsWith("private_")) {
+    return { action: "unchanged", conversationId: safeId };
+  }
+  let targetCtx: FounderRuntimeContext;
+  try {
+    targetCtx = resolveProjectContext(ctx, record.projectId ?? null);
+  } catch {
+    targetCtx = resolveProjectContext(ctx, null);
+  }
+
+  const summaries = targetCtx.state.founderState.listConversations("all");
+  const existingSummary = summaries.find((s) => s.conversationId === safeId);
+
+  const writeNewConversation = (
+    targetId: string,
+    title: string,
+    messages: readonly CloudSyncConversationMessageV1[],
+  ) => {
+    targetCtx.state.founderState.bindConversationOrigin(targetId);
+    const aggregate = targetCtx.state.founderState.loadConversation(targetId);
+    for (const msg of messages) {
+      aggregate.addMessage(targetCtx.state.session.scope, targetId, {
+        content: msg.content,
+        role: msg.role,
+        sensitivity: "internal",
+        sourcePointers: [],
+        sourceTrust: "user",
+      });
+    }
+    targetCtx.state.founderState.saveConversation(aggregate, targetId);
+    if (title.trim()) {
+      try {
+        targetCtx.state.founderState.renameConversation(
+          targetId,
+          title.trim().slice(0, 120),
+        );
+      } catch {
+        // Non-fatal
+      }
+    }
+    if (record.pinned) {
+      try {
+        targetCtx.state.founderState.setConversationPinned(targetId, true);
+      } catch {
+        // Non-fatal
+      }
+    }
+    if (record.archived) {
+      try {
+        targetCtx.state.founderState.setConversationArchived(targetId, true);
+      } catch {
+        // Non-fatal
+      }
+    }
+  };
+
+  if (!existingSummary) {
+    writeNewConversation(safeId, record.title, record.messages);
+    return { action: "created", conversationId: safeId };
+  }
+
+  const existingProjected = targetCtx.state.founderState
+    .loadConversation(safeId)
+    .project(targetCtx.state.session.scope, safeId);
+  const localMessages: CloudSyncConversationMessageV1[] =
+    existingProjected.flatMap((entry) =>
+      entry.message.role === "user" || entry.message.role === "assistant"
+        ? [{ content: entry.message.content, role: entry.message.role }]
+        : [],
+    );
+
+  // Identical message history: apply metadata changes if newer.
+  if (
+    localMessages.length === record.messages.length &&
+    messagesPrefixMatch(localMessages, record.messages)
+  ) {
+    let changed = false;
+    const remoteNewer =
+      Date.parse(record.updatedAt) > Date.parse(existingSummary.updatedAt);
+    if (remoteNewer) {
+      if (
+        record.title.trim() &&
+        record.title.trim() !== existingSummary.title
+      ) {
+        try {
+          targetCtx.state.founderState.renameConversation(
+            safeId,
+            record.title.trim().slice(0, 120),
+          );
+          changed = true;
+        } catch {
+          // Non-fatal
+        }
+      }
+      if (record.pinned !== existingSummary.pinned) {
+        try {
+          targetCtx.state.founderState.setConversationPinned(
+            safeId,
+            record.pinned,
+          );
+          changed = true;
+        } catch {
+          // Non-fatal
+        }
+      }
+      if (record.archived !== (existingSummary.archived === true)) {
+        try {
+          targetCtx.state.founderState.setConversationArchived(
+            safeId,
+            record.archived,
+          );
+          changed = true;
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+    return {
+      action: changed ? "updated" : "unchanged",
+      conversationId: safeId,
+    };
+  }
+
+  // Incoming is a strict continuation of local: append only new messages.
+  if (messagesPrefixMatch(localMessages, record.messages)) {
+    const aggregate = targetCtx.state.founderState.loadConversation(safeId);
+    for (let i = localMessages.length; i < record.messages.length; i += 1) {
+      const msg = record.messages[i]!;
+      aggregate.addMessage(targetCtx.state.session.scope, safeId, {
+        content: msg.content,
+        role: msg.role,
+        sensitivity: "internal",
+        sourcePointers: [],
+        sourceTrust: "user",
+      });
+    }
+    targetCtx.state.founderState.saveConversation(aggregate, safeId);
+    if (record.title.trim() && record.title.trim() !== existingSummary.title) {
+      try {
+        targetCtx.state.founderState.renameConversation(
+          safeId,
+          record.title.trim().slice(0, 120),
+        );
+      } catch {
+        // Non-fatal
+      }
+    }
+    return { action: "updated", conversationId: safeId };
+  }
+
+  // Local is already strictly ahead of incoming: keep local intact.
+  if (messagesPrefixMatch(record.messages, localMessages)) {
+    return { action: "unchanged", conversationId: safeId };
+  }
+
+  // True offline divergence between two computers: preserve BOTH without data loss!
+  const conflictDigest = createHash("sha256")
+    .update(JSON.stringify(record.messages))
+    .digest("hex")
+    .slice(0, 8);
+  const conflictId = `${safeId.slice(0, 100)}__sync_${conflictDigest}`;
+  if (summaries.some((s) => s.conversationId === conflictId)) {
+    return { action: "unchanged", conversationId: conflictId };
+  }
+  const baseTitle = (
+    record.title ||
+    existingSummary.title ||
+    "Synced chat"
+  ).slice(0, 95);
+  writeNewConversation(conflictId, `${baseTitle} (sync copy)`, record.messages);
+  return { action: "conflict_copy", conversationId: conflictId };
+}

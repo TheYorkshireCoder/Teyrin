@@ -59,6 +59,7 @@ export interface ConnectorDirectoryEntryV1 {
   readonly name: string;
   readonly oneClickSupported?: boolean;
   readonly popular: boolean;
+  readonly secretEnvNames?: readonly string[];
   readonly tagline: string;
   readonly verifiedByTeyrin?: boolean;
 }
@@ -514,7 +515,7 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
     args: ["@bytebase/dbhub@2.1.0", "--readonly"],
     authAvailability: "manual_setup",
     authHint:
-      "Runs locally using pinned @bytebase/dbhub@2.1.0 in read-only mode (never unpinned npx -y). Append --dsn with your PostgreSQL URI.",
+      "Runs locally using pinned @bytebase/dbhub@2.1.0 in read-only mode. Enter your PostgreSQL connection URI in Teyrin's secure DSN key field (never in command arguments).",
     category: "design_data",
     command: "npx",
     description:
@@ -526,6 +527,7 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
     name: "PostgreSQL",
     oneClickSupported: false,
     popular: true,
+    secretEnvNames: ["DSN"],
     tagline: "Direct read-only SQL queries",
     verifiedByTeyrin: true,
   },

@@ -236,7 +236,8 @@ const SETTINGS_TABS: readonly {
     id: "backup",
     label: "Backup & Data",
     icon: "lock",
-    keywords: "import restore export history vault",
+    keywords:
+      "cloud sync multi-computer recovery key backups import restore export history vault",
   },
   {
     id: "mobile",
@@ -609,7 +610,9 @@ export function SettingsView({
               />
             )}
             {effectiveTab === "safety" && <SafetySettingsTab />}
-            {effectiveTab === "backup" && <BackupSettingsTab />}
+            {effectiveTab === "backup" && (
+              <BackupSettingsTab onOpenPlansTab={() => onSelectTab("plans")} />
+            )}
             {effectiveTab === "mobile" && <MobileSettingsTab />}
             {effectiveTab === "appearance" && (
               <div className="settings-stack">
@@ -657,6 +660,7 @@ export function SettingsView({
               <div className="settings-stack">
                 <PlanCard
                   autoLoadPlans
+                  onOpenCloudSync={() => onSelectTab("backup")}
                   onPlanChanged={() => {
                     void window.teyrin?.provider
                       ?.getState()

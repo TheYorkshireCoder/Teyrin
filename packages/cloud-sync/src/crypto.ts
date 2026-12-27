@@ -7,11 +7,12 @@ import {
 } from "node:crypto";
 
 /**
- * Zero-knowledge end-to-end encryption for Teyrin Cloud Sync (Phase S2).
+ * End-to-end encryption for Teyrin Cloud Sync (Phase S2).
  *
- * Every synced record is encrypted client-side with AES-256-GCM using a key
- * derived from the subscriber's Sync Recovery Key. Teyrin's sync servers only
- * ever see an opaque namespace hash and authenticated ciphertext.
+ * Every synced record payload is encrypted client-side with AES-256-GCM using a
+ * key derived from the subscriber's Sync Recovery Key. Teyrin's sync servers
+ * store routing metadata (device name, platform, record kind, timestamps) and
+ * authenticated ciphertext, and cannot read record contents.
  */
 
 export type SyncRecordKindV1 =
@@ -78,9 +79,16 @@ const FORBIDDEN_SECRET_PATTERNS: readonly RegExp[] = [
   /\brk_(?:live|test)_[A-Za-z0-9]{12,}\b/u,
   /\bwhsec_[A-Za-z0-9]{12,}\b/u,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/u,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/u,
   /\bsk-ant-[A-Za-z0-9_-]{16,}\b/u,
+  /\bsk-(?:proj|svcacct)-[A-Za-z0-9_-]{16,}\b/u,
+  /\bsk-[A-Za-z0-9]{20,}\b/u,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/u,
   /\bAIza[0-9A-Za-z_-]{30,}\b/u,
-  /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/u,
+  /\bGOCSPX-[A-Za-z0-9_-]{12,}\b/u,
+  /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/u,
+  /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/u,
+  /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^/\s@:]+:[^/\s@]+@/iu,
 ];
 
 const FORBIDDEN_PAYLOAD_KEYS = new Set([

@@ -80,7 +80,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Cloud Sync",
     summary:
-      "End-to-end encrypted multi-computer sync, 30-day encrypted backups and multi-PC phone link on up to three computers, plus always-on free models.",
+      "End-to-end encrypted multi-computer sync, 30-day encrypted cloud backups and multi-PC phone link on up to three computers, plus always-on free models.",
   },
   {
     computersPerSeat: 3,
@@ -90,7 +90,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Plus",
     summary:
-      "Monthly zero-retention AI allowance, with no key to set up. For one person, on up to three computers.",
+      "Monthly zero-retention AI allowance plus encrypted Cloud Sync & 30-day backups, with no key to set up. For one person, on up to three computers.",
   },
   {
     computersPerSeat: 5,
@@ -100,7 +100,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Pro",
     summary:
-      "Larger monthly zero-retention AI allowance, for one person, on up to five computers.",
+      "Larger monthly zero-retention AI allowance plus encrypted Cloud Sync & 365-day backups, for one person, on up to five computers.",
   },
 ];
 
@@ -132,9 +132,11 @@ function describe(view: PlanView): string {
 /** Shown only in a build that has a billing service. */
 export function PlanCard({
   autoLoadPlans = false,
+  onOpenCloudSync,
   onPlanChanged,
 }: {
   readonly autoLoadPlans?: boolean;
+  readonly onOpenCloudSync?: () => void;
   readonly onPlanChanged?: () => void;
 }) {
   const bridge = planBridge();
@@ -291,6 +293,21 @@ export function PlanCard({
       {paid ? (
         <>
           <PlanUsageRow />
+          {onOpenCloudSync && (
+            <SettingRow
+              detail="Turn on end-to-end encrypted multi-computer sync, create or restore cloud backups, and manage synced computers."
+              title="Cloud Sync & Encrypted Backups"
+            >
+              <button
+                className="secondary-button"
+                data-testid="plan-open-cloud-sync"
+                onClick={onOpenCloudSync}
+                type="button"
+              >
+                Manage Cloud Sync
+              </button>
+            </SettingRow>
+          )}
           {catalog?.topUpAvailable &&
             view.planId !== "cloud_sync" &&
             typeof bridge.topUp === "function" && (
@@ -488,11 +505,11 @@ export function PlanCard({
                         ? "£30 / month"
                         : "Per seat";
                   const allowanceDetail = isSync
-                    ? "End-to-end encrypted multi-PC sync, 30-day encrypted backups & multi-PC phone link + always-on free model"
+                    ? "End-to-end encrypted multi-PC sync, 30-day encrypted cloud backups & multi-PC phone link + always-on free model"
                     : isPlus
-                      ? "$6.50 monthly wholesale AI ($1.625 / 5h · $3.90 / week fixed UTC) + encrypted sync & free overflow"
+                      ? "$6.50 monthly wholesale AI ($1.625 / 5h · $3.90 / week fixed UTC) + encrypted Cloud Sync & 30-day backups + always-on free overflow"
                       : isPro
-                        ? "$20 monthly wholesale AI ($5 / 5h · $12 / week fixed UTC) + encrypted sync (365-day backups) & free overflow"
+                        ? "$20 monthly wholesale AI ($5 / 5h · $12 / week fixed UTC) + encrypted Cloud Sync & 365-day backups + always-on free overflow"
                         : entry.summary;
                   const ctaLabel = isSync
                     ? "Get Cloud Sync — £7/mo"

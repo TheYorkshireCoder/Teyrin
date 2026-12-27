@@ -1,6 +1,6 @@
 {
   "name": "@teyrin/desktop",
-  "version": "0.10.16",
+  "version": "0.10.17",
   "private": true,
   "description": "Teyrin desktop application",
   "desktopName": "teyrin.desktop",
@@ -40,6 +40,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "@teyrin/actions": "workspace:*",
     "@teyrin/chat-runtime": "workspace:*",
+    "@teyrin/cloud-sync": "workspace:*",
     "@teyrin/cloudflare-connector": "workspace:*",
     "@teyrin/collab-protocol": "workspace:*",
     "@teyrin/companion-protocol": "workspace:*",

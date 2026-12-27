@@ -1432,6 +1432,7 @@ declare global {
     readonly logoKey: string;
     readonly name: string;
     readonly popular?: boolean;
+    readonly secretEnvNames?: readonly string[];
     readonly tagline: string;
   }
 

@@ -1,0 +1,491 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { signLicence, verifyLicence } from "@teyrin/licensing";
+
+import {
+  CloudSyncRuntime,
+  type CloudSyncDataBridgeV1,
+  type CloudSyncPaidLicenceV1,
+  type CloudSyncProjectRecordV1,
+  type CloudSyncSkillRecordV1,
+} from "../src/main/cloud-sync-runtime.js";
+import type { CloudSyncConversationRecordV1 } from "../src/main/founder-runtime-executions.js";
+
+function makeFakeEncryption() {
+  return {
+    decryptString(value: Buffer): string {
+      return Buffer.from(value.toString("utf8"), "base64").toString("utf8");
+    },
+    encryptString(value: string): Buffer {
+      return Buffer.from(Buffer.from(value, "utf8").toString("base64"), "utf8");
+    },
+  };
+}
+
+function makeFakeDataBridge() {
+  const projects = new Map<string, CloudSyncProjectRecordV1>();
+  const conversations = new Map<string, CloudSyncConversationRecordV1>();
+  const skills = new Map<string, CloudSyncSkillRecordV1>();
+  let changeNotifications = 0;
+
+  const bridge: CloudSyncDataBridgeV1 = {
+    applyConversation(record) {
+      const existing = conversations.get(record.id);
+      if (!existing) {
+        conversations.set(record.id, record);
+        return { action: "created", conversationId: record.id };
+      }
+      const samePrefix = (
+        shorter: readonly { content: string; role: string }[],
+        longer: readonly { content: string; role: string }[],
+      ) =>
+        shorter.length <= longer.length &&
+        shorter.every(
+          (m, i) =>
+            m.role === longer[i]?.role && m.content === longer[i]?.content,
+        );
+      if (
+        existing.messages.length === record.messages.length &&
+        samePrefix(existing.messages, record.messages)
+      ) {
+        return { action: "unchanged", conversationId: record.id };
+      }
+      if (samePrefix(existing.messages, record.messages)) {
+        conversations.set(record.id, record);
+        return { action: "updated", conversationId: record.id };
+      }
+      if (samePrefix(record.messages, existing.messages)) {
+        return { action: "unchanged", conversationId: record.id };
+      }
+      const conflictId = `${record.id}__sync_copy`;
+      if (conversations.has(conflictId)) {
+        return { action: "unchanged", conversationId: conflictId };
+      }
+      conversations.set(conflictId, {
+        ...record,
+        id: conflictId,
+        title: `${record.title} (sync copy)`,
+      });
+      return { action: "conflict_copy", conversationId: conflictId };
+    },
+    applyProject(record) {
+      const byName = [...projects.values()].find(
+        (p) => p.name.toLowerCase() === record.name.toLowerCase(),
+      );
+      if (byName) {
+        const changed = byName.instructions !== record.instructions;
+        if (changed)
+          projects.set(byName.id, { ...byName, ...record, id: byName.id });
+        return { changed, localProjectId: byName.id };
+      }
+      const localId = `local_${record.id}`;
+      projects.set(localId, { ...record, id: localId });
+      return { changed: true, localProjectId: localId };
+    },
+    async applySkill(record) {
+      const existing = skills.get(record.name);
+      if (existing && existing.body === record.body) return { changed: false };
+      skills.set(record.name, record);
+      return { changed: true };
+    },
+    exportConversations() {
+      return [...conversations.values()];
+    },
+    exportProjects() {
+      return [...projects.values()];
+    },
+    async exportSkills() {
+      return [...skills.values()];
+    },
+    onDataChanged() {
+      changeNotifications += 1;
+    },
+  };
+
+  return {
+    bridge,
+    conversations,
+    getChangeNotifications: () => changeNotifications,
+    projects,
+    skills,
+  };
+}
+
+function makeFakeSyncServer(publicKey: KeyObject) {
+  let seq = 0;
+  const envelopes: {
+    readonly deviceId: string;
+    readonly envelope: Record<string, unknown>;
+    readonly namespaceId: string;
+    readonly seq: number;
+    readonly subscriptionId: string;
+  }[] = [];
+  const snapshots = new Map<
+    string,
+    {
+      readonly createdAt: string;
+      readonly envelopes: readonly Record<string, unknown>[];
+      readonly expiresAt: string;
+      readonly label: string;
+      readonly namespaceId: string;
+      readonly snapshotId: string;
+      readonly subscriptionId: string;
+    }
+  >();
+  const devices = new Map<
+    string,
+    {
+      readonly deviceId: string;
+      lastSeenAt: string;
+      name: string;
+      platform: string;
+      revoked: boolean;
+    }
+  >();
+
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    const auth = headers.get("Authorization") ?? "";
+    const token = auth.replace(/^Bearer\s+/u, "");
+    const licence = verifyLicence(token, publicKey);
+    if (!licence)
+      return Response.json({ error: "invalid_licence" }, { status: 401 });
+
+    const devKey = `${licence.subscriptionId}:${licence.deviceId}`;
+    const existingDevice = devices.get(devKey);
+    if (existingDevice?.revoked) {
+      return Response.json({ error: "device_revoked" }, { status: 403 });
+    }
+    devices.set(devKey, {
+      deviceId: licence.deviceId,
+      lastSeenAt: new Date().toISOString(),
+      name: headers.get("X-Teyrin-Device-Name") ?? "Computer",
+      platform: headers.get("X-Teyrin-Platform") ?? "macos",
+      revoked: false,
+    });
+
+    if (init?.method === "POST" && url.pathname === "/v1/sync/push") {
+      const body = JSON.parse(String(init.body)) as {
+        readonly envelopes: readonly Record<string, unknown>[];
+        readonly namespaceId: string;
+      };
+      for (const env of body.envelopes) {
+        seq += 1;
+        envelopes.push({
+          deviceId: licence.deviceId,
+          envelope: env,
+          namespaceId: body.namespaceId,
+          seq,
+          subscriptionId: licence.subscriptionId,
+        });
+      }
+      return Response.json({ accepted: body.envelopes.length, cursor: seq });
+    }
+
+    if (init?.method === "GET" && url.pathname === "/v1/sync/pull") {
+      const ns = url.searchParams.get("namespaceId") ?? "";
+      const cursor = Number(url.searchParams.get("cursor") ?? "0");
+      const matching = envelopes.filter(
+        (e) =>
+          e.subscriptionId === licence.subscriptionId &&
+          e.namespaceId === ns &&
+          e.seq > cursor,
+      );
+      const nextCursor = matching.at(-1)?.seq ?? cursor;
+      return Response.json({
+        envelopes: matching.map((m) => m.envelope),
+        nextCursor,
+      });
+    }
+
+    if (init?.method === "POST" && url.pathname === "/v1/sync/snapshots") {
+      const body = JSON.parse(String(init.body)) as {
+        readonly envelopes: readonly Record<string, unknown>[];
+        readonly label: string;
+        readonly namespaceId: string;
+      };
+      const snapshotId = `snap_${snapshots.size + 1}`;
+      const createdAt = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+      snapshots.set(snapshotId, {
+        createdAt,
+        envelopes: body.envelopes,
+        expiresAt,
+        label: body.label,
+        namespaceId: body.namespaceId,
+        snapshotId,
+        subscriptionId: licence.subscriptionId,
+      });
+      return Response.json(
+        {
+          createdAt,
+          expiresAt,
+          label: body.label,
+          recordCount: body.envelopes.length,
+          snapshotId,
+        },
+        { status: 201 },
+      );
+    }
+
+    if (init?.method === "GET" && url.pathname === "/v1/sync/snapshots") {
+      const ns = url.searchParams.get("namespaceId") ?? "";
+      const list = [...snapshots.values()]
+        .filter(
+          (s) =>
+            s.subscriptionId === licence.subscriptionId && s.namespaceId === ns,
+        )
+        .map(
+          ({ createdAt, envelopes: envs, expiresAt, label, snapshotId }) => ({
+            createdAt,
+            expiresAt,
+            label,
+            recordCount: envs.length,
+            snapshotId,
+          }),
+        );
+      return Response.json({ snapshots: list });
+    }
+
+    const snapMatch = /^\/v1\/sync\/snapshots\/([^/]+)$/u.exec(url.pathname);
+    if (init?.method === "GET" && snapMatch?.[1]) {
+      const snap = snapshots.get(snapMatch[1]);
+      if (!snap) return Response.json({ error: "not_found" }, { status: 404 });
+      return Response.json({ envelopes: snap.envelopes });
+    }
+
+    if (init?.method === "GET" && url.pathname === "/v1/sync/devices") {
+      return Response.json({
+        devices: [...devices.entries()]
+          .filter(([k]) => k.startsWith(`${licence.subscriptionId}:`))
+          .map(([, d]) => d),
+      });
+    }
+
+    if (init?.method === "POST" && url.pathname === "/v1/sync/devices/revoke") {
+      const body = JSON.parse(String(init.body)) as {
+        readonly deviceId: string;
+      };
+      const target = devices.get(`${licence.subscriptionId}:${body.deviceId}`);
+      if (target) target.revoked = true;
+      return Response.json({ ok: true });
+    }
+
+    if (init?.method === "DELETE" && url.pathname === "/v1/sync/data") {
+      envelopes.length = 0;
+      snapshots.clear();
+      devices.clear();
+      return Response.json({ deleted: true, ok: true });
+    }
+
+    return Response.json({ error: "not_found" }, { status: 404 });
+  };
+
+  return { devices, envelopes, fetcher, snapshots };
+}
+
+test("CloudSyncRuntime: two-PC encrypted sync, secret skip, conflict preservation, backups, device revocation, and cloud deletion", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-cloud-sync-test-"));
+  try {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const server = makeFakeSyncServer(publicKey);
+    const nowMs = Date.parse("2026-12-27T09:00:00.000Z");
+
+    const makePaidLicence = (deviceId: string): CloudSyncPaidLicenceV1 => ({
+      deviceId,
+      planId: "cloud_sync",
+      planName: "Cloud Sync",
+      state: "active",
+      token: signLicence(
+        {
+          deviceId,
+          expiresAt: nowMs + 30 * 86_400_000,
+          issuedAt: nowMs,
+          paidThrough: nowMs + 30 * 86_400_000,
+          plan: "cloud_sync",
+          seats: 1,
+          subscriptionId: "sub_sync_e2e",
+          v: 1,
+        },
+        privateKey,
+      ),
+    });
+
+    const macId = "11111111-1111-4111-8111-111111111111";
+    const pcId = "22222222-2222-4222-8222-222222222222";
+
+    // Free user cannot enable Cloud Sync.
+    const freeBridge = makeFakeDataBridge();
+    const freeRuntime = await CloudSyncRuntime.create({
+      channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+      dataBridge: freeBridge.bridge,
+      deviceName: "Free Mac",
+      encryption: makeFakeEncryption(),
+      fetcher: server.fetcher,
+      file: join(dir, "free.enc"),
+      getPaidLicence: async () => undefined,
+      now: () => nowMs,
+      platform: "macos",
+    });
+    const freeStatus = await freeRuntime.status();
+    assert.equal(freeStatus.hasPaidPlan, false);
+    await assert.rejects(
+      () => freeRuntime.setupNewVault(),
+      /Cloud Sync requires/u,
+    );
+
+    // Computer 1 (Office Mac) has a project, a clean chat, a chat with an API key, and a custom skill.
+    const macData = makeFakeDataBridge();
+    macData.projects.set("proj_kitchen", {
+      archived: false,
+      id: "proj_kitchen",
+      instructions: "Always quote in GBP with VAT.",
+      name: "Kitchen Refit",
+      updatedAt: "2026-12-27T08:50:00.000Z",
+    });
+    macData.conversations.set("conv_kitchen", {
+      archived: false,
+      id: "conv_kitchen",
+      messages: [
+        { content: "Compare the three builder quotes", role: "user" },
+        {
+          content: "Harlow & Sons is £18,750 including skip hire.",
+          role: "assistant",
+        },
+      ],
+      pinned: true,
+      projectId: "proj_kitchen",
+      title: "Builder quotes",
+      updatedAt: "2026-12-27T08:55:00.000Z",
+    });
+    const fakeKey = ["sk", "proj", "1234567890abcdef1234567890"].join("-");
+    macData.conversations.set("conv_secret", {
+      archived: false,
+      id: "conv_secret",
+      messages: [{ content: `Here is my key: ${fakeKey}`, role: "user" }],
+      pinned: false,
+      projectId: null,
+      title: "Accidental key paste",
+      updatedAt: "2026-12-27T08:56:00.000Z",
+    });
+    macData.skills.set("uk-qs-check", {
+      body: "Verify JCT rates and provisional sums.",
+      category: "Surveying",
+      description: "Checks tender returns",
+      enabled: true,
+      inputs: [],
+      name: "uk-qs-check",
+      title: "UK QS Check",
+    });
+
+    const macRuntime = await CloudSyncRuntime.create({
+      channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+      dataBridge: macData.bridge,
+      deviceName: "Office Mac",
+      encryption: makeFakeEncryption(),
+      fetcher: server.fetcher,
+      file: join(dir, "mac.enc"),
+      getPaidLicence: async () => makePaidLicence(macId),
+      now: () => nowMs,
+      platform: "macos",
+    });
+
+    const setup = await macRuntime.setupNewVault();
+    assert.ok(setup.recoveryKey.length >= 20);
+    assert.equal(setup.status.enabled, true);
+    assert.equal(setup.syncResult.pushed, 3); // project + clean chat + skill
+    assert.equal(setup.syncResult.skipped.length, 1);
+    assert.equal(setup.syncResult.skipped[0]?.id, "conv_secret");
+    assert.equal(
+      JSON.stringify(server.envelopes).includes("Harlow & Sons"),
+      false,
+      "Plaintext must NEVER appear on sync server",
+    );
+
+    // Computer 2 (Home Windows PC) connects with the same recovery key and pulls everything!
+    const pcData = makeFakeDataBridge();
+    const pcRuntime = await CloudSyncRuntime.create({
+      channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+      dataBridge: pcData.bridge,
+      deviceName: "Home Windows PC",
+      encryption: makeFakeEncryption(),
+      fetcher: server.fetcher,
+      file: join(dir, "pc.enc"),
+      getPaidLicence: async () => makePaidLicence(pcId),
+      now: () => nowMs,
+      platform: "windows",
+    });
+
+    const connected = await pcRuntime.connectExistingVault(setup.recoveryKey);
+    assert.equal(connected.syncResult.pulled, 3);
+    assert.equal(pcData.projects.size, 1);
+    const pcProject = [...pcData.projects.values()][0]!;
+    assert.equal(pcProject.name, "Kitchen Refit");
+    assert.equal(
+      pcData.conversations.get("conv_kitchen")?.projectId,
+      pcProject.id,
+    );
+    assert.equal(pcData.conversations.has("conv_secret"), false);
+    assert.equal(pcData.skills.get("uk-qs-check")?.title, "UK QS Check");
+    assert.ok(pcData.getChangeNotifications() >= 1);
+
+    // Offline conflict test: both Mac and PC append DIFFERENT messages to conv_kitchen!
+    macData.conversations.set("conv_kitchen", {
+      ...macData.conversations.get("conv_kitchen")!,
+      messages: [
+        ...macData.conversations.get("conv_kitchen")!.messages,
+        { content: "Office Mac note: confirm plastering spec", role: "user" },
+      ],
+      updatedAt: "2026-12-27T09:05:00.000Z",
+    });
+    pcData.conversations.set("conv_kitchen", {
+      ...pcData.conversations.get("conv_kitchen")!,
+      messages: [
+        ...pcData.conversations.get("conv_kitchen")!.messages,
+        { content: "Home PC note: ask for fixed start date", role: "user" },
+      ],
+      updatedAt: "2026-12-27T09:06:00.000Z",
+    });
+
+    await macRuntime.syncNow();
+    const pcConflictSync = await pcRuntime.syncNow();
+    assert.equal(pcConflictSync.conflicts, 1);
+    assert.ok(pcData.conversations.has("conv_kitchen"));
+    assert.ok(pcData.conversations.has("conv_kitchen__sync_copy"));
+
+    // Encrypted cloud backup creation & restore!
+    const snap = await macRuntime.createBackup("Before client meeting");
+    assert.equal(snap.label, "Before client meeting");
+    assert.equal(snap.skipped?.length, 1); // secret chat skipped from backup too!
+    const snaps = await macRuntime.listBackups();
+    assert.equal(snaps.length, 1);
+    const restored = await macRuntime.restoreBackup(snap.snapshotId);
+    assert.equal(typeof restored.restoredConversations, "number");
+
+    // Device listing & remote revocation!
+    const devicesBefore = await macRuntime.listDevices();
+    assert.equal(devicesBefore.length, 2);
+    assert.equal(
+      devicesBefore.find((d) => d.deviceId === macId)?.isCurrentDevice,
+      true,
+    );
+    const devicesAfter = await macRuntime.revokeDevice(pcId);
+    assert.equal(devicesAfter.find((d) => d.deviceId === pcId)?.revoked, true);
+    await assert.rejects(() => pcRuntime.syncNow(), /403/u);
+
+    // Delete all synced cloud data wipes server & disables locally, preserving local data!
+    const afterDelete = await macRuntime.deleteAllCloudData();
+    assert.equal(afterDelete.enabled, false);
+    assert.equal(server.envelopes.length, 0);
+    assert.equal(server.snapshots.size, 0);
+    assert.equal(macData.conversations.has("conv_kitchen"), true);
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});

@@ -1248,8 +1248,9 @@ contextBridge.exposeInMainWorld("teyrin", {
     status: () => ipcRenderer.invoke("teyrin:subscription:status"),
     subscribe: (input: {
       readonly interval?: "annual" | "monthly";
-      readonly plan: "business" | "pro" | "professional";
+      readonly plan: "business" | "cloud_sync" | "pro" | "professional";
       readonly seats: number;
+      readonly startFresh?: boolean;
     }) => ipcRenderer.invoke("teyrin:subscription:subscribe", input),
     topUp: () => ipcRenderer.invoke("teyrin:subscription:top-up"),
     setTopUpConsent: (input: {
@@ -1261,6 +1262,37 @@ contextBridge.exposeInMainWorld("teyrin", {
     getTopUpConsent: () =>
       ipcRenderer.invoke("teyrin:subscription:get-top-up-consent"),
     usage: () => ipcRenderer.invoke("teyrin:subscription:usage"),
+  },
+  cloudSync: {
+    connectExisting: () =>
+      ipcRenderer.invoke("teyrin:cloud-sync:connect-existing"),
+    createBackup: (input?: { readonly label?: string }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:create-backup", input ?? {}),
+    deleteCloudData: () =>
+      ipcRenderer.invoke("teyrin:cloud-sync:delete-cloud-data"),
+    disable: () => ipcRenderer.invoke("teyrin:cloud-sync:disable"),
+    listBackups: () => ipcRenderer.invoke("teyrin:cloud-sync:list-backups"),
+    listDevices: () => ipcRenderer.invoke("teyrin:cloud-sync:list-devices"),
+    onUpdated: (
+      listener: (payload: { readonly updatedAt: string }) => void,
+    ): (() => void) => {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        payload: { readonly updatedAt: string },
+      ) => listener(payload);
+      ipcRenderer.on("teyrin:cloud-sync:updated", wrapped);
+      return () => {
+        ipcRenderer.removeListener("teyrin:cloud-sync:updated", wrapped);
+      };
+    },
+    restoreBackup: (input: { readonly snapshotId: string }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:restore-backup", input),
+    revealKey: () => ipcRenderer.invoke("teyrin:cloud-sync:reveal-key"),
+    revokeDevice: (input: { readonly deviceId: string }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:revoke-device", input),
+    setupNew: () => ipcRenderer.invoke("teyrin:cloud-sync:setup-new"),
+    status: () => ipcRenderer.invoke("teyrin:cloud-sync:status"),
+    syncNow: () => ipcRenderer.invoke("teyrin:cloud-sync:sync-now"),
   },
   appUpdate: {
     // Main finds, checks and installs the build; the renderer only asks.

@@ -74,6 +74,71 @@ class CompanionRepository(
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<CompanionUiState> = _uiState.asStateFlow()
 
+    private fun activeDeviceId(): String? = credentialStore.loadCredentials()?.deviceId
+
+    private fun activeOutbox(): List<OutboxItem> {
+        val deviceId = activeDeviceId() ?: return emptyList()
+        return outboxForComputer(deviceId)
+    }
+
+    private fun loadActiveSnapshot(): CachedSnapshot? {
+        val deviceId = activeDeviceId() ?: return cacheStore.loadSnapshot()
+        return cacheStore.loadSnapshotForComputer(deviceId)
+    }
+
+    private fun saveActiveSnapshot(snapshot: CachedSnapshot) {
+        val deviceId = activeDeviceId()
+        if (deviceId != null) {
+            cacheStore.saveSnapshotForComputer(deviceId, snapshot)
+        } else {
+            cacheStore.saveSnapshot(snapshot)
+        }
+    }
+
+    private fun loadActiveConversation(conversationId: String): ConversationDetailDto? {
+        val deviceId = activeDeviceId() ?: return cacheStore.loadConversation(conversationId)
+        return cacheStore.loadConversationForComputer(deviceId, conversationId)
+    }
+
+    private fun saveActiveConversation(detail: ConversationDetailDto) {
+        val deviceId = activeDeviceId()
+        if (deviceId != null) {
+            cacheStore.saveConversationForComputer(deviceId, detail)
+        } else {
+            cacheStore.saveConversation(detail)
+        }
+    }
+
+    private fun deleteActiveConversation(conversationId: String) {
+        val deviceId = activeDeviceId()
+        if (deviceId != null) {
+            cacheStore.deleteConversationForComputer(deviceId, conversationId)
+        } else {
+            cacheStore.deleteConversation(conversationId)
+        }
+    }
+
+    private fun loadActiveLastSeq(): Long {
+        val deviceId = activeDeviceId() ?: return cacheStore.loadLastSeq()
+        return cacheStore.loadLastSeqForComputer(deviceId)
+    }
+
+    private fun saveActiveLastSeq(seq: Long) {
+        val deviceId = activeDeviceId()
+        if (deviceId != null) {
+            cacheStore.saveLastSeqForComputer(deviceId, seq)
+        } else {
+            cacheStore.saveLastSeq(seq)
+        }
+    }
+
+    private fun outboxForComputer(computerId: String): List<OutboxItem> {
+        val pairedCount = credentialStore.loadPairedComputers().size
+        return cacheStore.listOutbox().filter { item ->
+            item.computerId == computerId || (item.computerId == null && pairedCount <= 1)
+        }
+    }
+
     private fun loadInitialState(): CompanionUiState {
         val prefs = credentialStore.loadPreferences()
         val creds = credentialStore.loadCredentials()
@@ -85,8 +150,8 @@ class CompanionRepository(
                 preferences = prefs,
             )
         } else {
-            val snapshotResult = runCatching { cacheStore.loadSnapshot() }
-            val outboxResult = runCatching { cacheStore.listOutbox() }
+            val snapshotResult = runCatching { cacheStore.loadSnapshotForComputer(creds.deviceId) }
+            val outboxResult = runCatching { outboxForComputer(creds.deviceId) }
             val cached = snapshotResult.getOrNull()
             CompanionUiState(
                 connectionState = ConnectionState.CONNECTING,
@@ -260,14 +325,33 @@ class CompanionRepository(
         synchronized(finishedRunIds) { finishedRunIds.clear() }
         notifications?.onApprovalsUpdated(emptyList())
         started = true
+        val cached = runCatching { cacheStore.loadSnapshotForComputer(next.deviceId) }.getOrNull()
+        val nextOutbox = runCatching { outboxForComputer(next.deviceId) }.getOrDefault(emptyList())
         _uiState.update {
             CompanionUiState(
                 connectionState = ConnectionState.CONNECTING,
-                hostName = next.hostName,
+                hostName = cached?.hostName?.ifBlank { next.hostName } ?: next.hostName,
                 serverUrl = next.serverUrl,
                 activeComputerId = next.deviceId,
                 pairedComputers = paired,
+                models = cached?.models.orEmpty(),
+                supportsChatModes = cached?.supportsChatModes == true,
+                supportsCodeWorkspaces = cached?.supportsCodeWorkspaces == true,
+                supportsMissionControl = cached?.supportsMissionControl == true,
+                supportsIncognitoAttachments = cached?.supportsIncognitoAttachments == true,
+                supportsBuildRelease = cached?.supportsBuildRelease == true,
+                supportsBypassPermissions = cached?.supportsBypassPermissions == true,
+                bypassPermissionsEnabled = cached?.bypassPermissionsEnabled == true,
                 selectedModelValue = it.preferences.selectedModelValue,
+                conversations = cached?.conversations.orEmpty(),
+                projects = cached?.projects.orEmpty(),
+                activeProjectId = cached?.activeProjectId ?: "workspace_root",
+                codeWorkspaces = cached?.codeWorkspaces.orEmpty(),
+                activeCodeWorkspaceId = cached?.activeCodeWorkspaceId,
+                briefings = cached?.briefings.orEmpty(),
+                automations = cached?.automations.orEmpty(),
+                lastUpdatedAt = cached?.lastUpdatedAt,
+                outbox = nextOutbox,
                 preferences = it.preferences,
                 statusMessage = "Switched to ${next.hostName}.",
             )
@@ -282,6 +366,7 @@ class CompanionRepository(
         }
         val wasActive = credentialStore.loadCredentials()?.deviceId == deviceId
         val next = credentialStore.removePairedComputer(deviceId)
+        runCatching { cacheStore.clearComputerData(deviceId) }
         val remaining = credentialStore.loadPairedComputers()
         if (next == null || remaining.isEmpty()) {
             unpair()
@@ -292,13 +377,22 @@ class CompanionRepository(
             synchronized(finishedRunIds) { finishedRunIds.clear() }
             notifications?.onApprovalsUpdated(emptyList())
             started = true
+            val cached = runCatching { cacheStore.loadSnapshotForComputer(next.deviceId) }.getOrNull()
+            val nextOutbox = runCatching { outboxForComputer(next.deviceId) }.getOrDefault(emptyList())
             _uiState.update {
                 CompanionUiState(
                     connectionState = ConnectionState.CONNECTING,
-                    hostName = next.hostName,
+                    hostName = cached?.hostName?.ifBlank { next.hostName } ?: next.hostName,
                     serverUrl = next.serverUrl,
                     activeComputerId = next.deviceId,
                     pairedComputers = remaining,
+                    models = cached?.models.orEmpty(),
+                    conversations = cached?.conversations.orEmpty(),
+                    projects = cached?.projects.orEmpty(),
+                    activeProjectId = cached?.activeProjectId ?: "workspace_root",
+                    codeWorkspaces = cached?.codeWorkspaces.orEmpty(),
+                    activeCodeWorkspaceId = cached?.activeCodeWorkspaceId,
+                    outbox = nextOutbox,
                     selectedModelValue = it.preferences.selectedModelValue,
                     preferences = it.preferences,
                     statusMessage = "Removed computer. Connected to ${next.hostName}.",
@@ -333,9 +427,9 @@ class CompanionRepository(
                     if (credentialStore.loadCredentials() != creds) return@onSuccess
                     if (freshModels.isNotEmpty()) {
                         _uiState.update { it.copy(models = freshModels) }
-                        val cached = cacheStore.loadSnapshot()
+                        val cached = loadActiveSnapshot()
                         if (cached != null) {
-                            cacheStore.saveSnapshot(cached.copy(models = freshModels))
+                            saveActiveSnapshot(cached.copy(models = freshModels))
                         }
                     }
                 }
@@ -735,6 +829,7 @@ class CompanionRepository(
             budgetUsd = budgetUsd,
             engineId = normalizedEngine,
             createdAt = Instant.now().toString(),
+            computerId = creds.deviceId,
         )
         val optimisticMsg = ChatMessageDto(
             id = item.id,
@@ -829,7 +924,7 @@ class CompanionRepository(
         var previousState = _uiState.value.connectionState
         socket.connect(
             credentials = creds,
-            lastSeqProvider = { cacheStore.loadLastSeq() },
+            lastSeqProvider = { cacheStore.loadLastSeqForComputer(creds.deviceId) },
             onStateChanged = { nextState ->
                 if (credentialStore.loadCredentials() != creds) {
                     Unit
@@ -873,7 +968,8 @@ class CompanionRepository(
                 val freshSummary = summaryRevision.get() == revision
                 val syncedAt = Instant.now().toString()
                 if (freshSummary) {
-                    cacheStore.saveSnapshot(
+                    cacheStore.saveSnapshotForComputer(
+                        activeCreds.deviceId,
                         CachedSnapshot(
                             hostName = bootstrap.hostName,
                             supportsChatModes = bootstrap.capabilities.chatModesV1,
@@ -892,6 +988,7 @@ class CompanionRepository(
                             briefings = bootstrap.briefings,
                             automations = bootstrap.automations,
                             lastUpdatedAt = syncedAt,
+                            computerId = activeCreds.deviceId,
                         ),
                     )
                 }
@@ -1012,7 +1109,7 @@ class CompanionRepository(
             }
             return
         }
-        val cached = cacheStore.loadConversation(conversationId)
+        val cached = loadActiveConversation(conversationId)
         val summaryTitle = _uiState.value.conversations.find { it.id == conversationId }?.title
         _uiState.update { state ->
             val cachedMessages = cached?.messages ?: emptyList()
@@ -1093,7 +1190,7 @@ class CompanionRepository(
         try {
             val detail = api.getConversation(creds, conversationId)
             if (credentialStore.loadCredentials() != creds) return
-            cacheStore.saveConversation(detail)
+            saveActiveConversation(detail)
             val runId = detail.activeRunId?.takeUnless { synchronized(finishedRunIds) { it in finishedRunIds } }
             _uiState.update { state ->
                 if (state.activeConversationId != conversationId) {
@@ -1255,6 +1352,7 @@ class CompanionRepository(
             attachments = attachments,
             createdAt = Instant.now().toString(),
             waitForRun = currentConvId != null && stateSnapshot.activeRunId != null,
+            computerId = creds.deviceId,
         )
 
         val optimisticMsg = ChatMessageDto(
@@ -1287,7 +1385,7 @@ class CompanionRepository(
                 restoreFailedSubmission(item, "Could not save the message to the local queue.")
                 return
             }
-            _uiState.update { it.copy(outbox = cacheStore.listOutbox()) }
+            _uiState.update { it.copy(outbox = outboxForComputer(creds.deviceId)) }
         }
         // The run may have finished while the message was being saved.
         if (_uiState.value.connectionState == ConnectionState.CONNECTED && !isConversationRunning(item.conversationId)) {
@@ -1306,13 +1404,13 @@ class CompanionRepository(
     private suspend fun returnQueuedToDraft(creds: CompanionCredentials, matches: (OutboxItem) -> Boolean) {
         flushMutex.withLock {
             if (credentialStore.loadCredentials() != creds) return
-            val items = cacheStore.listOutbox().filter { it.waitForRun && matches(it) }
+            val items = outboxForComputer(creds.deviceId).filter { it.waitForRun && matches(it) }
             if (items.isEmpty()) return
             items.forEach { cacheStore.removeOutbox(it.id) }
             val ids = items.mapTo(mutableSetOf()) { it.id }
             _uiState.update { state ->
                 state.copy(
-                    outbox = cacheStore.listOutbox(),
+                    outbox = outboxForComputer(creds.deviceId),
                     activeMessages = state.activeMessages.filterNot { it.id in ids },
                     pendingAttachments = state.pendingAttachments + items.flatMap { it.attachments },
                     restorableDraft = (listOfNotNull(state.restorableDraft) + items.map { it.prompt }).joinToString("\n\n"),
@@ -1332,11 +1430,11 @@ class CompanionRepository(
         scope.launch {
             flushMutex.withLock {
                 if (credentialStore.loadCredentials() != creds) return@withLock
-                val item = cacheStore.listOutbox().find { it.id == itemId && it.rejected } ?: return@withLock
+                val item = outboxForComputer(creds.deviceId).find { it.id == itemId && it.rejected } ?: return@withLock
                 cacheStore.enqueueOutbox(item.copy(rejected = false, waitForRun = false, error = null))
                 _uiState.update { state ->
                     state.copy(
-                        outbox = cacheStore.listOutbox(),
+                        outbox = outboxForComputer(creds.deviceId),
                         errorMessage = null,
                     )
                 }
@@ -1351,7 +1449,7 @@ class CompanionRepository(
         scope.launch {
             flushMutex.withLock {
                 if (credentialStore.loadCredentials() != creds) return@withLock
-                val item = cacheStore.listOutbox().find { it.id == itemId && it.rejected } ?: return@withLock
+                val item = outboxForComputer(creds.deviceId).find { it.id == itemId && it.rejected } ?: return@withLock
                 cacheStore.removeOutbox(item.id)
                 _uiState.update { state ->
                     val mergedDraft = listOfNotNull(
@@ -1359,7 +1457,7 @@ class CompanionRepository(
                         item.prompt.takeIf { it.isNotBlank() },
                     ).joinToString("\n\n").ifBlank { null }
                     state.copy(
-                        outbox = cacheStore.listOutbox(),
+                        outbox = outboxForComputer(creds.deviceId),
                         pendingAttachments = state.pendingAttachments + item.attachments,
                         restorableDraft = mergedDraft,
                     )
@@ -1374,9 +1472,9 @@ class CompanionRepository(
         scope.launch {
             flushMutex.withLock {
                 if (credentialStore.loadCredentials() != creds) return@withLock
-                val item = cacheStore.listOutbox().find { it.id == itemId && it.rejected } ?: return@withLock
+                val item = outboxForComputer(creds.deviceId).find { it.id == itemId && it.rejected } ?: return@withLock
                 cacheStore.removeOutbox(item.id)
-                _uiState.update { it.copy(outbox = cacheStore.listOutbox()) }
+                _uiState.update { it.copy(outbox = outboxForComputer(creds.deviceId)) }
             }
         }
     }
@@ -1407,7 +1505,7 @@ class CompanionRepository(
                 cacheStore.enqueueOutbox(item.copy(waitForRun = true))
                 _uiState.update { state ->
                     state.copy(
-                        outbox = cacheStore.listOutbox(),
+                        outbox = outboxForComputer(creds.deviceId),
                         activeMessages = state.activeMessages.map { msg ->
                             if (msg.id == item.id) msg.copy(pendingOffline = false, queuedForRun = true) else msg
                         },
@@ -1532,7 +1630,7 @@ class CompanionRepository(
                 if (msg.id == itemId) msg.copy(pendingOffline = true) else msg
             }
             state.copy(
-                outbox = cacheStore.listOutbox(),
+                outbox = activeOutbox(),
                 activeMessages = updatedMsgs,
                 statusMessage = status,
             )
@@ -1575,8 +1673,8 @@ class CompanionRepository(
     }
 
     private fun persistConversationSnapshot() {
-        val cached = cacheStore.loadSnapshot()
-        if (cached != null) cacheStore.saveSnapshot(cached.copy(conversations = _uiState.value.conversations))
+        val cached = loadActiveSnapshot()
+        if (cached != null) saveActiveSnapshot(cached.copy(conversations = _uiState.value.conversations))
     }
 
     private suspend fun dispatchOutboxItem(
@@ -1651,8 +1749,8 @@ class CompanionRepository(
                 supportsMissionControl = caps.missionControlV1,
             )
         }
-        cacheStore.loadSnapshot()?.let {
-            cacheStore.saveSnapshot(
+        loadActiveSnapshot()?.let {
+            saveActiveSnapshot(
                 it.copy(
                     supportsChatModes = caps.chatModesV1,
                     supportsIncognitoAttachments = caps.incognitoAttachmentsV1,
@@ -1691,9 +1789,10 @@ class CompanionRepository(
     suspend fun flushOutbox() {
         val creds = credentialStore.loadCredentials() ?: return
         flushMutex.withLock {
-            val pending = cacheStore.listOutbox().filterNot { it.rejected }
+            val pending = outboxForComputer(creds.deviceId).filterNot { it.rejected }
             if (pending.isEmpty()) return
             for (item in pending) {
+                if (item.computerId != null && item.computerId != creds.deviceId) continue
                 if (item.waitForRun && isConversationRunning(item.conversationId)) continue
                 try {
                     val started = dispatchOutboxItem(creds, item)
@@ -1706,7 +1805,7 @@ class CompanionRepository(
                             if (m.id == item.id) m.copy(pendingOffline = false, queuedForRun = false) else m
                         }
                         state.copy(
-                            outbox = cacheStore.listOutbox(),
+                            outbox = outboxForComputer(creds.deviceId),
                             activeMessages = msgs,
                             statusMessage = if (item.waitForRun) state.statusMessage else "Queued message sent.",
                         )
@@ -1723,7 +1822,7 @@ class CompanionRepository(
                             cacheStore.enqueueOutbox(item.copy(waitForRun = true))
                             _uiState.update { state ->
                                 state.copy(
-                                    outbox = cacheStore.listOutbox(),
+                                    outbox = outboxForComputer(creds.deviceId),
                                     activeMessages = state.activeMessages.map { m ->
                                         if (m.id == item.id) m.copy(pendingOffline = false, queuedForRun = true) else m
                                     },
@@ -1755,7 +1854,7 @@ class CompanionRepository(
                         )
                         _uiState.update { state ->
                             state.copy(
-                                outbox = cacheStore.listOutbox(),
+                                outbox = outboxForComputer(creds.deviceId),
                                 activeMessages = state.activeMessages.filterNot { it.id == item.id },
                                 errorMessage = message,
                             )
@@ -1764,14 +1863,14 @@ class CompanionRepository(
                         continue
                     }
                     cacheStore.updateOutboxError(item.id, err.message)
-                    _uiState.update { it.copy(outbox = cacheStore.listOutbox()) }
+                    _uiState.update { it.copy(outbox = outboxForComputer(creds.deviceId)) }
                     return
                 } catch (cancelled: java.util.concurrent.CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
                     if (credentialStore.loadCredentials() != creds) return
                     cacheStore.updateOutboxError(item.id, error.message)
-                    _uiState.update { it.copy(outbox = cacheStore.listOutbox()) }
+                    _uiState.update { it.copy(outbox = outboxForComputer(creds.deviceId)) }
                     return
                 }
             }
@@ -1956,9 +2055,9 @@ class CompanionRepository(
                         errorMessage = null,
                     )
                 }
-                val base = cacheStore.loadSnapshot() ?: CachedSnapshot()
+                val base = loadActiveSnapshot() ?: CachedSnapshot()
                 val latest = _uiState.value
-                cacheStore.saveSnapshot(
+                saveActiveSnapshot(
                     base.copy(
                         projects = latest.projects,
                         activeProjectId = latest.activeProjectId,
@@ -2008,8 +2107,8 @@ class CompanionRepository(
                         errorMessage = null,
                     )
                 }
-                val base = cacheStore.loadSnapshot() ?: CachedSnapshot()
-                cacheStore.saveSnapshot(
+                val base = loadActiveSnapshot() ?: CachedSnapshot()
+                saveActiveSnapshot(
                     base.copy(
                         supportsBypassPermissions = true,
                         bypassPermissionsEnabled = res.enabled,
@@ -2060,8 +2159,8 @@ class CompanionRepository(
                         errorMessage = null,
                     )
                 }
-                val base = cacheStore.loadSnapshot() ?: CachedSnapshot()
-                cacheStore.saveSnapshot(base.copy(activeCodeWorkspaceId = res.activeCodeWorkspaceId))
+                val base = loadActiveSnapshot() ?: CachedSnapshot()
+                saveActiveSnapshot(base.copy(activeCodeWorkspaceId = res.activeCodeWorkspaceId))
                 refreshSummaryOnly()
             } catch (err: CompanionUnauthorizedException) {
                 handleRevoked(creds, err.isExpired)
@@ -2104,8 +2203,8 @@ class CompanionRepository(
                             } else state.activeConversationTitle,
                         )
                     }
-                    cacheStore.loadConversation(conversationId)?.let { cached ->
-                        cacheStore.saveConversation(cached.copy(title = updated.title))
+                    loadActiveConversation(conversationId)?.let { cached ->
+                        saveActiveConversation(cached.copy(title = updated.title))
                     }
                     persistConversationSnapshot()
                 }
@@ -2196,7 +2295,7 @@ class CompanionRepository(
             }
             if (credentialStore.loadCredentials() != creds) return@launch
             summaryRevision.incrementAndGet()
-            deleted.forEach { cacheStore.deleteConversation(it) }
+            deleted.forEach { deleteActiveConversation(it) }
             _uiState.update { state ->
                 val remaining = state.conversations.filterNot { it.id in deleted }
                 val clearedActive = state.activeConversationId in deleted
@@ -2353,8 +2452,8 @@ class CompanionRepository(
                             },
                         )
                     }
-                    cacheStore.loadConversation(conversationId)?.let { cached ->
-                        cacheStore.saveConversation(cached.copy(pinned = pinned))
+                    loadActiveConversation(conversationId)?.let { cached ->
+                        saveActiveConversation(cached.copy(pinned = pinned))
                     }
                     persistConversationSnapshot()
                 }
@@ -2381,14 +2480,14 @@ class CompanionRepository(
             runCatching { api.deleteConversation(creds, conversationId) }
                 .onSuccess {
                     if (credentialStore.loadCredentials() != creds) return@onSuccess
-                    runCatching { cacheStore.deleteConversation(conversationId) }
-                    cacheStore.listOutbox().filter { it.conversationId == conversationId }
+                    runCatching { deleteActiveConversation(conversationId) }
+                    outboxForComputer(creds.deviceId).filter { it.conversationId == conversationId }
                         .forEach { cacheStore.removeOutbox(it.id) }
                     summaryRevision.incrementAndGet()
                     _uiState.update { state ->
                         val wasActive = state.activeConversationId == conversationId
                         state.copy(
-                            outbox = cacheStore.listOutbox(),
+                            outbox = outboxForComputer(creds.deviceId),
                             conversations = state.conversations.filterNot { it.id == conversationId },
                             activeConversationId = if (wasActive) null else state.activeConversationId,
                             activeMessages = if (wasActive) emptyList() else state.activeMessages,
@@ -3055,12 +3154,54 @@ class CompanionRepository(
 
     private fun handleRevoked(creds: CompanionCredentials, expired: Boolean = false) {
         if (credentialStore.loadCredentials() != creds) return
-        started = false
-        credentialStore.clearCredentials()
         socket.disconnect()
         synchronized(finishedRunIds) { finishedRunIds.clear() }
-        val localDataCleared = clearPairedData()
         notifications?.onApprovalsUpdated(emptyList())
+        val next = credentialStore.removePairedComputer(creds.deviceId)
+        val removedComputerDataCleared = runCatching { cacheStore.clearComputerData(creds.deviceId) }.isSuccess
+        val remaining = credentialStore.loadPairedComputers()
+        if (next != null && remaining.isNotEmpty()) {
+            started = true
+            val cached = runCatching { cacheStore.loadSnapshotForComputer(next.deviceId) }.getOrNull()
+            val nextOutbox = runCatching { outboxForComputer(next.deviceId) }.getOrDefault(emptyList())
+            val reasonText = if (expired) {
+                "Your pairing session on ${creds.hostName} expired. Switched to ${next.hostName}."
+            } else {
+                "Access on ${creds.hostName} was revoked. Switched to ${next.hostName}."
+            }
+            _uiState.value = CompanionUiState(
+                connectionState = ConnectionState.CONNECTING,
+                hostName = cached?.hostName?.ifBlank { next.hostName } ?: next.hostName,
+                serverUrl = next.serverUrl,
+                activeComputerId = next.deviceId,
+                pairedComputers = remaining,
+                models = cached?.models.orEmpty(),
+                supportsChatModes = cached?.supportsChatModes == true,
+                supportsCodeWorkspaces = cached?.supportsCodeWorkspaces == true,
+                supportsMissionControl = cached?.supportsMissionControl == true,
+                supportsIncognitoAttachments = cached?.supportsIncognitoAttachments == true,
+                supportsBuildRelease = cached?.supportsBuildRelease == true,
+                supportsBypassPermissions = cached?.supportsBypassPermissions == true,
+                bypassPermissionsEnabled = cached?.bypassPermissionsEnabled == true,
+                conversations = cached?.conversations.orEmpty(),
+                projects = cached?.projects.orEmpty(),
+                activeProjectId = cached?.activeProjectId ?: "workspace_root",
+                codeWorkspaces = cached?.codeWorkspaces.orEmpty(),
+                activeCodeWorkspaceId = cached?.activeCodeWorkspaceId,
+                briefings = cached?.briefings.orEmpty(),
+                automations = cached?.automations.orEmpty(),
+                lastUpdatedAt = cached?.lastUpdatedAt,
+                outbox = nextOutbox,
+                selectedModelValue = credentialStore.loadPreferences().selectedModelValue,
+                preferences = credentialStore.loadPreferences(),
+                errorMessage = if (removedComputerDataCleared) reasonText else "$reasonText Some cached data could not be removed.",
+            )
+            connectAndSync(next)
+            return
+        }
+        started = false
+        credentialStore.clearCredentials()
+        val localDataCleared = clearPairedData()
         _uiState.value = CompanionUiState(
             connectionState = ConnectionState.REVOKED,
             preferences = credentialStore.loadPreferences(),
@@ -3093,16 +3234,16 @@ class CompanionRepository(
             "proactive.inbox_changed",
             "mission_control.changed",
         )
-        if (envelope.type == "connected" && envelope.seq < cacheStore.loadLastSeq()) {
+        if (envelope.type == "connected" && envelope.seq < loadActiveLastSeq()) {
             // The desktop's in-memory sequence restarted. Reconcile from its snapshot;
             // future events must be allowed to advance the new cursor from zero.
-            cacheStore.saveLastSeq(0)
+            saveActiveLastSeq(0)
             refreshSummaryOnly()
             _uiState.value.activeConversationId?.let { if (!_uiState.value.isIncognito) loadConversation(it) }
         }
-        if (!isPrivate && !isControl && envelope.seq <= cacheStore.loadLastSeq()) return
-        if (!isPrivate && !isControl && envelope.seq > cacheStore.loadLastSeq()) {
-            cacheStore.saveLastSeq(envelope.seq)
+        if (!isPrivate && !isControl && envelope.seq <= loadActiveLastSeq()) return
+        if (!isPrivate && !isControl && envelope.seq > loadActiveLastSeq()) {
+            saveActiveLastSeq(envelope.seq)
         }
         when (envelope.type) {
             "connected" -> {
@@ -3157,8 +3298,8 @@ class CompanionRepository(
                     )
                 }
                 if (!isPrivate) {
-                    val cached = cacheStore.loadSnapshot()
-                    if (cached != null) cacheStore.saveSnapshot(cached.copy(conversations = _uiState.value.conversations))
+                    val cached = loadActiveSnapshot()
+                    if (cached != null) saveActiveSnapshot(cached.copy(conversations = _uiState.value.conversations))
                 }
                 if (!isPrivate) {
                     val viewing = convId != null && _uiState.value.activeConversationId == convId &&
@@ -3166,7 +3307,7 @@ class CompanionRepository(
                     scope.launch {
                         // Load the finished reply first so it cannot overwrite the message sent next.
                         if (viewing) fetchConversation(convId)
-                        if (cacheStore.listOutbox().any { it.waitForRun }) flushOutbox()
+                        if (activeOutbox().any { it.waitForRun }) flushOutbox()
                     }
                     refreshSummaryOnly()
                 }
@@ -3191,8 +3332,8 @@ class CompanionRepository(
                         bypassPermissionsEnabled = enabled,
                     )
                 }
-                cacheStore.loadSnapshot()?.let { cached ->
-                    cacheStore.saveSnapshot(
+                loadActiveSnapshot()?.let { cached ->
+                    saveActiveSnapshot(
                         cached.copy(
                             supportsBypassPermissions = true,
                             bypassPermissionsEnabled = enabled,
@@ -3261,8 +3402,8 @@ class CompanionRepository(
                 }
                 notifications?.onApprovalsUpdated(bootstrap.pendingApprovals)
                 if (summaryRevision.get() == revision) {
-                    val base = cacheStore.loadSnapshot() ?: CachedSnapshot()
-                    cacheStore.saveSnapshot(
+                    val base = loadActiveSnapshot() ?: CachedSnapshot()
+                    saveActiveSnapshot(
                         base.copy(
                             hostName = bootstrap.hostName.ifBlank { base.hostName },
                             models = if (bootstrap.models.isNotEmpty()) bootstrap.models else base.models,
@@ -3301,7 +3442,7 @@ class CompanionRepository(
             }
             // Catches a run that finished while the phone was disconnected.
             if (_uiState.value.connectionState == ConnectionState.CONNECTED &&
-                cacheStore.listOutbox().any { it.waitForRun }
+                activeOutbox().any { it.waitForRun }
             ) {
                 flushOutbox()
             }

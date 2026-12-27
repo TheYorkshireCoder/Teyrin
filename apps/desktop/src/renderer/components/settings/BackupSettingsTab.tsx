@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 
+import { CloudSyncCard } from "./CloudSyncCard";
 import { SettingRow } from "./SettingRow";
 import { Icon } from "../../components";
 import { DATE_LOCALE, errorMessage, formatBytes } from "../../types/app";
@@ -138,7 +139,11 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 
 const MAX_CHAT_HISTORY_BYTES = 100 * 1024 * 1024;
 
-export function BackupSettingsTab() {
+export function BackupSettingsTab({
+  onOpenPlansTab,
+}: {
+  readonly onOpenPlansTab?: () => void;
+} = {}) {
   // Chat history import state
   const historyInputRef = useRef<HTMLInputElement>(null);
   const [historyFileName, setHistoryFileName] = useState<string | null>(null);
@@ -424,6 +429,9 @@ export function BackupSettingsTab() {
 
   return (
     <div className="settings-stack backup-settings">
+      {/* End-to-End Encrypted Cloud Sync & Backups */}
+      <CloudSyncCard {...(onOpenPlansTab ? { onOpenPlansTab } : {})} />
+
       {/* Import Chat History (ChatGPT & Claude) */}
       <section
         aria-labelledby="chat-history-import-heading"

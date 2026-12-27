@@ -1,0 +1,861 @@
+import { useCallback, useEffect, useState } from "react";
+
+import { DATE_LOCALE, errorMessage } from "../../types/app";
+import { SettingRow } from "./SettingRow";
+
+interface CloudSyncSkippedItem {
+  readonly id: string;
+  readonly reason: string;
+}
+
+interface CloudSyncStatus {
+  readonly available: boolean;
+  readonly cursor: number;
+  readonly deviceId?: string;
+  readonly deviceName: string;
+  readonly enabled: boolean;
+  readonly hasPaidPlan: boolean;
+  readonly lastError?: string;
+  readonly lastSyncedAt?: string;
+  readonly localCounts: {
+    readonly conversations: number;
+    readonly projects: number;
+    readonly skills: number;
+  };
+  readonly planId?: "business" | "cloud_sync" | "pro" | "professional";
+  readonly planName?: string;
+  readonly serviceUrl?: string;
+  readonly skippedItems: readonly CloudSyncSkippedItem[];
+  readonly syncing: boolean;
+}
+
+interface CloudSyncRunResult {
+  readonly conflicts: number;
+  readonly pulled: number;
+  readonly pushed: number;
+  readonly skipped: readonly CloudSyncSkippedItem[];
+  readonly status: CloudSyncStatus;
+}
+
+interface CloudSyncSnapshot {
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly label: string;
+  readonly recordCount: number;
+  readonly skipped?: readonly CloudSyncSkippedItem[];
+  readonly snapshotId: string;
+}
+
+interface CloudSyncDevice {
+  readonly deviceId: string;
+  readonly isCurrentDevice: boolean;
+  readonly lastSeenAt: string;
+  readonly name: string;
+  readonly platform: string;
+  readonly revoked: boolean;
+}
+
+interface CloudSyncRestoreResult {
+  readonly conflicts: number;
+  readonly restoredConversations: number;
+  readonly restoredProjects: number;
+  readonly restoredSkills: number;
+}
+
+interface CloudSyncBridge {
+  readonly connectExisting: () => Promise<{
+    readonly status: CloudSyncStatus;
+    readonly syncResult: CloudSyncRunResult;
+  }>;
+  readonly createBackup: (input?: {
+    readonly label?: string;
+  }) => Promise<CloudSyncSnapshot>;
+  readonly deleteCloudData: () => Promise<CloudSyncStatus>;
+  readonly disable: () => Promise<CloudSyncStatus>;
+  readonly listBackups: () => Promise<readonly CloudSyncSnapshot[]>;
+  readonly listDevices: () => Promise<readonly CloudSyncDevice[]>;
+  readonly restoreBackup: (input: {
+    readonly snapshotId: string;
+  }) => Promise<CloudSyncRestoreResult>;
+  readonly revealKey: () => Promise<{ readonly recoveryKey: string }>;
+  readonly revokeDevice: (input: {
+    readonly deviceId: string;
+  }) => Promise<readonly CloudSyncDevice[]>;
+  readonly setupNew: () => Promise<{
+    readonly recoveryKey: string;
+    readonly status: CloudSyncStatus;
+    readonly syncResult: CloudSyncRunResult;
+  }>;
+  readonly status: () => Promise<CloudSyncStatus>;
+  readonly syncNow: () => Promise<CloudSyncRunResult>;
+}
+
+function getCloudSyncBridge(): CloudSyncBridge | undefined {
+  return (window.teyrin as { readonly cloudSync?: CloudSyncBridge } | undefined)
+    ?.cloudSync;
+}
+
+function formatDateTime(iso?: string): string {
+  if (!iso) return "Not synced yet";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleString(DATE_LOCALE, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+function formatPlatform(platform: string): string {
+  switch (platform) {
+    case "macos":
+      return "macOS";
+    case "windows":
+      return "Windows";
+    case "linux":
+      return "Linux";
+    case "android":
+      return "Android";
+    case "ios":
+      return "iOS";
+    default:
+      return platform;
+  }
+}
+
+export function CloudSyncCard({
+  onOpenPlansTab,
+}: {
+  readonly onOpenPlansTab?: () => void;
+}) {
+  const bridge = getCloudSyncBridge();
+  const [status, setStatus] = useState<CloudSyncStatus | null>(null);
+  const [backups, setBackups] = useState<readonly CloudSyncSnapshot[]>([]);
+  const [devices, setDevices] = useState<readonly CloudSyncDevice[]>([]);
+  const [backupLabel, setBackupLabel] = useState("");
+  const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadCloudLists = useCallback(
+    async (nextStatus: CloudSyncStatus) => {
+      if (!bridge || !nextStatus.enabled || !nextStatus.hasPaidPlan) {
+        setBackups([]);
+        setDevices([]);
+        return;
+      }
+      const [nextBackups, nextDevices] = await Promise.all([
+        bridge.listBackups().catch(() => []),
+        bridge.listDevices().catch(() => []),
+      ]);
+      setBackups(nextBackups);
+      setDevices(nextDevices);
+    },
+    [bridge],
+  );
+
+  const refreshAll = useCallback(async () => {
+    if (!bridge) return;
+    try {
+      const next = await bridge.status();
+      setStatus(next);
+      await loadCloudLists(next);
+    } catch (err) {
+      setError(errorMessage(err, "Could not load Cloud Sync status."));
+    }
+  }, [bridge, loadCloudLists]);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  async function handleSetupNew() {
+    if (!bridge) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await bridge.setupNew();
+      setStatus(result.status);
+      setRecoveryKey(result.recoveryKey);
+      setCopiedKey(false);
+      await loadCloudLists(result.status);
+      const { conflicts, pulled, pushed, skipped } = result.syncResult;
+      setNotice(
+        `Cloud Sync is now on. Encrypted and uploaded ${pushed} ${pushed === 1 ? "item" : "items"}${pulled > 0 ? `, pulled ${pulled}` : ""}${conflicts > 0 ? `, kept ${conflicts} sync ${conflicts === 1 ? "copy" : "copies"}` : ""}${skipped.length > 0 ? `, held back ${skipped.length} item(s) with secrets or over 256 KB` : ""}. Save your recovery key below.`,
+      );
+    } catch (err) {
+      setError(errorMessage(err, "Could not turn on Cloud Sync."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConnectExisting() {
+    if (!bridge) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await bridge.connectExisting();
+      setStatus(result.status);
+      setRecoveryKey(null);
+      await loadCloudLists(result.status);
+      const { conflicts, pulled, pushed, skipped } = result.syncResult;
+      setNotice(
+        `Connected to your sync vault. Pulled ${pulled} ${pulled === 1 ? "item" : "items"}, uploaded ${pushed}${conflicts > 0 ? `, preserved ${conflicts} sync ${conflicts === 1 ? "copy" : "copies"}` : ""}${skipped.length > 0 ? `, held back ${skipped.length} item(s) locally` : ""}.`,
+      );
+    } catch (err) {
+      const message = errorMessage(
+        err,
+        "Could not connect to your sync vault. Check your recovery key and try again.",
+      );
+      if (!/cancel/iu.test(message)) {
+        setError(message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSyncNow() {
+    if (!bridge) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await bridge.syncNow();
+      setStatus(result.status);
+      await loadCloudLists(result.status);
+      const { conflicts, pulled, pushed, skipped } = result;
+      setNotice(
+        pushed === 0 && pulled === 0
+          ? "Everything is already up to date."
+          : `Sync complete — uploaded ${pushed}, pulled ${pulled}${conflicts > 0 ? `, kept ${conflicts} sync ${conflicts === 1 ? "copy" : "copies"}` : ""}${skipped.length > 0 ? `, held back ${skipped.length} protected item(s)` : ""}.`,
+      );
+    } catch (err) {
+      setError(
+        errorMessage(err, "Sync failed. Check your connection and try again."),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRevealKey() {
+    if (!bridge) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await bridge.revealKey();
+      setRecoveryKey(result.recoveryKey);
+      setCopiedKey(false);
+    } catch (err) {
+      const message = errorMessage(err, "Could not show recovery key.");
+      if (!/cancel/iu.test(message)) {
+        setError(message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopyRecoveryKey() {
+    if (!recoveryKey) return;
+    try {
+      await navigator.clipboard.writeText(recoveryKey);
+      setCopiedKey(true);
+    } catch {
+      setError(
+        "Could not copy to clipboard — please select and copy the key manually.",
+      );
+    }
+  }
+
+  async function handleCreateBackup() {
+    if (!bridge) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const created = await bridge.createBackup(
+        backupLabel.trim() ? { label: backupLabel.trim() } : {},
+      );
+      setBackupLabel("");
+      const nextBackups = await bridge.listBackups().catch(() => [created]);
+      setBackups(nextBackups);
+      const skippedCount = created.skipped?.length ?? 0;
+      setNotice(
+        `Encrypted cloud backup "${created.label}" saved (${created.recordCount} ${created.recordCount === 1 ? "item" : "items"}${skippedCount > 0 ? `, ${skippedCount} secret-protected item(s) kept local` : ""}).`,
+      );
+    } catch (err) {
+      setError(errorMessage(err, "Could not create cloud backup."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRestoreBackup(snapshot: CloudSyncSnapshot) {
+    if (!bridge) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await bridge.restoreBackup({
+        snapshotId: snapshot.snapshotId,
+      });
+      await refreshAll();
+      setNotice(
+        `Restored "${snapshot.label}" — ${result.restoredConversations} chats, ${result.restoredProjects} projects and ${result.restoredSkills} skills applied${result.conflicts > 0 ? ` (${result.conflicts} sync ${result.conflicts === 1 ? "copy" : "copies"} preserved)` : ""}.`,
+      );
+    } catch (err) {
+      const message = errorMessage(err, "Could not restore cloud backup.");
+      if (!/cancel/iu.test(message)) {
+        setError(message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRevokeDevice(device: CloudSyncDevice) {
+    if (!bridge) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await bridge.revokeDevice({ deviceId: device.deviceId });
+      setDevices(updated);
+      setNotice(
+        `Revoked ${device.name}. It can no longer sync with your vault.`,
+      );
+    } catch (err) {
+      const message = errorMessage(err, "Could not revoke device.");
+      if (!/cancel/iu.test(message)) {
+        setError(message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDisable() {
+    if (!bridge) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await bridge.disable();
+      setStatus(next);
+      setRecoveryKey(null);
+      setBackups([]);
+      setDevices([]);
+      setNotice(
+        "Cloud Sync is now turned off on this computer. Your local chats, projects and skills are untouched.",
+      );
+    } catch (err) {
+      const message = errorMessage(err, "Could not turn off Cloud Sync.");
+      if (!/cancel/iu.test(message)) {
+        setError(message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteCloudData() {
+    if (!bridge) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await bridge.deleteCloudData();
+      setStatus(next);
+      setRecoveryKey(null);
+      setBackups([]);
+      setDevices([]);
+      setNotice(
+        "All encrypted sync records, cloud backups and device registrations have been deleted from Teyrin's server. Everything on this computer stays intact.",
+      );
+    } catch (err) {
+      const message = errorMessage(
+        err,
+        "Could not delete synced cloud data. Try again.",
+      );
+      if (!/cancel/iu.test(message)) {
+        setError(message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!bridge || !status) {
+    return null;
+  }
+
+  const statusPill = !status.available
+    ? "Unavailable"
+    : !status.hasPaidPlan
+      ? "Plan required"
+      : status.enabled
+        ? "On"
+        : "Off";
+
+  return (
+    <section
+      aria-labelledby="cloud-sync-heading"
+      className="state-card"
+      data-testid="cloud-sync-card"
+    >
+      <SettingRow
+        detail="End-to-end encrypted sync for your chats, projects and custom skills across your computers, plus encrypted cloud backups. Encrypted on this computer with your recovery key before upload. Incognito chats, API keys, passwords and local folder permissions never leave this computer."
+        heading
+        id="cloud-sync-heading"
+        title="Cloud Sync & Encrypted Backups"
+      >
+        <span className="pill" data-testid="cloud-sync-status-pill">
+          {statusPill}
+        </span>
+      </SettingRow>
+
+      {!status.available ? (
+        <p className="route-copy">
+          Cloud Sync is not configured in this build. Use the local encrypted
+          backup tools below to move your data manually.
+        </p>
+      ) : !status.hasPaidPlan ? (
+        <div className="backup-preview-box">
+          <p className="route-copy" style={{ margin: 0 }}>
+            End-to-end encrypted multi-computer sync and automatic cloud backups
+            are included with <strong>Cloud Sync (£7/month)</strong>,{" "}
+            <strong>Plus (£12/month)</strong> and{" "}
+            <strong>Pro (£30/month)</strong>. Your recovery key stays strictly
+            on your devices.
+          </p>
+          {onOpenPlansTab && (
+            <div className="backup-actions-row">
+              <button
+                className="primary-button"
+                data-testid="cloud-sync-open-plans"
+                onClick={onOpenPlansTab}
+                type="button"
+              >
+                View plans
+              </button>
+            </div>
+          )}
+        </div>
+      ) : !status.enabled ? (
+        <div className="backup-preview-box">
+          <div className="backup-preview-stats">
+            <div className="backup-stat">
+              <span className="backup-stat__label">Chats ready</span>
+              <strong className="backup-stat__value">
+                {status.localCounts.conversations.toLocaleString()}
+              </strong>
+            </div>
+            <div className="backup-stat">
+              <span className="backup-stat__label">Projects</span>
+              <strong className="backup-stat__value">
+                {status.localCounts.projects.toLocaleString()}
+              </strong>
+            </div>
+            <div className="backup-stat">
+              <span className="backup-stat__label">Custom skills</span>
+              <strong className="backup-stat__value">
+                {status.localCounts.skills.toLocaleString()}
+              </strong>
+            </div>
+            <div className="backup-stat">
+              <span className="backup-stat__label">Plan</span>
+              <strong className="backup-stat__value">
+                {status.planName ?? "Paid"}
+              </strong>
+            </div>
+          </div>
+          <p className="route-copy" style={{ margin: 0 }}>
+            Start a new encrypted sync vault on your first computer, or enter an
+            existing recovery key to connect this computer to a vault you
+            already set up.
+          </p>
+          <div className="backup-actions-row">
+            <button
+              className="primary-button"
+              data-testid="cloud-sync-setup-new"
+              disabled={busy}
+              onClick={() => void handleSetupNew()}
+              type="button"
+            >
+              {busy ? "Setting up…" : "Create new sync vault"}
+            </button>
+            <button
+              className="secondary-button"
+              data-testid="cloud-sync-connect-existing"
+              disabled={busy}
+              onClick={() => void handleConnectExisting()}
+              type="button"
+            >
+              Connect existing vault
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {recoveryKey && (
+            <div
+              className="backup-confirm-bar"
+              data-testid="cloud-sync-recovery-key-box"
+              role="region"
+              aria-label="Cloud Sync recovery key"
+            >
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.45rem",
+                  width: "100%",
+                }}
+              >
+                <strong>Save your recovery key somewhere safe</strong>
+                <span className="muted" style={{ fontSize: "0.85rem" }}>
+                  Enter this key on your other computers to decrypt your synced
+                  chats and backups. Teyrin never sees or stores this key on our
+                  servers and cannot recover it if lost.
+                </span>
+                <div
+                  data-testid="cloud-sync-recovery-key-value"
+                  style={{
+                    background: "var(--teyrin-surface)",
+                    border: "1px solid var(--teyrin-border)",
+                    borderRadius: "8px",
+                    fontFamily: "monospace",
+                    fontSize: "0.95rem",
+                    letterSpacing: "0.04em",
+                    padding: "0.6rem 0.75rem",
+                    userSelect: "all",
+                    wordBreak: "break-all",
+                  }}
+                >
+                  {recoveryKey}
+                </div>
+                <div className="backup-actions-row">
+                  <button
+                    className="primary-button"
+                    data-testid="cloud-sync-copy-key"
+                    onClick={() => void handleCopyRecoveryKey()}
+                    type="button"
+                  >
+                    {copiedKey ? "Copied" : "Copy recovery key"}
+                  </button>
+                  <button
+                    className="text-button"
+                    onClick={() => setRecoveryKey(null)}
+                    type="button"
+                  >
+                    I&apos;ve saved it
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="backup-preview-box">
+            <div className="backup-preview-stats">
+              <div className="backup-stat">
+                <span className="backup-stat__label">This computer</span>
+                <strong className="backup-stat__value">
+                  {status.deviceName}
+                </strong>
+              </div>
+              <div className="backup-stat">
+                <span className="backup-stat__label">Last synced</span>
+                <strong className="backup-stat__value">
+                  {formatDateTime(status.lastSyncedAt)}
+                </strong>
+              </div>
+              <div className="backup-stat">
+                <span className="backup-stat__label">Local items</span>
+                <strong className="backup-stat__value">
+                  {status.localCounts.conversations} chats ·{" "}
+                  {status.localCounts.projects} projects ·{" "}
+                  {status.localCounts.skills} skills
+                </strong>
+              </div>
+              <div className="backup-stat">
+                <span className="backup-stat__label">Plan</span>
+                <strong className="backup-stat__value">
+                  {status.planName ?? "Paid"}
+                </strong>
+              </div>
+            </div>
+
+            <div className="backup-actions-row">
+              <button
+                className="primary-button"
+                data-testid="cloud-sync-sync-now"
+                disabled={busy}
+                onClick={() => void handleSyncNow()}
+                type="button"
+              >
+                {busy ? "Syncing…" : "Sync now"}
+              </button>
+              <button
+                className="secondary-button"
+                data-testid="cloud-sync-reveal-key"
+                disabled={busy}
+                onClick={() => void handleRevealKey()}
+                type="button"
+              >
+                Show recovery key
+              </button>
+            </div>
+          </div>
+
+          {status.skippedItems.length > 0 && (
+            <div className="conn-alert" role="status">
+              <strong>
+                {status.skippedItems.length}{" "}
+                {status.skippedItems.length === 1
+                  ? "item stayed"
+                  : "items stayed"}{" "}
+                local on this computer:
+              </strong>{" "}
+              items that look like they contain a pasted API key, password or
+              private key (or exceed 256 KB) are never uploaded. All other items
+              synced normally.
+            </div>
+          )}
+
+          {/* Encrypted Cloud Backups */}
+          <div
+            data-testid="cloud-sync-backups"
+            style={{
+              borderTop: "1px solid var(--teyrin-border)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "0.6rem",
+              marginTop: "0.75rem",
+              paddingTop: "0.85rem",
+            }}
+          >
+            <SettingRow
+              detail={
+                status.planId === "pro" || status.planId === "business"
+                  ? "Encrypted point-in-time backups kept for 365 days."
+                  : "Encrypted point-in-time backups kept for 30 days."
+              }
+              title="Encrypted cloud backups"
+            />
+            <div className="backup-actions-row">
+              <input
+                aria-label="Cloud backup label"
+                className="text-input"
+                disabled={busy}
+                maxLength={100}
+                onChange={(event) => setBackupLabel(event.target.value)}
+                placeholder="Optional label (e.g. Before travel)"
+                value={backupLabel}
+              />
+              <button
+                className="secondary-button"
+                data-testid="cloud-sync-create-backup"
+                disabled={busy}
+                onClick={() => void handleCreateBackup()}
+                type="button"
+              >
+                Create cloud backup
+              </button>
+            </div>
+
+            {backups.length === 0 ? (
+              <p className="route-copy" style={{ margin: 0 }}>
+                No cloud backups saved yet.
+              </p>
+            ) : (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.45rem",
+                }}
+              >
+                {backups.map((snap) => (
+                  <div
+                    key={snap.snapshotId}
+                    style={{
+                      alignItems: "center",
+                      border: "1px solid var(--teyrin-border)",
+                      borderRadius: "8px",
+                      display: "flex",
+                      gap: "0.75rem",
+                      justifyContent: "space-between",
+                      padding: "0.55rem 0.75rem",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "0.15rem",
+                      }}
+                    >
+                      <strong>{snap.label}</strong>
+                      <span className="muted" style={{ fontSize: "0.82rem" }}>
+                        {formatDateTime(snap.createdAt)} · {snap.recordCount}{" "}
+                        {snap.recordCount === 1 ? "item" : "items"} · expires{" "}
+                        {new Date(snap.expiresAt).toLocaleDateString(
+                          DATE_LOCALE,
+                        )}
+                      </span>
+                    </div>
+                    <button
+                      className="secondary-button"
+                      data-testid="cloud-sync-restore-backup"
+                      disabled={busy}
+                      onClick={() => void handleRestoreBackup(snap)}
+                      type="button"
+                    >
+                      Restore
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Connected Devices */}
+          <div
+            data-testid="cloud-sync-devices"
+            style={{
+              borderTop: "1px solid var(--teyrin-border)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "0.6rem",
+              marginTop: "0.75rem",
+              paddingTop: "0.85rem",
+            }}
+          >
+            <SettingRow
+              detail="Computers connected to this encrypted sync vault. Revoke a lost or old computer at any time."
+              title="Connected computers"
+            />
+            {devices.length === 0 ? (
+              <p className="route-copy" style={{ margin: 0 }}>
+                No devices recorded yet. Select Sync now to register this
+                computer.
+              </p>
+            ) : (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.45rem",
+                }}
+              >
+                {devices.map((device) => (
+                  <div
+                    key={device.deviceId}
+                    style={{
+                      alignItems: "center",
+                      border: "1px solid var(--teyrin-border)",
+                      borderRadius: "8px",
+                      display: "flex",
+                      gap: "0.75rem",
+                      justifyContent: "space-between",
+                      padding: "0.55rem 0.75rem",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "0.15rem",
+                      }}
+                    >
+                      <div
+                        style={{
+                          alignItems: "center",
+                          display: "flex",
+                          gap: "0.45rem",
+                        }}
+                      >
+                        <strong>{device.name}</strong>
+                        <span className="pill">
+                          {formatPlatform(device.platform)}
+                        </span>
+                        {device.isCurrentDevice && (
+                          <span className="pill">This computer</span>
+                        )}
+                        {device.revoked && (
+                          <span className="pill">Revoked</span>
+                        )}
+                      </div>
+                      <span className="muted" style={{ fontSize: "0.82rem" }}>
+                        Last synced {formatDateTime(device.lastSeenAt)}
+                      </span>
+                    </div>
+                    {!device.isCurrentDevice && !device.revoked && (
+                      <button
+                        className="secondary-button"
+                        data-testid="cloud-sync-revoke-device"
+                        disabled={busy}
+                        onClick={() => void handleRevokeDevice(device)}
+                        type="button"
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Turn off / Delete Cloud Data */}
+          <div
+            style={{
+              borderTop: "1px solid var(--teyrin-border)",
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "0.6rem",
+              marginTop: "0.75rem",
+              paddingTop: "0.85rem",
+            }}
+          >
+            <button
+              className="secondary-button"
+              data-testid="cloud-sync-disable"
+              disabled={busy}
+              onClick={() => void handleDisable()}
+              type="button"
+            >
+              Turn off on this computer
+            </button>
+            <button
+              className="secondary-button"
+              data-testid="cloud-sync-delete-cloud"
+              disabled={busy}
+              onClick={() => void handleDeleteCloudData()}
+              type="button"
+            >
+              Delete all synced cloud data
+            </button>
+          </div>
+        </>
+      )}
+
+      {(error || status.lastError) && (
+        <div className="conn-alert conn-alert--danger" role="alert">
+          {error ?? status.lastError}
+        </div>
+      )}
+      {notice && (
+        <p className="memory-feedback" role="status">
+          {notice}
+        </p>
+      )}
+    </section>
+  );
+}

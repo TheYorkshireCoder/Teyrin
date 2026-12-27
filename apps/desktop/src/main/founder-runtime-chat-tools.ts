@@ -629,38 +629,90 @@ const MCP_NAME_STOP_WORDS = new Set([
   "tools",
 ]);
 
+const AMBIGUOUS_ENGLISH_SERVER_GUARDS: Readonly<
+  Record<
+    string,
+    {
+      readonly negativeRe?: RegExp;
+      readonly positiveContextRe: RegExp;
+    }
+  >
+> = {
+  close: {
+    positiveContextRe:
+      /\b(?:close\.com|close\s+crm|crm|leads?|deals?|pipeline|sales|opportunities)\b/iu,
+  },
+  gamma: {
+    positiveContextRe: /\b(?:gamma\.app|deck|slides?|presentation|pitch)\b/iu,
+  },
+  linear: {
+    negativeRe:
+      /\blinear\s+(?:gradient|search|regression|algebra|interpolation|time|complexity|scale|layout|progress|backoff|probe|scan|memory|model|equation|function|transform|blend|animation)\b/iu,
+    positiveContextRe:
+      /\b(?:linear\.app|issues?|tickets?|cycles?|backlog|sprint|triage|assigned\s+to\s+me|team\s+issues?|project\s+tracker|roadmap|mcp)\b/iu,
+  },
+  monday: {
+    positiveContextRe:
+      /\b(?:monday\.com|monday\s+(?:board|boards|workspace|items?|tasks?|project|pulse)|mcp)\b/iu,
+  },
+  neon: {
+    negativeRe:
+      /\bneon\s+(?:glow|color|colour|sign|light|theme|border|effect|accent)\b/iu,
+    positiveContextRe:
+      /\b(?:neon\.tech|postgres|postgresql|database|branch|sql|tables?|query|mcp)\b/iu,
+  },
+};
+
 const MCP_INTENT_SERVER_RULES: readonly {
+  readonly excludeRe?: RegExp;
   readonly promptRe: RegExp;
+  readonly secondaryRe: RegExp;
   readonly serverRe: RegExp;
 }[] = [
   {
+    excludeRe:
+      /\b(?:chess|game|css|grid|flexbox|html|component|ui\s+layout)\b/iu,
     promptRe:
-      /\b(?:tickets?|issues?|backlog|sprint|assigned\s+to\s+me|kanban|board|epics?)\b/iu,
+      /\b(?:tickets?|issues?|backlog|sprint|kanban|epics?|story\s+points?)\b/iu,
+    secondaryRe:
+      /\b(?:assigned\s+to\s+me|my\s+(?:open\s+)?(?:tickets?|issues?)|open\s+(?:tickets?|issues?)|list\s+(?:our|the|my)?\s*(?:tickets?|issues?)|check\s+(?:our|the|my)?\s*(?:tickets?|issues?|backlog|sprint)|create\s+(?:a\s+)?(?:ticket|issue)|triage|tracker|jira|linear|asana|clickup|monday\.com|project\s+board)\b/iu,
     serverRe:
       /(?:linear|jira|asana|clickup|monday|todoist|gitlab|atlassian|youtrack|shortcut)/iu,
   },
   {
     promptRe:
-      /\b(?:error\s+customers?\s+hit|production\s+errors?|exceptions?|stack\s+traces?|crashes?|alerts?|incidents?)\b/iu,
+      /\b(?:errors?|exceptions?|stack\s+traces?|crashes?|alerts?|incidents?)\b/iu,
+    secondaryRe:
+      /\b(?:production|prod|live|customers?\s+(?:hit|seeing|reported)|recent\s+(?:errors?|incidents?|alerts?|crashes?)|unresolved|last\s+\d+\s+(?:hours?|days?|minutes?)|error\s+tracker|monitoring|telemetry|sentry|datadog|honeycomb|pagerduty)\b/iu,
     serverRe:
       /(?:sentry|datadog|honeycomb|posthog|newrelic|pagerduty|bugsnag)/iu,
   },
   {
     promptRe:
-      /\b(?:workers?\s+logs?|cloudflare|wrangler|r2|d1|durable\s+objects?)\b/iu,
+      /\b(?:workers?\s+logs?|cloudflare|wrangler|r2\s+bucket|d1\s+database|durable\s+objects?)\b/iu,
+    secondaryRe:
+      /\b(?:cloudflare|workers?|wrangler|r2|d1|kv|pages|zone|dns|logs?|deploy(?:ment)?s?)\b/iu,
     serverRe: /(?:cloudflare)/iu,
   },
   {
     promptRe: /\b(?:deployments?|preview\s+urls?|build\s+logs?)\b/iu,
+    secondaryRe:
+      /\b(?:latest|recent|failed|live|production|check|list|status|vercel|netlify|railway|cloudflare)\b/iu,
     serverRe: /(?:vercel|netlify|railway|cloudflare)/iu,
   },
   {
-    promptRe: /\b(?:tables?\s+in|sql|database|schema|postgres|migrations?)\b/iu,
+    excludeRe:
+      /\b(?:refactor|helper|mock|unit\s+test|fixture|seed\s+script|migration\s+file|schema\s+file)\b/iu,
+    promptRe:
+      /\b(?:tables?\s+in|rows?\s+in|run\s+sql|query\s+(?:the\s+)?(?:db|database|postgres)|inspect\s+(?:the\s+)?(?:db|database|schema)|live\s+database|production\s+database)\b/iu,
+    secondaryRe:
+      /\b(?:database|db|postgres|postgresql|supabase|neon|prisma|sql|tables?|rows?|schema)\b/iu,
     serverRe: /(?:neon|supabase|postgres|prisma|planetscale|dbhub)/iu,
   },
   {
     promptRe:
-      /\b(?:react\s+docs|library\s+docs|framework\s+docs|api\s+docs)\b/iu,
+      /\b(?:react\s+docs|library\s+docs|framework\s+docs|api\s+docs|latest\s+docs\s+for)\b/iu,
+    secondaryRe: /\b(?:docs|documentation|reference|api|example|version)\b/iu,
     serverRe: /(?:context7|deepwiki|microsoft_learn)/iu,
   },
 ];
@@ -687,27 +739,49 @@ export function isMcpToolExplicitlyRequested(
   const normalizedServer = normalizeMcpMatchText(serverSlug);
   if (!normalizedServer || normalizedServer.length < 3) return false;
 
-  // 1. Exact phrase match treating spaces, dots, hyphens, and underscores alike
-  //    (e.g. "monday.com" -> "monday com", "Hugging Face" -> "hugging face",
-  //    "My Company Tools" -> "my company tools").
-  if (normalizedPrompt.includes(` ${normalizedServer} `)) return true;
+  const ambiguousGuard = AMBIGUOUS_ENGLISH_SERVER_GUARDS[normalizedServer];
 
-  // 2. Match any distinctive word from multi-word server slugs (e.g. "cloudflare"
-  //    from "cloudflare_observability", or "company" from "my_company_tools").
+  // 1. Exact phrase match treating spaces, dots, hyphens, and underscores alike
+  //    (with disambiguation for common English/CSS words like "linear" or "close").
+  if (normalizedPrompt.includes(` ${normalizedServer} `)) {
+    if (!ambiguousGuard) return true;
+    if (
+      (!ambiguousGuard.negativeRe || !ambiguousGuard.negativeRe.test(prompt)) &&
+      ambiguousGuard.positiveContextRe.test(prompt)
+    ) {
+      return true;
+    }
+  }
+
+  // 2. Match distinctive words from multi-word server slugs, skipping ambiguous
+  //    English/CSS words unless their positive context also matches.
   const serverWords = normalizedServer
     .split(" ")
     .filter((word) => word.length >= 4 && !MCP_NAME_STOP_WORDS.has(word));
   if (
     serverWords.length > 0 &&
-    serverWords.some((word) => normalizedPrompt.includes(` ${word} `))
+    serverWords.some((word) => {
+      if (!normalizedPrompt.includes(` ${word} `)) return false;
+      const wordGuard = AMBIGUOUS_ENGLISH_SERVER_GUARDS[word];
+      if (!wordGuard) return true;
+      return (
+        (!wordGuard.negativeRe || !wordGuard.negativeRe.test(prompt)) &&
+        wordGuard.positiveContextRe.test(prompt)
+      );
+    })
   ) {
     return true;
   }
 
-  // 3. Domain-intent match for connected ticket, error, log, deployment, and
-  //    database services without leaking unrelated tools into normal coding prompts.
+  // 3. Domain-intent match requiring paired clues so ordinary coding requests
+  //    never falsely pull in ticket, error, or database MCP servers.
   for (const rule of MCP_INTENT_SERVER_RULES) {
-    if (rule.serverRe.test(serverSlug) && rule.promptRe.test(prompt)) {
+    if (
+      rule.serverRe.test(serverSlug) &&
+      rule.promptRe.test(prompt) &&
+      rule.secondaryRe.test(prompt) &&
+      (!rule.excludeRe || !rule.excludeRe.test(prompt))
+    ) {
       return true;
     }
   }
@@ -2040,22 +2114,68 @@ export async function assembleChatTurnToolsAndContext(
             })
           : []),
         ...(!options?.scheduledReadOnly && options?.approveWrite
-          ? selectRelevantMcpTools(
-              await (
-                await rtMcpHub(ctx)
-              ).tools(
-                rtWriteGate(
-                  ctx,
-                  taskId,
-                  options.approveWrite,
-                  onWriteDeclined,
-                  options.evaluateApprovalPolicy,
-                  options.isApprovalDenied,
+          ? await (async () => {
+              const approveWrite = options.approveWrite!;
+              const recentlyUsedMcpToolNames = new Set<string>();
+              try {
+                if (!isPrivate) {
+                  const projected = ctx.state.founderState
+                    .loadConversation(resolvedConversationId)
+                    .project(ctx.state.session.scope, resolvedConversationId);
+                  for (const entry of projected.slice(-24)) {
+                    const toolName = (
+                      entry.message as { readonly toolName?: string }
+                    ).toolName;
+                    if (
+                      typeof toolName === "string" &&
+                      toolName.startsWith("mcp.")
+                    ) {
+                      recentlyUsedMcpToolNames.add(toolName);
+                    }
+                    const calls = (
+                      entry.message as {
+                        readonly toolCalls?: readonly {
+                          readonly name?: string;
+                        }[];
+                      }
+                    ).toolCalls;
+                    if (Array.isArray(calls)) {
+                      for (const call of calls) {
+                        if (
+                          typeof call?.name === "string" &&
+                          call.name.startsWith("mcp.")
+                        ) {
+                          recentlyUsedMcpToolNames.add(call.name);
+                        }
+                      }
+                    }
+                  }
+                }
+              } catch {
+                // Best-effort extraction of prior MCP tool calls.
+              }
+              return selectRelevantMcpTools(
+                await (
+                  await rtMcpHub(ctx)
+                ).tools(
+                  rtWriteGate(
+                    ctx,
+                    taskId,
+                    approveWrite,
+                    onWriteDeclined,
+                    options.evaluateApprovalPolicy,
+                    options.isApprovalDenied,
+                  ),
+                  maxResultBytes,
                 ),
-                maxResultBytes,
-              ),
-              chat.prompt,
-            )
+                chat.prompt,
+                undefined,
+                {
+                  recentMessages: recentTurnMessages,
+                  recentlyUsedToolNames: recentlyUsedMcpToolNames,
+                },
+              );
+            })()
           : []),
         ...(options?.scheduledReadOnly
           ? (options.tools ?? []).filter((tool) => tool.effectClass === "read")
