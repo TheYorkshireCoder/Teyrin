@@ -394,6 +394,7 @@
     "tests-main/undo-and-git-hardening.test.ts",
     "tests-main/step-timing.test.ts",
     "src/main/cloud-sync-runtime.ts",
-    "tests-main/cloud-sync-runtime.test.ts"
+    "tests-main/cloud-sync-runtime.test.ts",
+    "tests-main/cloud-sync-real-e2e.test.ts"
   ]
 }

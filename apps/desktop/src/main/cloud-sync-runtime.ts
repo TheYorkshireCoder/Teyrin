@@ -7,10 +7,16 @@ import { join } from "node:path";
 import type * as CloudSyncModule from "@teyrin/cloud-sync" with {
   "resolution-mode": "import",
 };
+import type { DataClassification, SourceTrust } from "@teyrin/contracts" with {
+  "resolution-mode": "import",
+};
 
 import type {
+  CloudSyncApplyConversationOptionsV1,
   CloudSyncApplyConversationResultV1,
+  CloudSyncConversationMessageV1,
   CloudSyncConversationRecordV1,
+  CloudSyncConversationsExportV1,
 } from "./founder-runtime-executions.js";
 import { writePrivateFile } from "./private-files.js";
 import type { SkillRecordV1, SkillSaveInputV1 } from "./skills-studio.js";
@@ -21,12 +27,20 @@ import type { SkillRecordV1, SkillSaveInputV1 } from "./skills-studio.js";
  * Security invariants:
  * - Recovery key and sync cursor live ONLY in the main process, encrypted with
  *   OS safeStorage (`<userData>/secure/cloud-sync.enc`).
- * - Incognito/private-vault chats, API keys/OAuth tokens, local folder paths,
- *   and `always_allow` permissions NEVER leave this computer.
- * - Conflicting offline edits between computers are preserved as labelled sync
- *   copies instead of silently overwriting local messages.
+ * - Local-only (`restricted`), Incognito, and Private Vault chats, API
+ *   keys/OAuth tokens, local folder paths, and `always_allow` permissions
+ *   NEVER leave this computer.
+ * - Conflicting offline edits between computers converge deterministically to
+ *   one canonical original plus one stable sync copy so nothing is lost and
+ *   neither computer loops.
+ * - Owners can delete all online synced data at any time, even after turning
+ *   sync off or after a subscription ends.
  */
 export const SYNC_CHANNEL_FILE = join("dist", "main", "sync-channel.json");
+
+const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1_000;
+const AUTO_BACKUP_LABEL_PREFIX = "Automatic daily backup";
+const VAULT_MANIFEST_RECORD_ID = "__vault_manifest__";
 
 export interface SyncChannelV1 {
   readonly schemaVersion: 1;
@@ -50,6 +64,16 @@ export function readSyncChannel(appPath: string): SyncChannelV1 | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Deterministic portable project key derived from the project's normalised name
+ * so two computers that both have a project with the same name share one sync
+ * ID instead of re-uploading each other's local IDs in a loop (Finding #3).
+ */
+export function canonicalSyncProjectKey(name: string): string {
+  const normalized = name.trim().toLowerCase().replace(/\s+/gu, " ");
+  return `syncproj_${createHash("sha256").update(normalized, "utf8").digest("hex").slice(0, 16)}`;
 }
 
 export interface CloudSyncProjectRecordV1 {
@@ -78,6 +102,7 @@ export interface CloudSyncSkillRecordV1 {
 export interface CloudSyncDataBridgeV1 {
   applyConversation(
     record: CloudSyncConversationRecordV1,
+    options?: CloudSyncApplyConversationOptionsV1,
   ): CloudSyncApplyConversationResultV1;
   applyProject(record: CloudSyncProjectRecordV1): {
     readonly changed: boolean;
@@ -88,7 +113,7 @@ export interface CloudSyncDataBridgeV1 {
   }>;
   exportConversations(
     projectIds: readonly string[],
-  ): readonly CloudSyncConversationRecordV1[];
+  ): CloudSyncConversationsExportV1 | readonly CloudSyncConversationRecordV1[];
   exportProjects(): readonly CloudSyncProjectRecordV1[];
   exportSkills(): Promise<readonly CloudSyncSkillRecordV1[]>;
   onDataChanged?(): void;
@@ -102,6 +127,11 @@ export interface CloudSyncPaidLicenceV1 {
   readonly token: string;
 }
 
+export interface CloudSyncDeletionLicenceV1 {
+  readonly deviceId: string;
+  readonly token: string;
+}
+
 export interface CloudSyncRuntimeOptionsV1 {
   readonly channel: SyncChannelV1 | undefined;
   readonly dataBridge: CloudSyncDataBridgeV1;
@@ -112,6 +142,9 @@ export interface CloudSyncRuntimeOptionsV1 {
   };
   readonly fetcher?: typeof fetch;
   readonly file: string;
+  readonly getDeletionLicence?: () => Promise<
+    CloudSyncDeletionLicenceV1 | undefined
+  >;
   readonly getPaidLicence: () => Promise<CloudSyncPaidLicenceV1 | undefined>;
   readonly now?: () => number;
   readonly platform?: "linux" | "macos" | "windows";
@@ -120,19 +153,24 @@ export interface CloudSyncRuntimeOptionsV1 {
 export interface CloudSyncSkippedItemV1 {
   readonly id: string;
   readonly reason: string;
+  readonly reasonKind?: "local_only" | "other" | "secret" | "size";
+  readonly title?: string;
 }
 
 export interface CloudSyncStatusViewV1 {
   readonly available: boolean;
+  readonly canDeleteCloudData: boolean;
   readonly cursor: number;
   readonly deviceId?: string;
   readonly deviceName: string;
   readonly enabled: boolean;
   readonly hasPaidPlan: boolean;
+  readonly lastAutoBackupAt?: string;
   readonly lastError?: string;
   readonly lastSyncedAt?: string;
   readonly localCounts: {
     readonly conversations: number;
+    readonly localOnlyExcluded: number;
     readonly projects: number;
     readonly skills: number;
   };
@@ -141,6 +179,7 @@ export interface CloudSyncStatusViewV1 {
   readonly schemaVersion: 1;
   readonly serviceUrl?: string;
   readonly skippedItems: readonly CloudSyncSkippedItemV1[];
+  readonly syncDeletions: boolean;
   readonly syncing: boolean;
 }
 
@@ -171,6 +210,7 @@ export interface CloudSyncRestoreResultV1 {
 interface CloudSyncSavedV1 {
   readonly cursor: number;
   readonly enabled: boolean;
+  readonly lastAutoBackupAt?: string;
   readonly lastError?: string;
   readonly lastSyncedAt?: string;
   readonly projectIdMap: Record<string, string>;
@@ -179,6 +219,7 @@ interface CloudSyncSavedV1 {
   readonly recoveryKey?: string;
   readonly schemaVersion: 1;
   readonly skippedItems?: readonly CloudSyncSkippedItemV1[];
+  readonly syncDeletions?: boolean;
 }
 
 function defaultPlatform(): "linux" | "macos" | "windows" {
@@ -194,18 +235,64 @@ function defaultDeviceName(): string {
   return (raw || "My computer").slice(0, 60);
 }
 
-function digestPayload(payload: unknown): string {
-  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+function stableNormalize(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stableNormalize);
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const entry = (value as Record<string, unknown>)[key];
+      if (entry !== undefined) {
+        out[key] = stableNormalize(entry);
+      }
+    }
+    return out;
+  }
+  return value;
 }
 
-function normalizeRecoveryKey(raw: string): string {
-  const clean = raw.trim().toUpperCase().replace(/\s+/gu, "");
-  if (clean.length < 16 || clean.length > 128) {
-    throw new Error(
-      "Enter the full Cloud Sync recovery key (e.g. XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX).",
-    );
+function digestPayload(payload: unknown): string {
+  return createHash("sha256")
+    .update(JSON.stringify(stableNormalize(payload)))
+    .digest("hex");
+}
+
+function normalizeRecoveryKeyInput(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/gu, "");
+}
+
+function normalizeExportedConversations(
+  raw:
+    CloudSyncConversationsExportV1 | readonly CloudSyncConversationRecordV1[],
+): CloudSyncConversationsExportV1 {
+  if (Array.isArray(raw)) {
+    return {
+      conversations: raw,
+      deletions: [],
+      skippedLocalOnly: [],
+    };
   }
-  return clean;
+  return raw as CloudSyncConversationsExportV1;
+}
+
+function parseSensitivity(value: unknown): DataClassification | undefined {
+  if (
+    value === "public" ||
+    value === "internal" ||
+    value === "confidential" ||
+    value === "restricted"
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function parseSourceTrust(value: unknown): SourceTrust | undefined {
+  if (value === "user" || value === "verified" || value === "external") {
+    return value;
+  }
+  return undefined;
 }
 
 export class CloudSyncRuntime {
@@ -250,17 +337,47 @@ export class CloudSyncRuntime {
     readonly syncResult: CloudSyncRunResultV1;
   }> {
     return this.#inTurn(async () => {
-      this.#requireChannel();
-      await this.#requirePaidLicence();
+      const channel = this.#requireChannel();
+      const paid = await this.#requirePaidLicence();
       const recoveryKey = this.#cloudSync.generateSyncRecoveryKey();
+      const keys = this.#cloudSync.deriveSyncKeys(recoveryKey);
+      const client = new this.#cloudSync.SyncClientV1({
+        baseUrl: channel.serviceUrl,
+        deviceName: this.#deviceName,
+        ...(this.#options.fetcher ? { fetcher: this.#options.fetcher } : {}),
+        keys,
+        licenceToken: paid.token,
+        platform: this.#platform,
+      });
+
+      // Push an encrypted vault manifest first so another computer can verify
+      // this vault genuinely exists before connecting (Finding #6).
+      const nowIso = new Date(this.#now()).toISOString();
+      const manifestPayload = { createdAt: nowIso, version: 1 };
+      await client.push([
+        {
+          id: VAULT_MANIFEST_RECORD_ID,
+          kind: "vault_manifest",
+          payload: manifestPayload,
+          revision: 1,
+          updatedAt: nowIso,
+        },
+      ]);
+
       const initial: CloudSyncSavedV1 = {
         cursor: 0,
         enabled: true,
         projectIdMap: {},
-        pushedDigests: {},
-        recordRevisions: {},
+        pushedDigests: {
+          [`vault_manifest:${VAULT_MANIFEST_RECORD_ID}`]:
+            digestPayload(manifestPayload),
+        },
+        recordRevisions: {
+          [`vault_manifest:${VAULT_MANIFEST_RECORD_ID}`]: 1,
+        },
         recoveryKey,
         schemaVersion: 1,
+        syncDeletions: true,
       };
       await this.#save(initial);
       const syncResult = await this.#syncUnlocked(initial);
@@ -277,11 +394,32 @@ export class CloudSyncRuntime {
     readonly syncResult: CloudSyncRunResultV1;
   }> {
     return this.#inTurn(async () => {
-      this.#requireChannel();
-      await this.#requirePaidLicence();
-      const recoveryKey = normalizeRecoveryKey(rawRecoveryKey);
-      // Validate key derivation before saving.
-      this.#cloudSync.deriveSyncKeys(recoveryKey);
+      const channel = this.#requireChannel();
+      const paid = await this.#requirePaidLicence();
+      const recoveryKey = normalizeRecoveryKeyInput(rawRecoveryKey);
+      // Enforces format AND 4-char SHA-256 checksum (Finding #6).
+      const keys = this.#cloudSync.deriveSyncKeys(recoveryKey);
+
+      // Probe the remote vault BEFORE saving the key or uploading anything so a
+      // mistyped or non-existent vault key never creates a second empty vault.
+      const probeClient = new this.#cloudSync.SyncClientV1({
+        baseUrl: channel.serviceUrl,
+        deviceName: this.#deviceName,
+        ...(this.#options.fetcher ? { fetcher: this.#options.fetcher } : {}),
+        keys,
+        licenceToken: paid.token,
+        platform: this.#platform,
+      });
+      const [probePull, probeSnapshots] = await Promise.all([
+        probeClient.pull(0),
+        probeClient.listSnapshots(),
+      ]);
+      if (probePull.records.length === 0 && probeSnapshots.length === 0) {
+        throw new Error(
+          "No sync vault found for this recovery key. Check that you entered the exact key from your first computer, or choose Create new sync vault instead.",
+        );
+      }
+
       const initial: CloudSyncSavedV1 = {
         cursor: 0,
         enabled: true,
@@ -290,6 +428,7 @@ export class CloudSyncRuntime {
         recordRevisions: {},
         recoveryKey,
         schemaVersion: 1,
+        syncDeletions: true,
       };
       await this.#save(initial);
       const syncResult = await this.#syncUnlocked(initial);
@@ -307,6 +446,18 @@ export class CloudSyncRuntime {
         throw new Error("Cloud Sync is not turned on for this computer.");
       }
       return { recoveryKey: saved.recoveryKey };
+    });
+  }
+
+  public setSyncDeletions(enabled: boolean): Promise<CloudSyncStatusViewV1> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      const next: CloudSyncSavedV1 = {
+        ...saved,
+        syncDeletions: enabled,
+      };
+      await this.#save(next);
+      return this.#buildStatus(next);
     });
   }
 
@@ -344,7 +495,10 @@ export class CloudSyncRuntime {
     return this.#inTurn(async () => {
       const saved = await this.#load();
       const { client } = await this.#makeClient(saved);
-      const records = await this.#collectAllLocalRecords(saved.recordRevisions);
+      const { records } = await this.#collectAllLocalRecords(
+        saved.recordRevisions,
+        { includeDeletions: false },
+      );
       const cleanLabel =
         label?.trim().slice(0, 100) ||
         `Backup ${new Date(this.#now()).toISOString().slice(0, 16).replace("T", " ")} UTC`;
@@ -371,8 +525,11 @@ export class CloudSyncRuntime {
       const saved = await this.#load();
       const { client } = await this.#makeClient(saved);
       const records = await client.restoreSnapshot(cleanId);
-      const projectIdMap = { ...saved.projectIdMap };
-      const applied = await this.#applyRecords(records, projectIdMap);
+      const projectIdMap = this.#seedProjectIdMap(saved.projectIdMap);
+      const applied = await this.#applyRecords(records, projectIdMap, {
+        applyRemoteDeletions: false,
+        mode: "restore",
+      });
       await this.#save({ ...saved, projectIdMap });
       if (applied.dataChanged) {
         this.#options.dataBridge.onDataChanged?.();
@@ -425,11 +582,35 @@ export class CloudSyncRuntime {
     });
   }
 
+  /**
+   * Deletes all encrypted records, backups and device registrations on the sync
+   * server. Works even when Cloud Sync is turned off on this computer OR after
+   * a paid plan has ended (Finding #7).
+   */
   public deleteAllCloudData(): Promise<CloudSyncStatusViewV1> {
     return this.#inTurn(async () => {
-      const saved = await this.#load();
-      const { client } = await this.#makeClient(saved);
-      await client.deleteAllSyncedData();
+      const channel = this.#requireChannel();
+      const licence =
+        (await this.#options.getDeletionLicence?.()) ??
+        (await this.#options.getPaidLicence());
+      if (!licence) {
+        throw new Error(
+          "No subscription licence was found on this computer to authenticate cloud deletion.",
+        );
+      }
+      const fetcher = this.#options.fetcher ?? fetch;
+      const res = await fetcher(`${channel.serviceUrl}/v1/sync/data`, {
+        headers: {
+          Authorization: `Bearer ${licence.token}`,
+          "Content-Type": "application/json",
+          "X-Teyrin-Device-Name": this.#deviceName,
+          "X-Teyrin-Platform": this.#platform,
+        },
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        throw new Error(`Synced data deletion failed (${res.status}).`);
+      }
       const cleared = this.#emptySaved();
       await this.#save(cleared);
       return this.#buildStatus(cleared);
@@ -440,26 +621,37 @@ export class CloudSyncRuntime {
     this.#syncing = true;
     try {
       const { client } = await this.#makeClient(saved);
-      const projectIdMap = { ...saved.projectIdMap };
+      const projectIdMap = this.#seedProjectIdMap(saved.projectIdMap);
       const pushedDigests = { ...saved.pushedDigests };
       const recordRevisions = { ...saved.recordRevisions };
+      const applyRemoteDeletions = saved.syncDeletions !== false;
 
-      // 1. Pull remote encrypted updates since our last cursor.
+      // 1. Pull remote encrypted updates since our last pull cursor.
       const pullRes = await client.pull(saved.cursor);
-      const applied = await this.#applyRecords(pullRes.records, projectIdMap);
+      const applied = await this.#applyRecords(pullRes.records, projectIdMap, {
+        applyRemoteDeletions,
+        mode: "sync",
+      });
 
-      // Record digests of pulled records so we do not immediately bounce unchanged data back.
+      // Record digests of pulled records that now match local state so we never
+      // bounce unchanged data back. Skip records where local won a clash so the
+      // winning local branch is still pushed if not yet uploaded.
       for (const rec of pullRes.records) {
         const key = `${rec.kind}:${rec.id}`;
-        pushedDigests[key] = digestPayload(rec.payload);
         recordRevisions[key] = Math.max(
           recordRevisions[key] ?? 0,
           rec.revision,
         );
+        if (!applied.keptLocalKeys.has(key)) {
+          pushedDigests[key] = digestPayload(rec.payload);
+        }
       }
 
       // 2. Collect local records and push only new or modified items.
-      const localRecords = await this.#collectAllLocalRecords(recordRevisions);
+      const { records: localRecords } = await this.#collectAllLocalRecords(
+        recordRevisions,
+        { includeDeletions: applyRemoteDeletions },
+      );
       const toPush: CloudSyncModule.SyncPlaintextRecordV1[] = [];
       const pendingDigests = new Map<
         string,
@@ -490,22 +682,78 @@ export class CloudSyncRuntime {
         recordRevisions[key] = info.revision;
       }
 
-      const nextCursor = Math.max(
-        saved.cursor,
-        pullRes.nextCursor,
-        pushRes.cursor,
-      );
+      // Finding #5: Advance the pull cursor ONLY as far as what we actually
+      // pulled — NEVER to `pushRes.cursor` — so concurrent uploads from another
+      // computer landing between pull and push are never skipped!
+      const nextCursor = Math.max(saved.cursor, pullRes.nextCursor);
+
+      // Finding #8: Automatic daily encrypted backup when due (rotates oldest
+      // automatic backup if approaching the 30-snapshot retention cap).
+      let lastAutoBackupAt = saved.lastAutoBackupAt;
+      const nowMs = this.#now();
+      const autoBackupDue =
+        !lastAutoBackupAt ||
+        !Number.isFinite(Date.parse(lastAutoBackupAt)) ||
+        nowMs - Date.parse(lastAutoBackupAt) >= AUTO_BACKUP_INTERVAL_MS;
+      if (autoBackupDue) {
+        const backupCollection = await this.#collectAllLocalRecords(
+          recordRevisions,
+          { includeDeletions: false },
+        );
+        if (backupCollection.records.length > 0) {
+          try {
+            const existingSnaps = await client.listSnapshots();
+            const recentAuto = existingSnaps
+              .filter(
+                (s) =>
+                  s.label.startsWith(AUTO_BACKUP_LABEL_PREFIX) &&
+                  Number.isFinite(Date.parse(s.createdAt)) &&
+                  nowMs - Date.parse(s.createdAt) < AUTO_BACKUP_INTERVAL_MS,
+              )
+              .sort(
+                (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
+              )[0];
+            if (recentAuto) {
+              // Another synced computer already saved today's automatic backup.
+              lastAutoBackupAt = recentAuto.createdAt;
+            } else {
+              if (existingSnaps.length >= 29) {
+                const autoSnaps = existingSnaps
+                  .filter((s) => s.label.startsWith(AUTO_BACKUP_LABEL_PREFIX))
+                  .sort(
+                    (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
+                  );
+                const oldest = autoSnaps[0];
+                if (oldest) {
+                  await client.deleteSnapshot(oldest.snapshotId);
+                }
+              }
+              const dateStamp = new Date(nowMs).toISOString().slice(0, 10);
+              await client.createSnapshot(
+                `${AUTO_BACKUP_LABEL_PREFIX} ${dateStamp}`,
+                backupCollection.records,
+              );
+              lastAutoBackupAt = new Date(nowMs).toISOString();
+            }
+          } catch {
+            // Automatic backup failure is non-fatal to normal sync; retry next sync.
+          }
+        }
+      }
+
       const skippedItems = (pushRes.skipped ?? []).slice(0, 50);
       const nextSaved: CloudSyncSavedV1 = {
         cursor: nextCursor,
         enabled: true,
-        lastSyncedAt: new Date(this.#now()).toISOString(),
+        ...(lastAutoBackupAt ? { lastAutoBackupAt } : {}),
+        lastSyncedAt: new Date(nowMs).toISOString(),
         projectIdMap,
         pushedDigests,
         recordRevisions,
         ...(saved.recoveryKey ? { recoveryKey: saved.recoveryKey } : {}),
         schemaVersion: 1,
         ...(skippedItems.length > 0 ? { skippedItems } : {}),
+        syncDeletions: applyRemoteDeletions,
       };
       await this.#save(nextSaved);
 
@@ -516,7 +764,11 @@ export class CloudSyncRuntime {
       const status = await this.#buildStatus(nextSaved);
       return {
         conflicts: applied.conflicts,
-        pulled: applied.conversations + applied.projects + applied.skills,
+        pulled:
+          applied.conversations +
+          applied.deletedConversations +
+          applied.projects +
+          applied.skills,
         pushed: pushRes.accepted,
         skipped: skippedItems,
         status,
@@ -531,138 +783,217 @@ export class CloudSyncRuntime {
     }
   }
 
+  #seedProjectIdMap(
+    existing: Readonly<Record<string, string>>,
+  ): Record<string, string> {
+    const map: Record<string, string> = { ...existing };
+    try {
+      for (const project of this.#options.dataBridge.exportProjects()) {
+        map[project.id] = project.id;
+        map[canonicalSyncProjectKey(project.name)] = project.id;
+      }
+    } catch {
+      // Non-fatal
+    }
+    return map;
+  }
+
   async #applyRecords(
     records: readonly CloudSyncModule.SyncPlaintextRecordV1[],
     projectIdMap: Record<string, string>,
+    options: CloudSyncApplyConversationOptionsV1,
   ): Promise<{
     readonly conflicts: number;
     readonly conversations: number;
     readonly dataChanged: boolean;
+    readonly deletedConversations: number;
+    readonly keptLocalKeys: ReadonlySet<string>;
     readonly projects: number;
     readonly skills: number;
   }> {
     let projectsApplied = 0;
     let conversationsApplied = 0;
+    let deletedConversations = 0;
     let skillsApplied = 0;
     let conflicts = 0;
     let dataChanged = false;
+    const keptLocalKeys = new Set<string>();
 
     // 1. Projects first so synced conversations resolve into the right local project.
     for (const rec of records) {
       if (rec.kind !== "project") continue;
-      const p = rec.payload;
-      const name = typeof p["name"] === "string" ? p["name"].trim() : "";
-      if (!name) continue;
-      const projectRecord: CloudSyncProjectRecordV1 = {
-        archived: p["archived"] === true,
-        id: rec.id,
-        instructions:
-          typeof p["instructions"] === "string" ? p["instructions"] : "",
-        name,
-        ...(typeof p["preferredModelId"] === "string"
-          ? { preferredModelId: p["preferredModelId"] }
-          : {}),
-        ...(typeof p["preferredRouteId"] === "string"
-          ? { preferredRouteId: p["preferredRouteId"] }
-          : {}),
-        updatedAt: rec.updatedAt,
-      };
-      const result = this.#options.dataBridge.applyProject(projectRecord);
-      projectIdMap[rec.id] = result.localProjectId;
-      if (result.changed) {
-        projectsApplied += 1;
-        dataChanged = true;
+      try {
+        const p = rec.payload;
+        const name = typeof p["name"] === "string" ? p["name"].trim() : "";
+        if (!name) continue;
+        const projectRecord: CloudSyncProjectRecordV1 = {
+          archived: p["archived"] === true,
+          id: rec.id,
+          instructions:
+            typeof p["instructions"] === "string" ? p["instructions"] : "",
+          name,
+          ...(typeof p["preferredModelId"] === "string"
+            ? { preferredModelId: p["preferredModelId"] }
+            : {}),
+          ...(typeof p["preferredRouteId"] === "string"
+            ? { preferredRouteId: p["preferredRouteId"] }
+            : {}),
+          updatedAt: rec.updatedAt,
+        };
+        const result = this.#options.dataBridge.applyProject(projectRecord);
+        projectIdMap[rec.id] = result.localProjectId;
+        projectIdMap[canonicalSyncProjectKey(name)] = result.localProjectId;
+        if (result.changed) {
+          projectsApplied += 1;
+          dataChanged = true;
+        }
+      } catch {
+        // Isolate per-record failures so one bad record never blocks sync.
       }
     }
 
-    // 2. Conversations (with conflict-copy preservation).
+    // 2. Conversations & deletion tombstones (per-record try/catch for Finding #2).
     for (const rec of records) {
       if (rec.kind !== "conversation_delta") continue;
-      const p = rec.payload;
-      const rawMessages = Array.isArray(p["messages"]) ? p["messages"] : [];
-      const messages: { content: string; role: "assistant" | "user" }[] = [];
-      for (const m of rawMessages) {
-        if (!m || typeof m !== "object") continue;
-        const entry = m as Record<string, unknown>;
-        if (
-          (entry["role"] === "user" || entry["role"] === "assistant") &&
-          typeof entry["content"] === "string"
-        ) {
-          messages.push({ content: entry["content"], role: entry["role"] });
+      try {
+        const p = rec.payload;
+        const remoteProjectId =
+          typeof p["projectId"] === "string" ? p["projectId"] : null;
+        const mappedProjectId =
+          remoteProjectId && projectIdMap[remoteProjectId]
+            ? projectIdMap[remoteProjectId]
+            : remoteProjectId;
+
+        if (rec.deleted === true || p["deleted"] === true) {
+          const delResult = this.#options.dataBridge.applyConversation(
+            {
+              archived: false,
+              deleted: true,
+              deletedAt:
+                typeof p["deletedAt"] === "string"
+                  ? p["deletedAt"]
+                  : rec.updatedAt,
+              id: rec.id,
+              messages: [],
+              pinned: false,
+              projectId: mappedProjectId,
+              title: "",
+              updatedAt: rec.updatedAt,
+            },
+            options,
+          );
+          if (delResult.action === "deleted") {
+            deletedConversations += 1;
+            dataChanged = true;
+          }
+          continue;
         }
-      }
-      if (messages.length === 0) continue;
-      const remoteProjectId =
-        typeof p["projectId"] === "string" ? p["projectId"] : null;
-      const mappedProjectId =
-        remoteProjectId && projectIdMap[remoteProjectId]
-          ? projectIdMap[remoteProjectId]
-          : remoteProjectId;
-      const convResult = this.#options.dataBridge.applyConversation({
-        archived: p["archived"] === true,
-        id: rec.id,
-        messages,
-        pinned: p["pinned"] === true,
-        projectId: mappedProjectId,
-        title:
-          typeof p["title"] === "string" && p["title"].trim()
-            ? p["title"].trim()
-            : "Synced chat",
-        updatedAt: rec.updatedAt,
-      });
-      if (convResult.action === "conflict_copy") {
-        conflicts += 1;
-        conversationsApplied += 1;
-        dataChanged = true;
-      } else if (
-        convResult.action === "created" ||
-        convResult.action === "updated"
-      ) {
-        conversationsApplied += 1;
-        dataChanged = true;
+
+        const rawMessages = Array.isArray(p["messages"]) ? p["messages"] : [];
+        const messages: CloudSyncConversationMessageV1[] = [];
+        for (const m of rawMessages) {
+          if (!m || typeof m !== "object") continue;
+          const entry = m as Record<string, unknown>;
+          if (
+            (entry["role"] === "user" || entry["role"] === "assistant") &&
+            typeof entry["content"] === "string"
+          ) {
+            const sensitivity = parseSensitivity(entry["sensitivity"]);
+            const sourceTrust = parseSourceTrust(entry["sourceTrust"]);
+            messages.push({
+              content: entry["content"],
+              role: entry["role"],
+              ...(sensitivity ? { sensitivity } : {}),
+              ...(sourceTrust ? { sourceTrust } : {}),
+            });
+          }
+        }
+        if (messages.length === 0) continue;
+
+        const convResult = this.#options.dataBridge.applyConversation(
+          {
+            archived: p["archived"] === true,
+            id: rec.id,
+            messages,
+            ...(typeof p["metadataUpdatedAt"] === "string"
+              ? { metadataUpdatedAt: p["metadataUpdatedAt"] }
+              : {}),
+            pinned: p["pinned"] === true,
+            projectId: mappedProjectId,
+            title:
+              typeof p["title"] === "string" && p["title"].trim()
+                ? p["title"].trim()
+                : "Synced chat",
+            updatedAt: rec.updatedAt,
+          },
+          options,
+        );
+        if (convResult.keptLocalAsPrimary === true) {
+          keptLocalKeys.add(`${rec.kind}:${rec.id}`);
+        }
+        if (convResult.action === "conflict_copy") {
+          conflicts += 1;
+          conversationsApplied += 1;
+          dataChanged = true;
+        } else if (
+          convResult.action === "created" ||
+          convResult.action === "updated"
+        ) {
+          conversationsApplied += 1;
+          dataChanged = true;
+        }
+      } catch {
+        // Isolate per-record failures so one bad or deleted chat never stops sync.
       }
     }
 
     // 3. Owner custom / customised skills (never untrusted repo skills).
     for (const rec of records) {
       if (rec.kind !== "skill") continue;
-      const p = rec.payload;
-      const name = typeof p["name"] === "string" ? p["name"].trim() : "";
-      const body = typeof p["body"] === "string" ? p["body"] : "";
-      if (!name || !body.trim()) continue;
-      const skillResult = await this.#options.dataBridge.applySkill({
-        body,
-        category: typeof p["category"] === "string" ? p["category"] : "Custom",
-        description:
-          typeof p["description"] === "string" ? p["description"] : "",
-        enabled: p["enabled"] !== false,
-        inputs: Array.isArray(p["inputs"])
-          ? (p["inputs"] as SkillRecordV1["inputs"])
-          : [],
-        ...(p["mode"] === "ask" || p["mode"] === "build" || p["mode"] === "plan"
-          ? { mode: p["mode"] }
-          : {}),
-        name,
-        ...(Array.isArray(p["requestedTools"])
-          ? {
-              requestedTools: p["requestedTools"].filter(
-                (t): t is string => typeof t === "string",
-              ),
-            }
-          : {}),
-        ...(p["scope"] === "global" ||
-        p["scope"] === "project" ||
-        p["scope"] === "workspace"
-          ? { scope: p["scope"] }
-          : {}),
-        title:
-          typeof p["title"] === "string" && p["title"].trim()
-            ? p["title"].trim()
-            : name,
-      });
-      if (skillResult.changed) {
-        skillsApplied += 1;
-        dataChanged = true;
+      try {
+        const p = rec.payload;
+        const name = typeof p["name"] === "string" ? p["name"].trim() : "";
+        const body = typeof p["body"] === "string" ? p["body"] : "";
+        if (!name || !body.trim()) continue;
+        const skillResult = await this.#options.dataBridge.applySkill({
+          body,
+          category:
+            typeof p["category"] === "string" ? p["category"] : "Custom",
+          description:
+            typeof p["description"] === "string" ? p["description"] : "",
+          enabled: p["enabled"] !== false,
+          inputs: Array.isArray(p["inputs"])
+            ? (p["inputs"] as SkillRecordV1["inputs"])
+            : [],
+          ...(p["mode"] === "ask" ||
+          p["mode"] === "build" ||
+          p["mode"] === "plan"
+            ? { mode: p["mode"] }
+            : {}),
+          name,
+          ...(Array.isArray(p["requestedTools"])
+            ? {
+                requestedTools: p["requestedTools"].filter(
+                  (t): t is string => typeof t === "string",
+                ),
+              }
+            : {}),
+          ...(p["scope"] === "global" ||
+          p["scope"] === "project" ||
+          p["scope"] === "workspace"
+            ? { scope: p["scope"] }
+            : {}),
+          title:
+            typeof p["title"] === "string" && p["title"].trim()
+              ? p["title"].trim()
+              : name,
+        });
+        if (skillResult.changed) {
+          skillsApplied += 1;
+          dataChanged = true;
+        }
+      } catch {
+        // Isolate per-record failures.
       }
     }
 
@@ -670,6 +1001,8 @@ export class CloudSyncRuntime {
       conflicts,
       conversations: conversationsApplied,
       dataChanged,
+      deletedConversations,
+      keptLocalKeys,
       projects: projectsApplied,
       skills: skillsApplied,
     };
@@ -677,14 +1010,24 @@ export class CloudSyncRuntime {
 
   async #collectAllLocalRecords(
     revisions: Readonly<Record<string, number>>,
-  ): Promise<readonly CloudSyncModule.SyncPlaintextRecordV1[]> {
+    options?: { readonly includeDeletions?: boolean },
+  ): Promise<{
+    readonly records: readonly CloudSyncModule.SyncPlaintextRecordV1[];
+    readonly skippedLocalOnly: readonly {
+      readonly id: string;
+      readonly title: string;
+    }[];
+  }> {
     const out: CloudSyncModule.SyncPlaintextRecordV1[] = [];
     const projects = this.#options.dataBridge.exportProjects();
     const projectIds = projects.map((p) => p.id);
+    const localToSyncProjectId = new Map<string, string>();
 
     for (const project of projects) {
+      const syncProjectId = canonicalSyncProjectKey(project.name);
+      localToSyncProjectId.set(project.id, syncProjectId);
       out.push({
-        id: project.id,
+        id: syncProjectId,
         kind: "project",
         payload: {
           archived: project.archived,
@@ -697,27 +1040,57 @@ export class CloudSyncRuntime {
             ? { preferredRouteId: project.preferredRouteId }
             : {}),
         },
-        revision: Math.max(1, revisions[`project:${project.id}`] ?? 1),
+        revision: Math.max(1, revisions[`project:${syncProjectId}`] ?? 1),
         updatedAt: project.updatedAt,
       });
     }
 
-    const conversations =
-      this.#options.dataBridge.exportConversations(projectIds);
-    for (const conv of conversations) {
+    const exported = normalizeExportedConversations(
+      this.#options.dataBridge.exportConversations(projectIds),
+    );
+    for (const conv of exported.conversations) {
+      const syncProjectId = conv.projectId
+        ? (localToSyncProjectId.get(conv.projectId) ?? conv.projectId)
+        : null;
       out.push({
         id: conv.id,
         kind: "conversation_delta",
         payload: {
           archived: conv.archived,
           messages: conv.messages,
+          ...(conv.metadataUpdatedAt
+            ? { metadataUpdatedAt: conv.metadataUpdatedAt }
+            : {}),
           pinned: conv.pinned,
-          projectId: conv.projectId,
+          projectId: syncProjectId,
           title: conv.title,
         },
         revision: Math.max(1, revisions[`conversation_delta:${conv.id}`] ?? 1),
         updatedAt: conv.updatedAt,
       });
+    }
+
+    if (options?.includeDeletions !== false) {
+      for (const del of exported.deletions) {
+        const syncProjectId = del.projectId
+          ? (localToSyncProjectId.get(del.projectId) ?? del.projectId)
+          : null;
+        out.push({
+          deleted: true,
+          id: del.conversationId,
+          kind: "conversation_delta",
+          payload: {
+            deleted: true,
+            deletedAt: del.deletedAt,
+            projectId: syncProjectId,
+          },
+          revision: Math.max(
+            1,
+            revisions[`conversation_delta:${del.conversationId}`] ?? 1,
+          ),
+          updatedAt: del.deletedAt,
+        });
+      }
     }
 
     const skills = await this.#options.dataBridge.exportSkills();
@@ -745,7 +1118,7 @@ export class CloudSyncRuntime {
       });
     }
 
-    return out;
+    return { records: out, skippedLocalOnly: exported.skippedLocalOnly };
   }
 
   async #makeClient(saved: CloudSyncSavedV1): Promise<{
@@ -788,30 +1161,42 @@ export class CloudSyncRuntime {
 
   async #buildStatus(saved: CloudSyncSavedV1): Promise<CloudSyncStatusViewV1> {
     const paid = await this.#options.getPaidLicence().catch(() => undefined);
+    const deletionLicence =
+      paid ??
+      (await this.#options.getDeletionLicence?.().catch(() => undefined));
     let projectCount = 0;
     let conversationCount = 0;
+    let localOnlyExcluded = 0;
     let skillCount = 0;
     try {
       const projects = this.#options.dataBridge.exportProjects();
       projectCount = projects.length;
-      conversationCount = this.#options.dataBridge.exportConversations(
-        projects.map((p) => p.id),
-      ).length;
+      const exported = normalizeExportedConversations(
+        this.#options.dataBridge.exportConversations(projects.map((p) => p.id)),
+      );
+      conversationCount = exported.conversations.length;
+      localOnlyExcluded = exported.skippedLocalOnly.length;
       skillCount = (await this.#options.dataBridge.exportSkills()).length;
     } catch {
       // Non-fatal if runtime is still starting up.
     }
     return {
       available: this.#options.channel !== undefined,
+      canDeleteCloudData:
+        this.#options.channel !== undefined && deletionLicence !== undefined,
       cursor: saved.cursor,
       ...(paid ? { deviceId: paid.deviceId } : {}),
       deviceName: this.#deviceName,
       enabled: saved.enabled && Boolean(saved.recoveryKey),
       hasPaidPlan: paid !== undefined,
+      ...(saved.lastAutoBackupAt
+        ? { lastAutoBackupAt: saved.lastAutoBackupAt }
+        : {}),
       ...(saved.lastError ? { lastError: saved.lastError } : {}),
       ...(saved.lastSyncedAt ? { lastSyncedAt: saved.lastSyncedAt } : {}),
       localCounts: {
         conversations: conversationCount,
+        localOnlyExcluded,
         projects: projectCount,
         skills: skillCount,
       },
@@ -821,6 +1206,7 @@ export class CloudSyncRuntime {
         ? { serviceUrl: this.#options.channel.serviceUrl }
         : {}),
       skippedItems: saved.skippedItems ?? [],
+      syncDeletions: saved.syncDeletions !== false,
       syncing: this.#syncing,
     };
   }
@@ -833,6 +1219,7 @@ export class CloudSyncRuntime {
       pushedDigests: {},
       recordRevisions: {},
       schemaVersion: 1,
+      syncDeletions: true,
     };
   }
 
@@ -859,6 +1246,9 @@ export class CloudSyncRuntime {
             ? parsed["cursor"]
             : 0,
         enabled: parsed["enabled"] === true,
+        ...(typeof parsed["lastAutoBackupAt"] === "string"
+          ? { lastAutoBackupAt: parsed["lastAutoBackupAt"] }
+          : {}),
         ...(typeof parsed["lastError"] === "string"
           ? { lastError: parsed["lastError"] }
           : {}),
@@ -894,6 +1284,7 @@ export class CloudSyncRuntime {
               ] as readonly CloudSyncSkippedItemV1[],
             }
           : {}),
+        syncDeletions: parsed["syncDeletions"] !== false,
       };
     } catch {
       throw new Error("Could not read the saved Cloud Sync settings.");

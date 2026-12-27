@@ -3,6 +3,8 @@ import { expect, test } from "@playwright/test";
 function mockCloudSyncTeyrin(initialHasPaidPlan: boolean) {
   const hasPaidPlan = initialHasPaidPlan;
   let enabled = false;
+  let syncDeletions = true;
+  let lastAutoBackupAt: string | undefined;
   let lastSyncedAt: string | undefined;
   let backups: {
     createdAt: string;
@@ -32,18 +34,26 @@ function mockCloudSyncTeyrin(initialHasPaidPlan: boolean) {
 
   const makeStatus = () => ({
     available: true,
+    canDeleteCloudData: true,
     cursor: enabled ? 12 : 0,
     deviceId: hasPaidPlan ? "dev_mac" : undefined,
     deviceName: "Office Mac",
     enabled,
     hasPaidPlan,
+    lastAutoBackupAt,
     lastSyncedAt,
-    localCounts: { conversations: 5, projects: 2, skills: 1 },
+    localCounts: {
+      conversations: 5,
+      localOnlyExcluded: 1,
+      projects: 2,
+      skills: 1,
+    },
     planId: hasPaidPlan ? "cloud_sync" : undefined,
     planName: hasPaidPlan ? "Cloud Sync" : undefined,
     schemaVersion: 1,
     serviceUrl: "https://sync.teyrin.app",
     skippedItems: [],
+    syncDeletions,
     syncing: false,
   });
 
@@ -125,11 +135,16 @@ function mockCloudSyncTeyrin(initialHasPaidPlan: boolean) {
           );
           return devices;
         },
+        setSyncDeletions: async (input: { enabled: boolean }) => {
+          syncDeletions = input.enabled;
+          return makeStatus();
+        },
         setupNew: async () => {
           enabled = true;
           lastSyncedAt = "2026-12-27T09:00:00.000Z";
+          lastAutoBackupAt = "2026-12-27T09:00:00.000Z";
           return {
-            recoveryKey: "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567",
+            recoveryKey: "TEYRIN-SYNC-ABCDEF01-23456789-ABCDEF01-23456789-A1B2",
             status: makeStatus(),
             syncResult: {
               conflicts: 0,
@@ -243,6 +258,8 @@ test("Cloud Sync Settings UI: free user is guided to Plans & Usage showing Cloud
   await expect(page.getByTestId("cloud-sync-status-pill")).toHaveText(
     "Plan required",
   );
+  // Finding #7: Former subscriber can still delete online cloud data after plan ends.
+  await expect(page.getByTestId("cloud-sync-delete-cloud")).toBeVisible();
   await page.getByTestId("cloud-sync-open-plans").click();
   await expect(page.getByTestId("plan-tiers-grid")).toBeVisible();
   await expect(page.locator('[data-plan-card="cloud_sync"]')).toContainText(
@@ -264,8 +281,12 @@ test("Cloud Sync Settings UI: paid user sets up vault, views recovery key, syncs
   await page.getByTestId("cloud-sync-setup-new").click();
   await expect(page.getByTestId("cloud-sync-status-pill")).toHaveText("On");
   await expect(page.getByTestId("cloud-sync-recovery-key-value")).toContainText(
-    "ABCD-EFGH-IJKL-MNOP",
+    "TEYRIN-SYNC-ABCDEF01",
   );
+  await expect(page.getByTestId("cloud-sync-card")).toContainText(
+    "Local-only chat stays strictly on this computer",
+  );
+  await expect(page.getByTestId("cloud-sync-deletions-toggle")).toBeChecked();
 
   // 2. Sync now
   await page.getByTestId("cloud-sync-sync-now").click();

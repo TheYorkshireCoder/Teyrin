@@ -924,6 +924,8 @@ contextBridge.exposeInMainWorld("teyrin", {
       readonly url: string;
     }) => ipcRenderer.invoke("teyrin:mcp:connect-oauth", input),
     list: () => ipcRenderer.invoke("teyrin:mcp:list"),
+    listAutoReadOnlyRuns: (serverId?: string) =>
+      ipcRenderer.invoke("teyrin:mcp:auto-read-only-runs", serverId),
     listToolDetails: (serverId: string) =>
       ipcRenderer.invoke("teyrin:mcp:tool-details", serverId),
     remove: (id: string) => ipcRenderer.invoke("teyrin:mcp:remove", id),
@@ -1290,6 +1292,8 @@ contextBridge.exposeInMainWorld("teyrin", {
     revealKey: () => ipcRenderer.invoke("teyrin:cloud-sync:reveal-key"),
     revokeDevice: (input: { readonly deviceId: string }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:revoke-device", input),
+    setSyncDeletions: (input: { readonly enabled: boolean }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:set-sync-deletions", input),
     setupNew: () => ipcRenderer.invoke("teyrin:cloud-sync:setup-new"),
     status: () => ipcRenderer.invoke("teyrin:cloud-sync:status"),
     syncNow: () => ipcRenderer.invoke("teyrin:cloud-sync:sync-now"),

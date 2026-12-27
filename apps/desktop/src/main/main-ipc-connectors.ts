@@ -1636,6 +1636,12 @@ export function registerMcpAndPersonalConnectorsIpc(ctx: MainIpcContext): void {
       );
     },
   );
+  secureHandle(
+    "teyrin:mcp:auto-read-only-runs",
+    "action.read",
+    (serverId?: unknown) =>
+      requireFounderRuntime().listMcpAutoReadOnlyRuns(serverId),
+  );
   secureHandle("teyrin:mcp:test", "preferences.write", (id: unknown) =>
     requireFounderRuntime().testMcpServer(id),
   );

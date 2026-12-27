@@ -81,6 +81,7 @@ const MCP_UNSAFE_TOOL_WORDS = new Set([
   "close",
   "comment",
   "commit",
+  "complete",
   "confirm",
   "copy",
   "create",
@@ -89,6 +90,7 @@ const MCP_UNSAFE_TOOL_WORDS = new Set([
   "deploy",
   "destroy",
   "disable",
+  "done",
   "drop",
   "edit",
   "email",
@@ -97,6 +99,8 @@ const MCP_UNSAFE_TOOL_WORDS = new Set([
   "eval",
   "exec",
   "execute",
+  "finish",
+  "flag",
   "grant",
   "insert",
   "invite",
@@ -105,6 +109,7 @@ const MCP_UNSAFE_TOOL_WORDS = new Set([
   "lock",
   "mail",
   "make",
+  "mark",
   "merge",
   "message",
   "modify",
@@ -132,6 +137,7 @@ const MCP_UNSAFE_TOOL_WORDS = new Set([
   "reply",
   "reschedule",
   "reset",
+  "resolve",
   "restart",
   "resume",
   "revoke",
@@ -146,6 +152,7 @@ const MCP_UNSAFE_TOOL_WORDS = new Set([
   "start",
   "stop",
   "submit",
+  "then",
   "toggle",
   "transfer",
   "trigger",
@@ -1195,13 +1202,19 @@ export function isReadOnlyMcpTool(
 }
 
 const SENSITIVE_ARG_FLAG_RE =
-  /^--?(?:dsn|password|passwd|pwd|token|secret|key|api[-_]?key|auth|connection[-_]?string|database[-_]?url|uri|url)(?:=(.*))?$/iu;
+  /^(?:--?(?:dsn|password|passwd|pwd|pass|pat|token|secret|key|api[-_]?key|api[-_]?token|access[-_]?token|auth[-_]?token|auth|bearer|credential|credentials|client[-_]?secret|private[-_]?key|signing[-_]?key|connection[-_]?string|database[-_]?url|uri|url)|-[kpt])(?:=(.*))?$/iu;
+
+const BARE_SECRET_TOKEN_RE =
+  /(?:\bsk_(?:live|test)_[A-Za-z0-9]{10,}\b|\brk_(?:live|test)_[A-Za-z0-9]{10,}\b|\bwhsec_[A-Za-z0-9]{10,}\b|\bgh[pousr]_[A-Za-z0-9]{16,}\b|\bgithub_pat_[A-Za-z0-9_]{16,}\b|\bglpat-[A-Za-z0-9_-]{14,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|\bsk-ant-[A-Za-z0-9_-]{12,}\b|\bsk-(?:proj|svcacct)-[A-Za-z0-9_-]{12,}\b|\bsk-[A-Za-z0-9]{18,}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{28,}\b|\bGOCSPX-[A-Za-z0-9_-]{10,}\b|\bxox[baprs]-[0-9A-Za-z-]{10,}\b)/gu;
 
 function scrubUriCredentials(text: string): string {
-  return text.replace(
-    /([a-z][a-z0-9+.-]*:\/\/)([^/\s@:]+):([^/\s@]+)@/giu,
-    "$1***:***@",
-  );
+  return text
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@:]+):([^/\s@]+)@/giu, "$1***:***@")
+    .replace(
+      /([?&](?:token|key|api[-_]?key|pat|secret|password|auth|access[-_]?token)=)([^&\s]+)/giu,
+      "$1[redacted]",
+    )
+    .replace(BARE_SECRET_TOKEN_RE, "[redacted]");
 }
 
 function scrubCliArgs(args: readonly string[]): readonly string[] {
@@ -1222,6 +1235,11 @@ function scrubCliArgs(args: readonly string[]): readonly string[] {
         out.push(part);
         redactNext = true;
       }
+      continue;
+    }
+    if (BARE_SECRET_TOKEN_RE.test(part)) {
+      BARE_SECRET_TOKEN_RE.lastIndex = 0;
+      out.push(scrubUriCredentials(part));
       continue;
     }
     out.push(scrubUriCredentials(part));

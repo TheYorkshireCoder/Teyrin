@@ -464,7 +464,14 @@ test("CloudSyncRuntime: two-PC encrypted sync, secret skip, conflict preservatio
     assert.equal(snap.label, "Before client meeting");
     assert.equal(snap.skipped?.length, 1); // secret chat skipped from backup too!
     const snaps = await macRuntime.listBackups();
-    assert.equal(snaps.length, 1);
+    assert.ok(
+      snaps.some((s) => s.label === "Before client meeting"),
+      "Manual backup must be listed",
+    );
+    assert.ok(
+      snaps.some((s) => s.label.startsWith("Automatic daily backup")),
+      "Automatic daily backup must also be created",
+    );
     const restored = await macRuntime.restoreBackup(snap.snapshotId);
     assert.equal(typeof restored.restoredConversations, "number");
 

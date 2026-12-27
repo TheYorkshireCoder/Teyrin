@@ -24,6 +24,7 @@ const MEMORY_TABLE = "memory.snapshot";
 const CONVERSATION_TABLE = "conversation.snapshot";
 const CONVERSATION_INDEX_TABLE = "conversation.index";
 const CONVERSATION_INDEX_RESOURCE = "conversations";
+const CONVERSATION_DELETIONS_RESOURCE = "deleted_conversations_v1";
 const CONVERSATION_LIFECYCLE_TABLE = "conversation.lifecycle";
 const CONVERSATION_CLASSIFICATION_ATTESTATION_TABLE =
   "conversation.classification-attestation";
@@ -749,6 +750,8 @@ export interface FounderConversationSummary {
   readonly archived?: boolean;
   readonly conversationId: string;
   readonly customTitle?: boolean;
+  /** Last time title, pinned, or archived metadata changed (separate from message updatedAt). */
+  readonly metadataUpdatedAt?: string;
   /** Set once Teyrin has named the chat from its first message. */
   readonly namedFrom?: "message";
   readonly pinned: boolean;
@@ -757,10 +760,16 @@ export interface FounderConversationSummary {
   readonly updatedAt: string;
 }
 
+export interface FounderDeletedConversationEntry {
+  readonly conversationId: string;
+  readonly deletedAt: string;
+  readonly projectId?: string;
+}
+
 interface FounderConversationTombstone {
   readonly conversationId: string;
   readonly deletedAt: string;
-  readonly reason: "user_deleted";
+  readonly reason: "user_deleted" | "user_restored";
   readonly workspaceId: string;
 }
 
@@ -885,7 +894,9 @@ export class FounderStateRepository {
       this.scope,
       conversationId,
     )?.payload;
-    if (tombstone) throw new TypeError("Conversation was deleted.");
+    if (tombstone?.reason === "user_deleted") {
+      throw new TypeError("Conversation was deleted.");
+    }
     const conversations = new ConversationEventStore();
     const snapshot = transaction.latestHistory<ConversationStateSnapshot>(
       CONVERSATION_TABLE,
@@ -965,6 +976,9 @@ export class FounderStateRepository {
         ...(previous?.archived === true ? { archived: true } : {}),
         conversationId,
         ...(previous?.customTitle === true ? { customTitle: true } : {}),
+        ...(previous?.metadataUpdatedAt
+          ? { metadataUpdatedAt: previous.metadataUpdatedAt }
+          : {}),
         pinned: previous?.pinned === true,
         ...(this.projectId ? { projectId: this.projectId } : {}),
         title:
@@ -1306,6 +1320,10 @@ export class FounderStateRepository {
         ...(entry.archived === true ? { archived: true } : {}),
         conversationId: entry.conversationId,
         ...(entry.customTitle === true ? { customTitle: true } : {}),
+        ...(typeof entry.metadataUpdatedAt === "string" &&
+        Number.isFinite(Date.parse(entry.metadataUpdatedAt))
+          ? { metadataUpdatedAt: entry.metadataUpdatedAt }
+          : {}),
         pinned: entry.pinned === true,
         ...(entry.projectId ? { projectId: entry.projectId } : {}),
         title:
@@ -1451,8 +1469,14 @@ export class FounderStateRepository {
 
   public deleteConversation(
     conversationId: string,
+    deletedAtIso?: string,
   ): FounderConversationTombstone {
     assertIdentifier(conversationId, "conversationId");
+    const effectiveDeletedAt =
+      typeof deletedAtIso === "string" &&
+      Number.isFinite(Date.parse(deletedAtIso))
+        ? deletedAtIso
+        : new Date().toISOString();
     let tombstone: FounderConversationTombstone | undefined;
     this.localState.transaction((transaction) => {
       const index =
@@ -1472,7 +1496,7 @@ export class FounderStateRepository {
       }
       tombstone = {
         conversationId,
-        deletedAt: new Date().toISOString(),
+        deletedAt: effectiveDeletedAt,
         reason: "user_deleted",
         workspaceId: this.scope.workspaceId,
       };
@@ -1481,6 +1505,25 @@ export class FounderStateRepository {
         CONVERSATION_LIFECYCLE_TABLE,
         conversationId,
         tombstone,
+      );
+      const deletions =
+        transaction.latestHistory<readonly FounderDeletedConversationEntry[]>(
+          CONVERSATION_INDEX_TABLE,
+          this.scope,
+          CONVERSATION_DELETIONS_RESOURCE,
+        )?.payload ?? [];
+      this.#appendInTransaction(
+        transaction,
+        CONVERSATION_INDEX_TABLE,
+        CONVERSATION_DELETIONS_RESOURCE,
+        [
+          ...deletions.filter((d) => d.conversationId !== conversationId),
+          {
+            conversationId,
+            deletedAt: tombstone.deletedAt,
+            ...(this.projectId ? { projectId: this.projectId } : {}),
+          },
+        ],
       );
       this.#appendInTransaction(
         transaction,
@@ -1500,6 +1543,221 @@ export class FounderStateRepository {
       });
     }
     return tombstone;
+  }
+
+  public isConversationDeleted(conversationId: string): boolean {
+    assertIdentifier(conversationId, "conversationId");
+    return this.#isConversationDeleted(conversationId);
+  }
+
+  public listDeletedConversations(): readonly FounderDeletedConversationEntry[] {
+    return (
+      this.#latest<readonly FounderDeletedConversationEntry[]>(
+        CONVERSATION_INDEX_TABLE,
+        CONVERSATION_DELETIONS_RESOURCE,
+      ) ?? []
+    ).filter((entry) => entry.projectId === this.projectId);
+  }
+
+  /**
+   * Un-tombstones a previously deleted conversation so an explicit backup
+   * restore can bring it back without failing with "Conversation was deleted".
+   */
+  public restoreDeletedConversation(conversationId: string): void {
+    assertIdentifier(conversationId, "conversationId");
+    const nowIso = new Date().toISOString();
+    this.localState.transaction((transaction) => {
+      const tombstone = transaction.latestHistory<FounderConversationTombstone>(
+        CONVERSATION_LIFECYCLE_TABLE,
+        this.scope,
+        conversationId,
+      )?.payload;
+      if (tombstone?.reason === "user_deleted") {
+        this.#appendInTransaction(
+          transaction,
+          CONVERSATION_LIFECYCLE_TABLE,
+          conversationId,
+          {
+            conversationId,
+            deletedAt: nowIso,
+            reason: "user_restored",
+            workspaceId: this.scope.workspaceId,
+          } satisfies FounderConversationTombstone,
+        );
+      }
+      const deletions =
+        transaction.latestHistory<readonly FounderDeletedConversationEntry[]>(
+          CONVERSATION_INDEX_TABLE,
+          this.scope,
+          CONVERSATION_DELETIONS_RESOURCE,
+        )?.payload ?? [];
+      if (deletions.some((d) => d.conversationId === conversationId)) {
+        this.#appendInTransaction(
+          transaction,
+          CONVERSATION_INDEX_TABLE,
+          CONVERSATION_DELETIONS_RESOURCE,
+          deletions.filter((d) => d.conversationId !== conversationId),
+        );
+      }
+    });
+    if (this.principalState) {
+      this.principalState.save(conversationOriginResource(conversationId), {
+        conversationId,
+        deleted: false,
+        ...(this.projectId ? { projectId: this.projectId } : {}),
+        workspaceId: this.scope.workspaceId,
+      });
+    }
+  }
+
+  /**
+   * Atomically replaces a conversation's checkpoint during deterministic sync
+   * conflict convergence (called ONLY after the displaced local branch has been
+   * preserved as a separate sync copy).
+   */
+  public replaceConversationForSyncConflict(
+    conversationId: string,
+    conversations: ConversationEventStore,
+    classificationAttestationEventIds: readonly string[] = [],
+  ): void {
+    assertIdentifier(conversationId, "conversationId");
+    if (this.#isConversationDeleted(conversationId)) {
+      throw new TypeError("Deleted conversation cannot be changed.");
+    }
+    const candidate = conversations.exportConversationState(
+      this.scope,
+      conversationId,
+    );
+    this.localState.transaction((transaction) => {
+      this.#appendInTransaction(
+        transaction,
+        CONVERSATION_TABLE,
+        conversationId,
+        candidate,
+      );
+      if (classificationAttestationEventIds.length > 0) {
+        const previous =
+          transaction.latestHistory<readonly string[]>(
+            CONVERSATION_CLASSIFICATION_ATTESTATION_TABLE,
+            this.scope,
+            conversationId,
+          )?.payload ?? [];
+        this.#appendInTransaction(
+          transaction,
+          CONVERSATION_CLASSIFICATION_ATTESTATION_TABLE,
+          conversationId,
+          [
+            ...new Set([...previous, ...classificationAttestationEventIds]),
+          ].sort(),
+        );
+      }
+      const index =
+        transaction.latestHistory<readonly FounderConversationSummary[]>(
+          CONVERSATION_INDEX_TABLE,
+          this.scope,
+          CONVERSATION_INDEX_RESOURCE,
+        )?.payload ?? [];
+      const previous = index.find(
+        (entry) => entry.conversationId === conversationId,
+      );
+      const updatedAt = new Date().toISOString();
+      const firstUserMessage = conversations
+        .project(this.scope, conversationId)
+        .find((entry) => entry.message.role === "user")?.message.content;
+      const next = [
+        ...index.filter((entry) => entry.conversationId !== conversationId),
+        {
+          ...(previous?.archived === true ? { archived: true } : {}),
+          conversationId,
+          ...(previous?.customTitle === true ? { customTitle: true } : {}),
+          ...(previous?.metadataUpdatedAt
+            ? { metadataUpdatedAt: previous.metadataUpdatedAt }
+            : {}),
+          pinned: previous?.pinned === true,
+          ...(this.projectId ? { projectId: this.projectId } : {}),
+          title:
+            previous?.title && previous.title.trim()
+              ? previous.title.trim().slice(0, 140)
+              : chatName(
+                  firstUserMessage,
+                  index
+                    .filter((entry) => entry.conversationId !== conversationId)
+                    .map((entry) => entry.title),
+                ),
+          ...(firstUserMessage?.trim()
+            ? { namedFrom: "message" as const }
+            : {}),
+          updatedAt,
+        },
+      ].sort(compareConversationSummaries);
+      this.#appendInTransaction(
+        transaction,
+        CONVERSATION_INDEX_TABLE,
+        CONVERSATION_INDEX_RESOURCE,
+        next,
+      );
+    });
+  }
+
+  /**
+   * Applies synced title/pinned/archived metadata while preserving the exact
+   * remote `metadataUpdatedAt` timestamp so neither computer reverts the change.
+   */
+  public setConversationMetadataForSync(
+    conversationId: string,
+    patch: {
+      readonly archived: boolean;
+      readonly metadataUpdatedAt: string;
+      readonly pinned: boolean;
+      readonly title: string;
+    },
+  ): FounderConversationSummary {
+    assertIdentifier(conversationId, "conversationId");
+    let result: FounderConversationSummary | undefined;
+    const cleanedTitle = patch.title
+      .replace(/\p{Cc}+/gu, " ")
+      .replace(/\s+/gu, " ")
+      .trim()
+      .slice(0, 140);
+    this.localState.transaction((transaction) => {
+      const index =
+        transaction.latestHistory<readonly FounderConversationSummary[]>(
+          CONVERSATION_INDEX_TABLE,
+          this.scope,
+          CONVERSATION_INDEX_RESOURCE,
+        )?.payload ?? [];
+      const existing = index.find(
+        (entry) =>
+          entry.conversationId === conversationId &&
+          entry.projectId === this.projectId,
+      );
+      if (!existing) throw new TypeError("Conversation is unavailable.");
+      result = {
+        ...(patch.archived ? { archived: true } : {}),
+        conversationId,
+        ...(cleanedTitle
+          ? { customTitle: true }
+          : existing.customTitle
+            ? { customTitle: true }
+            : {}),
+        metadataUpdatedAt: patch.metadataUpdatedAt,
+        pinned: patch.archived ? false : patch.pinned,
+        ...(existing.projectId ? { projectId: existing.projectId } : {}),
+        title: cleanedTitle || existing.title || "Untitled chat",
+        updatedAt: existing.updatedAt,
+      };
+      this.#appendInTransaction(
+        transaction,
+        CONVERSATION_INDEX_TABLE,
+        CONVERSATION_INDEX_RESOURCE,
+        [
+          ...index.filter((entry) => entry.conversationId !== conversationId),
+          result,
+        ].sort(compareConversationSummaries),
+      );
+    });
+    if (!result) throw new TypeError("Conversation is unavailable.");
+    return result;
   }
 
   public migrateConversationOrigins(): void {
@@ -1530,10 +1788,20 @@ export class FounderStateRepository {
           entry.projectId === this.projectId,
       );
       if (!existing) throw new TypeError("Conversation is unavailable.");
+      const prevMetaMs = Date.parse(
+        existing.metadataUpdatedAt ?? existing.updatedAt,
+      );
+      const nowMs = Date.now();
+      const nextMetaIso = new Date(
+        Number.isFinite(prevMetaMs) && prevMetaMs >= nowMs
+          ? prevMetaMs + 1
+          : nowMs,
+      ).toISOString();
       result = {
         ...(existing.archived === true ? { archived: true } : {}),
         conversationId,
         ...(existing.customTitle === true ? { customTitle: true } : {}),
+        metadataUpdatedAt: nextMetaIso,
         pinned,
         ...(existing.projectId ? { projectId: existing.projectId } : {}),
         title:
@@ -1587,10 +1855,20 @@ export class FounderStateRepository {
           entry.projectId === this.projectId,
       );
       if (!existing) throw new TypeError("Conversation is unavailable.");
+      const prevMetaMs = Date.parse(
+        existing.metadataUpdatedAt ?? existing.updatedAt,
+      );
+      const nowMs = Date.now();
+      const nextMetaIso = new Date(
+        Number.isFinite(prevMetaMs) && prevMetaMs >= nowMs
+          ? prevMetaMs + 1
+          : nowMs,
+      ).toISOString();
       result = {
         ...(existing.archived === true ? { archived: true } : {}),
         conversationId,
         customTitle: true,
+        metadataUpdatedAt: nextMetaIso,
         pinned: existing.pinned === true,
         ...(existing.projectId ? { projectId: existing.projectId } : {}),
         title: cleaned,
@@ -1632,10 +1910,20 @@ export class FounderStateRepository {
           entry.projectId === this.projectId,
       );
       if (!existing) throw new TypeError("Conversation is unavailable.");
+      const prevMetaMs = Date.parse(
+        existing.metadataUpdatedAt ?? existing.updatedAt,
+      );
+      const nowMs = Date.now();
+      const nextMetaIso = new Date(
+        Number.isFinite(prevMetaMs) && prevMetaMs >= nowMs
+          ? prevMetaMs + 1
+          : nowMs,
+      ).toISOString();
       result = {
         ...(archived ? { archived: true } : {}),
         conversationId,
         ...(existing.customTitle === true ? { customTitle: true } : {}),
+        metadataUpdatedAt: nextMetaIso,
         pinned: archived ? false : existing.pinned === true,
         ...(existing.projectId ? { projectId: existing.projectId } : {}),
         title:

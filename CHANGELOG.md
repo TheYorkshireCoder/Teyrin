@@ -4,6 +4,23 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.18 (27 December 2026)
+
+### Fixed
+
+- **Cloud Sync privacy, convergence, deletion, scale & backup hardening (all 11 0.10.17 review findings resolved):**
+  - **Local-only protection & message sensitivity/trust preservation:** "Local only" (`restricted` / `auto:local`) chats never leave the computer in sync or backups. Synced messages carry and preserve their `sensitivity` (never downgrading `confidential`) and `sourceTrust` (never elevating `external` content to `user`), with full classification attestations on arrival.
+  - **Deletion resilience & backup recovery:** Per-record isolation ensures a deleted chat never halts syncing for other chats; backup restore cleanly un-tombstones and recovers previously deleted chats without duplicating messages.
+  - **Deterministic conflict convergence & zero idle re-upload loops:** Offline clashes between computers now resolve deterministically using the first differing message hash so every computer converges to the exact same primary chat plus one stable `(sync copy)` with zero idle uploads and zero extra copies as work continues. Projects map to canonical name-derived sync keys so same-named projects across computers never loop.
+  - **Metadata & deletion sync:** Renames, pins and archives record their own monotonic `metadataUpdatedAt` timestamp so changes propagate cleanly in one sync and never revert; chat deletions sync cleanly across computers with an opt-out toggle in Settings → Backup & Data.
+  - **Concurrent mid-sync safety:** The pull cursor now advances strictly to the pulled position (never the push cursor), so chats uploaded by another computer mid-sync are never missed.
+  - **Checksummed recovery keys & vault existence check:** Recovery keys now include a 4-character SHA-256 check code that catches any typing mistake immediately; connecting an existing vault verifies the vault exists before saving or uploading anything.
+  - **Guaranteed online deletion & automatic 30-day lapsed-account purge:** Customers can delete all online synced data, backups and device records at any time — even after turning Cloud Sync off or after a subscription ends (`DELETE /v1/sync/data` accepts expired signed licences). Lapsed subscriptions are also purged automatically 30 days after the paid period ends.
+  - **Automatic daily backups & 300+ long-chat scale:** Cloud Sync now creates one automatic encrypted daily backup per vault (rotating oldest automatic snapshots cleanly); single chats over 250 KB split and reassemble transparently; multi-megabyte backups upload and restore via paginated chunks; and the Settings card states the exact backup scope plus accurate per-item skip reasons.
+  - **Compact D1 storage & expanded secret screening:** Superseded envelope revisions from the same computer are pruned automatically on push, and GitLab (`glpat-`) and JWT (`eyJ...`) tokens are blocked before encryption.
+- **Privacy Policy updated (`site/privacy.html`, `docs/PRIVACY.md`):** Documented optional Cloud Sync & encrypted cloud backups (what is uploaded, client-side AES-256-GCM encryption, visible routing metadata, 30/365-day backup retention + 30-day lapsed-account purge, and immediate deletion).
+- **Coding MCP matching & connector safety (`founder-runtime-chat-tools.ts`, `mcp-hub.ts`, `ConnectorSetupDrawer.tsx`):** Direct requests such as `"Use Linear..."`, `"Check Linear..."`, `"What's in Neon..."`, and `"Why did the last deployment fail?"` now load the right MCP tools while `"stripe pattern"` and `"company field"` no longer false-trigger; compound sneaky tool names (`read_then_mark_done`) always ask for approval; `describeTarget` scrubs `--pat=`, `-k`, `-p`, `-t`, and bare tokens; and Settings now shows a collapsible log of recent automatic read-only MCP tool runs.
+
 ## 0.10.17 (27 December 2026)
 
 ### Added

@@ -29,12 +29,12 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
   } = ctx;
 
   const dataBridge: CloudSyncDataBridgeV1 = {
-    applyConversation(record) {
+    applyConversation(record, options) {
       const runtime = getFounderRuntime();
       if (!runtime) {
         return { action: "unchanged", conversationId: record.id };
       }
-      return runtime.applyCloudSyncConversation(record);
+      return runtime.applyCloudSyncConversation(record, options);
     },
 
     applyProject(record: CloudSyncProjectRecordV1) {
@@ -177,6 +177,8 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
     dataBridge,
     encryption: safeStorage,
     file: join(app.getPath("userData"), "secure", "cloud-sync.enc"),
+    getDeletionLicence: async () =>
+      (await openSubscription()).anyLicenceForDeletion(),
     getPaidLicence: async () => (await openSubscription()).paidLicence(),
   });
 
@@ -229,6 +231,20 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
 
   secureHandle("teyrin:cloud-sync:sync-now", "workspace.configure", async () =>
     (await loading).syncNow(),
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:set-sync-deletions",
+    "workspace.configure",
+    async (raw) => {
+      const enabled =
+        raw &&
+        typeof raw === "object" &&
+        typeof (raw as Record<string, unknown>)["enabled"] === "boolean"
+          ? ((raw as Record<string, unknown>)["enabled"] as boolean)
+          : true;
+      return (await loading).setSyncDeletions(enabled);
+    },
   );
 
   secureHandle(

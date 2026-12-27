@@ -560,6 +560,30 @@ export async function setMcpServerAllowReadOnly(
   return hub.list();
 }
 
+export async function listMcpAutoReadOnlyRuns(
+  ctx: FounderRuntimeContext,
+  serverId?: unknown,
+): Promise<
+  readonly {
+    readonly definitionDigest: string;
+    readonly ranAt: string;
+    readonly serverId: string;
+    readonly serverName: string;
+    readonly toolName: string;
+  }[]
+> {
+  const hub = await rtMcpHub(ctx);
+  const all = hub.listAutoReadOnlyRuns();
+  if (typeof serverId === "string" && serverId.trim().length > 0) {
+    const targetId = mcpServerId(serverId);
+    return all
+      .filter((entry) => entry.serverId === targetId)
+      .slice(-50)
+      .reverse();
+  }
+  return all.slice(-50).reverse();
+}
+
 export async function testMcpServer(
   ctx: FounderRuntimeContext,
   id: unknown,

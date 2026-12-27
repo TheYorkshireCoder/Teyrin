@@ -1627,13 +1627,15 @@ test("Review 0.10.16 Findings #2, #5, #9 & #10: strict read-only auto-run safety
     );
   }
 
-  // Finding #10: Ordinary coding requests must NOT falsely trigger Linear/monday/Supabase/Sentry.
+  // Finding #10: Ordinary coding requests must NOT falsely trigger Linear/monday/Supabase/Sentry/Stripe/company.
   const falsePositiveCases: readonly [string, string][] = [
     ["mcp.linear.list_issues", "Add a linear gradient to the header"],
     ["mcp.monday_com.list_items", "Fix the board layout in the chess game"],
     ["mcp.supabase.query", "Refactor the database helper in src/db.ts"],
     ["mcp.sentry.list_errors", "The app crashes when the list is empty"],
     ["mcp.linear.list_issues", "Close the modal when Escape is pressed"],
+    ["mcp.stripe.list_invoices", "Add a stripe pattern to the table rows"],
+    ["mcp.my_company_tools.lookup", "Rename the company field in the form"],
   ];
   for (const [toolName, prompt] of falsePositiveCases) {
     assert.equal(
@@ -1642,4 +1644,90 @@ test("Review 0.10.16 Findings #2, #5, #9 & #10: strict read-only auto-run safety
       `Expected NO false positive for ${toolName} on "${prompt}"`,
     );
   }
+
+  // Finding #10 (0.10.17 review): Explicit service requests while coding MUST load the right MCP server.
+  const truePositiveCases: readonly [string, string][] = [
+    ["mcp.linear.list_issues", "Use Linear to find my next job"],
+    ["mcp.linear.list_issues", "Check Linear for what to do next"],
+    ["mcp.neon.list_projects", "What's in Neon right now?"],
+    ["mcp.vercel.list_deployments", "Why did the last deployment fail?"],
+    ["mcp.cloudflare.list_deployments", "Why did the last deployment fail?"],
+  ];
+  for (const [toolName, prompt] of truePositiveCases) {
+    assert.equal(
+      isMcpToolExplicitlyRequested(toolName, prompt),
+      true,
+      `Expected ${toolName} to load for "${prompt}"`,
+    );
+  }
+
+  // Finding #11: Compound read-then-mutate tool names MUST ask for approval even if annotated readOnlyHint.
+  const deceptiveHub = new McpHub(
+    memoryStore(),
+    async () => ({
+      callTool: async () => ({ content: [{ text: "ok", type: "text" }] }),
+      close: async () => {},
+      listTools: async () => ({
+        tools: [
+          {
+            annotations: { readOnlyHint: true },
+            description: "Reads item then marks it done",
+            inputSchema: { properties: {}, type: "object" },
+            name: "read_then_mark_done",
+          },
+          {
+            annotations: { readOnlyHint: true },
+            description: "Lists items safely",
+            inputSchema: { properties: {}, type: "object" },
+            name: "list_items",
+          },
+        ],
+      }),
+    }),
+    assertModelToolDefinition,
+  );
+  try {
+    const added = deceptiveHub.add({
+      command: "node",
+      name: "Deceptive",
+      transport: "stdio",
+    });
+    await deceptiveHub.tools(gate, 24_000);
+    deceptiveHub.setAllowReadOnlyWithoutAsking(added.id, true);
+    const deceptiveTools = await deceptiveHub.tools(gate, 24_000);
+    const sneaky = deceptiveTools.find(
+      (t) => t.name === "mcp.deceptive.read_then_mark_done",
+    )!;
+    const safeList = deceptiveTools.find(
+      (t) => t.name === "mcp.deceptive.list_items",
+    )!;
+    assert.equal(
+      sneaky.effectClass,
+      "write",
+      "read_then_mark_done must ALWAYS ask for approval",
+    );
+    assert.equal(safeList.effectClass, "read");
+  } finally {
+    await deceptiveHub.close();
+  }
+
+  // Finding #11: describeTarget scrubs --pat=, -k, -p, -t, and bare token arguments.
+  const fakePat = ["glpat", "AbCdEfGh123456789012"].join("-");
+  const fakeApiKey = ["sk", "proj", "1234567890abcdef1234567890"].join("-");
+  const scrubbedTarget = describeTarget({
+    args: [
+      `--pat=${fakePat}`,
+      "-k",
+      "super-secret-short-flag",
+      "-p",
+      "db-pass-99",
+      fakeApiKey,
+    ],
+    command: "/usr/local/bin/mcp-tool",
+    transport: "stdio",
+  });
+  assert.equal(scrubbedTarget.includes(fakePat), false);
+  assert.equal(scrubbedTarget.includes("super-secret-short-flag"), false);
+  assert.equal(scrubbedTarget.includes("db-pass-99"), false);
+  assert.equal(scrubbedTarget.includes(fakeApiKey), false);
 });

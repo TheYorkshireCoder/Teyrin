@@ -74,8 +74,19 @@ interface RawMcpToolDetailView {
   readonly serverToolName?: string;
 }
 
+interface McpAutoReadOnlyRunView {
+  readonly definitionDigest: string;
+  readonly ranAt: string;
+  readonly serverId: string;
+  readonly serverName: string;
+  readonly toolName: string;
+}
+
 interface OptionalToolDetailBridges {
   readonly mcp?: {
+    readonly listAutoReadOnlyRuns?: (
+      serverId?: string,
+    ) => Promise<readonly McpAutoReadOnlyRunView[]>;
     readonly listToolDetails?: (
       serverId: string,
     ) => Promise<readonly RawMcpToolDetailView[]>;
@@ -264,9 +275,29 @@ export function ConnectedToolsPanel({
     mcpServer?.allowReadOnlyWithoutAsking === true,
   );
   const [togglingReadOnly, setTogglingReadOnly] = useState(false);
+  const [autoReadOnlyRuns, setAutoReadOnlyRuns] = useState<
+    readonly McpAutoReadOnlyRunView[]
+  >([]);
 
   useEffect(() => {
     setAllowReadOnly(mcpServer?.allowReadOnlyWithoutAsking === true);
+    if (!mcpServer) {
+      setAutoReadOnlyRuns([]);
+      return;
+    }
+    let active = true;
+    const bridges = window.teyrin as OptionalToolDetailBridges | undefined;
+    void bridges?.mcp
+      ?.listAutoReadOnlyRuns?.(mcpServer.id)
+      .then((runs) => {
+        if (active && Array.isArray(runs)) setAutoReadOnlyRuns(runs);
+      })
+      .catch(() => {
+        if (active) setAutoReadOnlyRuns([]);
+      });
+    return () => {
+      active = false;
+    };
   }, [mcpServer?.allowReadOnlyWithoutAsking, mcpServer?.id]);
 
   async function handleToggleAllowReadOnly(nextAllow: boolean) {
@@ -334,6 +365,42 @@ export function ConnectedToolsPanel({
             payments still ask)
           </span>
         </label>
+      )}
+
+      {mcpServer && (
+        <details
+          style={{
+            marginBottom: "8px",
+            fontSize: "0.84rem",
+          }}
+        >
+          <summary style={{ cursor: "pointer" }}>
+            Recent automatic read-only runs ({autoReadOnlyRuns.length})
+          </summary>
+          {autoReadOnlyRuns.length === 0 ? (
+            <p className="conn-drawer__hint" style={{ margin: "6px 0 0" }}>
+              No tools on this connector have run without asking in this
+              session.
+            </p>
+          ) : (
+            <ul
+              style={{
+                margin: "6px 0 0 1.1rem",
+                padding: 0,
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+              }}
+            >
+              {autoReadOnlyRuns.slice(0, 20).map((run, idx) => (
+                <li key={`${run.toolName}-${run.ranAt}-${idx}`}>
+                  <code>{run.toolName}</code> —{" "}
+                  {new Date(run.ranAt).toLocaleString()}
+                </li>
+              ))}
+            </ul>
+          )}
+        </details>
       )}
 
       {toolNotice && (

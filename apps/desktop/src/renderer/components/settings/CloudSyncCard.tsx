@@ -6,19 +6,24 @@ import { SettingRow } from "./SettingRow";
 interface CloudSyncSkippedItem {
   readonly id: string;
   readonly reason: string;
+  readonly reasonKind?: "local_only" | "other" | "secret" | "size";
+  readonly title?: string;
 }
 
 interface CloudSyncStatus {
   readonly available: boolean;
+  readonly canDeleteCloudData?: boolean;
   readonly cursor: number;
   readonly deviceId?: string;
   readonly deviceName: string;
   readonly enabled: boolean;
   readonly hasPaidPlan: boolean;
+  readonly lastAutoBackupAt?: string;
   readonly lastError?: string;
   readonly lastSyncedAt?: string;
   readonly localCounts: {
     readonly conversations: number;
+    readonly localOnlyExcluded?: number;
     readonly projects: number;
     readonly skills: number;
   };
@@ -26,6 +31,7 @@ interface CloudSyncStatus {
   readonly planName?: string;
   readonly serviceUrl?: string;
   readonly skippedItems: readonly CloudSyncSkippedItem[];
+  readonly syncDeletions?: boolean;
   readonly syncing: boolean;
 }
 
@@ -81,6 +87,9 @@ interface CloudSyncBridge {
   readonly revokeDevice: (input: {
     readonly deviceId: string;
   }) => Promise<readonly CloudSyncDevice[]>;
+  readonly setSyncDeletions?: (input: {
+    readonly enabled: boolean;
+  }) => Promise<CloudSyncStatus>;
   readonly setupNew: () => Promise<{
     readonly recoveryKey: string;
     readonly status: CloudSyncStatus;
@@ -95,8 +104,8 @@ function getCloudSyncBridge(): CloudSyncBridge | undefined {
     ?.cloudSync;
 }
 
-function formatDateTime(iso?: string): string {
-  if (!iso) return "Not synced yet";
+function formatDateTime(iso?: string, fallback = "Not synced yet"): string {
+  if (!iso) return fallback;
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
   return parsed.toLocaleString(DATE_LOCALE, {
@@ -120,6 +129,21 @@ function formatPlatform(platform: string): string {
     default:
       return platform;
   }
+}
+
+function describeSkippedSummary(
+  skipped: readonly CloudSyncSkippedItem[],
+): string {
+  if (skipped.length === 0) return "";
+  const parts = skipped.slice(0, 3).map((item) => {
+    const label = item.title?.trim() || item.id;
+    if (item.reasonKind === "secret") return `"${label}" (contains secret)`;
+    if (item.reasonKind === "local_only") return `"${label}" (Local only)`;
+    if (item.reasonKind === "size") return `"${label}" (over size limit)`;
+    return `"${label}" (${item.reason})`;
+  });
+  const extra = skipped.length > 3 ? ` +${skipped.length - 3} more` : "";
+  return `, kept local: ${parts.join(", ")}${extra}`;
 }
 
 export function CloudSyncCard({
@@ -183,7 +207,7 @@ export function CloudSyncCard({
       await loadCloudLists(result.status);
       const { conflicts, pulled, pushed, skipped } = result.syncResult;
       setNotice(
-        `Cloud Sync is now on. Encrypted and uploaded ${pushed} ${pushed === 1 ? "item" : "items"}${pulled > 0 ? `, pulled ${pulled}` : ""}${conflicts > 0 ? `, kept ${conflicts} sync ${conflicts === 1 ? "copy" : "copies"}` : ""}${skipped.length > 0 ? `, held back ${skipped.length} item(s) with secrets or over 256 KB` : ""}. Save your recovery key below.`,
+        `Cloud Sync is now on. Encrypted and uploaded ${pushed} ${pushed === 1 ? "item" : "items"}${pulled > 0 ? `, pulled ${pulled}` : ""}${conflicts > 0 ? `, kept ${conflicts} sync ${conflicts === 1 ? "copy" : "copies"}` : ""}${describeSkippedSummary(skipped)}. Save your recovery key below.`,
       );
     } catch (err) {
       setError(errorMessage(err, "Could not turn on Cloud Sync."));
@@ -204,7 +228,7 @@ export function CloudSyncCard({
       await loadCloudLists(result.status);
       const { conflicts, pulled, pushed, skipped } = result.syncResult;
       setNotice(
-        `Connected to your sync vault. Pulled ${pulled} ${pulled === 1 ? "item" : "items"}, uploaded ${pushed}${conflicts > 0 ? `, preserved ${conflicts} sync ${conflicts === 1 ? "copy" : "copies"}` : ""}${skipped.length > 0 ? `, held back ${skipped.length} item(s) locally` : ""}.`,
+        `Connected to your sync vault. Pulled ${pulled} ${pulled === 1 ? "item" : "items"}, uploaded ${pushed}${conflicts > 0 ? `, preserved ${conflicts} sync ${conflicts === 1 ? "copy" : "copies"}` : ""}${describeSkippedSummary(skipped)}.`,
       );
     } catch (err) {
       const message = errorMessage(
@@ -232,12 +256,31 @@ export function CloudSyncCard({
       setNotice(
         pushed === 0 && pulled === 0
           ? "Everything is already up to date."
-          : `Sync complete — uploaded ${pushed}, pulled ${pulled}${conflicts > 0 ? `, kept ${conflicts} sync ${conflicts === 1 ? "copy" : "copies"}` : ""}${skipped.length > 0 ? `, held back ${skipped.length} protected item(s)` : ""}.`,
+          : `Sync complete — uploaded ${pushed}, pulled ${pulled}${conflicts > 0 ? `, kept ${conflicts} sync ${conflicts === 1 ? "copy" : "copies"}` : ""}${describeSkippedSummary(skipped)}.`,
       );
     } catch (err) {
       setError(
         errorMessage(err, "Sync failed. Check your connection and try again."),
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleSyncDeletions(enabled: boolean) {
+    if (!bridge?.setSyncDeletions) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await bridge.setSyncDeletions({ enabled });
+      setStatus(next);
+      setNotice(
+        enabled
+          ? "Chat deletions will now sync across your connected computers."
+          : "Chat deletions now stay on this computer only.",
+      );
+    } catch (err) {
+      setError(errorMessage(err, "Could not update deletion sync preference."));
     } finally {
       setBusy(false);
     }
@@ -285,9 +328,8 @@ export function CloudSyncCard({
       setBackupLabel("");
       const nextBackups = await bridge.listBackups().catch(() => [created]);
       setBackups(nextBackups);
-      const skippedCount = created.skipped?.length ?? 0;
       setNotice(
-        `Encrypted cloud backup "${created.label}" saved (${created.recordCount} ${created.recordCount === 1 ? "item" : "items"}${skippedCount > 0 ? `, ${skippedCount} secret-protected item(s) kept local` : ""}).`,
+        `Encrypted cloud backup "${created.label}" saved (${created.recordCount} ${created.recordCount === 1 ? "item" : "items"}${describeSkippedSummary(created.skipped ?? [])}).`,
       );
     } catch (err) {
       setError(errorMessage(err, "Could not create cloud backup."));
@@ -395,6 +437,10 @@ export function CloudSyncCard({
     return null;
   }
 
+  const canDeleteCloud =
+    status.canDeleteCloudData ?? (status.available && status.hasPaidPlan);
+  const localOnlyCount = status.localCounts.localOnlyExcluded ?? 0;
+
   const statusPill = !status.available
     ? "Unavailable"
     : !status.hasPaidPlan
@@ -410,7 +456,7 @@ export function CloudSyncCard({
       data-testid="cloud-sync-card"
     >
       <SettingRow
-        detail="End-to-end encrypted sync for your chats, projects and custom skills across your computers, plus encrypted cloud backups. Encrypted on this computer with your recovery key before upload. Incognito chats, API keys, passwords and local folder permissions never leave this computer."
+        detail="End-to-end encrypted sync and automatic daily backups for your chats, projects and custom skills across your computers. Encrypted on this computer with your recovery key before upload. Local-only chats, Incognito and Private Vault chats, local files, memories, automations, API keys, passwords and folder permissions stay strictly on this computer."
         heading
         id="cloud-sync-heading"
         title="Cloud Sync & Encrypted Backups"
@@ -428,14 +474,15 @@ export function CloudSyncCard({
       ) : !status.hasPaidPlan ? (
         <div className="backup-preview-box">
           <p className="route-copy" style={{ margin: 0 }}>
-            End-to-end encrypted multi-computer sync and automatic cloud backups
-            are included with <strong>Cloud Sync (£7/month)</strong>,{" "}
+            End-to-end encrypted multi-computer sync and automatic daily cloud
+            backups (chats, projects and custom skills) are included with{" "}
+            <strong>Cloud Sync (£7/month)</strong>,{" "}
             <strong>Plus (£12/month)</strong> and{" "}
             <strong>Pro (£30/month)</strong>. Your recovery key stays strictly
             on your devices.
           </p>
-          {onOpenPlansTab && (
-            <div className="backup-actions-row">
+          <div className="backup-actions-row">
+            {onOpenPlansTab && (
               <button
                 className="primary-button"
                 data-testid="cloud-sync-open-plans"
@@ -444,7 +491,24 @@ export function CloudSyncCard({
               >
                 View plans
               </button>
-            </div>
+            )}
+            {canDeleteCloud && (
+              <button
+                className="secondary-button"
+                data-testid="cloud-sync-delete-cloud"
+                disabled={busy}
+                onClick={() => void handleDeleteCloudData()}
+                type="button"
+              >
+                Delete all synced cloud data
+              </button>
+            )}
+          </div>
+          {canDeleteCloud && (
+            <p className="muted" style={{ fontSize: "0.82rem", margin: 0 }}>
+              Previously synced data is also purged automatically 30 days after
+              a plan ends.
+            </p>
           )}
         </div>
       ) : !status.enabled ? (
@@ -480,6 +544,13 @@ export function CloudSyncCard({
             existing recovery key to connect this computer to a vault you
             already set up.
           </p>
+          {localOnlyCount > 0 && (
+            <p className="muted" style={{ fontSize: "0.82rem", margin: 0 }}>
+              {localOnlyCount} Local-only{" "}
+              {localOnlyCount === 1 ? "chat stays" : "chats stay"} strictly on
+              this computer and will never be uploaded.
+            </p>
+          )}
           <div className="backup-actions-row">
             <button
               className="primary-button"
@@ -499,6 +570,17 @@ export function CloudSyncCard({
             >
               Connect existing vault
             </button>
+            {canDeleteCloud && (
+              <button
+                className="secondary-button"
+                data-testid="cloud-sync-delete-cloud"
+                disabled={busy}
+                onClick={() => void handleDeleteCloudData()}
+                type="button"
+              >
+                Delete all synced cloud data
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -576,20 +658,56 @@ export function CloudSyncCard({
                 </strong>
               </div>
               <div className="backup-stat">
-                <span className="backup-stat__label">Local items</span>
+                <span className="backup-stat__label">
+                  Automatic daily backup
+                </span>
+                <strong className="backup-stat__value">
+                  {formatDateTime(
+                    status.lastAutoBackupAt,
+                    "Runs automatically each day",
+                  )}
+                </strong>
+              </div>
+              <div className="backup-stat">
+                <span className="backup-stat__label">Synced items</span>
                 <strong className="backup-stat__value">
                   {status.localCounts.conversations} chats ·{" "}
                   {status.localCounts.projects} projects ·{" "}
                   {status.localCounts.skills} skills
                 </strong>
               </div>
-              <div className="backup-stat">
-                <span className="backup-stat__label">Plan</span>
-                <strong className="backup-stat__value">
-                  {status.planName ?? "Paid"}
-                </strong>
-              </div>
             </div>
+
+            {localOnlyCount > 0 && (
+              <p className="muted" style={{ fontSize: "0.82rem", margin: 0 }}>
+                {localOnlyCount} Local-only{" "}
+                {localOnlyCount === 1 ? "chat stays" : "chats stay"} strictly on
+                this computer and is never synced or backed up.
+              </p>
+            )}
+
+            <label
+              className="conn-tool-toggle"
+              style={{
+                display: "inline-flex",
+                gap: "8px",
+                fontSize: "0.88rem",
+              }}
+            >
+              <input
+                checked={status.syncDeletions !== false}
+                data-testid="cloud-sync-deletions-toggle"
+                disabled={busy}
+                onChange={(event) =>
+                  void handleToggleSyncDeletions(event.target.checked)
+                }
+                type="checkbox"
+              />
+              <span>
+                Sync chat deletions across computers (deleting a chat on one
+                computer removes it on your others)
+              </span>
+            </label>
 
             <div className="backup-actions-row">
               <button
@@ -621,10 +739,15 @@ export function CloudSyncCard({
                   ? "item stayed"
                   : "items stayed"}{" "}
                 local on this computer:
-              </strong>{" "}
-              items that look like they contain a pasted API key, password or
-              private key (or exceed 256 KB) are never uploaded. All other items
-              synced normally.
+              </strong>
+              <ul style={{ margin: "0.35rem 0 0 1.1rem", padding: 0 }}>
+                {status.skippedItems.slice(0, 5).map((item) => (
+                  <li key={item.id}>
+                    <strong>{item.title?.trim() || item.id}</strong>:{" "}
+                    {item.reason}
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 
@@ -643,8 +766,8 @@ export function CloudSyncCard({
             <SettingRow
               detail={
                 status.planId === "pro" || status.planId === "business"
-                  ? "Encrypted point-in-time backups kept for 365 days."
-                  : "Encrypted point-in-time backups kept for 30 days."
+                  ? "Automatic daily backup plus manual snapshots for chats, projects and custom skills, kept for 365 days. Does not include local files, memories, automations or Local-only chats."
+                  : "Automatic daily backup plus manual snapshots for chats, projects and custom skills, kept for 30 days. Does not include local files, memories, automations or Local-only chats."
               }
               title="Encrypted cloud backups"
             />

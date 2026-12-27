@@ -1,6 +1,7 @@
 import {
   createCipheriv,
   createDecipheriv,
+  createHash,
   createHmac,
   hkdfSync,
   randomBytes,
@@ -24,7 +25,8 @@ export type SyncRecordKindV1 =
   | "memory"
   | "project"
   | "repo_binding"
-  | "skill";
+  | "skill"
+  | "vault_manifest";
 
 export const ALLOWED_SYNC_RECORD_KINDS: ReadonlySet<SyncRecordKindV1> = new Set(
   [
@@ -37,6 +39,7 @@ export const ALLOWED_SYNC_RECORD_KINDS: ReadonlySet<SyncRecordKindV1> = new Set(
     "project",
     "repo_binding",
     "skill",
+    "vault_manifest",
   ],
 );
 
@@ -80,6 +83,8 @@ const FORBIDDEN_SECRET_PATTERNS: readonly RegExp[] = [
   /\bwhsec_[A-Za-z0-9]{12,}\b/u,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/u,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/u,
+  /\bglpat-[A-Za-z0-9_-]{16,}\b/u,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/u,
   /\bsk-ant-[A-Za-z0-9_-]{16,}\b/u,
   /\bsk-(?:proj|svcacct)-[A-Za-z0-9_-]{16,}\b/u,
   /\bsk-[A-Za-z0-9]{20,}\b/u,
@@ -103,10 +108,19 @@ const FORBIDDEN_PAYLOAD_KEYS = new Set([
   "secret",
 ]);
 
+function computeRecoveryKeyChecksum(hex64: string): string {
+  return createHash("sha256")
+    .update(`teyrin-sync-key-checksum-v2:${hex64}`, "utf8")
+    .digest("hex")
+    .slice(0, 4)
+    .toUpperCase();
+}
+
 export function generateSyncRecoveryKey(): string {
   const hex = randomBytes(RECOVERY_KEY_BYTES).toString("hex").toUpperCase();
+  const checksum = computeRecoveryKeyChecksum(hex);
   const groups = hex.match(/.{1,8}/gu) ?? [hex];
-  return `${RECOVERY_KEY_PREFIX}${groups.join("-")}`;
+  return `${RECOVERY_KEY_PREFIX}${groups.join("-")}-${checksum}`;
 }
 
 export function normalizeRecoveryKey(raw: string): Buffer {
@@ -115,12 +129,20 @@ export function normalizeRecoveryKey(raw: string): Buffer {
     throw new TypeError("Sync Recovery Key must start with TEYRIN-SYNC-.");
   }
   const hex = cleaned.slice(RECOVERY_KEY_PREFIX.length).replace(/-/gu, "");
-  if (!/^[0-9A-F]{64}$/u.test(hex)) {
+  if (!/^[0-9A-F]{68}$/u.test(hex)) {
     throw new TypeError(
-      "Sync Recovery Key must contain 64 hexadecimal characters.",
+      "That recovery key is incomplete or has a typing mistake. Check every character and try again.",
     );
   }
-  return Buffer.from(hex, "hex");
+  const keyHex = hex.slice(0, 64);
+  const providedChecksum = hex.slice(64, 68);
+  const expectedChecksum = computeRecoveryKeyChecksum(keyHex);
+  if (providedChecksum !== expectedChecksum) {
+    throw new TypeError(
+      "That recovery key has a typing mistake. Double-check every character and try again.",
+    );
+  }
+  return Buffer.from(keyHex, "hex");
 }
 
 export function deriveSyncKeys(recoveryKey: string): DerivedSyncKeysV1 {
@@ -182,12 +204,21 @@ export function assertSyncSafeRecord(record: SyncPlaintextRecordV1): void {
   }
   if (
     record.id.startsWith("incog_") ||
+    record.id.startsWith("private_") ||
     record.id.startsWith("vault_") ||
     record.payload["privacyMode"] === "incognito" ||
-    record.payload["privacyMode"] === "vault"
+    record.payload["privacyMode"] === "vault" ||
+    record.payload["localOnly"] === true ||
+    (Array.isArray(record.payload["messages"]) &&
+      record.payload["messages"].some(
+        (m) =>
+          m &&
+          typeof m === "object" &&
+          (m as Record<string, unknown>)["sensitivity"] === "restricted",
+      ))
   ) {
     throw new TypeError(
-      "Sync refused: incognito and vault conversations never leave the device.",
+      "Sync refused: incognito, vault, and Local-only conversations never leave the device.",
     );
   }
   if (!Number.isInteger(record.revision) || record.revision < 1) {

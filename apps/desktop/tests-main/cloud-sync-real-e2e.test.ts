@@ -1,0 +1,1192 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync, randomUUID, type KeyObject } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+
+import { generateSyncRecoveryKey } from "@teyrin/cloud-sync";
+import {
+  CONTROL_PLANE_SESSION_CONTRACT_VERSION,
+  type AuthenticatedControlPlaneSessionV2,
+} from "@teyrin/contracts";
+import { signLicence, verifyLicence } from "@teyrin/licensing";
+
+import {
+  CloudSyncRuntime,
+  type CloudSyncDataBridgeV1,
+  type CloudSyncDeletionLicenceV1,
+  type CloudSyncPaidLicenceV1,
+  type CloudSyncProjectRecordV1,
+  type CloudSyncSkillRecordV1,
+} from "../src/main/cloud-sync-runtime.js";
+import { FounderDesktopRuntime } from "../src/main/founder-runtime.js";
+
+/**
+ * Real two-computer end-to-end Cloud Sync integration suite covering ALL 8
+ * Cloud Sync findings from the 0.10.17 independent review:
+ *   - Uses TWO (and three) real `FounderDesktopRuntime` instances backed by
+ *     real encrypted `LocalStateStore` + `FounderStateRepository` SQLite stores.
+ *   - Uses the real `services/sync` (`D1SyncStorageV1` + `createSyncHandler` +
+ *     `services/sync/schema.sql`) on `node:sqlite` whenever present in the
+ *     monorepo, with an identical SQLite protocol fallback for public checkouts.
+ */
+
+interface LocalProjectEntry {
+  archived: boolean;
+  id: string;
+  instructions: string;
+  name: string;
+  updatedAt: string;
+}
+
+interface RealComputerFixture {
+  readonly addChatMessage: (
+    conversationId: string,
+    msg: {
+      readonly content: string;
+      readonly role: "assistant" | "user";
+      readonly sensitivity?:
+        "confidential" | "internal" | "public" | "restricted";
+      readonly sourceTrust?: "external" | "user" | "verified";
+    },
+    options?: {
+      readonly projectId?: string | null;
+      readonly routeId?: "auto" | "auto:local";
+      readonly title?: string;
+    },
+  ) => void;
+  readonly close: () => void;
+  readonly createProject: (name: string, instructions?: string) => string;
+  readonly deviceId: string;
+  readonly projects: Map<string, LocalProjectEntry>;
+  readonly runtime: FounderDesktopRuntime;
+  readonly sync: CloudSyncRuntime;
+  setExpired: (expired: boolean) => void;
+}
+
+function makeEncryption() {
+  return {
+    decryptString: (buffer: Buffer) => buffer.toString("utf8"),
+    encryptString: (plainText: string) => Buffer.from(plainText, "utf8"),
+    isEncryptionAvailable: () => true,
+  };
+}
+
+function makeSession(deviceId: string): AuthenticatedControlPlaneSessionV2 {
+  return {
+    authenticatedAt: "2026-12-27T08:00:00.000Z",
+    capabilities: ["chat.stream", "provider.configure"],
+    contractVersion: CONTROL_PLANE_SESSION_CONTRACT_VERSION,
+    deviceId,
+    expiresAt: "2099-12-27T08:00:00.000Z",
+    processInstanceId: `proc_${deviceId}`,
+    scope: {
+      tenantId: "tenant_sync_real",
+      userId: "user_sync_real",
+      workspaceId: "ws_sync_real",
+    },
+    sessionId: `sess_${deviceId}`,
+    transport: "electron-ipc",
+  };
+}
+
+async function createRealSyncServer(options: {
+  readonly getNow: () => number;
+  readonly publicKey: KeyObject;
+}): Promise<{
+  readonly close: () => void;
+  readonly countRows: (table: string) => number;
+  readonly fetcher: typeof fetch;
+  readonly hasLocalSyncService: boolean;
+  readonly usedRealService: boolean;
+}> {
+  const candidateRoots = [
+    resolve(process.cwd()),
+    resolve(process.cwd(), "../.."),
+    resolve(__dirname, "../../../.."),
+  ];
+  const repoRoot =
+    candidateRoots.find((r) =>
+      existsSync(join(r, "services/sync/dist/index.js")),
+    ) ?? candidateRoots[0]!;
+  const syncDistPath = join(repoRoot, "services/sync/dist/index.js");
+  const schemaPath = join(repoRoot, "services/sync/schema.sql");
+
+  if (existsSync(syncDistPath) && existsSync(schemaPath)) {
+    const db = new DatabaseSync(":memory:");
+    db.exec(readFileSync(schemaPath, "utf8"));
+    const d1 = {
+      prepare(sql: string) {
+        let bound: (number | string | null)[] = [];
+        const stmt = {
+          bind(...values: (number | string | null)[]) {
+            bound = [...values];
+            return stmt;
+          },
+          async all<T>() {
+            return { results: db.prepare(sql).all(...bound) as T[] };
+          },
+          async first<T>() {
+            return (db.prepare(sql).get(...bound) as T | undefined) ?? null;
+          },
+          async run() {
+            const info = db.prepare(sql).run(...bound);
+            return { meta: { changes: Number(info.changes ?? 0) } };
+          },
+        };
+        return stmt;
+      },
+    };
+    const syncMod = (await import(pathToFileURL(syncDistPath).href)) as {
+      createSyncHandler: (opts: {
+        licencePublicKey: ReturnType<typeof generateKeyPairSync>["publicKey"];
+        now: () => number;
+        storage: unknown;
+      }) => { fetch(req: Request): Promise<Response> };
+      D1SyncStorageV1: new (db: unknown) => unknown;
+    };
+    const storage = new syncMod.D1SyncStorageV1(d1);
+    const handler = syncMod.createSyncHandler({
+      licencePublicKey: options.publicKey,
+      now: options.getNow,
+      storage,
+    });
+    return {
+      close: () => db.close(),
+      countRows: (table: string) =>
+        (
+          db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as {
+            cnt: number;
+          }
+        ).cnt,
+      fetcher: async (input, init) =>
+        handler.fetch(new Request(String(input), init)),
+      hasLocalSyncService: true,
+      usedRealService: true,
+    };
+  }
+
+  // Fallback SQLite sync server for public Apache-2.0 checkouts where private `services/sync` is excluded.
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE sync_devices (subscription_id TEXT NOT NULL, device_id TEXT NOT NULL, device_name TEXT NOT NULL, platform TEXT NOT NULL, last_seen_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (subscription_id, device_id));
+    CREATE TABLE sync_envelopes (seq INTEGER PRIMARY KEY AUTOINCREMENT, subscription_id TEXT NOT NULL, namespace_id TEXT NOT NULL, record_id TEXT NOT NULL, record_kind TEXT NOT NULL, revision INTEGER NOT NULL, device_id TEXT NOT NULL, envelope_json TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (subscription_id, namespace_id, record_id, revision, device_id));
+    CREATE TABLE sync_snapshots (snapshot_id TEXT PRIMARY KEY, subscription_id TEXT NOT NULL, namespace_id TEXT NOT NULL, label TEXT NOT NULL, record_count INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'complete', created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+    CREATE TABLE sync_snapshot_chunks (snapshot_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, chunk_json TEXT NOT NULL, PRIMARY KEY (snapshot_id, chunk_index));
+  `);
+
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    const token = (headers.get("Authorization") ?? "").replace(
+      /^Bearer\s+/u,
+      "",
+    );
+    const licence = verifyLicence(token, options.publicKey);
+    if (!licence)
+      return Response.json({ error: "invalid_licence" }, { status: 401 });
+    const isDeleteAll =
+      init?.method === "DELETE" && url.pathname === "/v1/sync/data";
+    if (!isDeleteAll && licence.expiresAt <= options.getNow()) {
+      return Response.json({ error: "licence_expired" }, { status: 401 });
+    }
+    if (isDeleteAll) {
+      db.prepare("DELETE FROM sync_envelopes WHERE subscription_id = ?").run(
+        licence.subscriptionId,
+      );
+      db.prepare(
+        "DELETE FROM sync_snapshot_chunks WHERE snapshot_id IN (SELECT snapshot_id FROM sync_snapshots WHERE subscription_id = ?)",
+      ).run(licence.subscriptionId);
+      db.prepare("DELETE FROM sync_snapshots WHERE subscription_id = ?").run(
+        licence.subscriptionId,
+      );
+      db.prepare("DELETE FROM sync_devices WHERE subscription_id = ?").run(
+        licence.subscriptionId,
+      );
+      return Response.json({ deleted: true, ok: true });
+    }
+    db.prepare(
+      `INSERT INTO sync_devices (subscription_id, device_id, device_name, platform, last_seen_at, revoked)
+       VALUES (?, ?, ?, ?, ?, 0)
+       ON CONFLICT (subscription_id, device_id) DO UPDATE SET last_seen_at = excluded.last_seen_at`,
+    ).run(
+      licence.subscriptionId,
+      licence.deviceId,
+      headers.get("X-Teyrin-Device-Name") ?? "Computer",
+      headers.get("X-Teyrin-Platform") ?? "macos",
+      new Date(options.getNow()).toISOString(),
+    );
+
+    if (init?.method === "POST" && url.pathname === "/v1/sync/push") {
+      const body = JSON.parse(String(init.body)) as {
+        envelopes: {
+          id: string;
+          kind: string;
+          revision: number;
+          updatedAt: string;
+        }[];
+        namespaceId: string;
+      };
+      let accepted = 0;
+      for (const env of body.envelopes) {
+        const res = db
+          .prepare(
+            `INSERT OR IGNORE INTO sync_envelopes (subscription_id, namespace_id, record_id, record_kind, revision, device_id, envelope_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            licence.subscriptionId,
+            body.namespaceId,
+            env.id,
+            env.kind,
+            env.revision,
+            licence.deviceId,
+            JSON.stringify(env),
+            env.updatedAt,
+          );
+        if (Number(res.changes ?? 0) > 0) {
+          accepted += 1;
+          db.prepare(
+            "DELETE FROM sync_envelopes WHERE subscription_id = ? AND namespace_id = ? AND record_id = ? AND device_id = ? AND revision < ?",
+          ).run(
+            licence.subscriptionId,
+            body.namespaceId,
+            env.id,
+            licence.deviceId,
+            env.revision,
+          );
+        }
+      }
+      const maxRow = db
+        .prepare(
+          "SELECT COALESCE(MAX(seq), 0) AS m FROM sync_envelopes WHERE subscription_id = ? AND namespace_id = ?",
+        )
+        .get(licence.subscriptionId, body.namespaceId) as { m: number };
+      return Response.json({ accepted, cursor: maxRow.m });
+    }
+
+    if (init?.method === "GET" && url.pathname === "/v1/sync/pull") {
+      const ns = url.searchParams.get("namespaceId") ?? "";
+      const cursor = Number(url.searchParams.get("cursor") ?? "0");
+      const limit = Number(url.searchParams.get("limit") ?? "200");
+      const rows = db
+        .prepare(
+          "SELECT seq, envelope_json FROM sync_envelopes WHERE subscription_id = ? AND namespace_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
+        )
+        .all(licence.subscriptionId, ns, cursor, limit) as {
+        envelope_json: string;
+        seq: number;
+      }[];
+      return Response.json({
+        envelopes: rows.map((r) => JSON.parse(r.envelope_json)),
+        nextCursor: rows.at(-1)?.seq ?? cursor,
+      });
+    }
+
+    if (
+      init?.method === "POST" &&
+      url.pathname === "/v1/sync/snapshots/start"
+    ) {
+      const body = JSON.parse(String(init.body)) as {
+        label: string;
+        namespaceId: string;
+      };
+      const snapshotId = `snap_${randomUUID()}`;
+      const createdAt = new Date(options.getNow()).toISOString();
+      const expiresAt = new Date(
+        options.getNow() + 30 * 86_400_000,
+      ).toISOString();
+      db.prepare(
+        "INSERT INTO sync_snapshots (snapshot_id, subscription_id, namespace_id, label, record_count, status, created_at, expires_at) VALUES (?, ?, ?, ?, 0, 'pending', ?, ?)",
+      ).run(
+        snapshotId,
+        licence.subscriptionId,
+        body.namespaceId,
+        body.label,
+        createdAt,
+        expiresAt,
+      );
+      return Response.json(
+        { createdAt, expiresAt, snapshotId },
+        { status: 201 },
+      );
+    }
+
+    const chunkMatch = /^\/v1\/sync\/snapshots\/([^/]+)\/chunk$/u.exec(
+      url.pathname,
+    );
+    if (init?.method === "POST" && chunkMatch?.[1]) {
+      const body = JSON.parse(String(init.body)) as {
+        chunkIndex: number;
+        envelopes: unknown[];
+      };
+      db.prepare(
+        "INSERT OR REPLACE INTO sync_snapshot_chunks (snapshot_id, chunk_index, chunk_json) VALUES (?, ?, ?)",
+      ).run(chunkMatch[1], body.chunkIndex, JSON.stringify(body.envelopes));
+      return Response.json({ accepted: body.envelopes.length, ok: true });
+    }
+
+    const commitMatch = /^\/v1\/sync\/snapshots\/([^/]+)\/commit$/u.exec(
+      url.pathname,
+    );
+    if (init?.method === "POST" && commitMatch?.[1]) {
+      const body = JSON.parse(String(init.body)) as { recordCount: number };
+      db.prepare(
+        "UPDATE sync_snapshots SET status = 'complete', record_count = ? WHERE snapshot_id = ?",
+      ).run(body.recordCount, commitMatch[1]);
+      const row = db
+        .prepare("SELECT * FROM sync_snapshots WHERE snapshot_id = ?")
+        .get(commitMatch[1]) as {
+        created_at: string;
+        expires_at: string;
+        label: string;
+        record_count: number;
+        snapshot_id: string;
+      };
+      return Response.json(
+        {
+          createdAt: row.created_at,
+          expiresAt: row.expires_at,
+          label: row.label,
+          recordCount: row.record_count,
+          snapshotId: row.snapshot_id,
+        },
+        { status: 201 },
+      );
+    }
+
+    if (init?.method === "POST" && url.pathname === "/v1/sync/snapshots") {
+      const body = JSON.parse(String(init.body)) as {
+        envelopes: unknown[];
+        label: string;
+        namespaceId: string;
+        recordCount?: number;
+      };
+      const snapshotId = `snap_${randomUUID()}`;
+      const createdAt = new Date(options.getNow()).toISOString();
+      const expiresAt = new Date(
+        options.getNow() + 30 * 86_400_000,
+      ).toISOString();
+      const count = body.recordCount ?? body.envelopes.length;
+      db.prepare(
+        "INSERT INTO sync_snapshots (snapshot_id, subscription_id, namespace_id, label, record_count, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'complete', ?, ?)",
+      ).run(
+        snapshotId,
+        licence.subscriptionId,
+        body.namespaceId,
+        body.label,
+        count,
+        createdAt,
+        expiresAt,
+      );
+      db.prepare(
+        "INSERT INTO sync_snapshot_chunks (snapshot_id, chunk_index, chunk_json) VALUES (?, 0, ?)",
+      ).run(snapshotId, JSON.stringify(body.envelopes));
+      return Response.json(
+        {
+          createdAt,
+          expiresAt,
+          label: body.label,
+          recordCount: count,
+          snapshotId,
+        },
+        { status: 201 },
+      );
+    }
+
+    if (init?.method === "GET" && url.pathname === "/v1/sync/snapshots") {
+      const ns = url.searchParams.get("namespaceId") ?? "";
+      const rows = db
+        .prepare(
+          "SELECT * FROM sync_snapshots WHERE subscription_id = ? AND namespace_id = ? AND status = 'complete' ORDER BY created_at DESC",
+        )
+        .all(licence.subscriptionId, ns) as {
+        created_at: string;
+        expires_at: string;
+        label: string;
+        record_count: number;
+        snapshot_id: string;
+      }[];
+      return Response.json({
+        snapshots: rows.map((r) => ({
+          createdAt: r.created_at,
+          expiresAt: r.expires_at,
+          label: r.label,
+          recordCount: r.record_count,
+          snapshotId: r.snapshot_id,
+        })),
+      });
+    }
+
+    const snapMatch = /^\/v1\/sync\/snapshots\/([^/]+)$/u.exec(url.pathname);
+    if (init?.method === "GET" && snapMatch?.[1]) {
+      const idx = Number(url.searchParams.get("chunkIndex") ?? "0");
+      const chunk = db
+        .prepare(
+          "SELECT chunk_json FROM sync_snapshot_chunks WHERE snapshot_id = ? AND chunk_index = ?",
+        )
+        .get(snapMatch[1], idx) as { chunk_json: string } | undefined;
+      if (!chunk) return Response.json({ error: "not_found" }, { status: 404 });
+      const next = db
+        .prepare(
+          "SELECT 1 FROM sync_snapshot_chunks WHERE snapshot_id = ? AND chunk_index = ?",
+        )
+        .get(snapMatch[1], idx + 1);
+      return Response.json({
+        envelopes: JSON.parse(chunk.chunk_json),
+        hasMore: Boolean(next),
+      });
+    }
+
+    if (init?.method === "DELETE" && snapMatch?.[1]) {
+      db.prepare("DELETE FROM sync_snapshot_chunks WHERE snapshot_id = ?").run(
+        snapMatch[1],
+      );
+      db.prepare("DELETE FROM sync_snapshots WHERE snapshot_id = ?").run(
+        snapMatch[1],
+      );
+      return Response.json({ deleted: true, ok: true });
+    }
+
+    return Response.json({ error: "not_found" }, { status: 404 });
+  };
+
+  return {
+    close: () => db.close(),
+    countRows: (table: string) =>
+      (
+        db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as {
+          cnt: number;
+        }
+      ).cnt,
+    fetcher,
+    hasLocalSyncService: existsSync(schemaPath),
+    usedRealService: false,
+  };
+}
+
+async function createRealComputer(options: {
+  readonly baseDir: string;
+  readonly deviceId: string;
+  readonly deviceName: string;
+  readonly fetcher: typeof fetch;
+  readonly getNow: () => number;
+  readonly platform: "macos" | "windows";
+  readonly privateKey: KeyObject;
+}): Promise<RealComputerFixture> {
+  const dir = join(options.baseDir, options.deviceName.replace(/\s+/gu, "_"));
+  const runtime = await FounderDesktopRuntime.create(
+    dir,
+    makeSession(options.deviceId),
+    undefined,
+    1,
+    undefined,
+    {
+      detectLocalClis: async () => [],
+      discoverOllamaModels: async () => [],
+      encryption: makeEncryption(),
+    },
+  );
+  const projects = new Map<string, LocalProjectEntry>();
+  const skills = new Map<string, CloudSyncSkillRecordV1>();
+  let expired = false;
+
+  const makeToken = (valid: boolean) => {
+    const now = options.getNow();
+    return signLicence(
+      {
+        deviceId: options.deviceId,
+        expiresAt: valid ? now + 30 * 86_400_000 : now - 5 * 86_400_000,
+        issuedAt: now - 40 * 86_400_000,
+        paidThrough: valid ? now + 30 * 86_400_000 : now - 10 * 86_400_000,
+        plan: "cloud_sync",
+        seats: 1,
+        subscriptionId: "sub_real_e2e_owner",
+        v: 1,
+      },
+      options.privateKey,
+    );
+  };
+
+  const dataBridge: CloudSyncDataBridgeV1 = {
+    applyConversation(record, applyOpts) {
+      return runtime.applyCloudSyncConversation(record, applyOpts);
+    },
+    applyProject(record: CloudSyncProjectRecordV1) {
+      const existing = [...projects.values()].find(
+        (p) =>
+          p.id === record.id ||
+          p.name.trim().toLowerCase() === record.name.trim().toLowerCase(),
+      );
+      if (existing) {
+        const changed = existing.instructions !== record.instructions;
+        if (changed) {
+          existing.instructions = record.instructions;
+          existing.updatedAt = record.updatedAt;
+        }
+        return { changed, localProjectId: existing.id };
+      }
+      const localId = `proj_${options.deviceName.slice(0, 3).toLowerCase()}_${randomUUID().slice(0, 8)}`;
+      projects.set(localId, {
+        archived: record.archived,
+        id: localId,
+        instructions: record.instructions,
+        name: record.name,
+        updatedAt: record.updatedAt,
+      });
+      return { changed: true, localProjectId: localId };
+    },
+    async applySkill(record) {
+      const existing = skills.get(record.name);
+      if (existing && existing.body === record.body) return { changed: false };
+      skills.set(record.name, record);
+      return { changed: true };
+    },
+    exportConversations(projectIds) {
+      return runtime.exportCloudSyncConversations(projectIds);
+    },
+    exportProjects() {
+      return [...projects.values()].map((p) => ({
+        archived: p.archived,
+        id: p.id,
+        instructions: p.instructions,
+        name: p.name,
+        updatedAt: p.updatedAt,
+      }));
+    },
+    async exportSkills() {
+      return [...skills.values()];
+    },
+  };
+
+  const sync = await CloudSyncRuntime.create({
+    channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+    dataBridge,
+    deviceName: options.deviceName,
+    encryption: makeEncryption(),
+    fetcher: options.fetcher,
+    file: join(dir, "cloud-sync.enc"),
+    getDeletionLicence: async (): Promise<CloudSyncDeletionLicenceV1> => ({
+      deviceId: options.deviceId,
+      token: makeToken(!expired),
+    }),
+    getPaidLicence: async (): Promise<CloudSyncPaidLicenceV1 | undefined> =>
+      expired
+        ? undefined
+        : {
+            deviceId: options.deviceId,
+            planId: "cloud_sync",
+            planName: "Cloud Sync",
+            state: "active",
+            token: makeToken(true),
+          },
+    now: options.getNow,
+    platform: options.platform,
+  });
+
+  const addChatMessage: RealComputerFixture["addChatMessage"] = (
+    conversationId,
+    msg,
+    opts,
+  ) => {
+    const projectId = opts?.projectId ?? null;
+    if (msg.role === "user") {
+      const exec = runtime.prepareChatExecution({
+        conversationId,
+        projectId,
+        prompt: msg.content,
+        routeId: opts?.routeId ?? "auto",
+        ...(msg.sensitivity === "confidential" ||
+        msg.sensitivity === "restricted"
+          ? { sensitivity: msg.sensitivity }
+          : {}),
+      });
+      runtime.settleChatExecution(exec, "failed", "test_seed_user_only");
+    } else {
+      // Append an assistant reply using the real cloud-sync continuation path (preserving sensitivity & sourceTrust).
+      const existing = runtime
+        .exportCloudSyncConversations([...projects.keys()])
+        .conversations.find((c) => c.id === conversationId);
+      const nextMessages = [
+        ...(existing?.messages ?? []),
+        {
+          content: msg.content,
+          role: "assistant" as const,
+          sensitivity: msg.sensitivity ?? "internal",
+          sourceTrust: msg.sourceTrust ?? "verified",
+        },
+      ];
+      runtime.applyCloudSyncConversation({
+        archived: existing?.archived ?? false,
+        id: conversationId,
+        messages: nextMessages,
+        metadataUpdatedAt:
+          existing?.metadataUpdatedAt ??
+          new Date(options.getNow()).toISOString(),
+        pinned: existing?.pinned ?? false,
+        projectId,
+        title: opts?.title ?? existing?.title ?? "Chat",
+        updatedAt: new Date(options.getNow()).toISOString(),
+      });
+    }
+    if (opts?.title) {
+      runtime.renameConversation(conversationId, opts.title, { projectId });
+    }
+  };
+
+  return {
+    addChatMessage,
+    close: () => runtime.close(),
+    createProject(name, instructions = "") {
+      const localId = `proj_${options.deviceName.slice(0, 3).toLowerCase()}_${randomUUID().slice(0, 8)}`;
+      projects.set(localId, {
+        archived: false,
+        id: localId,
+        instructions,
+        name,
+        updatedAt: new Date(options.getNow()).toISOString(),
+      });
+      return localId;
+    },
+    deviceId: options.deviceId,
+    projects,
+    runtime,
+    setExpired(v: boolean) {
+      expired = v;
+    },
+    sync,
+  };
+}
+
+test("Real two-FounderDesktopRuntime + SQLite D1 Cloud Sync E2E: verifies Findings #1 through #7", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-real-sync-e2e-"));
+  let nowMs = Date.parse("2026-12-27T10:00:00.000Z");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const server = await createRealSyncServer({
+    getNow: () => nowMs,
+    publicKey,
+  });
+
+  // Intercept hook for Finding #5 (mid-sync concurrent PC upload)
+  let onMacAfterPull: (() => Promise<void>) | undefined;
+  const macFetcher: typeof fetch = async (input, init) => {
+    const res = await server.fetcher(input, init);
+    if (
+      onMacAfterPull &&
+      String(input).includes("/v1/sync/pull") &&
+      init?.method === "GET"
+    ) {
+      const hook = onMacAfterPull;
+      onMacAfterPull = undefined;
+      await hook();
+    }
+    return res;
+  };
+
+  const mac = await createRealComputer({
+    baseDir: dir,
+    deviceId: "11111111-1111-4111-8111-111111111111",
+    deviceName: "Office Mac",
+    fetcher: macFetcher,
+    getNow: () => nowMs,
+    platform: "macos",
+    privateKey,
+  });
+  const pc = await createRealComputer({
+    baseDir: dir,
+    deviceId: "22222222-2222-4222-8222-222222222222",
+    deviceName: "Home PC",
+    fetcher: server.fetcher,
+    getNow: () => nowMs,
+    platform: "windows",
+    privateKey,
+  });
+
+  try {
+    assert.equal(
+      server.usedRealService || !server.hasLocalSyncService,
+      true,
+      "Expected test to exercise the real D1SyncStorageV1 + createSyncHandler when services/sync is present",
+    );
+    // -------------------------------------------------------------------------
+    // FINDING #1: Local-only chats never leave the computer; confidential & external sourceTrust preserved!
+    // -------------------------------------------------------------------------
+    mac.addChatMessage(
+      "conv_local_only",
+      {
+        content: "Private local-only salary review that must NEVER upload",
+        role: "user",
+        sensitivity: "restricted",
+      },
+      { routeId: "auto:local", title: "Local only salary review" },
+    );
+    mac.addChatMessage(
+      "conv_confidential",
+      {
+        content: "Confidential client bid figures for Project North",
+        role: "user",
+        sensitivity: "confidential",
+      },
+      { title: "Confidential bid" },
+    );
+    mac.addChatMessage("conv_confidential", {
+      content: "Web excerpt summarised from supplier page",
+      role: "assistant",
+      sensitivity: "confidential",
+      sourceTrust: "external",
+    });
+
+    // FINDING #3 (project setup): Both computers ALREADY have a project with the SAME name ("Client Work")!
+    const macProjId = mac.createProject("Client Work", "Quote in GBP.");
+    pc.createProject("Client Work", "Quote in GBP.");
+
+    const setup = await mac.sync.setupNewVault();
+    assert.equal(setup.status.localCounts.localOnlyExcluded, 1);
+
+    // -------------------------------------------------------------------------
+    // FINDING #6: Mistyped recovery key & wrong-vault key are refused with ZERO uploads!
+    // -------------------------------------------------------------------------
+    const envelopesBeforeTypo = server.countRows("sync_envelopes");
+    const flipped = setup.recoveryKey.endsWith("0") ? "1" : "0";
+    const mistyped = `${setup.recoveryKey.slice(0, -1)}${flipped}`;
+    await assert.rejects(
+      () => pc.sync.connectExistingVault(mistyped),
+      /typing mistake/iu,
+    );
+    assert.equal(server.countRows("sync_envelopes"), envelopesBeforeTypo);
+    assert.equal((await pc.sync.status()).enabled, false);
+
+    const unusedValidKey = generateSyncRecoveryKey();
+    await assert.rejects(
+      () => pc.sync.connectExistingVault(unusedValidKey),
+      /No sync vault found/iu,
+    );
+    assert.equal(server.countRows("sync_envelopes"), envelopesBeforeTypo);
+    assert.equal((await pc.sync.status()).enabled, false);
+
+    // Now connect PC with the real key!
+    await pc.sync.connectExistingVault(setup.recoveryKey);
+
+    // Verify Finding #1 on PC:
+    const pcExport = pc.runtime.exportCloudSyncConversations([
+      ...pc.projects.keys(),
+    ]);
+    assert.equal(
+      pcExport.conversations.some((c) => c.id === "conv_local_only"),
+      false,
+      "Local-only chat must NEVER arrive on PC",
+    );
+    const pcConf = pcExport.conversations.find(
+      (c) => c.id === "conv_confidential",
+    );
+    assert.ok(pcConf, "Confidential chat should arrive on PC");
+    assert.equal(
+      pcConf.messages[0]?.sensitivity,
+      "confidential",
+      "Confidential sensitivity must never downgrade",
+    );
+    assert.equal(
+      pcConf.messages[1]?.sourceTrust,
+      "external",
+      "External sourceTrust must never become user trust",
+    );
+
+    // Verify same-named projects produce ZERO idle upload loops!
+    await mac.sync.syncNow();
+    await pc.sync.syncNow();
+    for (let i = 0; i < 4; i += 1) {
+      const r1 = await mac.sync.syncNow();
+      const r2 = await pc.sync.syncNow();
+      assert.equal(
+        r1.pushed,
+        0,
+        "Mac must have 0 idle uploads with same-named project",
+      );
+      assert.equal(
+        r2.pushed,
+        0,
+        "PC must have 0 idle uploads with same-named project",
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // FINDING #3: One clash converges to EXACTLY 2 chats, 0 idle uploads over 20 rounds, 0 extra copies after 3 messages!
+    // -------------------------------------------------------------------------
+    mac.addChatMessage(
+      "conv_clash",
+      { content: "Initial shared prompt", role: "user" },
+      { projectId: macProjId, title: "Shared plan" },
+    );
+    mac.addChatMessage(
+      "conv_clash",
+      { content: "Initial shared reply", role: "assistant" },
+      { projectId: macProjId },
+    );
+    await mac.sync.syncNow();
+    await pc.sync.syncNow();
+
+    const pcProjId = [...pc.projects.values()].find(
+      (p) => p.name === "Client Work",
+    )!.id;
+    // Offline divergent edits on Mac and PC!
+    mac.addChatMessage(
+      "conv_clash",
+      { content: "Mac offline turn: confirm brick spec", role: "user" },
+      { projectId: macProjId },
+    );
+    pc.addChatMessage(
+      "conv_clash",
+      { content: "PC offline turn: confirm roof spec", role: "user" },
+      { projectId: pcProjId },
+    );
+
+    // PC syncs first, then Mac, then PC, then Mac to fully converge
+    await pc.sync.syncNow();
+    await mac.sync.syncNow();
+    await pc.sync.syncNow();
+    await mac.sync.syncNow();
+
+    const clashChats = (comp: RealComputerFixture) =>
+      comp.runtime
+        .exportCloudSyncConversations([...comp.projects.keys()])
+        .conversations.filter((c) => c.id.startsWith("conv_clash"));
+
+    assert.equal(
+      clashChats(mac).length,
+      2,
+      "Mac must converge to exactly 2 chats after one clash",
+    );
+    assert.equal(
+      clashChats(pc).length,
+      2,
+      "PC must converge to exactly 2 chats after one clash",
+    );
+    assert.deepEqual(
+      clashChats(mac)
+        .find((c) => c.id === "conv_clash")
+        ?.messages.map((m) => m.content),
+      clashChats(pc)
+        .find((c) => c.id === "conv_clash")
+        ?.messages.map((m) => m.content),
+      "Mac and PC must agree on the exact same primary branch",
+    );
+
+    // 20 idle sync rounds: ZERO uploads!
+    for (let round = 0; round < 20; round += 1) {
+      const mRes = await mac.sync.syncNow();
+      const pRes = await pc.sync.syncNow();
+      assert.equal(
+        mRes.pushed,
+        0,
+        `Mac idle round ${round + 1} must push 0 items`,
+      );
+      assert.equal(
+        pRes.pushed,
+        0,
+        `PC idle round ${round + 1} must push 0 items`,
+      );
+    }
+
+    // 3 ordinary new messages on Mac: still EXACTLY 2 chats on both!
+    for (let turn = 1; turn <= 3; turn += 1) {
+      mac.addChatMessage(
+        "conv_clash",
+        { content: `Follow-up question ${turn}`, role: "user" },
+        { projectId: macProjId },
+      );
+      await mac.sync.syncNow();
+      await pc.sync.syncNow();
+    }
+    assert.equal(clashChats(mac).length, 2);
+    assert.equal(clashChats(pc).length, 2);
+    assert.ok(
+      clashChats(pc)
+        .find((c) => c.id === "conv_clash")!
+        .messages.some((m) => m.content === "Follow-up question 3"),
+    );
+
+    // -------------------------------------------------------------------------
+    // FINDING #4: Rename, pin, archive & delete sync in 1 sync and NEVER revert!
+    // -------------------------------------------------------------------------
+    mac.addChatMessage(
+      "conv_meta_pin",
+      { content: "Chat to rename and pin", role: "user" },
+      { title: "Original title" },
+    );
+    mac.addChatMessage(
+      "conv_meta_arch",
+      { content: "Chat to archive", role: "user" },
+      { title: "Will archive" },
+    );
+    mac.addChatMessage(
+      "conv_meta_del",
+      { content: "Chat to delete across computers", role: "user" },
+      { title: "Will delete" },
+    );
+    await mac.sync.syncNow();
+    await pc.sync.syncNow();
+
+    nowMs += 5_000;
+    mac.runtime.renameConversation("conv_meta_pin", "Renamed on Mac");
+    mac.runtime.setConversationPinned("conv_meta_pin", true);
+    mac.runtime.setConversationArchived("conv_meta_arch", true);
+    mac.runtime.deleteConversation("conv_meta_del");
+
+    await mac.sync.syncNow();
+    await pc.sync.syncNow();
+
+    const pcPinSummary = pc.runtime
+      .getConversationSummaries(false)
+      .find((s) => s.id === "conv_meta_pin");
+    assert.equal(pcPinSummary?.title, "Renamed on Mac");
+    assert.equal(pcPinSummary?.pinned, true);
+
+    const pcArchExport = pc.runtime
+      .exportCloudSyncConversations([...pc.projects.keys()])
+      .conversations.find((c) => c.id === "conv_meta_arch");
+    assert.equal(pcArchExport?.archived, true);
+    assert.equal(
+      pc.runtime
+        .exportCloudSyncConversations([...pc.projects.keys()])
+        .conversations.some((c) => c.id === "conv_meta_del"),
+      false,
+      "Deleted chat must be removed on PC in one sync",
+    );
+
+    // Multiple subsequent syncs must NEVER revert rename, pin or archive!
+    for (let i = 0; i < 4; i += 1) {
+      await mac.sync.syncNow();
+      await pc.sync.syncNow();
+    }
+    const macPinAfter = mac.runtime
+      .getConversationSummaries(false)
+      .find((s) => s.id === "conv_meta_pin");
+    const pcPinAfter = pc.runtime
+      .getConversationSummaries(false)
+      .find((s) => s.id === "conv_meta_pin");
+    assert.equal(macPinAfter?.title, "Renamed on Mac");
+    assert.equal(macPinAfter?.pinned, true);
+    assert.equal(pcPinAfter?.title, "Renamed on Mac");
+    assert.equal(pcPinAfter?.pinned, true);
+
+    // -------------------------------------------------------------------------
+    // FINDING #2: Deleting a chat on Mac + replying on PC never halts sync, AND backup restore brings it back!
+    // -------------------------------------------------------------------------
+    mac.addChatMessage(
+      "conv_backup_delete",
+      { content: "Important draft before accidental delete", role: "user" },
+      { title: "Important draft" },
+    );
+    await mac.sync.syncNow();
+    await pc.sync.syncNow();
+
+    const backupBeforeDelete = await mac.sync.createBackup("Before delete");
+    // Delete on Mac while PC replies AND starts a new chat before Mac pushes deletion
+    mac.runtime.deleteConversation("conv_backup_delete");
+    pc.addChatMessage("conv_backup_delete", {
+      content: "PC reply to chat Mac already deleted",
+      role: "user",
+    });
+    pc.addChatMessage(
+      "conv_brand_new_pc",
+      { content: "New chat that must still arrive on Mac", role: "user" },
+      { title: "New PC chat" },
+    );
+    await pc.sync.syncNow();
+
+    // Mac syncs: must NOT throw "Conversation was deleted", and MUST receive conv_brand_new_pc!
+    await mac.sync.syncNow();
+    const macConvIds = mac.runtime
+      .exportCloudSyncConversations([...mac.projects.keys()])
+      .conversations.map((c) => c.id);
+    assert.ok(
+      macConvIds.includes("conv_brand_new_pc"),
+      "Sync must keep working for new chats even when another chat was deleted",
+    );
+    assert.equal(macConvIds.includes("conv_backup_delete"), false);
+
+    // Restoring the backup brings the deleted chat back cleanly!
+    const restored = await mac.sync.restoreBackup(
+      backupBeforeDelete.snapshotId,
+    );
+    assert.ok(restored.restoredConversations >= 1);
+    const macRestored = mac.runtime
+      .exportCloudSyncConversations([...mac.projects.keys()])
+      .conversations.find((c) => c.id === "conv_backup_delete");
+    assert.ok(macRestored, "Backup restore must recover deleted chat");
+    assert.equal(macRestored.messages.length, 1);
+    assert.equal(
+      macRestored.messages[0]?.content,
+      "Important draft before accidental delete",
+    );
+
+    // -------------------------------------------------------------------------
+    // FINDING #5: Concurrent PC upload landing between Mac's pull & push is NEVER missed!
+    // -------------------------------------------------------------------------
+    mac.addChatMessage(
+      "conv_mac_concurrent",
+      { content: "Mac concurrent message", role: "user" },
+      { title: "Mac concurrent" },
+    );
+    onMacAfterPull = async () => {
+      pc.addChatMessage(
+        "conv_pc_mid_sync",
+        {
+          content: "PC uploaded right between Mac pull and push",
+          role: "user",
+        },
+        { title: "PC mid-sync" },
+      );
+      await pc.sync.syncNow();
+    };
+    await mac.sync.syncNow();
+    // Next sync on Mac MUST pull `conv_pc_mid_sync` (cursor did NOT skip past PC's upload)!
+    await mac.sync.syncNow();
+    assert.ok(
+      mac.runtime
+        .exportCloudSyncConversations([...mac.projects.keys()])
+        .conversations.some((c) => c.id === "conv_pc_mid_sync"),
+      "Chat uploaded mid-sync by PC must never be missed by Mac",
+    );
+
+    // -------------------------------------------------------------------------
+    // FINDING #7: Delete all online cloud data works AFTER disabling sync AND AFTER plan expires!
+    // -------------------------------------------------------------------------
+    await mac.sync.disableOnThisComputer();
+    mac.setExpired(true);
+    const endedStatus = await mac.sync.status();
+    assert.equal(endedStatus.hasPaidPlan, false);
+    assert.equal(endedStatus.enabled, false);
+    assert.equal(endedStatus.canDeleteCloudData, true);
+
+    await mac.sync.deleteAllCloudData();
+    assert.equal(server.countRows("sync_envelopes"), 0);
+    assert.equal(server.countRows("sync_snapshots"), 0);
+    assert.equal(server.countRows("sync_snapshot_chunks"), 0);
+    assert.equal(server.countRows("sync_devices"), 0);
+  } finally {
+    mac.close();
+    pc.close();
+    server.close();
+    rmSync(dir, { force: true, maxRetries: 5, recursive: true });
+  }
+});
+
+test("Real SQLite D1 Cloud Sync E2E (Finding #8): automatic daily backups + 300 long chats + 350 KB single chat back up and restore in full on a clean computer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-real-sync-300-"));
+  let nowMs = Date.parse("2026-12-27T11:00:00.000Z");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const server = await createRealSyncServer({
+    getNow: () => nowMs,
+    publicKey,
+  });
+
+  const mac = await createRealComputer({
+    baseDir: dir,
+    deviceId: "33333333-3333-4333-8333-333333333333",
+    deviceName: "Heavy Mac",
+    fetcher: server.fetcher,
+    getNow: () => nowMs,
+    platform: "macos",
+    privateKey,
+  });
+  const cleanPc = await createRealComputer({
+    baseDir: dir,
+    deviceId: "44444444-4444-4444-8444-444444444444",
+    deviceName: "Clean PC",
+    fetcher: server.fetcher,
+    getNow: () => nowMs,
+    platform: "windows",
+    privateKey,
+  });
+
+  try {
+    // Seed 300 substantial chats (~20 KB each = ~6 MB) + 1 huge 350 KB single chat!
+    const filler = "Project specification and meeting notes summary. ".repeat(
+      200,
+    ); // ~9.8 KB per message
+    for (let i = 0; i < 300; i += 1) {
+      const id = `conv_long_${String(i).padStart(3, "0")}`;
+      mac.runtime.applyCloudSyncConversation({
+        archived: false,
+        id,
+        messages: [
+          { content: `Chat ${i} question: ${filler}`, role: "user" },
+          { content: `Chat ${i} answer: ${filler}`, role: "assistant" },
+        ],
+        metadataUpdatedAt: new Date(nowMs).toISOString(),
+        pinned: false,
+        projectId: null,
+        title: `Long chat #${i}`,
+        updatedAt: new Date(nowMs).toISOString(),
+      });
+    }
+    // 1 single chat > 350 KB (10 messages x 36 KB)
+    const hugeMessages = Array.from({ length: 10 }, (_, idx) => ({
+      content: `Mega chat turn ${idx}: ` + "M".repeat(36_000),
+      role: (idx % 2 === 0 ? "user" : "assistant") as "assistant" | "user",
+    }));
+    mac.runtime.applyCloudSyncConversation({
+      archived: false,
+      id: "conv_mega_350kb",
+      messages: hugeMessages,
+      metadataUpdatedAt: new Date(nowMs).toISOString(),
+      pinned: true,
+      projectId: null,
+      title: "Huge 350 KB chat",
+      updatedAt: new Date(nowMs).toISOString(),
+    });
+
+    // Setup triggers initial sync + first automatic daily backup (multi-part chunked upload!).
+    const setup = await mac.sync.setupNewVault();
+    assert.equal(setup.syncResult.skipped.length, 0);
+    assert.ok(
+      setup.status.lastAutoBackupAt,
+      "Automatic daily backup must run automatically",
+    );
+
+    const snapsDay1 = await mac.sync.listBackups();
+    assert.equal(snapsDay1.length, 1);
+    assert.ok(snapsDay1[0]!.label.startsWith("Automatic daily backup"));
+    assert.equal(snapsDay1[0]!.recordCount, 301);
+
+    // 1 hour later: should NOT create a duplicate daily backup.
+    nowMs += 60 * 60 * 1_000;
+    await mac.sync.syncNow();
+    assert.equal((await mac.sync.listBackups()).length, 1);
+
+    // +25 hours later: MUST create the next day's automatic backup!
+    nowMs += 25 * 60 * 60 * 1_000;
+    await mac.sync.syncNow();
+    assert.equal((await mac.sync.listBackups()).length, 2);
+
+    // Clean computer connects and restores the 301-chat multi-MB backup in full!
+    const backupToRestore = snapsDay1[0]!;
+    await cleanPc.sync.connectExistingVault(setup.recoveryKey);
+    const restoreRes = await cleanPc.sync.restoreBackup(
+      backupToRestore.snapshotId,
+    );
+    assert.ok(restoreRes.restoredConversations >= 0);
+
+    const cleanChats = cleanPc.runtime.exportCloudSyncConversations([
+      ...cleanPc.projects.keys(),
+    ]).conversations;
+    assert.equal(
+      cleanChats.length,
+      301,
+      "All 300 long chats + the 350 KB mega chat must be restored in full",
+    );
+    const megaRestored = cleanChats.find((c) => c.id === "conv_mega_350kb");
+    assert.ok(megaRestored);
+    assert.equal(megaRestored.messages.length, 10);
+    assert.equal(megaRestored.messages[9]?.content, hugeMessages[9]?.content);
+  } finally {
+    mac.close();
+    cleanPc.close();
+    server.close();
+    rmSync(dir, { force: true, maxRetries: 5, recursive: true });
+  }
+});

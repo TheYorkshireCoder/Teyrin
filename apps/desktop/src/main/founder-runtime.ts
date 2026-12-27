@@ -1549,14 +1549,15 @@ export class FounderDesktopRuntime {
 
   public exportCloudSyncConversations(
     projectIds: readonly string[],
-  ): readonly executionOps.CloudSyncConversationRecordV1[] {
+  ): executionOps.CloudSyncConversationsExportV1 {
     return executionOps.exportCloudSyncConversations(this.#ctx, projectIds);
   }
 
   public applyCloudSyncConversation(
     record: executionOps.CloudSyncConversationRecordV1,
+    options?: executionOps.CloudSyncApplyConversationOptionsV1,
   ): executionOps.CloudSyncApplyConversationResultV1 {
-    return executionOps.applyCloudSyncConversation(this.#ctx, record);
+    return executionOps.applyCloudSyncConversation(this.#ctx, record, options);
   }
 
   public reserveAttachmentConversation(): string {
@@ -2818,6 +2819,10 @@ export class FounderDesktopRuntime {
     allow: unknown,
   ): Promise<readonly McpServerViewV1[]> {
     return integrationOps.setMcpServerAllowReadOnly(this.#ctx, id, allow);
+  }
+
+  public async listMcpAutoReadOnlyRuns(serverId?: unknown) {
+    return integrationOps.listMcpAutoReadOnlyRuns(this.#ctx, serverId);
   }
 
   public async testMcpServer(id: unknown): Promise<readonly McpServerViewV1[]> {

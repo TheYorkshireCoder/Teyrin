@@ -54,7 +54,12 @@ test("Phase S2 E2EE: round-trips encrypted records, rejects tampering, and block
       }),
     /API key/u,
   );
-  // Expanded secret screening: OpenAI/DeepSeek, Anthropic, AWS, Google, GitHub, Slack, PEM, DB URI
+  // Expanded secret screening: OpenAI/DeepSeek, Anthropic, AWS, Google, GitHub, GitLab, JWT, Slack, PEM, DB URI
+  const fakeJwt = [
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+    "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IlRlc3QifQ",
+    "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+  ].join(".");
   const forbiddenSamples = [
     ["sk", "1234567890abcdef1234567890"].join("-"),
     ["sk", "proj", "1234567890abcdef1234567890"].join("-"),
@@ -63,6 +68,8 @@ test("Phase S2 E2EE: round-trips encrypted records, rejects tampering, and block
     ["AIza", "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe"].join(""),
     ["GOCSPX", "1234567890abcdefghij"].join("-"),
     ["ghp", "1234567890abcdef1234567890abcdef1234"].join("_"),
+    ["glpat", "AbCdEfGh123456789012"].join("-"),
+    fakeJwt,
     ["xoxb", "1234567890", "1234567890", "abcdefghijklmnop"].join("-"),
     ["-----BEGIN", "OPENSSH PRIVATE KEY-----"].join(" "),
     "postgres://app:supersecret99@db.example.com:5432/prod",
@@ -78,6 +85,13 @@ test("Phase S2 E2EE: round-trips encrypted records, rejects tampering, and block
       `expected secret scanner to reject sample starting with ${sample.slice(0, 12)}`,
     );
   }
+
+  // Finding #6: Checksummed recovery key catches any 1-character typo immediately.
+  const flippedChar = key.endsWith("0") ? "1" : "0";
+  const mistypedKey = `${key.slice(0, -1)}${flippedChar}`;
+  assert.throws(() => deriveSyncKeys(mistypedKey), /typing mistake/iu);
+  const bodyTypo = `${key.slice(0, 12)}${key[12] === "A" ? "B" : "A"}${key.slice(13)}`;
+  assert.throws(() => deriveSyncKeys(bodyTypo), /typing mistake/iu);
   assert.throws(
     () =>
       encryptSyncRecord(keys, {

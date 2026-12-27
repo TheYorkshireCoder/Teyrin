@@ -613,6 +613,7 @@ const MCP_NAME_STOP_WORDS = new Set([
   "app",
   "cloud",
   "com",
+  "company",
   "connector",
   "data",
   "dev",
@@ -661,7 +662,24 @@ const AMBIGUOUS_ENGLISH_SERVER_GUARDS: Readonly<
     positiveContextRe:
       /\b(?:neon\.tech|postgres|postgresql|database|branch|sql|tables?|query|mcp)\b/iu,
   },
+  stripe: {
+    negativeRe:
+      /\bstripe(?:d|s)?\s+(?:pattern|patterns|rows?|table|zebra|background|style|styling|css|gradient|border|effect|lines?|bars?)\b/iu,
+    positiveContextRe:
+      /\b(?:stripe\.com|payments?|invoices?|subscriptions?|checkout|refunds?|customers?|charges?|billing|prices?|products?|payouts?|webhooks?|balance|disputes?|mcp)\b/iu,
+  },
 };
+
+function isDirectlyAddressedServer(
+  prompt: string,
+  serverWord: string,
+): boolean {
+  const escaped = serverWord.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(
+    `\\b(?:use|using|check|checking|ask|open|query|search|look\\s+up|connect\\s+to|in|from|on|via)\\s+(?:my\\s+|our\\s+|the\\s+)?${escaped}\\b`,
+    "iu",
+  ).test(prompt);
+}
 
 const MCP_INTENT_SERVER_RULES: readonly {
   readonly excludeRe?: RegExp;
@@ -697,7 +715,7 @@ const MCP_INTENT_SERVER_RULES: readonly {
   {
     promptRe: /\b(?:deployments?|preview\s+urls?|build\s+logs?)\b/iu,
     secondaryRe:
-      /\b(?:latest|recent|failed|live|production|check|list|status|vercel|netlify|railway|cloudflare)\b/iu,
+      /\b(?:last|latest|recent|fail(?:ed|ure|ing)?|broken|live|production|check|list|status|vercel|netlify|railway|cloudflare)\b/iu,
     serverRe: /(?:vercel|netlify|railway|cloudflare)/iu,
   },
   {
@@ -742,19 +760,23 @@ export function isMcpToolExplicitlyRequested(
   const ambiguousGuard = AMBIGUOUS_ENGLISH_SERVER_GUARDS[normalizedServer];
 
   // 1. Exact phrase match treating spaces, dots, hyphens, and underscores alike
-  //    (with disambiguation for common English/CSS words like "linear" or "close").
+  //    (with disambiguation for common English/CSS words like "linear" or "stripe").
   if (normalizedPrompt.includes(` ${normalizedServer} `)) {
     if (!ambiguousGuard) return true;
+    const blockedByNegative =
+      ambiguousGuard.negativeRe !== undefined &&
+      ambiguousGuard.negativeRe.test(prompt);
     if (
-      (!ambiguousGuard.negativeRe || !ambiguousGuard.negativeRe.test(prompt)) &&
-      ambiguousGuard.positiveContextRe.test(prompt)
+      !blockedByNegative &&
+      (ambiguousGuard.positiveContextRe.test(prompt) ||
+        isDirectlyAddressedServer(prompt, normalizedServer))
     ) {
       return true;
     }
   }
 
   // 2. Match distinctive words from multi-word server slugs, skipping ambiguous
-  //    English/CSS words unless their positive context also matches.
+  //    English/CSS words unless their positive context or direct address matches.
   const serverWords = normalizedServer
     .split(" ")
     .filter((word) => word.length >= 4 && !MCP_NAME_STOP_WORDS.has(word));
@@ -764,9 +786,12 @@ export function isMcpToolExplicitlyRequested(
       if (!normalizedPrompt.includes(` ${word} `)) return false;
       const wordGuard = AMBIGUOUS_ENGLISH_SERVER_GUARDS[word];
       if (!wordGuard) return true;
+      const blockedByNegative =
+        wordGuard.negativeRe !== undefined && wordGuard.negativeRe.test(prompt);
       return (
-        (!wordGuard.negativeRe || !wordGuard.negativeRe.test(prompt)) &&
-        wordGuard.positiveContextRe.test(prompt)
+        !blockedByNegative &&
+        (wordGuard.positiveContextRe.test(prompt) ||
+          isDirectlyAddressedServer(prompt, word))
       );
     })
   ) {

@@ -8,6 +8,7 @@ import type {
   DataClassification,
   PublicEvidenceReceiptSourceV1,
   SourceCitation,
+  SourceTrust,
   WorkspaceFileSummaryV1,
 } from "@teyrin/contracts" with {
   "resolution-mode": "import",
@@ -2842,33 +2843,135 @@ export function rtRestoredCitations(
 export interface CloudSyncConversationMessageV1 {
   readonly content: string;
   readonly role: "assistant" | "user";
+  readonly sensitivity?: DataClassification;
+  readonly sourceTrust?: SourceTrust;
 }
 
 export interface CloudSyncConversationRecordV1 {
   readonly archived: boolean;
+  readonly deleted?: boolean;
+  readonly deletedAt?: string;
   readonly id: string;
   readonly messages: readonly CloudSyncConversationMessageV1[];
+  readonly metadataUpdatedAt?: string;
   readonly pinned: boolean;
   readonly projectId: string | null;
   readonly title: string;
   readonly updatedAt: string;
 }
 
-export interface CloudSyncApplyConversationResultV1 {
-  readonly action: "conflict_copy" | "created" | "unchanged" | "updated";
+export interface CloudSyncDeletedConversationV1 {
   readonly conversationId: string;
+  readonly deletedAt: string;
+  readonly projectId: string | null;
+}
+
+export interface CloudSyncConversationsExportV1 {
+  readonly conversations: readonly CloudSyncConversationRecordV1[];
+  readonly deletions: readonly CloudSyncDeletedConversationV1[];
+  readonly skippedLocalOnly: readonly {
+    readonly id: string;
+    readonly title: string;
+  }[];
+}
+
+export interface CloudSyncApplyConversationOptionsV1 {
+  readonly applyRemoteDeletions?: boolean;
+  readonly mode?: "restore" | "sync";
+}
+
+export interface CloudSyncApplyConversationResultV1 {
+  readonly action:
+    "conflict_copy" | "created" | "deleted" | "unchanged" | "updated";
+  readonly conversationId: string;
+  readonly keptLocalAsPrimary?: boolean;
+}
+
+function isValidClassification(value: unknown): value is DataClassification {
+  return (
+    value === "public" ||
+    value === "internal" ||
+    value === "confidential" ||
+    value === "restricted"
+  );
+}
+
+function isValidSourceTrust(value: unknown): value is SourceTrust {
+  return value === "user" || value === "verified" || value === "external";
+}
+
+function resolveImportedSensitivity(
+  msg: CloudSyncConversationMessageV1,
+): DataClassification {
+  const incoming: DataClassification = isValidClassification(msg.sensitivity)
+    ? msg.sensitivity
+    : "internal";
+  if (msg.role === "user") {
+    const detected = classifyUserPrompt(msg.content).classification;
+    return highestDataClassification([incoming, detected]);
+  }
+  return incoming;
+}
+
+function resolveImportedSourceTrust(
+  msg: CloudSyncConversationMessageV1,
+): SourceTrust {
+  if (isValidSourceTrust(msg.sourceTrust)) {
+    return msg.sourceTrust;
+  }
+  return msg.role === "user" ? "user" : "verified";
+}
+
+function firstDivergentMessageIndex(
+  a: readonly CloudSyncConversationMessageV1[],
+  b: readonly CloudSyncConversationMessageV1[],
+): number {
+  const minLen = Math.min(a.length, b.length);
+  for (let i = 0; i < minLen; i += 1) {
+    if (a[i]?.role !== b[i]?.role || a[i]?.content !== b[i]?.content) {
+      return i;
+    }
+  }
+  return minLen;
+}
+
+function deterministicBranchKey(
+  messages: readonly CloudSyncConversationMessageV1[],
+  divIdx: number,
+): string {
+  const pivot = messages[divIdx];
+  const pivotText = pivot ? `${pivot.role}:${pivot.content}` : "";
+  return createHash("sha256").update(pivotText, "utf8").digest("hex");
+}
+
+function canonicalMessageHistoryHash(
+  messages: readonly CloudSyncConversationMessageV1[],
+): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify(
+        messages.map((m) => ({ content: m.content, role: m.role })),
+      ),
+      "utf8",
+    )
+    .digest("hex");
 }
 
 /**
- * Exports all non-incognito conversations for encrypted cloud sync across
- * root and every supplied project partition.
+ * Exports all sync-eligible conversations (excluding Incognito, Private Vault,
+ * and Local-only / restricted chats) plus deletion tombstones across root and
+ * every supplied project partition.
  */
 export function exportCloudSyncConversations(
   ctx: FounderRuntimeContext,
   projectIds: readonly string[],
-): readonly CloudSyncConversationRecordV1[] {
+): CloudSyncConversationsExportV1 {
   const seenIds = new Set<string>();
-  const out: CloudSyncConversationRecordV1[] = [];
+  const seenDeletions = new Set<string>();
+  const conversations: CloudSyncConversationRecordV1[] = [];
+  const deletions: CloudSyncDeletedConversationV1[] = [];
+  const skippedLocalOnly: { readonly id: string; readonly title: string }[] =
+    [];
   const scopes: readonly (string | null)[] = [null, ...projectIds];
 
   for (const projectId of scopes) {
@@ -2885,14 +2988,38 @@ export function exportCloudSyncConversations(
         !id ||
         seenIds.has(id) ||
         id.startsWith("incog_") ||
-        id.startsWith("private_")
+        id.startsWith("private_") ||
+        id.startsWith("vault_")
       ) {
         continue;
       }
       seenIds.add(id);
-      const projected = targetCtx.state.founderState
-        .loadConversation(id)
-        .project(targetCtx.state.session.scope, id);
+      let projected;
+      try {
+        projected = targetCtx.state.founderState
+          .loadConversation(id)
+          .project(targetCtx.state.session.scope, id);
+      } catch {
+        continue;
+      }
+
+      // Finding #1: Local-only / restricted conversations NEVER leave this computer.
+      const hasRestrictedMessage = projected.some(
+        (entry) => entry.message.sensitivity === "restricted",
+      );
+      const hasLocalOnlyRun = targetCtx.state.founderState
+        .listChatRuns(id)
+        .some(
+          (run) =>
+            run.request.inputClassification === "restricted" ||
+            run.request.modelRoute === "local_only" ||
+            run.request.modelRoute === "auto:local",
+        );
+      if (hasRestrictedMessage || hasLocalOnlyRun) {
+        skippedLocalOnly.push({ id, title: summary.title });
+        continue;
+      }
+
       const messages: CloudSyncConversationMessageV1[] = [];
       for (const entry of projected) {
         if (
@@ -2903,22 +3030,45 @@ export function exportCloudSyncConversations(
           messages.push({
             content: entry.message.content,
             role: entry.message.role,
+            sensitivity: entry.message.sensitivity,
+            sourceTrust: entry.message.sourceTrust,
           });
         }
       }
       if (messages.length === 0) continue;
-      out.push({
+      conversations.push({
         archived: summary.archived === true,
         id,
         messages,
+        metadataUpdatedAt: summary.metadataUpdatedAt ?? summary.updatedAt,
         pinned: summary.pinned === true,
         projectId: projectId ?? summary.projectId ?? null,
         title: summary.title,
         updatedAt: summary.updatedAt,
       });
     }
+
+    for (const del of targetCtx.state.founderState.listDeletedConversations()) {
+      const id = del.conversationId;
+      if (
+        !id ||
+        seenDeletions.has(id) ||
+        seenIds.has(id) ||
+        id.startsWith("incog_") ||
+        id.startsWith("private_") ||
+        id.startsWith("vault_")
+      ) {
+        continue;
+      }
+      seenDeletions.add(id);
+      deletions.push({
+        conversationId: id,
+        deletedAt: del.deletedAt,
+        projectId: projectId ?? del.projectId ?? null,
+      });
+    }
   }
-  return out;
+  return { conversations, deletions, skippedLocalOnly };
 }
 
 function messagesPrefixMatch(
@@ -2938,22 +3088,34 @@ function messagesPrefixMatch(
 }
 
 /**
- * Applies a decrypted synced conversation record into local storage.
- * - Creates missing conversations cleanly.
- * - Appends strictly newer continuation messages cleanly.
- * - Preserves divergent offline edits from another computer as a labelled
- *   conflict copy instead of overwriting local messages.
+ * Applies a decrypted synced conversation record (or deletion tombstone) into
+ * local storage with strict privacy preservation and deterministic convergence:
+ * - Preserves message `sensitivity` and `sourceTrust` (never downgrading).
+ * - Handles locally deleted chats cleanly (skips on sync; un-tombstones on
+ *   explicit backup restore).
+ * - Uses a deterministic first-differing-message hash rule for offline clashes
+ *   so every computer converges to the exact same primary chat + one sync copy.
+ * - Tracks title/pin/archive timestamps via `metadataUpdatedAt` so changes sync
+ *   cleanly and never revert.
  */
 export function applyCloudSyncConversation(
   ctx: FounderRuntimeContext,
   record: CloudSyncConversationRecordV1,
+  options?: CloudSyncApplyConversationOptionsV1,
 ): CloudSyncApplyConversationResultV1 {
+  const mode = options?.mode ?? "sync";
+  const applyRemoteDeletions = options?.applyRemoteDeletions !== false;
   const safeId = /^[A-Za-z0-9_-]{1,120}$/u.test(record.id)
     ? record.id
     : `sync_${createHash("sha256").update(record.id).digest("hex").slice(0, 16)}`;
-  if (safeId.startsWith("incog_") || safeId.startsWith("private_")) {
+  if (
+    safeId.startsWith("incog_") ||
+    safeId.startsWith("private_") ||
+    safeId.startsWith("vault_")
+  ) {
     return { action: "unchanged", conversationId: safeId };
   }
+
   let targetCtx: FounderRuntimeContext;
   try {
     targetCtx = resolveProjectContext(ctx, record.projectId ?? null);
@@ -2961,56 +3123,168 @@ export function applyCloudSyncConversation(
     targetCtx = resolveProjectContext(ctx, null);
   }
 
-  const summaries = targetCtx.state.founderState.listConversations("all");
-  const existingSummary = summaries.find((s) => s.conversationId === safeId);
+  // Handle synced deletions (Finding #4)
+  if (record.deleted === true) {
+    if (mode === "restore" || !applyRemoteDeletions) {
+      return { action: "unchanged", conversationId: safeId };
+    }
+    if (targetCtx.state.founderState.isConversationDeleted(safeId)) {
+      return { action: "unchanged", conversationId: safeId };
+    }
+    const targetSummary = targetCtx.state.founderState
+      .listConversations("all")
+      .find((s) => s.conversationId === safeId);
+    if (targetSummary) {
+      targetCtx.state.founderState.deleteConversation(
+        safeId,
+        record.deletedAt ?? record.updatedAt,
+      );
+      return { action: "deleted", conversationId: safeId };
+    }
+    if (record.projectId !== null) {
+      const rootCtx = resolveProjectContext(ctx, null);
+      if (
+        !rootCtx.state.founderState.isConversationDeleted(safeId) &&
+        rootCtx.state.founderState
+          .listConversations("all")
+          .some((s) => s.conversationId === safeId)
+      ) {
+        rootCtx.state.founderState.deleteConversation(
+          safeId,
+          record.deletedAt ?? record.updatedAt,
+        );
+        return { action: "deleted", conversationId: safeId };
+      }
+    }
+    return { action: "unchanged", conversationId: safeId };
+  }
+
+  const buildFreshStore = (
+    targetId: string,
+    messages: readonly CloudSyncConversationMessageV1[],
+  ) => {
+    const store = new targetCtx.state.contextEngine.ConversationEventStore();
+    const attestationIds: string[] = [];
+    for (const msg of messages) {
+      const event = store.addMessage(targetCtx.state.session.scope, targetId, {
+        content: msg.content,
+        role: msg.role,
+        sensitivity: resolveImportedSensitivity(msg),
+        sourcePointers: [],
+        sourceTrust: resolveImportedSourceTrust(msg),
+      });
+      attestationIds.push(event.id);
+    }
+    return { attestationIds, store };
+  };
 
   const writeNewConversation = (
     targetId: string,
     title: string,
     messages: readonly CloudSyncConversationMessageV1[],
+    meta: {
+      readonly archived: boolean;
+      readonly metadataUpdatedAt: string;
+      readonly pinned: boolean;
+    },
   ) => {
     targetCtx.state.founderState.bindConversationOrigin(targetId);
-    const aggregate = targetCtx.state.founderState.loadConversation(targetId);
-    for (const msg of messages) {
-      aggregate.addMessage(targetCtx.state.session.scope, targetId, {
-        content: msg.content,
-        role: msg.role,
-        sensitivity: "internal",
-        sourcePointers: [],
-        sourceTrust: "user",
+    const { attestationIds, store } = buildFreshStore(targetId, messages);
+    targetCtx.state.founderState.saveConversationWithClassificationAttestations(
+      store,
+      targetId,
+      attestationIds,
+    );
+    try {
+      targetCtx.state.founderState.setConversationMetadataForSync(targetId, {
+        archived: meta.archived,
+        metadataUpdatedAt: meta.metadataUpdatedAt,
+        pinned: meta.pinned,
+        title: title.trim().slice(0, 120) || "Synced chat",
       });
-    }
-    targetCtx.state.founderState.saveConversation(aggregate, targetId);
-    if (title.trim()) {
-      try {
-        targetCtx.state.founderState.renameConversation(
-          targetId,
-          title.trim().slice(0, 120),
-        );
-      } catch {
-        // Non-fatal
-      }
-    }
-    if (record.pinned) {
-      try {
-        targetCtx.state.founderState.setConversationPinned(targetId, true);
-      } catch {
-        // Non-fatal
-      }
-    }
-    if (record.archived) {
-      try {
-        targetCtx.state.founderState.setConversationArchived(targetId, true);
-      } catch {
-        // Non-fatal
-      }
+    } catch {
+      // Non-fatal
     }
   };
 
-  if (!existingSummary) {
-    writeNewConversation(safeId, record.title, record.messages);
+  const replaceConversation = (
+    targetId: string,
+    title: string,
+    messages: readonly CloudSyncConversationMessageV1[],
+    meta: {
+      readonly archived: boolean;
+      readonly metadataUpdatedAt: string;
+      readonly pinned: boolean;
+    },
+  ) => {
+    targetCtx.state.founderState.bindConversationOrigin(targetId);
+    const { attestationIds, store } = buildFreshStore(targetId, messages);
+    targetCtx.state.founderState.replaceConversationForSyncConflict(
+      targetId,
+      store,
+      attestationIds,
+    );
+    try {
+      targetCtx.state.founderState.setConversationMetadataForSync(targetId, {
+        archived: meta.archived,
+        metadataUpdatedAt: meta.metadataUpdatedAt,
+        pinned: meta.pinned,
+        title: title.trim().slice(0, 120) || "Synced chat",
+      });
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const incomingMeta = {
+    archived: record.archived === true,
+    metadataUpdatedAt: record.metadataUpdatedAt ?? record.updatedAt,
+    pinned: record.archived === true ? false : record.pinned === true,
+  };
+
+  // Finding #2: Handle locally deleted conversations gracefully.
+  if (targetCtx.state.founderState.isConversationDeleted(safeId)) {
+    if (mode !== "restore") {
+      return { action: "unchanged", conversationId: safeId };
+    }
+    targetCtx.state.founderState.restoreDeletedConversation(safeId);
+    replaceConversation(safeId, record.title, record.messages, incomingMeta);
     return { action: "created", conversationId: safeId };
   }
+
+  const summaries = targetCtx.state.founderState.listConversations("all");
+  const existingSummary = summaries.find((s) => s.conversationId === safeId);
+
+  if (!existingSummary) {
+    writeNewConversation(safeId, record.title, record.messages, incomingMeta);
+    return { action: "created", conversationId: safeId };
+  }
+
+  const applyMetadataIfNewer = (): boolean => {
+    const incomingTitle = record.title.trim().slice(0, 120);
+    const metaDiffers =
+      (Boolean(incomingTitle) && incomingTitle !== existingSummary.title) ||
+      incomingMeta.pinned !== (existingSummary.pinned === true) ||
+      incomingMeta.archived !== (existingSummary.archived === true);
+    if (!metaDiffers) return false;
+    const localMetaMs =
+      Date.parse(
+        existingSummary.metadataUpdatedAt ?? existingSummary.updatedAt,
+      ) || 0;
+    const remoteMetaMs = Date.parse(incomingMeta.metadataUpdatedAt) || 0;
+    if (remoteMetaMs <= localMetaMs) return false;
+    try {
+      targetCtx.state.founderState.setConversationMetadataForSync(safeId, {
+        archived: incomingMeta.archived,
+        metadataUpdatedAt: incomingMeta.metadataUpdatedAt,
+        pinned: incomingMeta.pinned,
+        title: incomingTitle || existingSummary.title,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   const existingProjected = targetCtx.state.founderState
     .loadConversation(safeId)
@@ -3018,7 +3292,14 @@ export function applyCloudSyncConversation(
   const localMessages: CloudSyncConversationMessageV1[] =
     existingProjected.flatMap((entry) =>
       entry.message.role === "user" || entry.message.role === "assistant"
-        ? [{ content: entry.message.content, role: entry.message.role }]
+        ? [
+            {
+              content: entry.message.content,
+              role: entry.message.role,
+              sensitivity: entry.message.sensitivity,
+              sourceTrust: entry.message.sourceTrust,
+            },
+          ]
         : [],
     );
 
@@ -3027,47 +3308,7 @@ export function applyCloudSyncConversation(
     localMessages.length === record.messages.length &&
     messagesPrefixMatch(localMessages, record.messages)
   ) {
-    let changed = false;
-    const remoteNewer =
-      Date.parse(record.updatedAt) > Date.parse(existingSummary.updatedAt);
-    if (remoteNewer) {
-      if (
-        record.title.trim() &&
-        record.title.trim() !== existingSummary.title
-      ) {
-        try {
-          targetCtx.state.founderState.renameConversation(
-            safeId,
-            record.title.trim().slice(0, 120),
-          );
-          changed = true;
-        } catch {
-          // Non-fatal
-        }
-      }
-      if (record.pinned !== existingSummary.pinned) {
-        try {
-          targetCtx.state.founderState.setConversationPinned(
-            safeId,
-            record.pinned,
-          );
-          changed = true;
-        } catch {
-          // Non-fatal
-        }
-      }
-      if (record.archived !== (existingSummary.archived === true)) {
-        try {
-          targetCtx.state.founderState.setConversationArchived(
-            safeId,
-            record.archived,
-          );
-          changed = true;
-        } catch {
-          // Non-fatal
-        }
-      }
-    }
+    const changed = applyMetadataIfNewer();
     return {
       action: changed ? "updated" : "unchanged",
       conversationId: safeId,
@@ -3077,49 +3318,122 @@ export function applyCloudSyncConversation(
   // Incoming is a strict continuation of local: append only new messages.
   if (messagesPrefixMatch(localMessages, record.messages)) {
     const aggregate = targetCtx.state.founderState.loadConversation(safeId);
+    const newEventIds: string[] = [];
     for (let i = localMessages.length; i < record.messages.length; i += 1) {
       const msg = record.messages[i]!;
-      aggregate.addMessage(targetCtx.state.session.scope, safeId, {
-        content: msg.content,
-        role: msg.role,
-        sensitivity: "internal",
-        sourcePointers: [],
-        sourceTrust: "user",
-      });
+      const event = aggregate.addMessage(
+        targetCtx.state.session.scope,
+        safeId,
+        {
+          content: msg.content,
+          role: msg.role,
+          sensitivity: resolveImportedSensitivity(msg),
+          sourcePointers: [],
+          sourceTrust: resolveImportedSourceTrust(msg),
+        },
+      );
+      newEventIds.push(event.id);
     }
-    targetCtx.state.founderState.saveConversation(aggregate, safeId);
-    if (record.title.trim() && record.title.trim() !== existingSummary.title) {
-      try {
-        targetCtx.state.founderState.renameConversation(
-          safeId,
-          record.title.trim().slice(0, 120),
-        );
-      } catch {
-        // Non-fatal
-      }
-    }
+    targetCtx.state.founderState.saveConversationWithClassificationAttestations(
+      aggregate,
+      safeId,
+      newEventIds,
+    );
+    applyMetadataIfNewer();
     return { action: "updated", conversationId: safeId };
   }
 
-  // Local is already strictly ahead of incoming: keep local intact.
+  // Local is already strictly ahead of incoming: keep local messages intact,
+  // but still apply newer metadata changes (title/pin/archive).
   if (messagesPrefixMatch(record.messages, localMessages)) {
-    return { action: "unchanged", conversationId: safeId };
+    const metaChanged = applyMetadataIfNewer();
+    return {
+      action: metaChanged ? "updated" : "unchanged",
+      conversationId: safeId,
+    };
   }
 
-  // True offline divergence between two computers: preserve BOTH without data loss!
-  const conflictDigest = createHash("sha256")
-    .update(JSON.stringify(record.messages))
-    .digest("hex")
-    .slice(0, 8);
-  const conflictId = `${safeId.slice(0, 100)}__sync_${conflictDigest}`;
-  if (summaries.some((s) => s.conversationId === conflictId)) {
-    return { action: "unchanged", conversationId: conflictId };
-  }
+  // Finding #3: Deterministic conflict convergence!
+  // Both computers compute the exact same winner for `safeId` using the first
+  // differing message hash, and place the displaced branch under a single
+  // stable sync-copy ID so neither computer loops or creates extra copies.
+  const divIdx = firstDivergentMessageIndex(localMessages, record.messages);
+  const localKey = deterministicBranchKey(localMessages, divIdx);
+  const remoteKey = deterministicBranchKey(record.messages, divIdx);
+  const localWins =
+    localKey !== remoteKey
+      ? localKey < remoteKey
+      : localMessages.length !== record.messages.length
+        ? localMessages.length > record.messages.length
+        : canonicalMessageHistoryHash(localMessages) <=
+          canonicalMessageHistoryHash(record.messages);
+
   const baseTitle = (
-    record.title ||
     existingSummary.title ||
+    record.title ||
     "Synced chat"
   ).slice(0, 95);
-  writeNewConversation(conflictId, `${baseTitle} (sync copy)`, record.messages);
-  return { action: "conflict_copy", conversationId: conflictId };
+
+  if (localWins) {
+    const conflictId = `${safeId.slice(0, 100)}__sync_${remoteKey.slice(0, 8)}`;
+    if (
+      targetCtx.state.founderState.isConversationDeleted(conflictId) &&
+      mode !== "restore"
+    ) {
+      return {
+        action: "unchanged",
+        conversationId: conflictId,
+        keptLocalAsPrimary: true,
+      };
+    }
+    if (summaries.some((s) => s.conversationId === conflictId)) {
+      return {
+        action: "unchanged",
+        conversationId: conflictId,
+        keptLocalAsPrimary: true,
+      };
+    }
+    writeNewConversation(
+      conflictId,
+      `${baseTitle} (sync copy)`,
+      record.messages,
+      {
+        archived: false,
+        metadataUpdatedAt: incomingMeta.metadataUpdatedAt,
+        pinned: false,
+      },
+    );
+    return {
+      action: "conflict_copy",
+      conversationId: conflictId,
+      keptLocalAsPrimary: true,
+    };
+  }
+
+  // Remote branch deterministically wins `safeId`:
+  // 1) Preserve displaced local branch into its stable conflict copy first!
+  const conflictId = `${safeId.slice(0, 100)}__sync_${localKey.slice(0, 8)}`;
+  if (
+    !summaries.some((s) => s.conversationId === conflictId) &&
+    !targetCtx.state.founderState.isConversationDeleted(conflictId)
+  ) {
+    writeNewConversation(
+      conflictId,
+      `${baseTitle} (sync copy)`,
+      localMessages,
+      {
+        archived: false,
+        metadataUpdatedAt:
+          existingSummary.metadataUpdatedAt ?? existingSummary.updatedAt,
+        pinned: false,
+      },
+    );
+  }
+  // 2) Atomically replace `safeId` with the winning remote branch.
+  replaceConversation(safeId, record.title, record.messages, incomingMeta);
+  return {
+    action: "conflict_copy",
+    conversationId: conflictId,
+    keptLocalAsPrimary: false,
+  };
 }

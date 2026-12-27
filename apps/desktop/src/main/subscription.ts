@@ -311,6 +311,30 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
     };
   }
 
+  /**
+   * Returns any genuine Ed25519-signed subscription licence stored on this
+   * computer — active, grace, or ended (`previousLicence`) — so customers can
+   * ALWAYS delete their online synced data even after a plan ends (Finding #7).
+   */
+  async anyLicenceForDeletion(): Promise<
+    { readonly deviceId: string; readonly token: string } | undefined
+  > {
+    const { channel } = this.#options;
+    if (!channel) return undefined;
+    const saved = await this.#load();
+    for (const candidate of [saved.licence, saved.previousLicence]) {
+      if (!candidate) continue;
+      const verified = this.#licensing.verifyLicence(
+        candidate,
+        channel.publicKeyPem,
+      );
+      if (verified?.deviceId === saved.deviceId) {
+        return { deviceId: verified.deviceId, token: candidate };
+      }
+    }
+    return undefined;
+  }
+
   /** Available plans, intervals, free models, and top-up status from billing. */
   async plans(): Promise<PlanCatalogV1> {
     if (!this.#options.channel) {

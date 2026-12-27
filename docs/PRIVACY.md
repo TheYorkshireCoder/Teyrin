@@ -1,6 +1,6 @@
 # Teyrin privacy policy
 
-Last updated: 26 December 2026.
+Last updated: 27 December 2026.
 
 Teyrin is made by FIELDRADAR LTD, a company registered in England and Wales
 (number 17347198). In this policy, "we" means FIELDRADAR LTD. You can reach us at
@@ -8,9 +8,12 @@ hello@teyrin.app.
 
 ## In short
 
-Teyrin runs on your computer. There is no Teyrin account and no Teyrin server
-that holds your data. The desktop and phone apps have no analytics, no
-advertising and no automatic crash reports.
+Teyrin runs on your computer. By default there is no Teyrin account and no
+Teyrin server holding your data. If you choose an optional paid plan and turn on
+Cloud Sync & Encrypted Backups, only your end-to-end encrypted chats, projects
+and custom skills are stored on our sync service — encrypted with a recovery key
+we never see. The desktop and phone apps have no analytics, no advertising and
+no automatic crash reports.
 
 ## What is kept on your computer
 
@@ -79,11 +82,33 @@ advertising and no automatic crash reports.
 - **Reporting a reply.** If you report a reply, your reason, any
   note and the app version are e-mailed to us. The reply is included only if you
   choose. We use reports to make Teyrin safer.
+- **Optional Cloud Sync and encrypted cloud backups.** Only if you subscribe to
+  Cloud Sync, Plus or Pro and turn on Cloud Sync in Settings → Backups & Cloud
+  Sync. Teyrin then uploads only your ordinary chats, projects and custom skills
+  (plus automatic daily and manual backup snapshots of those same items) to our
+  sync service (sync.teyrin.app), hosted on Cloudflare Workers and Cloudflare
+  D1. Everything is encrypted on your computer (AES-256-GCM) before upload using
+  a key derived from your Cloud Sync recovery key. We never receive or store
+  your recovery key and cannot read the contents of your chats, projects, skills
+  or backups. "Local only" chats, Incognito and Private Vault chats, local
+  files, memories, automations, API keys, passwords, OAuth tokens and local
+  folder permissions are never uploaded. Our sync service can still see
+  technical routing metadata needed to deliver updates and enforce plan limits:
+  your opaque subscription ID, device ID, computer name, operating system,
+  opaque vault namespace ID, record kind and ID, revision numbers, timestamps,
+  backup snapshot labels and expiry times, and your IP address while syncing.
+  Encrypted backup snapshots expire automatically after 30 days on Cloud Sync
+  and Plus plans, or 365 days on Pro plans. If a paid plan ends, synced records,
+  backups and device records are automatically deleted 30 days after the paid
+  period finishes. You can delete all of your synced cloud data and backups
+  immediately at any time from Settings → Backups & Cloud Sync → Delete all
+  synced cloud data, even after turning Cloud Sync off on a computer or after a
+  plan ends.
 - **Optional paid plans and free starter model.** If you subscribe to Teyrin
-  Plus or Pro, buy Extra AI Credit, or explicitly turn on the free starter model,
-  purchases are sold through Onelink (Stripe Managed Payments) acting as
-  Merchant of Record on behalf of FIELDRADAR LTD (shown as “Sold through
-  Onelink” at checkout).
+  Cloud Sync, Plus or Pro, buy Extra AI Credit, or explicitly turn on the free
+  starter model, purchases are sold through Onelink (Stripe Managed Payments)
+  acting as Merchant of Record on behalf of FIELDRADAR LTD (shown as “Sold
+  through Onelink” at checkout).
   Our billing service on Cloudflare stores only opaque subscription and device
   IDs plus anonymous usage totals — never your name, e-mail address, card
   details or chat contents. For the free starter model, the billing service also
@@ -157,9 +182,15 @@ Information already sent to a provider or service has to be deleted there.
 
 ## Deleting your data
 
-Teyrin has no accounts, and your chats and files stay on your own computer and
-phone, so you can delete those yourself as described above. FIELDRADAR LTD holds
-only the e-mails and reply reports you send us. To have them deleted:
+Teyrin has no accounts, and your local chats and files stay on your own computer
+and phone, so you can delete those yourself as described above. If you turned on
+optional Cloud Sync & Encrypted Backups, you can delete every encrypted record,
+backup snapshot and device registration from our sync server immediately in
+Settings → Backups & Cloud Sync → Delete all synced cloud data (this works even
+if you have already turned Cloud Sync off or your plan has ended; lapsed
+accounts are also purged automatically 30 days after the paid period ends).
+Aside from encrypted sync ciphertext you choose to store, FIELDRADAR LTD holds
+only the e-mails and reply reports you send us. To have those deleted:
 
 1. E-mail hello@teyrin.app with the subject "Delete my data".
 2. For e-mails, write from the address you used. For a reply report, say roughly
