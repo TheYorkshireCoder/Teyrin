@@ -1629,6 +1629,14 @@ figcaption {
   color: var(--muted);
 }
 
+.feature-card .provider-strip {
+  margin-top: 14px;
+}
+
+.provider-strip + .feature-grid {
+  margin-top: 22px;
+}
+
 /* ---------- Responsive ---------- */
 @media (max-width: 960px) {
   .site-nav {

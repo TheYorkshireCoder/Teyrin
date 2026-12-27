@@ -1,0 +1,700 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Connections &amp; MCP · 45+ Curated Apps &amp; Official Registry · Teyrin
+    </title>
+    <meta
+      name="description"
+      content="Connect Teyrin to 45+ built-in and hosted apps — including Microsoft 365, Notion, Linear, GitHub, GitLab, Stripe, Supabase, Cloudflare, Jira, Airtable and PostgreSQL — plus the official MCP Registry and custom servers, all free with approval controls."
+    />
+    <link rel="canonical" href="https://teyrin.app/connections" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Connections &amp; MCP · 45+ Curated Apps &amp; Official Registry · Teyrin"
+    />
+    <meta
+      property="og:description"
+      content="One-click browser sign-in for 45+ curated business and developer apps, built-in search of the official MCP Registry, custom remote or local MCP servers, and strict approval controls."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/connections" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — 45+ curated app connections and official MCP Registry support"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Connections &amp; MCP · 45+ Curated Apps &amp; Official Registry · Teyrin"
+    />
+    <meta
+      name="twitter:description"
+      content="One-click browser sign-in for 45+ curated business and developer apps, built-in search of the official MCP Registry, custom servers, and strict approval controls."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en_GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Connections",
+                "item": "https://teyrin.app/connections"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Are all 45+ connections and custom MCP servers included in the free Personal edition?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Every built-in connection, the full curated directory, official MCP Registry search, custom remote or local MCP servers, and the Android Connection Library are included free under Apache-2.0 with no paywall."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Do I need to create developer apps or copy API keys to connect services?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "For most hosted apps — including Microsoft 365 (work and school), Notion, Linear, GitHub, GitLab, Stripe, Supabase, Cloudflare, Vercel, Netlify, Sentry, Jira, Confluence, Airtable and Pipedrive — you simply sign in through your browser. A small number of services (such as Figma, Canva, or custom internal tools) require an app registration or token, which Teyrin explains clearly before you start."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can an AI model see my OAuth tokens or send emails without asking?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Never. All OAuth tokens and API keys stay encrypted in your operating system's credential store inside Teyrin's main process and are never placed into prompts, chat history, or logs. By default, Teyrin asks for approval before calling connector actions; you can optionally allow read-only lookups per server while writes, sends, payments and deletions always ask."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What is the current status of Google Workspace (Gmail, Drive and Calendar)?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Teyrin's Google Cloud homepage and branding are verified, and Data Access review for Gmail, Google Drive and Google Calendar is currently in progress with Google. While that review finishes, testers can request access at hello@teyrin.app or connect immediately with their own Google OAuth client."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/developers">Developers</a>
+          <a href="/industries">Industries</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/connections" aria-current="page">Connections</a>
+              <a href="/developers">Developers</a>
+              <a href="/industries">Industries</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Connections</span>
+          </nav>
+          <h1>
+            Connect 45+ everyday tools in one click — plus the official MCP
+            Registry
+          </h1>
+          <p class="lead">
+            Teyrin links directly to your email, docs, project trackers, CRM,
+            databases and cloud infrastructure with browser sign-in, strict
+            approval controls and zero credential exposure — all included free
+            in Teyrin Personal.
+          </p>
+          <div class="hero-actions">
+            <a class="button" href="/download">Download Teyrin free</a>
+            <a class="button-secondary" href="/security">How security works</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Curated directory</p>
+            <h2>45+ ready-to-connect apps across six categories</h2>
+            <p>
+              Open <strong>Settings → Connections</strong> inside Teyrin to sign
+              in through your browser, search the official public MCP Registry
+              for hundreds more servers, or click <strong>Add your own</strong>
+              for any custom remote HTTPS or local tool server.
+            </p>
+          </div>
+          <ul class="feature-grid">
+            <li class="feature-card">
+              <h3>Mail, Calendar &amp; Office</h3>
+              <p>
+                Read threads, draft replies, search files and check schedules
+                without ever letting a model send mail unapproved.
+              </p>
+              <ul class="provider-strip" aria-label="Mail and office apps">
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Microsoft
+                  365 (work &amp; school)
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Google
+                  Workspace*
+                </li>
+              </ul>
+            </li>
+
+            <li class="feature-card">
+              <h3>Developer &amp; Cloud</h3>
+              <p>
+                Inspect pull requests, Sentry errors, deployments, Cloudflare
+                Workers and hosted databases alongside your code.
+              </p>
+              <ul class="provider-strip" aria-label="Developer and cloud apps">
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>GitHub
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>GitLab
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Sentry
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span
+                  >Cloudflare
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Supabase
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Vercel
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Netlify
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Neon
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Prisma
+                  Postgres
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Hugging
+                  Face
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Apify
+                </li>
+              </ul>
+            </li>
+
+            <li class="feature-card">
+              <h3>Knowledge &amp; Meeting Notes</h3>
+              <p>
+                Search company wikis, pull up-to-date library docs, and turn
+                meeting transcripts into actions and proposals.
+              </p>
+              <ul class="provider-strip" aria-label="Knowledge and notes apps">
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Notion
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span
+                  >Confluence
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Context7
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Dropbox
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Granola
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Fireflies
+                </li>
+              </ul>
+            </li>
+
+            <li class="feature-card">
+              <h3>Project &amp; Team Productivity</h3>
+              <p>
+                Triage issues, check sprint progress, coordinate workflows and
+                trigger automations with clear review cards.
+              </p>
+              <ul
+                class="provider-strip"
+                aria-label="Project and productivity apps"
+              >
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Linear
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Jira
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>ClickUp
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span
+                  >monday.com
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Todoist
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Zapier
+                </li>
+                <li class="provider-pill">
+                  <span
+                    class="provider-dot provider-dot-local"
+                    aria-hidden="true"
+                  ></span
+                  >Discord (local)
+                </li>
+              </ul>
+            </li>
+
+            <li class="feature-card">
+              <h3>Design, Data &amp; Analytics</h3>
+              <p>
+                Query read-only databases, inspect product funnels, check SEO
+                data and review design boards directly in chat.
+              </p>
+              <ul
+                class="provider-strip"
+                aria-label="Design, data and analytics apps"
+              >
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Airtable
+                </li>
+                <li class="provider-pill">
+                  <span
+                    class="provider-dot provider-dot-local"
+                    aria-hidden="true"
+                  ></span
+                  >PostgreSQL (read-only)
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>PostHog
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Mixpanel
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Amplitude
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Ahrefs
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Miro
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Gamma
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Webflow
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Wix
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Figma†
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Canva†
+                </li>
+              </ul>
+            </li>
+
+            <li class="feature-card">
+              <h3>Finance &amp; CRM</h3>
+              <p>
+                Review customer accounts, pipeline updates, support tickets and
+                revenue figures — with payments always locked behind approval.
+              </p>
+              <ul class="provider-strip" aria-label="Finance and CRM apps">
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Stripe
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>PayPal
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span
+                  >Salesforce
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Pipedrive
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Intercom
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Attio
+                </li>
+                <li class="provider-pill">
+                  <span class="provider-dot" aria-hidden="true"></span>Close
+                </li>
+              </ul>
+            </li>
+          </ul>
+          <p class="meta-note">
+            *Google Workspace (Gmail, Google Drive and Google Calendar) is
+            currently undergoing Google’s Data Access review (branding verified;
+            available now with your own OAuth app or by requesting tester access
+            at <a href="mailto:hello@teyrin.app">hello@teyrin.app</a>). †Figma
+            and Canva require registering your own OAuth app with the provider.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Beyond the curated directory</p>
+            <h2>Built-in official MCP Registry &amp; custom servers</h2>
+            <p>
+              Need an app that isn’t in the curated list? You don’t need to edit
+              JSON config files by hand.
+            </p>
+          </div>
+          <ul class="feature-grid">
+            <li class="feature-card">
+              <h3>Search the official MCP Registry</h3>
+              <p>
+                Browse and connect verified remote MCP servers directly from
+                Settings → Connections with trust badges showing verified
+                registry endpoints.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Add any custom remote or local server</h3>
+              <p>
+                Click <strong>Add your own</strong> to paste a remote HTTPS MCP
+                address (with automatic browser OAuth via published client
+                metadata or Dynamic Client Registration) or configure a local
+                command-line server with encrypted secret fields.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Selective per-turn tool loading (up to 250 tools)</h3>
+              <p>
+                Large MCP servers can expose dozens or hundreds of tools. Teyrin
+                stores up to 250 tools per server and selects only the relevant
+                ones for each message, keeping chats fast and avoiding bloated
+                token bills.
+              </p>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Safety &amp; control</p>
+            <h2>Powerful connections without handing over the keys</h2>
+          </div>
+          <ul class="feature-grid">
+            <li class="feature-card">
+              <h3>Browser sign-in with zero secret exposure</h3>
+              <p>
+                OAuth tokens and API keys stay encrypted in your operating
+                system’s keychain inside Teyrin’s main process. They are never
+                sent to AI models, chat transcripts, sandboxes or shell
+                commands.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Approval first — with optional read-only speed</h3>
+              <p>
+                Every connector tool asks for one-click approval by default,
+                showing exactly what will run. On any MCP server, you can
+                optionally turn on <em>Allow read-only tools without asking</em>
+                in Settings — while writes, sends, payments and deletions always
+                stay gated.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Manage connections from your phone</h3>
+              <p>
+                The Android companion app includes a full Connection Library so
+                you can search your computer’s connected apps, test a server, or
+                pause and remove an MCP connection while away from your desk.
+              </p>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Connection questions</h2>
+            <p>
+              Straight answers on setup, permissions, privacy and availability.
+            </p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span
+                  >Are all 45+ connections and custom MCP servers included
+                  free?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Every built-in connection, the curated directory, official
+                MCP Registry search, custom remote or local MCP servers, and the
+                Android Connection Library are included free in Teyrin Personal
+                under Apache-2.0.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>Do I need to create developer apps or copy API keys?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                For most hosted apps — including Microsoft 365 (work and
+                school), Notion, Linear, GitHub, GitLab, Stripe, Supabase,
+                Cloudflare, Vercel, Netlify, Sentry, Jira, Confluence, Airtable
+                and Pipedrive — you simply sign in through your browser. Where a
+                vendor requires an app registration or token, Teyrin tells you
+                plainly upfront.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >Can a model read my tokens or send messages without
+                  asking?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Never. Credentials stay encrypted locally in the main process
+                and never enter a model prompt or log. Sending, posting,
+                editing, paying or deleting always asks for your clear approval
+                unless you explicitly grant a narrow standing permission on your
+                desktop (purchases, payments and data deletion always ask).
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >What is the status of Google Workspace (Gmail, Drive &amp;
+                  Calendar)?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Teyrin’s Google Cloud homepage and branding are verified, and
+                Data Access review for Gmail, Google Drive and Google Calendar
+                is currently in progress. Until Google completes that review,
+                you can request tester access at
+                <a href="mailto:hello@teyrin.app">hello@teyrin.app</a> or
+                connect immediately with your own Google OAuth client.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Included free</p>
+            <h2>Connect your tools in minutes</h2>
+            <p>
+              Download Teyrin Personal free under Apache-2.0 — no account or
+              card required.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a class="button-secondary" href="/features"
+                >Explore all features</a
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/connections">Connections</a></li>
+              <li><a href="/developers">Developers</a></li>
+              <li><a href="/industries">Industries</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-lobsterai">Teyrin vs LobsterAI</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
+              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+              <li>
+                <a href="/teyrin-vs-cline-kilo"
+                  >Teyrin vs Cline &amp; Kilo Code</a
+                >
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >All product names, logos and brands belong to their respective
+            owners and are not affiliated with Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
