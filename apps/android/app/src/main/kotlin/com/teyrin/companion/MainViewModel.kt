@@ -59,7 +59,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun consumeRestorableDraft() = repository.consumeRestorableDraft()
     fun renameConversation(id: String, title: String) = repository.renameConversation(id, title)
     fun pinConversation(id: String, pinned: Boolean) = repository.pinConversation(id, pinned)
+    fun archiveConversation(id: String, archived: Boolean) = repository.archiveConversation(id, archived)
+    fun archiveConversations(ids: Collection<String>, archived: Boolean) = repository.archiveConversations(ids, archived)
     fun deleteConversation(id: String) = repository.deleteConversation(id)
+    fun deleteConversations(ids: Collection<String>) = repository.deleteConversations(ids)
+    fun refreshConnections() = repository.refreshConnections()
+    fun toggleConnection(id: String, enabled: Boolean) = repository.toggleConnection(id, enabled)
+    fun testConnection(id: String) = repository.testConnection(id)
+    fun removeConnection(id: String) = repository.removeConnection(id)
+    fun dismissAllProactiveItems() = repository.dismissAllProactiveItems()
     fun setAutomationEnabled(scheduleId: String, enabled: Boolean) =
         repository.setAutomationEnabled(scheduleId, enabled)
 

@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cable
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.NotificationsNone
@@ -49,6 +50,7 @@ fun SettingsScreen(
     onBiometricChange: (Boolean) -> Unit,
     onBackgroundAlertsChange: (Boolean) -> Unit,
     onBypassPermissionsChange: (Boolean) -> Unit = {},
+    onOpenConnections: () -> Unit = {},
     onUnpair: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -139,6 +141,18 @@ fun SettingsScreen(
                         null
                     },
                     onClick = onReconnect,
+                )
+                GroupRow(
+                    title = "Connection library",
+                    subtitle = if (state.connections.isNotEmpty()) {
+                        val active = state.connections.count { it.connected }
+                        "$active connected · ${state.connections.size} available"
+                    } else {
+                        "View and manage apps & connectors"
+                    },
+                    icon = Icons.Outlined.Cable,
+                    showChevron = true,
+                    onClick = onOpenConnections,
                 )
             }
 

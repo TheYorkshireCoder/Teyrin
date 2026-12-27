@@ -157,10 +157,37 @@ data class ConversationSummaryDto(
     val title: String,
     val updatedAt: String,
     val pinned: Boolean = false,
+    val archived: Boolean = false,
     val projectId: String? = null,
     val codeWorkspaceId: String? = null,
     val preview: String = "",
     val hasActiveRun: Boolean = false,
+)
+
+@Serializable
+data class ConnectionItemDto(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val category: String = "more",
+    val kind: String = "builtin",
+    val connected: Boolean = false,
+    val enabled: Boolean? = null,
+    val mcpServerId: String? = null,
+    val canToggle: Boolean = false,
+    val canRemove: Boolean = false,
+    val canTest: Boolean = false,
+    val setupNote: String? = null,
+)
+
+@Serializable
+data class ConnectionsResponseDto(
+    val connections: List<ConnectionItemDto> = emptyList(),
+)
+
+@Serializable
+data class ConnectionToggleRequestDto(
+    val enabled: Boolean,
 )
 
 @Serializable
@@ -640,6 +667,7 @@ data class ApprovalDecideRequestDto(
 data class ConversationPatchRequestDto(
     val title: String? = null,
     val pinned: Boolean? = null,
+    val archived: Boolean? = null,
 )
 
 @Serializable
@@ -742,6 +770,9 @@ data class CompanionUiState(
     val busyAutomationId: String? = null,
     val proactiveItems: List<ProactiveInboxItemDto> = emptyList(),
     val proactiveUnreadCount: Int = 0,
+    val connections: List<ConnectionItemDto> = emptyList(),
+    val isConnectionsLoading: Boolean = false,
+    val busyConnectionId: String? = null,
     val missionControlCampaigns: List<MissionControlCampaignDto> = emptyList(),
     val missionControlResourcePressure: MissionControlResourcePressureDto? = null,
     val isMissionControlLoading: Boolean = false,

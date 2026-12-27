@@ -2044,6 +2044,222 @@ class CompanionRepository(
         }
     }
 
+    fun archiveConversation(conversationId: String, archived: Boolean) {
+        archiveConversations(listOf(conversationId), archived)
+    }
+
+    fun archiveConversations(conversationIds: Collection<String>, archived: Boolean) {
+        if (conversationIds.isEmpty()) return
+        val idSet = conversationIds.toSet()
+        if (_uiState.value.isDemoMode) {
+            _uiState.update { state ->
+                state.copy(
+                    conversations = state.conversations.map {
+                        if (it.id in idSet) it.copy(archived = archived, pinned = if (archived) false else it.pinned) else it
+                    },
+                    statusMessage = if (archived) "Archived ${idSet.size} chat(s) (demo)." else "Restored ${idSet.size} chat(s) (demo).",
+                )
+            }
+            return
+        }
+        val creds = credentialStore.loadCredentials() ?: return
+        scope.launch {
+            var failed = false
+            for (id in idSet) {
+                runCatching { api.archiveConversation(creds, id, archived) }
+                    .onFailure { err ->
+                        if (err is CompanionUnauthorizedException) {
+                            handleRevoked(creds, err.isExpired)
+                            return@launch
+                        }
+                        failed = true
+                    }
+            }
+            if (credentialStore.loadCredentials() != creds) return@launch
+            summaryRevision.incrementAndGet()
+            _uiState.update { state ->
+                state.copy(
+                    conversations = state.conversations.map {
+                        if (it.id in idSet) it.copy(archived = archived, pinned = if (archived) false else it.pinned) else it
+                    },
+                    statusMessage = when {
+                        failed -> if (archived) "Some chats could not be archived." else "Some chats could not be restored."
+                        archived -> if (idSet.size == 1) "Chat archived." else "Archived ${idSet.size} chats."
+                        else -> if (idSet.size == 1) "Chat restored." else "Restored ${idSet.size} chats."
+                    },
+                )
+            }
+            persistConversationSnapshot()
+        }
+    }
+
+    fun deleteConversations(conversationIds: Collection<String>) {
+        if (conversationIds.isEmpty()) return
+        val idSet = conversationIds.toSet()
+        if (_uiState.value.isDemoMode) {
+            idSet.forEach { demoMessages.remove(it) }
+            _uiState.update { state ->
+                val remaining = state.conversations.filterNot { it.id in idSet }
+                val clearedActive = state.activeConversationId in idSet
+                state.copy(
+                    conversations = remaining,
+                    activeConversationId = if (clearedActive) null else state.activeConversationId,
+                    activeMessages = if (clearedActive) emptyList() else state.activeMessages,
+                    statusMessage = "Deleted ${idSet.size} chat(s) (demo).",
+                )
+            }
+            return
+        }
+        val creds = credentialStore.loadCredentials() ?: return
+        scope.launch {
+            val deleted = mutableSetOf<String>()
+            var failed = false
+            for (id in idSet) {
+                runCatching { api.deleteConversation(creds, id) }
+                    .onSuccess { deleted.add(id) }
+                    .onFailure { err ->
+                        if (err is CompanionUnauthorizedException) {
+                            handleRevoked(creds, err.isExpired)
+                            return@launch
+                        }
+                        failed = true
+                    }
+            }
+            if (credentialStore.loadCredentials() != creds) return@launch
+            summaryRevision.incrementAndGet()
+            deleted.forEach { cacheStore.deleteConversation(it) }
+            _uiState.update { state ->
+                val remaining = state.conversations.filterNot { it.id in deleted }
+                val clearedActive = state.activeConversationId in deleted
+                state.copy(
+                    conversations = remaining,
+                    activeConversationId = if (clearedActive) null else state.activeConversationId,
+                    activeMessages = if (clearedActive) emptyList() else state.activeMessages,
+                    statusMessage = if (failed) "Some chats could not be deleted." else "Deleted ${deleted.size} chat(s).",
+                )
+            }
+            persistConversationSnapshot()
+        }
+    }
+
+    fun refreshConnections() {
+        if (_uiState.value.isDemoMode) {
+            _uiState.update { state ->
+                state.copy(
+                    isConnectionsLoading = false,
+                    connections = listOf(
+                        ConnectionItemDto("gmail", "Gmail", "Search messages, read threads, and draft replies", "mail_calendar", "builtin", connected = true),
+                        ConnectionItemDto("github", "GitHub", "Repositories, issues, pull requests, releases", "developer", "builtin", connected = true),
+                        ConnectionItemDto("notion", "Notion", "Docs, team wikis, and structured databases", "more", "builtin", connected = false, setupNote = "Connect in Teyrin on your computer"),
+                    ),
+                )
+            }
+            return
+        }
+        val creds = credentialStore.loadCredentials() ?: return
+        _uiState.update { it.copy(isConnectionsLoading = true) }
+        scope.launch {
+            runCatching { api.listConnections(creds) }
+                .onSuccess { res ->
+                    if (credentialStore.loadCredentials() != creds) return@onSuccess
+                    _uiState.update { it.copy(connections = res.connections, isConnectionsLoading = false) }
+                }
+                .onFailure { err ->
+                    if (err is CompanionUnauthorizedException) handleRevoked(creds, err.isExpired)
+                    _uiState.update { it.copy(isConnectionsLoading = false, statusMessage = err.message ?: "Could not load connections.") }
+                }
+        }
+    }
+
+    fun toggleConnection(connectionId: String, enabled: Boolean) {
+        if (_uiState.value.isDemoMode) {
+            _uiState.update { state ->
+                state.copy(
+                    connections = state.connections.map {
+                        if (it.id == connectionId) it.copy(enabled = enabled, connected = enabled) else it
+                    },
+                )
+            }
+            return
+        }
+        val creds = credentialStore.loadCredentials() ?: return
+        _uiState.update { it.copy(busyConnectionId = connectionId) }
+        scope.launch {
+            runCatching { api.toggleConnection(creds, connectionId, enabled) }
+                .onSuccess { res ->
+                    if (credentialStore.loadCredentials() != creds) return@onSuccess
+                    _uiState.update {
+                        it.copy(
+                            connections = res.connections,
+                            busyConnectionId = null,
+                            statusMessage = if (enabled) "Connection enabled." else "Connection paused.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err is CompanionUnauthorizedException) handleRevoked(creds, err.isExpired)
+                    _uiState.update { it.copy(busyConnectionId = null, statusMessage = err.message ?: "Could not update connection.") }
+                }
+        }
+    }
+
+    fun testConnection(connectionId: String) {
+        val creds = credentialStore.loadCredentials() ?: return
+        _uiState.update { it.copy(busyConnectionId = connectionId) }
+        scope.launch {
+            runCatching { api.testConnection(creds, connectionId) }
+                .onSuccess { res ->
+                    if (credentialStore.loadCredentials() != creds) return@onSuccess
+                    _uiState.update { it.copy(connections = res.connections, busyConnectionId = null, statusMessage = "Connection tested.") }
+                }
+                .onFailure { err ->
+                    if (err is CompanionUnauthorizedException) handleRevoked(creds, err.isExpired)
+                    _uiState.update { it.copy(busyConnectionId = null, statusMessage = err.message ?: "Connection test failed.") }
+                }
+        }
+    }
+
+    fun removeConnection(connectionId: String) {
+        val creds = credentialStore.loadCredentials() ?: return
+        _uiState.update { it.copy(busyConnectionId = connectionId) }
+        scope.launch {
+            runCatching { api.removeConnection(creds, connectionId) }
+                .onSuccess { res ->
+                    if (credentialStore.loadCredentials() != creds) return@onSuccess
+                    _uiState.update { it.copy(connections = res.connections, busyConnectionId = null, statusMessage = "Connection removed.") }
+                }
+                .onFailure { err ->
+                    if (err is CompanionUnauthorizedException) handleRevoked(creds, err.isExpired)
+                    _uiState.update { it.copy(busyConnectionId = null, statusMessage = err.message ?: "Could not remove connection.") }
+                }
+        }
+    }
+
+    fun dismissAllProactiveItems() {
+        if (_uiState.value.isDemoMode) {
+            _uiState.update { it.copy(proactiveItems = emptyList(), proactiveUnreadCount = 0, statusMessage = "Cleared all items (demo).") }
+            return
+        }
+        val creds = credentialStore.loadCredentials() ?: return
+        scope.launch {
+            runCatching { api.dismissAllProactiveItems(creds) }
+                .onSuccess { res ->
+                    if (credentialStore.loadCredentials() != creds) return@onSuccess
+                    _uiState.update {
+                        it.copy(
+                            proactiveItems = res.items,
+                            proactiveUnreadCount = res.unreadCount,
+                            statusMessage = "Cleared all items that needed you.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err is CompanionUnauthorizedException) handleRevoked(creds, err.isExpired)
+                    _uiState.update { it.copy(statusMessage = err.message ?: "Could not clear items.") }
+                }
+        }
+    }
+
     fun pinConversation(conversationId: String, pinned: Boolean) {
         if (_uiState.value.isDemoMode) {
             _uiState.update { state ->

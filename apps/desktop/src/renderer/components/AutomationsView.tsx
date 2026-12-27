@@ -179,6 +179,34 @@ export function AutomationsView({
     }
   }
 
+  const pausedSchedules = useMemo(
+    () => rows.filter(({ schedule }) => schedule.status === "paused"),
+    [rows],
+  );
+
+  async function deletePausedSchedules() {
+    const api = window.teyrin?.schedule;
+    if (!api || pausedSchedules.length === 0) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      for (const { schedule } of pausedSchedules) {
+        await api.delete({
+          expectedRevision: schedule.revision,
+          idempotencyKey: `schedule_delete_${crypto.randomUUID()}`,
+          scheduleId: schedule.scheduleId,
+        });
+      }
+      await refresh();
+      setStatus("Cleared paused automations.");
+    } catch (error) {
+      setStatus(errorMessage(error, "Paused automations could not be cleared."));
+      await refresh().catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function solve(schedule: ScheduledTaskView, blocker: AttentionBlocker) {
     if (blocker.actionKind === "logs") {
       show(schedule.scheduleId);
@@ -228,7 +256,17 @@ export function AutomationsView({
         {rows.length > 0 && (
           <section aria-labelledby="schedules-heading" className="block">
             <header className="block__head">
-              <h2 id="schedules-heading">Scheduled</h2>
+              <h2 id="schedules-heading">Scheduled ({rows.length})</h2>
+              {pausedSchedules.length > 0 && (
+                <button
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() => void deletePausedSchedules()}
+                  type="button"
+                >
+                  Clear paused ({pausedSchedules.length})
+                </button>
+              )}
             </header>
             <ul aria-label="Your automations" className="rows">
               {rows.map(({ blocker, schedule }) => (
@@ -264,18 +302,13 @@ export function AutomationsView({
 
         <NeedsYou inbox={inbox} />
 
-        {schedules && rows.length < SCHEDULE_IDEAS.length && (
+        {schedules && rows.length === 0 && (
           <section aria-labelledby="ideas-heading" className="block">
             <header className="block__head">
-              <h2 id="ideas-heading">
-                {rows.length === 0 ? "Start with one of these" : "Ideas"}
-              </h2>
+              <h2 id="ideas-heading">Start with one of these</h2>
             </header>
             <div className="idea-grid">
-              {SCHEDULE_IDEAS.filter(
-                ({ name }) =>
-                  !rows.some(({ schedule }) => schedule.name === name),
-              ).map((idea) => (
+              {SCHEDULE_IDEAS.map((idea) => (
                 <button
                   className="idea"
                   key={idea.name}
@@ -294,6 +327,30 @@ export function AutomationsView({
         )}
 
         <div className="page-extras">
+          {schedules && rows.length > 0 && rows.length < SCHEDULE_IDEAS.length && (
+            <details className="more-options">
+              <summary>Starter ideas</summary>
+              <div className="idea-grid" style={{ marginTop: "10px" }}>
+                {SCHEDULE_IDEAS.filter(
+                  ({ name }) =>
+                    !rows.some(({ schedule }) => schedule.name === name),
+                ).map((idea) => (
+                  <button
+                    className="idea"
+                    key={idea.name}
+                    onClick={() => setForm({ idea })}
+                    type="button"
+                  >
+                    <strong>{idea.name}</strong>
+                    <span>{idea.description}</span>
+                    <small>
+                      {weeklyDaysLabel(idea.days)} at {idea.localTime}
+                    </small>
+                  </button>
+                ))}
+              </div>
+            </details>
+          )}
           <WatchSettings inbox={inbox} />
           <details className="more-options" data-testid="specialists">
             <summary>Specialists</summary>

@@ -63,7 +63,26 @@ interface CompanionApi {
     suspend fun getConversation(creds: CompanionCredentials, conversationId: String): ConversationDetailDto
     suspend fun renameConversation(creds: CompanionCredentials, conversationId: String, title: String): ConversationDetailDto
     suspend fun pinConversation(creds: CompanionCredentials, conversationId: String, pinned: Boolean): ConversationDetailDto
+    suspend fun archiveConversation(
+        creds: CompanionCredentials,
+        conversationId: String,
+        archived: Boolean,
+    ): ConversationDetailDto = throw UnsupportedOperationException("Archive is unavailable.")
     suspend fun deleteConversation(creds: CompanionCredentials, conversationId: String)
+    suspend fun listConnections(creds: CompanionCredentials): ConnectionsResponseDto = ConnectionsResponseDto()
+    suspend fun toggleConnection(
+        creds: CompanionCredentials,
+        connectionId: String,
+        enabled: Boolean,
+    ): ConnectionsResponseDto = throw UnsupportedOperationException("Connections are unavailable.")
+    suspend fun testConnection(
+        creds: CompanionCredentials,
+        connectionId: String,
+    ): ConnectionsResponseDto = throw UnsupportedOperationException("Connections are unavailable.")
+    suspend fun removeConnection(
+        creds: CompanionCredentials,
+        connectionId: String,
+    ): ConnectionsResponseDto = throw UnsupportedOperationException("Connections are unavailable.")
     suspend fun startChat(creds: CompanionCredentials, request: ChatStartRequestDto): ChatStartResponseDto
     suspend fun cancelChat(creds: CompanionCredentials, runId: String)
     suspend fun clearIncognito(creds: CompanionCredentials, conversationId: String)
@@ -130,6 +149,8 @@ interface CompanionApi {
     suspend fun getProactiveInbox(creds: CompanionCredentials): ProactiveInboxResponseDto
     suspend fun approveProactiveItem(creds: CompanionCredentials, itemId: String): ProactiveApproveResponseDto
     suspend fun dismissProactiveItem(creds: CompanionCredentials, itemId: String)
+    suspend fun dismissAllProactiveItems(creds: CompanionCredentials): ProactiveInboxResponseDto =
+        ProactiveInboxResponseDto()
     suspend fun snoozeProactiveItem(creds: CompanionCredentials, itemId: String, minutes: Int = 60)
 }
 
@@ -204,9 +225,54 @@ class OkHttpCompanionApi(
                 .build(),
         )
 
+    override suspend fun archiveConversation(
+        creds: CompanionCredentials,
+        conversationId: String,
+        archived: Boolean,
+    ): ConversationDetailDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/conversations/$conversationId")
+                .patch(json.encodeToString(ConversationPatchRequestDto(archived = archived)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
     override suspend fun deleteConversation(creds: CompanionCredentials, conversationId: String) {
         executeVoid(authBuilder(creds, "/api/v1/conversations/$conversationId").delete().build())
     }
+
+    override suspend fun listConnections(creds: CompanionCredentials): ConnectionsResponseDto =
+        executeJson(authGet(creds, "/api/v1/connections"))
+
+    override suspend fun toggleConnection(
+        creds: CompanionCredentials,
+        connectionId: String,
+        enabled: Boolean,
+    ): ConnectionsResponseDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/connections/${java.net.URLEncoder.encode(connectionId, "UTF-8")}/toggle")
+                .post(json.encodeToString(ConnectionToggleRequestDto(enabled = enabled)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    override suspend fun testConnection(
+        creds: CompanionCredentials,
+        connectionId: String,
+    ): ConnectionsResponseDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/connections/${java.net.URLEncoder.encode(connectionId, "UTF-8")}/test")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    override suspend fun removeConnection(
+        creds: CompanionCredentials,
+        connectionId: String,
+    ): ConnectionsResponseDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/connections/${java.net.URLEncoder.encode(connectionId, "UTF-8")}")
+                .delete()
+                .build(),
+        )
 
     override suspend fun startChat(
         creds: CompanionCredentials,
@@ -549,6 +615,13 @@ class OkHttpCompanionApi(
                 .build(),
         )
     }
+
+    override suspend fun dismissAllProactiveItems(creds: CompanionCredentials): ProactiveInboxResponseDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/proactive/inbox/dismiss-all")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build(),
+        )
 
     override suspend fun snoozeProactiveItem(
         creds: CompanionCredentials,

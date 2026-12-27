@@ -603,6 +603,7 @@ export interface FounderChatEvidenceSource {
 }
 
 export interface FounderConversationView {
+  readonly archived?: boolean;
   readonly codeWorkspaceId?: string | null;
   readonly id: string;
   readonly projectId?: string | null;

@@ -499,6 +499,24 @@ export function useProactiveInbox({
           : null,
   };
 
+  async function handleDismissAll() {
+    const api = getProactiveApi();
+    if (!api || activeItems.length === 0) return;
+    setBusy(true);
+    setStatusMessage(null);
+    try {
+      for (const item of activeItems) {
+        await api.dismissItem(item.id);
+      }
+      await refresh();
+      setStatusMessage("Cleared all items that needed you.");
+    } catch (error) {
+      setStatusMessage(errorMessage(error, "Some items could not be cleared."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return {
     activeItems,
     available: Boolean(getProactiveApi()),
@@ -509,6 +527,7 @@ export function useProactiveInbox({
     handleApprove,
     handleCheckNow,
     handleDismiss,
+    handleDismissAll,
     handlePatchConfig,
     handleRemoveWatchedUrl,
     handleSnooze,
@@ -566,7 +585,15 @@ export function NeedsYou({ inbox }: { readonly inbox: ProactiveInbox }) {
   return (
     <section aria-labelledby="needs-you-heading" className="block">
       <header className="block__head">
-        <h2 id="needs-you-heading">Needs you</h2>
+        <h2 id="needs-you-heading">Needs you ({activeItems.length})</h2>
+        <button
+          className="text-button"
+          disabled={busy}
+          onClick={() => void inbox.handleDismissAll()}
+          type="button"
+        >
+          Clear all
+        </button>
       </header>
       <ul className="rows">
         {(showAll ? activeItems : activeItems.slice(0, NEEDS_YOU_SHOWN)).map(

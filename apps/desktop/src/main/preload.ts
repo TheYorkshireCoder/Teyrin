@@ -698,6 +698,11 @@ contextBridge.exposeInMainWorld("teyrin", {
     }) => ipcRenderer.invoke("teyrin:chat:preflight", input),
     rename: (conversationId: string, title: string) =>
       ipcRenderer.invoke("teyrin:chat:rename", { conversationId, title }),
+    setArchived: (conversationId: string, archived: boolean) =>
+      ipcRenderer.invoke("teyrin:chat:set-archived", {
+        archived,
+        conversationId,
+      }),
     setPinned: (conversationId: string, pinned: boolean) =>
       ipcRenderer.invoke("teyrin:chat:set-pinned", {
         conversationId,

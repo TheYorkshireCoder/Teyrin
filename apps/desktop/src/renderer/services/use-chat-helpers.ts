@@ -479,8 +479,70 @@ export function useConversationMutations(options: {
     [setConversations, setStatusMessage],
   );
 
+  const handleArchiveConversation = useCallback(
+    async (conversationId: string, archived: boolean) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conversationId
+            ? { ...c, archived, pinned: archived ? false : c.pinned }
+            : c,
+        ),
+      );
+      if (!window.teyrin?.chat?.setArchived) return;
+      try {
+        await window.teyrin.chat.setArchived(conversationId, archived);
+        await refreshConversations();
+      } catch (error) {
+        await refreshConversations().catch(() => undefined);
+        setStatusMessage(
+          errorMessage(
+            error,
+            archived
+              ? "Conversation could not be archived."
+              : "Conversation could not be restored.",
+          ),
+        );
+      }
+    },
+    [refreshConversations, setConversations, setStatusMessage],
+  );
+
+  const handleArchiveConversations = useCallback(
+    async (conversationIds: readonly string[], archived: boolean) => {
+      if (conversationIds.length === 0) return;
+      const targetSet = new Set(conversationIds);
+      setConversations((prev) =>
+        prev.map((c) =>
+          targetSet.has(c.id)
+            ? { ...c, archived, pinned: archived ? false : c.pinned }
+            : c,
+        ),
+      );
+      if (!window.teyrin?.chat?.setArchived) return;
+      let failed = false;
+      for (const id of conversationIds) {
+        try {
+          await window.teyrin.chat.setArchived(id, archived);
+        } catch {
+          failed = true;
+        }
+      }
+      await refreshConversations().catch(() => undefined);
+      if (failed) {
+        setStatusMessage(
+          archived
+            ? "Some conversations could not be archived."
+            : "Some conversations could not be restored.",
+        );
+      }
+    },
+    [refreshConversations, setConversations, setStatusMessage],
+  );
+
   return {
     handleRenameConversation,
+    handleArchiveConversation,
+    handleArchiveConversations,
     handleDeleteConversation,
     handleDeleteConversations,
   };

@@ -34,6 +34,7 @@ import com.teyrin.companion.data.ConnectionState
 import com.teyrin.companion.security.requiresBiometricGate
 import com.teyrin.companion.ui.AutomationsScreen
 import com.teyrin.companion.ui.ChatsScreen
+import com.teyrin.companion.ui.ConnectionsScreen
 import com.teyrin.companion.ui.ConversationScreen
 import com.teyrin.companion.ui.DemoModeBanner
 import com.teyrin.companion.ui.NoticeBar
@@ -67,6 +68,7 @@ fun TeyrinApp(
     val launchIntent by viewModel.launchIntent.collectAsStateWithLifecycle()
     var activeTab by rememberSaveable { mutableStateOf(AppTab.CHATS) }
     var showBuilds by rememberSaveable { mutableStateOf(false) }
+    var showConnections by rememberSaveable { mutableStateOf(false) }
     var onlyActiveProject by rememberSaveable { mutableStateOf(false) }
     var highlightedGoalRunId by remember { mutableStateOf<String?>(null) }
     var inConversation by rememberSaveable { mutableStateOf(false) }
@@ -98,8 +100,17 @@ fun TeyrinApp(
         }
     }
 
+    LaunchedEffect(showConnections, state.connectionState) {
+        if (showConnections &&
+            (state.isDemoMode || state.connectionState == ConnectionState.CONNECTED)
+        ) {
+            viewModel.refreshConnections()
+        }
+    }
+
     // Back returns to Chats before it leaves the app.
-    BackHandler(enabled = !inConversation && activeTab != AppTab.CHATS) { activeTab = AppTab.CHATS }
+    BackHandler(enabled = showConnections) { showConnections = false }
+    BackHandler(enabled = !inConversation && !showConnections && activeTab != AppTab.CHATS) { activeTab = AppTab.CHATS }
     BackHandler(enabled = inConversation) {
         if (state.isIncognito) {
             viewModel.clearAndExitIncognito()
@@ -328,7 +339,10 @@ fun TeyrinApp(
                                 onRefresh = viewModel::refresh,
                                 onRename = viewModel::renameConversation,
                                 onPin = viewModel::pinConversation,
+                                onArchive = viewModel::archiveConversation,
+                                onArchiveBulk = viewModel::archiveConversations,
                                 onDelete = viewModel::deleteConversation,
+                                onDeleteBulk = viewModel::deleteConversations,
                                 onlyActiveProject = onlyActiveProject,
                                 onShowOnlyActiveProject = { onlyActiveProject = it },
                             )
@@ -375,6 +389,7 @@ fun TeyrinApp(
                                 onDismissProactive = { itemId ->
                                     viewModel.dismissProactiveItem(itemId)
                                 },
+                                onDismissAllProactive = viewModel::dismissAllProactiveItems,
                                 onStepAction = viewModel::performMissionControlStepAction,
                                 onInspectDiff = viewModel::loadMissionControlDiff,
                                 onDismissDiff = viewModel::dismissMissionControlDiff,
@@ -410,15 +425,27 @@ fun TeyrinApp(
                                 onDismissReleaseApproval = viewModel::dismissReleaseApproval,
                                 onDownloadBuildArtifact = viewModel::downloadBuildArtifact,
                             )
-                            AppTab.SETTINGS -> SettingsScreen(
-                                state = state,
-                                onReconnect = if (state.isDemoMode) exitDemoToPair else viewModel::refresh,
-                                onThemeChange = viewModel::setThemeMode,
-                                onBiometricChange = viewModel::setBiometricForApprovals,
-                                onBackgroundAlertsChange = viewModel::setBackgroundAlerts,
-                                onBypassPermissionsChange = viewModel::setBypassPermissions,
-                                onUnpair = if (state.isDemoMode) exitDemoToPair else viewModel::unpair,
-                            )
+                            AppTab.SETTINGS -> if (showConnections) {
+                                ConnectionsScreen(
+                                    state = state,
+                                    onBack = { showConnections = false },
+                                    onRefresh = viewModel::refreshConnections,
+                                    onToggleConnection = viewModel::toggleConnection,
+                                    onTestConnection = viewModel::testConnection,
+                                    onRemoveConnection = viewModel::removeConnection,
+                                )
+                            } else {
+                                SettingsScreen(
+                                    state = state,
+                                    onReconnect = if (state.isDemoMode) exitDemoToPair else viewModel::refresh,
+                                    onThemeChange = viewModel::setThemeMode,
+                                    onBiometricChange = viewModel::setBiometricForApprovals,
+                                    onBackgroundAlertsChange = viewModel::setBackgroundAlerts,
+                                    onBypassPermissionsChange = viewModel::setBypassPermissions,
+                                    onOpenConnections = { showConnections = true },
+                                    onUnpair = if (state.isDemoMode) exitDemoToPair else viewModel::unpair,
+                                )
+                            }
                         }
                     }
                 }

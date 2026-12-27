@@ -533,6 +533,8 @@ function App() {
 
   const {
     handleRenameConversation,
+    handleArchiveConversation,
+    handleArchiveConversations,
     handleDeleteConversation,
     handleDeleteConversations,
   } = useConversationMutations({
@@ -717,6 +719,10 @@ function App() {
         onRetryConversationLoad={() => void refreshConversations()}
         customTitles={customTitles}
         onCycleTheme={cycleTheme}
+        onArchiveConversation={(id, archived) =>
+          void handleArchiveConversation(id, archived)
+        }
+        onArchiveConversations={handleArchiveConversations}
         onDeleteConversation={(id) => void handleDeleteConversation(id)}
         onDeleteConversations={handleDeleteConversations}
         onMoveChatToPrivate={handleMoveChatToPrivate}

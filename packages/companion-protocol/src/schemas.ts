@@ -261,6 +261,7 @@ export interface CompanionAttachmentUploadRequestV1 {
 }
 
 export interface CompanionConversationSummaryV1 {
+  readonly archived?: boolean;
   readonly id: string;
   readonly title: string;
   readonly updatedAt: string;
@@ -269,6 +270,25 @@ export interface CompanionConversationSummaryV1 {
   readonly codeWorkspaceId?: string | null;
   readonly preview: string;
   readonly hasActiveRun: boolean;
+}
+
+export interface CompanionConnectionItemV1 {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly category: string;
+  readonly kind: string;
+  readonly connected: boolean;
+  readonly enabled?: boolean;
+  readonly mcpServerId?: string;
+  readonly canToggle?: boolean;
+  readonly canRemove?: boolean;
+  readonly canTest?: boolean;
+  readonly setupNote?: string;
+}
+
+export interface CompanionConnectionsResponseV1 {
+  readonly connections: readonly CompanionConnectionItemV1[];
 }
 
 export interface CompanionOrchestrationStepV1 {

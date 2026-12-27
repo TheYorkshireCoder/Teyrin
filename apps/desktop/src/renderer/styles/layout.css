@@ -593,6 +593,31 @@ button:disabled {
   gap: 4px;
 }
 
+.sidebar__section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sidebar__bulk-archive {
+  padding: 2px 8px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border);
+  border-radius: var(--teyrin-radius-xs);
+  background: var(--teyrin-surface-subtle);
+  color: var(--teyrin-text);
+  font-size: var(--teyrin-text-xs);
+  font-weight: 500;
+}
+
+.sidebar__bulk-archive:hover:not(:disabled) {
+  background: var(--teyrin-surface-hover);
+}
+
+.sidebar__bulk-archive:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .sidebar__bulk-delete {
   padding: 2px 8px;
   border: var(--teyrin-border-width) solid var(--teyrin-danger-border);

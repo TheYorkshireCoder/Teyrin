@@ -122,6 +122,7 @@ fun AutomationsScreen(
     onApproveProactive: (String) -> Unit,
     onSnoozeProactive: (String) -> Unit,
     onDismissProactive: (String) -> Unit,
+    onDismissAllProactive: () -> Unit = {},
     onStepAction: (goalRunId: String, stepId: String, action: String) -> Unit,
     onInspectDiff: (goalRunId: String) -> Unit,
     onDismissDiff: () -> Unit,
@@ -356,7 +357,20 @@ fun AutomationsScreen(
                 }
                 if (highlightedGoalRunId != null) jobs()
                 if (needsYou) {
-                    item(key = "needs-you-label") { PageSection("Needs you") }
+                    item(key = "needs-you-label") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            PageSection("Needs you")
+                            if (sortedInbox.isNotEmpty()) {
+                                TextButton(onClick = onDismissAllProactive) {
+                                    Text("Clear all")
+                                }
+                            }
+                        }
+                    }
                     approvalItems()
                     suggestionItems()
                 }

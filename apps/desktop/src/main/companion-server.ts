@@ -30,6 +30,8 @@ import type {
   CompanionChatCancelRequestV1,
   CompanionChatStartRequestV1,
   CompanionCodeWorkspacesResponseV1,
+  CompanionConnectionItemV1,
+  CompanionConnectionsResponseV1,
   CompanionConversationDetailV1,
   CompanionConversationSummaryV1,
   CompanionDeviceSummaryV1,
@@ -164,8 +166,23 @@ export interface CompanionRuntimeBridgeV1 {
     conversationId: string,
   ): Promise<CompanionConversationDetailV1 | null>;
   renameConversation(conversationId: string, title: string): Promise<void>;
+  setConversationArchived?(
+    conversationId: string,
+    archived: boolean,
+  ): Promise<void>;
   setConversationPinned(conversationId: string, pinned: boolean): Promise<void>;
   deleteConversation(conversationId: string): Promise<void>;
+  listConnections?(): Promise<CompanionConnectionsResponseV1>;
+  toggleConnection?(
+    connectionId: string,
+    enabled: boolean,
+  ): Promise<CompanionConnectionsResponseV1>;
+  testConnection?(
+    connectionId: string,
+  ): Promise<CompanionConnectionsResponseV1>;
+  removeConnection?(
+    connectionId: string,
+  ): Promise<CompanionConnectionsResponseV1>;
   startChat(
     request: CompanionChatStartRequestV1,
     context?: { readonly deviceId: string },
@@ -1080,6 +1097,15 @@ export class CompanionServerV1 {
               body["pinned"],
             );
           }
+          if (
+            typeof body["archived"] === "boolean" &&
+            this.#bridge.setConversationArchived
+          ) {
+            await this.#bridge.setConversationArchived(
+              conversationId,
+              body["archived"],
+            );
+          }
           const updated = await this.#bridge.getConversation(conversationId);
           if (!updated) {
             sendJson(res, 404, { error: "Conversation not found." });
@@ -1585,6 +1611,91 @@ export class CompanionServerV1 {
           resolved: true,
           pending: this.#bridge.listPendingApprovals(),
         });
+        return;
+      }
+
+      if (method === "GET" && path === "/api/v1/connections") {
+        if (!this.#bridge.listConnections) {
+          sendJson(res, 200, { connections: [] });
+          return;
+        }
+        sendJson(res, 200, await this.#bridge.listConnections());
+        return;
+      }
+
+      const connectionToggleMatch =
+        /^\/api\/v1\/connections\/([^/]+)\/toggle$/u.exec(path);
+      if (method === "POST" && connectionToggleMatch) {
+        if (!this.#bridge.toggleConnection) {
+          sendJson(res, 503, { error: "Connection management is unavailable." });
+          return;
+        }
+        const body = asPlainObject(await readJsonBody(req, SMALL_BODY_BYTES));
+        if (typeof body["enabled"] !== "boolean") {
+          throw new TypeError("enabled must be a boolean.");
+        }
+        sendJson(
+          res,
+          200,
+          await this.#bridge.toggleConnection(
+            decodeURIComponent(connectionToggleMatch[1]!),
+            body["enabled"],
+          ),
+        );
+        return;
+      }
+
+      const connectionTestMatch =
+        /^\/api\/v1\/connections\/([^/]+)\/test$/u.exec(path);
+      if (method === "POST" && connectionTestMatch) {
+        if (!this.#bridge.testConnection) {
+          sendJson(res, 503, { error: "Connection testing is unavailable." });
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          await this.#bridge.testConnection(
+            decodeURIComponent(connectionTestMatch[1]!),
+          ),
+        );
+        return;
+      }
+
+      const connectionDeleteMatch = /^\/api\/v1\/connections\/([^/]+)$/u.exec(
+        path,
+      );
+      if (method === "DELETE" && connectionDeleteMatch) {
+        if (!this.#bridge.removeConnection) {
+          sendJson(res, 503, { error: "Connection removal is unavailable." });
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          await this.#bridge.removeConnection(
+            decodeURIComponent(connectionDeleteMatch[1]!),
+          ),
+        );
+        return;
+      }
+
+      if (
+        method === "POST" &&
+        (path === "/api/proactive/inbox/dismiss-all" ||
+          path === "/api/v1/proactive/inbox/dismiss-all")
+      ) {
+        if (!this.#bridge.proactive) {
+          sendJson(res, 503, { error: "Proactive inbox is unavailable." });
+          return;
+        }
+        const inbox = await this.#bridge.proactive.getInbox();
+        const actor = `companion:${device.deviceId}`;
+        for (const item of inbox.items) {
+          await this.#bridge.proactive.dismissItem(item.id, actor);
+        }
+        const updated = await this.#bridge.proactive.getInbox();
+        sendJson(res, 200, updated);
         return;
       }
 

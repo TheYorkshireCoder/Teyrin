@@ -20,6 +20,8 @@ import type {
   CompanionChatStartRequestV1,
   CompanionCodeWorkspaceSummaryV1,
   CompanionCodeWorkspacesResponseV1,
+  CompanionConnectionItemV1,
+  CompanionConnectionsResponseV1,
   CompanionConversationDetailV1,
   CompanionConversationSummaryV1,
   CompanionIncognitoAttachmentUploadRequestV1,
@@ -107,6 +109,7 @@ export interface CompanionBridgeDependenciesV1 {
   readonly onBypassPermissionsChanged?: (enabled: boolean) => void;
   /** Asks the owner on the computer; rejects when they say no. */
   readonly confirmBypassPermissions?: () => Promise<void>;
+  readonly listConnections?: () => Promise<CompanionConnectionsResponseV1>;
 }
 
 const MAX_BOOTSTRAP_PREVIEW_ENRICHMENTS = 30;
@@ -681,6 +684,8 @@ export function createCompanionRuntimeBridge(
     [
       summary.updatedAt,
       summary.title,
+      summary.pinned ? "1" : "0",
+      summary.archived ? "1" : "0",
       summary.projectId ?? "",
       summary.codeWorkspaceId ?? "",
       summary.messages.length,
@@ -940,6 +945,19 @@ export function createCompanionRuntimeBridge(
           : undefined,
       );
     },
+    setConversationArchived: async (conversationId, archived) => {
+      const runtime = deps.getFounderRuntime();
+      const sidebarSummary = findSidebarSummary(runtime, conversationId);
+      runtime.setConversationArchived(
+        conversationId,
+        archived,
+        sidebarSummary
+          ? { projectId: sidebarSummary.projectId ?? null }
+          : undefined,
+      );
+      conversationPreviewCache.delete(conversationId);
+      lastListConversationsSnapshot = undefined;
+    },
     setConversationPinned: async (conversationId, pinned) => {
       const runtime = deps.getFounderRuntime();
       const sidebarSummary = findSidebarSummary(runtime, conversationId);
@@ -950,6 +968,35 @@ export function createCompanionRuntimeBridge(
           ? { projectId: sidebarSummary.projectId ?? null }
           : undefined,
       );
+      conversationPreviewCache.delete(conversationId);
+      lastListConversationsSnapshot = undefined;
+    },
+    listConnections: async () => {
+      if (deps.listConnections) {
+        return deps.listConnections();
+      }
+      return { connections: [] };
+    },
+    toggleConnection: async (connectionId, enabled) => {
+      const runtime = deps.getFounderRuntime();
+      await runtime.setMcpServerEnabled(connectionId, enabled);
+      return deps.listConnections
+        ? deps.listConnections()
+        : { connections: [] };
+    },
+    testConnection: async (connectionId) => {
+      const runtime = deps.getFounderRuntime();
+      await runtime.testMcpServer(connectionId);
+      return deps.listConnections
+        ? deps.listConnections()
+        : { connections: [] };
+    },
+    removeConnection: async (connectionId) => {
+      const runtime = deps.getFounderRuntime();
+      await runtime.removeMcpServer(connectionId);
+      return deps.listConnections
+        ? deps.listConnections()
+        : { connections: [] };
     },
     deleteConversation: async (conversationId) => {
       const runtime = deps.getFounderRuntime();
@@ -2211,6 +2258,7 @@ export function toCompanionConversationSummary(
   const preview = lastMsg ? lastMsg.content.slice(0, 140) : "";
   const hasActiveRun = view.runs.some((run) => run.status === "active");
   return {
+    ...(view.archived === true ? { archived: true } : {}),
     id: view.id,
     title: view.title,
     updatedAt: view.updatedAt,
@@ -2351,6 +2399,7 @@ export function toCompanionConversationDetail(
   }
 
   return {
+    ...(view.archived === true ? { archived: true } : {}),
     id: view.id,
     title: view.title,
     updatedAt: view.updatedAt,

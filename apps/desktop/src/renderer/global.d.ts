@@ -3225,6 +3225,10 @@ declare global {
           conversationId: string,
           title: string,
         ) => Promise<void>;
+        readonly setArchived?: (
+          conversationId: string,
+          archived: boolean,
+        ) => Promise<unknown>;
         readonly setPinned: (
           conversationId: string,
           pinned: boolean,

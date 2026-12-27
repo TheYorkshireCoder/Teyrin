@@ -20,7 +20,9 @@ test("a feed signed by the release script is accepted by the app, and only with 
   try {
     const mine = makeKeys(join(folder, "mine"));
     const other = makeKeys(join(folder, "other"));
-    assert.equal(statSync(mine.privateFile).mode & 0o777, 0o600);
+    if (process.platform !== "win32") {
+      assert.equal(statSync(mine.privateFile).mode & 0o777, 0o600);
+    }
     assert.throws(() => makeKeys(join(folder, "mine")), /already exists/u);
     assert.throws(
       () => makeKeys(fileURLToPath(new URL(".", import.meta.url))),

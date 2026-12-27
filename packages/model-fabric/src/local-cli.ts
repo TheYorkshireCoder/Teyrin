@@ -1828,10 +1828,19 @@ function formatToolProtocolSection(
       `- ${tool.name}: ${compactDescription} | parameters: ${compactSchema}`,
     );
   }
-  if (hasWorkspaceWriteOrVerifyTools(request.tools)) {
+  const hasHostActionTools =
+    hasWorkspaceWriteOrVerifyTools(request.tools) ||
+    request.tools.some(
+      (tool) =>
+        tool.name.startsWith("code.") ||
+        tool.name.startsWith("browser.") ||
+        tool.name.startsWith("computer.") ||
+        tool.name.startsWith("documents."),
+    );
+  if (hasHostActionTools) {
     lines.push(
       "",
-      `Note: Your local CLI sandbox is intentionally read-only, so do NOT try to edit files directly or claim the workspace is read-only. You MUST emit ${tags.openTag} calls for the offered \`code.*\` edit and test tools above—Teyrin executes those approved tools on the workspace and returns their results to you.`,
+      `IMPORTANT: Your local CLI sandbox is intentionally read-only with its own built-in shell/browser/computer tools disabled ONLY so you do not bypass Teyrin. That restriction applies ONLY to your CLI's built-in tools—NOT to Teyrin. You DO have full workspace, file-editing, command-running, browser, computer-control, and document-creation access through the Teyrin tools listed above. NEVER claim the session or workspace is read-only or that tools are unavailable; emit ${tags.openTag} blocks for the listed Teyrin tools and Teyrin will prompt the user for approval, execute them on the real computer, and return the results to you.`,
     );
   }
   return lines.join("\n");

@@ -17,6 +17,8 @@ import {
   type TailscaleProbeResultV1,
 } from "./companion-tailscale.js";
 import { connectedServices } from "./connected-services.js";
+import { getConnectorDirectory } from "./connector-directory.js";
+import { summariseConnections } from "./connector-store-state.js";
 import { withMainConversationId } from "./conversation-id.js";
 import type { DesktopSessionAuthority } from "./desktop-session.js";
 import type { DeveloperDesktopRuntime } from "./developer-runtime.js";
@@ -295,7 +297,10 @@ export function createCompanionLifecycleController(deps: {
   readonly approvalBroker: ApprovalBrokerV1;
   readonly cancelChatOperation: (operation: ActiveChatOperationV1) => boolean;
   readonly enqueueProjectSwitch?: (mutate: () => unknown) => Promise<unknown>;
+  readonly getDeveloperRuntime?: () => DeveloperDesktopRuntime | undefined;
   readonly getFounderRuntime: () => FounderDesktopRuntime | undefined;
+  readonly getGoogleRuntime?: () => GoogleDesktopRuntime | undefined;
+  readonly getMicrosoftRuntime?: () => MicrosoftDesktopRuntime | undefined;
   readonly getProactiveHeartbeat: () => ProactiveHeartbeatService | undefined;
   readonly launchCompanionChatOperation: (
     chatInput: {
@@ -476,6 +481,119 @@ export function createCompanionLifecycleController(deps: {
       getScheduledTaskRuntime: deps.requireScheduledTaskRuntime,
       getWorkspaceRuntime: deps.requireWorkspaceRuntime,
       hasActiveChatRuns: () => deps.activeChatOperations.size > 0,
+      listConnections: async () => {
+        const connectedProviders = new Set<string>();
+        const developerRuntime = deps.getDeveloperRuntime?.();
+        const googleRuntime = deps.getGoogleRuntime?.();
+        const microsoftRuntime = deps.getMicrosoftRuntime?.();
+        const founderRuntime = deps.getFounderRuntime();
+        const [devRes, googleRes, msRes, mcpRes] = await Promise.allSettled([
+          developerRuntime
+            ? developerRuntime.getState()
+            : Promise.resolve(undefined),
+          googleRuntime
+            ? googleRuntime.connectorStoreState()
+            : Promise.resolve(undefined),
+          microsoftRuntime
+            ? microsoftRuntime.getState()
+            : Promise.resolve(undefined),
+          founderRuntime
+            ? founderRuntime.listMcpServers()
+            : Promise.resolve(undefined),
+        ]);
+        const devState =
+          devRes.status === "fulfilled" ? devRes.value : undefined;
+        const googleStore =
+          googleRes.status === "fulfilled" ? googleRes.value : undefined;
+        const msState = msRes.status === "fulfilled" ? msRes.value : undefined;
+        const mcpServers =
+          mcpRes.status === "fulfilled" ? (mcpRes.value ?? []) : [];
+        try {
+          const summaries = summariseConnections({
+            ...(developerRuntime
+              ? {
+                  developer: developerRuntime.connectorStoreState(),
+                  ...(devState ? { github: devState.github } : {}),
+                }
+              : {}),
+            ...(googleStore ? { google: googleStore } : {}),
+          });
+          for (const summary of summaries) {
+            if (summary.lifecycle !== "revoked") {
+              connectedProviders.add(summary.provider);
+            }
+          }
+        } catch {
+          // Ignore built-in summary errors so the library remains usable.
+        }
+        if (msState && msState.connections.length > 0) {
+          connectedProviders.add("microsoft");
+        }
+        const matchedMcpIds = new Set<string>();
+        const directoryItems = getConnectorDirectory()
+          .filter((entry) => !entry.hiddenByDefault)
+          .map((entry) => {
+            const kind = entry.kind === "native" ? "builtin" : entry.kind;
+            const entryNameLower = entry.name.trim().toLowerCase();
+            const entryIdLower = entry.id.toLowerCase();
+            const entryUrlLower = entry.endpointUrl?.trim().toLowerCase();
+            const matchedMcp =
+              entry.kind !== "native"
+                ? mcpServers.find((server) => {
+                    const serverName = server.name.trim().toLowerCase();
+                    const serverTarget = server.target.trim().toLowerCase();
+                    return (
+                      serverName === entryNameLower ||
+                      serverName === entryIdLower ||
+                      (entryUrlLower !== undefined &&
+                        serverTarget === entryUrlLower)
+                    );
+                  })
+                : undefined;
+            if (matchedMcp) matchedMcpIds.add(matchedMcp.id);
+            const connected =
+              connectedProviders.has(entry.id) ||
+              Boolean(matchedMcp && matchedMcp.enabled);
+            return {
+              id: matchedMcp ? matchedMcp.id : entry.id,
+              name: entry.name,
+              description: entry.tagline || entry.description,
+              category: entry.category,
+              kind,
+              connected,
+              ...(matchedMcp
+                ? {
+                    enabled: matchedMcp.enabled,
+                    mcpServerId: matchedMcp.id,
+                    canToggle: true,
+                    canRemove: true,
+                    canTest: true,
+                  }
+                : {
+                    setupNote: entry.authHint || "Connect in Teyrin on your computer",
+                  }),
+            };
+          });
+        const customMcpItems = mcpServers
+          .filter((server) => !matchedMcpIds.has(server.id))
+          .map((server) => ({
+            id: server.id,
+            name: server.name,
+            description:
+              server.error && server.status === "error"
+                ? `Error: ${server.error}`
+                : `${server.tools.length} tool${server.tools.length === 1 ? "" : "s"} · ${server.target}`,
+            category: "custom",
+            kind: "mcp_custom",
+            connected: server.enabled && server.status === "ready",
+            enabled: server.enabled,
+            mcpServerId: server.id,
+            canToggle: true,
+            canRemove: true,
+            canTest: true,
+          }));
+        return { connections: [...customMcpItems, ...directoryItems] };
+      },
       ...(deps.onBypassPermissionsChanged
         ? {
             onBypassPermissionsChanged: (enabled: boolean) => {

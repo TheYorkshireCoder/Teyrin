@@ -49,6 +49,8 @@ export type {
   CompanionChatStartRequestV1,
   CompanionCodeWorkspaceSummaryV1,
   CompanionCodeWorkspacesResponseV1,
+  CompanionConnectionItemV1,
+  CompanionConnectionsResponseV1,
   CompanionConversationDetailV1,
   CompanionConversationSummaryV1,
   CompanionDeviceSummaryV1,

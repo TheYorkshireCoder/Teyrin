@@ -1619,6 +1619,19 @@ export class FounderDesktopRuntime {
     );
   }
 
+  public setConversationArchived(
+    conversationId: unknown,
+    archived: unknown,
+    options?: { readonly projectId?: string | null },
+  ): FounderConversationView {
+    return executionOps.setConversationArchived(
+      this.#ctx,
+      conversationId,
+      archived,
+      options,
+    );
+  }
+
   public setConversationPinned(
     conversationId: unknown,
     pinned: unknown,

@@ -71,6 +71,7 @@ export type AppearancePreference = "dark" | "light" | "system";
 export type InputSensitivity = "auto" | "confidential" | "restricted";
 
 export interface ConversationSummary {
+  readonly archived?: boolean;
   readonly codeWorkspaceId?: string | null;
   readonly id: string;
   readonly projectId?: string | null;

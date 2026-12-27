@@ -1466,6 +1466,23 @@ export function registerChatAndFilesIpc(ctx: MainIpcContext): void {
         },
       ),
   );
+  secureHandle("teyrin:chat:set-archived", "chat.stream", (input: unknown) => {
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      Object.keys(input).length !== 2
+    ) {
+      throw new TypeError("Conversation archive request is invalid.");
+    }
+    const record = input as { archived?: unknown; conversationId?: unknown };
+    const result = requireFounderRuntime().setConversationArchived(
+      record.conversationId,
+      record.archived,
+    );
+    getCompanionServer()?.publishConversationsChanged(result.id);
+    return result;
+  });
   secureHandle("teyrin:chat:set-pinned", "chat.stream", (input: unknown) => {
     if (
       !input ||

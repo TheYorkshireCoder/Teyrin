@@ -1483,6 +1483,7 @@ export function getConversationSummaries(
       summary.conversationId,
     );
     return {
+      ...(summary.archived === true ? { archived: true } : {}),
       id: summary.conversationId,
       ...(codeWorkspaceId !== undefined ? { codeWorkspaceId } : {}),
       messages: [],
@@ -1818,6 +1819,29 @@ export async function getConversation(
     projectId: summary.projectId ?? null,
     ...(codeWorkspaceId !== undefined ? { codeWorkspaceId } : {}),
   };
+}
+
+export function setConversationArchived(
+  ctx: FounderRuntimeContext,
+  conversationId: unknown,
+  archived: unknown,
+  options?: { readonly projectId?: string | null },
+): FounderConversationView {
+  if (
+    typeof conversationId !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(conversationId) ||
+    typeof archived !== "boolean"
+  ) {
+    throw new TypeError("Conversation archive request is invalid.");
+  }
+  const targetCtx = resolveProjectContext(ctx, options?.projectId);
+  return rtConversationView(
+    targetCtx,
+    targetCtx.state.founderState.setConversationArchived(
+      conversationId,
+      archived,
+    ),
+  );
 }
 
 export function setConversationPinned(
@@ -2498,6 +2522,7 @@ export async function rtChatLoopLimits(
 export function rtConversationView(
   ctx: FounderRuntimeContext,
   summary: {
+    readonly archived?: boolean;
     readonly conversationId: string;
     readonly pinned: boolean;
     readonly title: string;
@@ -2508,7 +2533,7 @@ export function rtConversationView(
     readonly FounderRestoredCitationV1[]
   > = new Map(),
 ): FounderConversationView {
-  const { conversationId, pinned, title, updatedAt } = summary;
+  const { archived, conversationId, pinned, title, updatedAt } = summary;
   const activeMessages = ctx.state.founderState
     .loadConversation(conversationId)
     .project(ctx.state.session.scope, conversationId);
@@ -2594,7 +2619,15 @@ export function rtConversationView(
           : {}),
       };
     });
-  return { id: conversationId, messages, pinned, runs, title, updatedAt };
+  return {
+    ...(archived === true ? { archived: true } : {}),
+    id: conversationId,
+    messages,
+    pinned,
+    runs,
+    title,
+    updatedAt,
+  };
 }
 
 export function rtLoadExtendedChatRunMetadata(

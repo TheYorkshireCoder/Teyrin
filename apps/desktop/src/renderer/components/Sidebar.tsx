@@ -136,6 +136,14 @@ export interface SidebarProps {
     conversationId: string,
     title: string,
   ) => void;
+  readonly onArchiveConversation?: (
+    conversationId: string,
+    archived: boolean,
+  ) => void;
+  readonly onArchiveConversations?: (
+    conversationIds: readonly string[],
+    archived: boolean,
+  ) => Promise<void> | void;
   readonly onDeleteConversation: (conversationId: string) => void;
   readonly onDeleteConversations?: (
     conversationIds: readonly string[],
@@ -203,6 +211,8 @@ export function Sidebar({
   onOpenQuickCaptureSettings,
   onSelectConversation,
   onRenameConversation,
+  onArchiveConversation,
+  onArchiveConversations,
   onDeleteConversation,
   onDeleteConversations,
   onMoveChatToProject,
@@ -279,6 +289,7 @@ export function Sidebar({
   const [recentCollapsed, setRecentCollapsed] =
     useState<boolean>(loadRecentCollapsed);
   const [selectMode, setSelectMode] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -502,18 +513,35 @@ export function Sidebar({
     [projects],
   );
   const query = search.trim().toLocaleLowerCase();
+  const archivedCount = useMemo(
+    () => conversations.filter((c) => c.archived === true).length,
+    [conversations],
+  );
+  useEffect(() => {
+    if (showArchived && archivedCount === 0) setShowArchived(false);
+  }, [archivedCount, showArchived]);
+
   // A project's chats live under that project, unless chats are being picked.
   const filtered = useMemo(
     () =>
       conversations.filter((conv) => {
-        if (!selectMode) {
+        const isArchived = conv.archived === true;
+        if (showArchived ? !isArchived : isArchived) return false;
+        if (!selectMode && !showArchived) {
           const projectId = resolveConversationProjectId(conv);
           return !projectId || !projectNamesById.has(projectId);
         }
         const label = customTitles[conv.id] ?? conv.title;
         return !query || label.toLocaleLowerCase().includes(query);
       }),
-    [conversations, customTitles, projectNamesById, query, selectMode],
+    [
+      conversations,
+      customTitles,
+      projectNamesById,
+      query,
+      selectMode,
+      showArchived,
+    ],
   );
   // Only drawn rows can be picked, so "Select all" never deletes an unseen chat.
   const shown = useMemo(
@@ -577,7 +605,9 @@ export function Sidebar({
       conv,
       activeProjectId,
     );
-    const canMove = Boolean(onMoveChatToProject || onMoveChatToPrivate);
+    const canMove = Boolean(
+      onMoveChatToProject || onMoveChatToPrivate || onArchiveConversation,
+    );
     const rowClass = active
       ? isMenuOpen
         ? "sidebar__chat-row sidebar__chat-row--active sidebar__chat-row--menu-open"
@@ -731,6 +761,23 @@ export function Sidebar({
                       className="sidebar__chat-menu-chevron"
                       name="chevron"
                     />
+                  </button>
+                )}
+                {onArchiveConversation && (
+                  <button
+                    className="sidebar__chat-menu-item"
+                    disabled={isMoving}
+                    onClick={() => {
+                      closeChatMenu(false);
+                      onArchiveConversation(conv.id, conv.archived !== true);
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <Icon name="folder" />
+                    <span className="sidebar__chat-menu-label">
+                      {conv.archived ? "Restore from archive" : "Archive chat"}
+                    </span>
                   </button>
                 )}
                 {onMoveChatToPrivate && (
@@ -1014,6 +1061,21 @@ export function Sidebar({
     }
   }
 
+  async function runBulkArchive() {
+    if (activeSelectedIds.length === 0) return;
+    const nextArchived = !showArchived;
+    if (onArchiveConversations) {
+      await onArchiveConversations(activeSelectedIds, nextArchived);
+    } else if (onArchiveConversation) {
+      for (const id of activeSelectedIds) {
+        onArchiveConversation(id, nextArchived);
+      }
+    }
+    setSelectedIds(new Set());
+    setConfirmBulkDelete(false);
+    setSelectMode(false);
+  }
+
   async function runBulkDelete() {
     if (activeSelectedIds.length === 0) return;
     if (onDeleteConversations) {
@@ -1189,7 +1251,9 @@ export function Sidebar({
                 onClick={toggleRecentCollapsed}
                 type="button"
               >
-                <span className="sidebar__section-title">Recent chats</span>
+                <span className="sidebar__section-title">
+                  {showArchived ? `Archived (${archivedCount})` : "Recent chats"}
+                </span>
                 <Icon
                   className={
                     recentCollapsed
@@ -1199,16 +1263,32 @@ export function Sidebar({
                   name="chevron"
                 />
               </button>
-              {!recentCollapsed && conversations.length > 0 && (
-                <button
-                  aria-pressed={selectMode}
-                  className="sidebar__select-btn"
-                  onClick={toggleSelectMode}
-                  type="button"
-                >
-                  {selectMode ? "Cancel" : "Select"}
-                </button>
-              )}
+              <div className="sidebar__section-actions">
+                {!recentCollapsed && archivedCount > 0 && (
+                  <button
+                    aria-pressed={showArchived}
+                    className="sidebar__select-btn"
+                    onClick={() => {
+                      setShowArchived((prev) => !prev);
+                      setSelectedIds(new Set());
+                      setConfirmBulkDelete(false);
+                    }}
+                    type="button"
+                  >
+                    {showArchived ? "Active" : `Archived (${archivedCount})`}
+                  </button>
+                )}
+                {!recentCollapsed && filtered.length > 0 && (
+                  <button
+                    aria-pressed={selectMode}
+                    className="sidebar__select-btn"
+                    onClick={toggleSelectMode}
+                    type="button"
+                  >
+                    {selectMode ? "Cancel" : "Select"}
+                  </button>
+                )}
+              </div>
             </div>
             {!recentCollapsed && (
               <>
@@ -1255,14 +1335,28 @@ export function Sidebar({
                         </button>
                       </div>
                     ) : (
-                      <button
-                        className="sidebar__bulk-delete"
-                        disabled={selectedCount === 0}
-                        onClick={() => setConfirmBulkDelete(true)}
-                        type="button"
-                      >
-                        Delete ({selectedCount})
-                      </button>
+                      <div className="sidebar__bulk-confirm">
+                        {(onArchiveConversations || onArchiveConversation) && (
+                          <button
+                            className="sidebar__bulk-archive"
+                            disabled={selectedCount === 0}
+                            onClick={() => void runBulkArchive()}
+                            type="button"
+                          >
+                            {showArchived
+                              ? `Restore (${selectedCount})`
+                              : `Archive (${selectedCount})`}
+                          </button>
+                        )}
+                        <button
+                          className="sidebar__bulk-delete"
+                          disabled={selectedCount === 0}
+                          onClick={() => setConfirmBulkDelete(true)}
+                          type="button"
+                        >
+                          Delete ({selectedCount})
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}

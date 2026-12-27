@@ -31,7 +31,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -39,7 +39,8 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
 export function makeKeys(folder, name = "update") {
   const target = resolve(folder);
-  if (target === repoRoot || target.startsWith(`${repoRoot}/`)) {
+  const rel = relative(repoRoot, target);
+  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
     throw new Error("Choose a folder outside the repository.");
   }
   const privateFile = join(target, `teyrin-${name}-private.pem`);

@@ -746,6 +746,7 @@ export interface FounderContextMetadata {
 }
 
 export interface FounderConversationSummary {
+  readonly archived?: boolean;
   readonly conversationId: string;
   readonly customTitle?: boolean;
   /** Set once Teyrin has named the chat from its first message. */
@@ -961,6 +962,7 @@ export class FounderStateRepository {
     const next = [
       ...index.filter((entry) => entry.conversationId !== conversationId),
       {
+        ...(previous?.archived === true ? { archived: true } : {}),
         conversationId,
         ...(previous?.customTitle === true ? { customTitle: true } : {}),
         pinned: previous?.pinned === true,
@@ -1301,6 +1303,7 @@ export class FounderStateRepository {
           Number.isFinite(Date.parse(entry.updatedAt)),
       )
       .map((entry) => ({
+        ...(entry.archived === true ? { archived: true } : {}),
         conversationId: entry.conversationId,
         ...(entry.customTitle === true ? { customTitle: true } : {}),
         pinned: entry.pinned === true,
@@ -1528,6 +1531,7 @@ export class FounderStateRepository {
       );
       if (!existing) throw new TypeError("Conversation is unavailable.");
       result = {
+        ...(existing.archived === true ? { archived: true } : {}),
         conversationId,
         ...(existing.customTitle === true ? { customTitle: true } : {}),
         pinned,
@@ -1584,11 +1588,60 @@ export class FounderStateRepository {
       );
       if (!existing) throw new TypeError("Conversation is unavailable.");
       result = {
+        ...(existing.archived === true ? { archived: true } : {}),
         conversationId,
         customTitle: true,
         pinned: existing.pinned === true,
         ...(existing.projectId ? { projectId: existing.projectId } : {}),
         title: cleaned,
+        updatedAt: existing.updatedAt,
+      };
+      this.#appendInTransaction(
+        transaction,
+        CONVERSATION_INDEX_TABLE,
+        CONVERSATION_INDEX_RESOURCE,
+        [
+          ...index.filter((entry) => entry.conversationId !== conversationId),
+          result,
+        ].sort(compareConversationSummaries),
+      );
+    });
+    if (!result) throw new TypeError("Conversation is unavailable.");
+    return result;
+  }
+
+  public setConversationArchived(
+    conversationId: string,
+    archived: boolean,
+  ): FounderConversationSummary {
+    assertIdentifier(conversationId, "conversationId");
+    if (typeof archived !== "boolean") {
+      throw new TypeError("Conversation archived state must be boolean.");
+    }
+    let result: FounderConversationSummary | undefined;
+    this.localState.transaction((transaction) => {
+      const index =
+        transaction.latestHistory<readonly FounderConversationSummary[]>(
+          CONVERSATION_INDEX_TABLE,
+          this.scope,
+          CONVERSATION_INDEX_RESOURCE,
+        )?.payload ?? [];
+      const existing = index.find(
+        (entry) =>
+          entry.conversationId === conversationId &&
+          entry.projectId === this.projectId,
+      );
+      if (!existing) throw new TypeError("Conversation is unavailable.");
+      result = {
+        ...(archived ? { archived: true } : {}),
+        conversationId,
+        ...(existing.customTitle === true ? { customTitle: true } : {}),
+        pinned: archived ? false : existing.pinned === true,
+        ...(existing.projectId ? { projectId: existing.projectId } : {}),
+        title:
+          typeof existing.title === "string" && existing.title.trim()
+            ? existing.title.trim().slice(0, 140)
+            : "Untitled chat",
         updatedAt: existing.updatedAt,
       };
       this.#appendInTransaction(

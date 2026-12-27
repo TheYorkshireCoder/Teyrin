@@ -209,7 +209,18 @@ export function PlanCard({
     [onPlanChanged],
   );
 
-  if (!bridge || !view?.available) return null;
+  if (!bridge || !view?.available) {
+    return (
+      <section aria-labelledby="plan-heading" className="state-card">
+        <SettingRow
+          detail="Optional Teyrin cloud plans are not active in this build. You can use your own subscriptions, API keys, or local models directly in Models & Keys."
+          heading
+          id="plan-heading"
+          title="Plans & Usage"
+        />
+      </section>
+    );
+  }
   const paid = view.state === "active" || view.state === "grace";
   const listedPlans = catalog ? catalog.plans : FALLBACK_CATALOG_PLANS;
   const hasAnnualOption = listedPlans.some((entry) =>
