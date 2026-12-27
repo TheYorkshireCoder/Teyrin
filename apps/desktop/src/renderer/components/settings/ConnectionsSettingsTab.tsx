@@ -1224,13 +1224,36 @@ export function ConnectionsSettingsTab({
                 </div>
               </>
             ) : (
-              <button
-                className="conn-pill-btn"
-                onClick={handlePrimaryDisconnectedClick}
-                type="button"
-              >
-                {isOpen ? "Close" : needsReconnect ? "Reconnect" : "Connect"}
-              </button>
+              <>
+                <span className="conn-account-chip">
+                  {entry.kind === "mcp_stdio"
+                    ? "Local setup"
+                    : entry.kind === "mcp_remote_token"
+                      ? entry.id === "salesforce"
+                        ? "Org URL & token"
+                        : "API token"
+                      : entry.id === "asana" ||
+                          entry.id === "slack" ||
+                          entry.id === "hubspot" ||
+                          entry.id === "figma" ||
+                          entry.id === "canva" ||
+                          entry.id === "vercel" ||
+                          entry.id === "microsoft"
+                        ? "Browser / admin approval"
+                        : entry.id === "gmail" ||
+                            entry.id === "google_calendar" ||
+                            entry.id === "google_drive"
+                          ? "Google review pending"
+                          : "Browser sign-in"}
+                </span>
+                <button
+                  className="conn-pill-btn"
+                  onClick={handlePrimaryDisconnectedClick}
+                  type="button"
+                >
+                  {isOpen ? "Close" : needsReconnect ? "Reconnect" : "Connect"}
+                </button>
+              </>
             )}
           </div>
         </div>

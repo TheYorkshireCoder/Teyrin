@@ -86,17 +86,24 @@
               },
               {
                 "@type": "Offer",
+                "name": "Cloud Sync",
+                "price": "7.00",
+                "priceCurrency": "GBP",
+                "description": "Optional monthly plan with end-to-end encrypted multi-computer sync, 30-day automatic daily backups (30 daily + 5 manual snapshots) and included free model (up to 40 calls or $0.05/UTC day) on up to three computers (inc. VAT)."
+              },
+              {
+                "@type": "Offer",
                 "name": "Plus",
                 "price": "12.00",
                 "priceCurrency": "GBP",
-                "description": "Optional monthly plan including zero-retention AI models and an always-on free overflow model on up to three computers (inc. VAT)."
+                "description": "Optional monthly plan including $6.50 of zero-retention AI usage, encrypted Cloud Sync, 30-day daily backups and included free overflow (up to 40 calls or $0.05/UTC day) on up to three computers (inc. VAT)."
               },
               {
                 "@type": "Offer",
                 "name": "Pro",
                 "price": "30.00",
                 "priceCurrency": "GBP",
-                "description": "Optional monthly plan with more than three times the Plus AI allowance on up to five computers (inc. VAT)."
+                "description": "Optional monthly plan with $20 of zero-retention AI usage, encrypted Cloud Sync, 365-day backups (30 daily + 12 monthly + 10 manual) and included free overflow (up to 40 calls or $0.05/UTC day) on up to five computers (inc. VAT)."
               }
             ]
           },
@@ -116,7 +123,7 @@
                 "name": "How is Teyrin priced?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Every desktop feature and companion app is free under Apache-2.0 with your own API keys, supported subscriptions or local models. Optional zero-retention plans (Plus £12/month and Pro £30/month, monthly-only at launch, and £10 Extra AI Credit top-ups buying $8 of wholesale AI usage, all including VAT) plus an optional free starter model are available now inside Teyrin."
+                  "text": "Every desktop feature and companion app is free under Apache-2.0 with your own API keys, supported subscriptions or local models. Optional zero-retention plans (Cloud Sync £7/month, Plus £12/month and Pro £30/month, monthly-only at launch, and £10 Extra AI Credit top-ups buying $8 of wholesale AI usage, all including VAT) plus an optional free starter model (up to 20 calls or $0.03 per UTC day) are available now inside Teyrin."
                 }
               },
               {
@@ -232,106 +239,11 @@
           </div>
           <p class="hero-note">
             Apache-2.0 licensed · Free with your own keys or local models · No
-            account required
+            account required · Desktop app for macOS, Linux &amp; Windows (<a
+              href="/download"
+              >setup instructions</a
+            >)
           </p>
-
-          <div
-            class="term-install"
-            aria-label="Install Teyrin from the terminal"
-          >
-            <input
-              class="term-pick term-pick-curl"
-              type="radio"
-              name="home-term"
-              id="home-term-curl"
-              checked
-            />
-            <input
-              class="term-pick term-pick-brew"
-              type="radio"
-              name="home-term"
-              id="home-term-brew"
-            />
-            <div class="term-head">
-              <div class="term-tabs" role="tablist" aria-label="Install method">
-                <label class="term-tab-curl" for="home-term-curl"
-                  >curl (macOS &amp; Linux)</label
-                >
-                <label class="term-tab-brew" for="home-term-brew"
-                  >Homebrew (macOS)</label
-                >
-              </div>
-              <div class="term-meta">
-                <span class="term-badge">SHA-256 verified</span>
-                <a href="/install.sh">View script</a>
-              </div>
-            </div>
-            <div class="term-panel term-panel-curl">
-              <div class="term-row">
-                <div class="term-code">
-                  <span class="term-prompt" aria-hidden="true">$</span>
-                  <code class="term-cmd-text"
-                    >curl <span class="tok-flag">-fsSL</span>
-                    <span class="tok-url">https://teyrin.app/install.sh</span> |
-                    sh</code
-                  >
-                </div>
-                <button
-                  class="term-copy"
-                  type="button"
-                  data-copy-command="curl -fsSL https://teyrin.app/install.sh | sh"
-                  aria-label="Copy curl install command"
-                >
-                  <svg
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    aria-hidden="true"
-                  >
-                    <rect x="5" y="5" width="9" height="9" rx="1.8" />
-                    <path
-                      d="M3 11H2.8A1.8 1.8 0 0 1 1 9.2V2.8A1.8 1.8 0 0 1 2.8 1h6.4A1.8 1.8 0 0 1 11 2.8V3"
-                    />
-                  </svg>
-                  <span data-copy-label>Copy</span>
-                </button>
-              </div>
-            </div>
-            <div class="term-panel term-panel-brew">
-              <div class="term-row">
-                <div class="term-code">
-                  <span class="term-prompt" aria-hidden="true">$</span>
-                  <code class="term-cmd-text"
-                    >brew install <span class="tok-flag">--cask</span>
-                    <span class="tok-url"
-                      >theyorkshirecoder/teyrin/teyrin</span
-                    ></code
-                  >
-                </div>
-                <button
-                  class="term-copy"
-                  type="button"
-                  data-copy-command="brew install --cask theyorkshirecoder/teyrin/teyrin"
-                  aria-label="Copy Homebrew install command"
-                >
-                  <svg
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    aria-hidden="true"
-                  >
-                    <rect x="5" y="5" width="9" height="9" rx="1.8" />
-                    <path
-                      d="M3 11H2.8A1.8 1.8 0 0 1 1 9.2V2.8A1.8 1.8 0 0 1 2.8 1h6.4A1.8 1.8 0 0 1 11 2.8V3"
-                    />
-                  </svg>
-                  <span data-copy-label>Copy</span>
-                </button>
-              </div>
-            </div>
-          </div>
         </div>
 
         <section
@@ -549,6 +461,106 @@
             </figure>
           </div>
         </section>
+
+        <div class="wrap" style="padding-bottom: 2.5rem">
+          <div
+            class="term-install"
+            aria-label="Install Teyrin from the terminal"
+          >
+            <input
+              class="term-pick term-pick-curl"
+              type="radio"
+              name="home-term"
+              id="home-term-curl"
+              checked
+            />
+            <input
+              class="term-pick term-pick-brew"
+              type="radio"
+              name="home-term"
+              id="home-term-brew"
+            />
+            <div class="term-head">
+              <div class="term-tabs" role="tablist" aria-label="Install method">
+                <label class="term-tab-curl" for="home-term-curl"
+                  >curl (macOS &amp; Linux)</label
+                >
+                <label class="term-tab-brew" for="home-term-brew"
+                  >Homebrew (macOS)</label
+                >
+              </div>
+              <div class="term-meta">
+                <span class="term-badge">SHA-256 verified</span>
+                <a href="/install.sh">View script</a>
+              </div>
+            </div>
+            <div class="term-panel term-panel-curl">
+              <div class="term-row">
+                <div class="term-code">
+                  <span class="term-prompt" aria-hidden="true">$</span>
+                  <code class="term-cmd-text"
+                    >curl <span class="tok-flag">-fsSL</span>
+                    <span class="tok-url">https://teyrin.app/install.sh</span> |
+                    sh</code
+                  >
+                </div>
+                <button
+                  class="term-copy"
+                  type="button"
+                  data-copy-command="curl -fsSL https://teyrin.app/install.sh | sh"
+                  aria-label="Copy curl install command"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    aria-hidden="true"
+                  >
+                    <rect x="5" y="5" width="9" height="9" rx="1.8" />
+                    <path
+                      d="M3 11H2.8A1.8 1.8 0 0 1 1 9.2V2.8A1.8 1.8 0 0 1 2.8 1h6.4A1.8 1.8 0 0 1 11 2.8V3"
+                    />
+                  </svg>
+                  <span data-copy-label>Copy</span>
+                </button>
+              </div>
+            </div>
+            <div class="term-panel term-panel-brew">
+              <div class="term-row">
+                <div class="term-code">
+                  <span class="term-prompt" aria-hidden="true">$</span>
+                  <code class="term-cmd-text"
+                    >brew install <span class="tok-flag">--cask</span>
+                    <span class="tok-url"
+                      >theyorkshirecoder/teyrin/teyrin</span
+                    ></code
+                  >
+                </div>
+                <button
+                  class="term-copy"
+                  type="button"
+                  data-copy-command="brew install --cask theyorkshirecoder/teyrin/teyrin"
+                  aria-label="Copy Homebrew install command"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    aria-hidden="true"
+                  >
+                    <rect x="5" y="5" width="9" height="9" rx="1.8" />
+                    <path
+                      d="M3 11H2.8A1.8 1.8 0 0 1 1 9.2V2.8A1.8 1.8 0 0 1 2.8 1h6.4A1.8 1.8 0 0 1 11 2.8V3"
+                    />
+                  </svg>
+                  <span data-copy-label>Copy</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <section class="section" id="industries">
@@ -859,13 +871,11 @@
         <div class="wrap">
           <div class="section-head">
             <p class="eyebrow-plain">Connections &amp; MCP</p>
-            <h2>
-              Connect 45+ everyday tools in one click — plus any MCP server
-            </h2>
+            <h2>Connect 45+ apps and tools, or add your own MCP server</h2>
             <p>
-              Sign in through your browser with no developer portals or copied
-              keys for most hosted apps, search the official MCP Registry right
-              inside Settings, or add your own remote or local tool server — all
+              Many open in your browser. Some require an administrator, a token
+              or local setup. Search the official MCP Registry right inside
+              Settings, or add your own remote or local tool server — all
               included free.
             </p>
           </div>
@@ -1573,8 +1583,10 @@
               <p class="pricing-cycle">No card or account required</p>
               <p>
                 The complete desktop and companion apps with your own API keys,
-                Claude, ChatGPT or Gemini plans, or local models — plus optional
-                zero-retention free starter model under a daily fair-use limit.
+                Claude, ChatGPT or Gemini plans, or local models — plus an
+                optional zero-retention free starter model (up to 20 calls or
+                $0.03 per UTC day, whichever comes first, subject to shared
+                network and global limits).
               </p>
             </li>
             <li class="bento-card pricing-card">
@@ -1583,8 +1595,10 @@
               <p class="pricing-cycle">Monthly plan · inc. VAT</p>
               <p>
                 End-to-end encrypted multi-computer sync for chats, projects and
-                custom skills, 30-day encrypted cloud backups and multi-PC phone
-                link on up to three computers, plus the always-on free model.
+                custom skills, 30-day automatic daily backups (30 daily + 5
+                separate manual snapshots) and multi-PC phone link on up to
+                three computers, plus the included free model (up to 40 calls or
+                $0.05 per UTC day).
               </p>
             </li>
             <li class="bento-card pricing-card pricing-featured">
@@ -1594,9 +1608,10 @@
               <p>
                 Monthly zero-retention AI allowance ($6.50 wholesale) across
                 DeepSeek V4.1 Flash, GLM-5.3 and Kimi K3.1 Pro, plus encrypted
-                Cloud Sync, 30-day cloud backups and an always-on free overflow
-                model, on up to three computers. Optional £10 top-ups (inc. VAT)
-                add $8 of wholesale AI usage that is never spent automatically.
+                Cloud Sync, 30-day automatic daily backups (30 daily + 5 manual)
+                and free overflow (up to 40 calls or $0.05 per UTC day), on up
+                to three computers. Optional £10 top-ups (inc. VAT) add $8 of
+                wholesale AI usage that is never spent automatically.
               </p>
             </li>
             <li class="bento-card pricing-card">
@@ -1606,10 +1621,11 @@
               <p>
                 Monthly zero-retention AI allowance ($20 wholesale, more than
                 three times Plus) across the same zero-retention models, plus
-                encrypted Cloud Sync, 365-day cloud backups and an always-on
-                free overflow model, on up to five computers. Optional £10
-                top-ups (inc. VAT) add $8 of wholesale AI usage that is never
-                spent automatically.
+                encrypted Cloud Sync, 365-day backups (30 daily + 12 monthly
+                restore points + 10 separate manual snapshots) and free overflow
+                (up to 40 calls or $0.05 per UTC day), on up to five computers.
+                Optional £10 top-ups (inc. VAT) add $8 of wholesale AI usage
+                that is never spent automatically.
               </p>
             </li>
           </ul>

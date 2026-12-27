@@ -266,6 +266,25 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
   );
 
   secureHandle(
+    "teyrin:cloud-sync:delete-backup",
+    "workspace.configure",
+    async (raw) => {
+      const snapshotId =
+        raw &&
+        typeof raw === "object" &&
+        typeof (raw as Record<string, unknown>)["snapshotId"] === "string"
+          ? ((raw as Record<string, unknown>)["snapshotId"] as string)
+          : "";
+      await requireNativeConfirmation(
+        "Delete encrypted cloud backup",
+        "Permanently delete this encrypted cloud backup snapshot? Your local chats and remaining cloud backups will stay untouched.",
+      );
+      await (await loading).deleteBackup(snapshotId);
+      return { deleted: true, snapshotId };
+    },
+  );
+
+  secureHandle(
     "teyrin:cloud-sync:restore-backup",
     "workspace.configure",
     async (raw) => {

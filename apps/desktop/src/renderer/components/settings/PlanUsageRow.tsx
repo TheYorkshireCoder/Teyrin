@@ -169,7 +169,7 @@ export function PlanUsageRow() {
   if (usage.planId === "cloud_sync" || usage.monthly?.limitMicroUsd === 0) {
     const freeDetail = usage.free
       ? `Included free model: ${formatMicroUsdRemaining(usage.free.remainingMicroUsd)} (${Math.max(0, usage.free.requestsLimit - usage.free.requestsUsed)} of ${usage.free.requestsLimit} requests left today).`
-      : "Encrypted multi-computer sync and always-on free model active.";
+      : "Encrypted multi-computer sync and included free model active (up to 40 requests or $0.05/UTC day).";
     return (
       <SettingRow
         detail={`${freeDetail} Use your own API keys, subscriptions or local models, or upgrade to Plus for included hosted models.${checkedNote}`}

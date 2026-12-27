@@ -291,10 +291,15 @@
             plan limits: your opaque subscription ID, device ID, computer name,
             operating system, opaque vault namespace ID, record kind and ID,
             revision numbers, timestamps, backup snapshot labels and expiry
-            times, and your IP address while syncing. Encrypted backup snapshots
-            expire automatically after 30 days on Cloud Sync and Plus plans, or
-            365 days on Pro plans. If a paid plan ends, synced records, backups
-            and device records are automatically deleted 30 days after the paid
+            times, and your IP address while syncing. Encrypted automatic backup
+            snapshots follow a fixed retention schedule: 30 daily restore points
+            (plus up to 5 separate manual snapshots, expiring after 30 days) on
+            Cloud Sync and Plus plans, or 30 daily plus 12 monthly restore
+            points spanning up to 365 days (plus up to 10 separate manual
+            snapshots, expiring after 365 days) on Pro plans. Manual snapshots
+            occupy dedicated slots and never overwrite or displace automatic
+            restore points. If a paid plan ends, synced records, backups and
+            device records are automatically deleted 30 days after the paid
             period finishes. You can delete all of your synced cloud data and
             backups immediately at any time from Settings → Backups &amp; Cloud
             Sync → Delete all synced cloud data, even after turning Cloud Sync

@@ -41,6 +41,121 @@ export const SYNC_CHANNEL_FILE = join("dist", "main", "sync-channel.json");
 const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 const AUTO_BACKUP_LABEL_PREFIX = "Automatic daily backup";
 const VAULT_MANIFEST_RECORD_ID = "__vault_manifest__";
+const DAY_MS = 24 * 60 * 60 * 1_000;
+
+export interface CloudSyncBackupPolicyV1 {
+  readonly dailyAutoLimit: number;
+  readonly manualLimit: number;
+  readonly monthlyAutoLimit: number;
+  readonly retentionDays: number;
+}
+
+export function cloudSyncBackupPolicyForPlan(
+  planId: CloudSyncPaidLicenceV1["planId"] | undefined,
+): CloudSyncBackupPolicyV1 {
+  if (planId === "pro" || planId === "business") {
+    return {
+      dailyAutoLimit: 30,
+      manualLimit: 10,
+      monthlyAutoLimit: 12,
+      retentionDays: 365,
+    };
+  }
+  return {
+    dailyAutoLimit: 30,
+    manualLimit: 5,
+    monthlyAutoLimit: 0,
+    retentionDays: 30,
+  };
+}
+
+export function isAutomaticBackupLabel(label: string): boolean {
+  return label.startsWith(AUTO_BACKUP_LABEL_PREFIX);
+}
+
+/**
+ * Grandfather-Father-Son retention planner for automatic encrypted backups.
+ *
+ * - Manual snapshots are NEVER pruned here (they have their own separate limit).
+ * - Keeps the newest `dailyAutoLimit` automatic daily backups (30).
+ * - On Pro (`monthlyAutoLimit = 12`), also keeps the earliest automatic backup
+ *   in every calendar month within the `retentionDays` (365-day) window so Day 1
+ *   and monthly restore points remain recoverable across the full year.
+ * - Always called ONLY AFTER a replacement snapshot has been committed and verified.
+ */
+export function planAutomaticBackupPruning(
+  snapshots: readonly CloudSyncModule.SyncSnapshotSummaryV1[],
+  policy: CloudSyncBackupPolicyV1,
+  nowMs: number,
+  protectedSnapshotId?: string,
+): {
+  readonly keepIds: ReadonlySet<string>;
+  readonly pruneIds: readonly string[];
+} {
+  const autoSnaps = snapshots
+    .filter((s) => isAutomaticBackupLabel(s.label))
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+  const keepIds = new Set<string>();
+  if (protectedSnapshotId) {
+    keepIds.add(protectedSnapshotId);
+  }
+
+  // 1. Keep the newest daily automatic backups.
+  for (const snap of autoSnaps.slice(0, policy.dailyAutoLimit)) {
+    keepIds.add(snap.snapshotId);
+  }
+
+  // 2. For Pro (365-day GFS), keep the earliest automatic backup of each
+  // calendar month within the retention window (up to 13 boundary months so
+  // Day 1 remains recoverable across the full 365-day rolling year).
+  if (policy.monthlyAutoLimit > 0) {
+    const windowStartMs = nowMs - policy.retentionDays * DAY_MS;
+    const earliestByMonth = new Map<
+      string,
+      { readonly createdMs: number; readonly snapshotId: string }
+    >();
+    for (const snap of autoSnaps) {
+      const createdMs = Date.parse(snap.createdAt);
+      if (!Number.isFinite(createdMs) || createdMs < windowStartMs) continue;
+      const monthKey = new Date(createdMs).toISOString().slice(0, 7);
+      const prev = earliestByMonth.get(monthKey);
+      if (!prev || createdMs < prev.createdMs) {
+        earliestByMonth.set(monthKey, {
+          createdMs,
+          snapshotId: snap.snapshotId,
+        });
+      }
+    }
+    const orderedMonths = [...earliestByMonth.entries()]
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .slice(0, policy.monthlyAutoLimit + 1);
+    for (const [, entry] of orderedMonths) {
+      keepIds.add(entry.snapshotId);
+    }
+  }
+
+  const pruneIds = autoSnaps
+    .filter((s) => !keepIds.has(s.snapshotId))
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    .map((s) => s.snapshotId);
+
+  return { keepIds, pruneIds };
+}
+
+function oldestSnapshotCreatedAt(
+  snapshots: readonly CloudSyncModule.SyncSnapshotSummaryV1[],
+): string | undefined {
+  let oldest: { readonly ms: number; readonly iso: string } | undefined;
+  for (const snap of snapshots) {
+    const ms = Date.parse(snap.createdAt);
+    if (!Number.isFinite(ms)) continue;
+    if (!oldest || ms < oldest.ms) {
+      oldest = { iso: snap.createdAt, ms };
+    }
+  }
+  return oldest?.iso;
+}
 
 export interface SyncChannelV1 {
   readonly schemaVersion: 1;
@@ -159,6 +274,7 @@ export interface CloudSyncSkippedItemV1 {
 
 export interface CloudSyncStatusViewV1 {
   readonly available: boolean;
+  readonly backupPolicy: CloudSyncBackupPolicyV1;
   readonly canDeleteCloudData: boolean;
   readonly cursor: number;
   readonly deviceId?: string;
@@ -166,6 +282,9 @@ export interface CloudSyncStatusViewV1 {
   readonly enabled: boolean;
   readonly hasPaidPlan: boolean;
   readonly lastAutoBackupAt?: string;
+  readonly lastBackupAttemptAt?: string;
+  readonly lastBackupError?: string;
+  readonly lastBackupStatus?: "failed" | "ok" | "skipped";
   readonly lastError?: string;
   readonly lastSyncedAt?: string;
   readonly localCounts: {
@@ -174,6 +293,7 @@ export interface CloudSyncStatusViewV1 {
     readonly projects: number;
     readonly skills: number;
   };
+  readonly oldestRestorePointAt?: string;
   readonly planId?: CloudSyncPaidLicenceV1["planId"];
   readonly planName?: string;
   readonly schemaVersion: 1;
@@ -211,8 +331,12 @@ interface CloudSyncSavedV1 {
   readonly cursor: number;
   readonly enabled: boolean;
   readonly lastAutoBackupAt?: string;
+  readonly lastBackupAttemptAt?: string;
+  readonly lastBackupError?: string;
+  readonly lastBackupStatus?: "failed" | "ok" | "skipped";
   readonly lastError?: string;
   readonly lastSyncedAt?: string;
+  readonly oldestRestorePointAt?: string;
   readonly projectIdMap: Record<string, string>;
   readonly pushedDigests: Record<string, string>;
   readonly recordRevisions: Record<string, number>;
@@ -494,7 +618,17 @@ export class CloudSyncRuntime {
   ): Promise<CloudSyncModule.SyncSnapshotSummaryV1> {
     return this.#inTurn(async () => {
       const saved = await this.#load();
-      const { client } = await this.#makeClient(saved);
+      const { client, paid } = await this.#makeClient(saved);
+      const policy = cloudSyncBackupPolicyForPlan(paid.planId);
+      const existingSnaps = await client.listSnapshots();
+      const manualSnaps = existingSnaps.filter(
+        (s) => !isAutomaticBackupLabel(s.label),
+      );
+      if (manualSnaps.length >= policy.manualLimit) {
+        throw new Error(
+          `You have reached your manual backup limit (${manualSnaps.length}/${policy.manualLimit}). Delete an older manual backup to create a new one — your automatic daily backups are kept separate and unaffected.`,
+        );
+      }
       const { records } = await this.#collectAllLocalRecords(
         saved.recordRevisions,
         { includeDeletions: false },
@@ -502,7 +636,57 @@ export class CloudSyncRuntime {
       const cleanLabel =
         label?.trim().slice(0, 100) ||
         `Backup ${new Date(this.#now()).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-      return client.createSnapshot(cleanLabel, records);
+      const created = await client.createSnapshot(cleanLabel, records);
+      const allSnaps = [...existingSnaps, created];
+      const oldest = oldestSnapshotCreatedAt(allSnaps);
+      await this.#save({
+        ...saved,
+        ...(oldest ? { oldestRestorePointAt: oldest } : {}),
+      });
+      return created;
+    });
+  }
+
+  public deleteBackup(snapshotId: string): Promise<void> {
+    return this.#inTurn(async () => {
+      const cleanId = snapshotId.trim();
+      if (!cleanId || cleanId.length > 120) {
+        throw new Error("Select a valid cloud backup to delete.");
+      }
+      const saved = await this.#load();
+      const { client } = await this.#makeClient(saved);
+      await client.deleteSnapshot(cleanId);
+      const remaining = await client.listSnapshots().catch(() => undefined);
+      if (remaining) {
+        const oldest = oldestSnapshotCreatedAt(remaining);
+        const nextSaved: CloudSyncSavedV1 = {
+          cursor: saved.cursor,
+          enabled: saved.enabled,
+          ...(saved.lastAutoBackupAt
+            ? { lastAutoBackupAt: saved.lastAutoBackupAt }
+            : {}),
+          ...(saved.lastBackupAttemptAt
+            ? { lastBackupAttemptAt: saved.lastBackupAttemptAt }
+            : {}),
+          ...(saved.lastBackupError
+            ? { lastBackupError: saved.lastBackupError }
+            : {}),
+          ...(saved.lastBackupStatus
+            ? { lastBackupStatus: saved.lastBackupStatus }
+            : {}),
+          ...(saved.lastError ? { lastError: saved.lastError } : {}),
+          ...(saved.lastSyncedAt ? { lastSyncedAt: saved.lastSyncedAt } : {}),
+          ...(oldest ? { oldestRestorePointAt: oldest } : {}),
+          projectIdMap: saved.projectIdMap,
+          pushedDigests: saved.pushedDigests,
+          recordRevisions: saved.recordRevisions,
+          ...(saved.recoveryKey ? { recoveryKey: saved.recoveryKey } : {}),
+          schemaVersion: 1,
+          ...(saved.skippedItems ? { skippedItems: saved.skippedItems } : {}),
+          syncDeletions: saved.syncDeletions,
+        };
+        await this.#save(nextSaved);
+      }
     });
   }
 
@@ -512,7 +696,38 @@ export class CloudSyncRuntime {
     return this.#inTurn(async () => {
       const saved = await this.#load();
       const { client } = await this.#makeClient(saved);
-      return client.listSnapshots();
+      const snaps = await client.listSnapshots();
+      const oldest = oldestSnapshotCreatedAt(snaps);
+      if (oldest !== saved.oldestRestorePointAt) {
+        const nextSaved: CloudSyncSavedV1 = {
+          cursor: saved.cursor,
+          enabled: saved.enabled,
+          ...(saved.lastAutoBackupAt
+            ? { lastAutoBackupAt: saved.lastAutoBackupAt }
+            : {}),
+          ...(saved.lastBackupAttemptAt
+            ? { lastBackupAttemptAt: saved.lastBackupAttemptAt }
+            : {}),
+          ...(saved.lastBackupError
+            ? { lastBackupError: saved.lastBackupError }
+            : {}),
+          ...(saved.lastBackupStatus
+            ? { lastBackupStatus: saved.lastBackupStatus }
+            : {}),
+          ...(saved.lastError ? { lastError: saved.lastError } : {}),
+          ...(saved.lastSyncedAt ? { lastSyncedAt: saved.lastSyncedAt } : {}),
+          ...(oldest ? { oldestRestorePointAt: oldest } : {}),
+          projectIdMap: saved.projectIdMap,
+          pushedDigests: saved.pushedDigests,
+          recordRevisions: saved.recordRevisions,
+          ...(saved.recoveryKey ? { recoveryKey: saved.recoveryKey } : {}),
+          schemaVersion: 1,
+          ...(saved.skippedItems ? { skippedItems: saved.skippedItems } : {}),
+          syncDeletions: saved.syncDeletions,
+        };
+        await this.#save(nextSaved).catch(() => undefined);
+      }
+      return snaps;
     });
   }
 
@@ -620,7 +835,7 @@ export class CloudSyncRuntime {
   async #syncUnlocked(saved: CloudSyncSavedV1): Promise<CloudSyncRunResultV1> {
     this.#syncing = true;
     try {
-      const { client } = await this.#makeClient(saved);
+      const { client, paid } = await this.#makeClient(saved);
       const projectIdMap = this.#seedProjectIdMap(saved.projectIdMap);
       const pushedDigests = { ...saved.pushedDigests };
       const recordRevisions = { ...saved.recordRevisions };
@@ -687,26 +902,39 @@ export class CloudSyncRuntime {
       // computer landing between pull and push are never skipped!
       const nextCursor = Math.max(saved.cursor, pullRes.nextCursor);
 
-      // Finding #8: Automatic daily encrypted backup when due (rotates oldest
-      // automatic backup if approaching the 30-snapshot retention cap).
+      // Automatic encrypted backup with strict commit-before-prune and
+      // Grandfather-Father-Son retention (30 daily on Cloud Sync/Plus;
+      // 30 daily + 12 monthly across 365 days on Pro). Manual snapshots occupy
+      // their own separate slots and are never pruned by automatic rotation.
+      const backupPolicy = cloudSyncBackupPolicyForPlan(paid.planId);
       let lastAutoBackupAt = saved.lastAutoBackupAt;
+      let lastBackupStatus = saved.lastBackupStatus;
+      let lastBackupError = saved.lastBackupError;
+      let lastBackupAttemptAt = saved.lastBackupAttemptAt;
+      let oldestRestorePointAt = saved.oldestRestorePointAt;
       const nowMs = this.#now();
+      const nowIso = new Date(nowMs).toISOString();
       const autoBackupDue =
         !lastAutoBackupAt ||
         !Number.isFinite(Date.parse(lastAutoBackupAt)) ||
         nowMs - Date.parse(lastAutoBackupAt) >= AUTO_BACKUP_INTERVAL_MS;
       if (autoBackupDue) {
+        lastBackupAttemptAt = nowIso;
         const backupCollection = await this.#collectAllLocalRecords(
           recordRevisions,
           { includeDeletions: false },
         );
-        if (backupCollection.records.length > 0) {
+        if (backupCollection.records.length === 0) {
+          lastBackupStatus = "skipped";
+          lastBackupError =
+            "Skipped — no syncable chats, projects or skills to back up (Local-only chats stay on this computer).";
+        } else {
           try {
             const existingSnaps = await client.listSnapshots();
             const recentAuto = existingSnaps
               .filter(
                 (s) =>
-                  s.label.startsWith(AUTO_BACKUP_LABEL_PREFIX) &&
+                  isAutomaticBackupLabel(s.label) &&
                   Number.isFinite(Date.parse(s.createdAt)) &&
                   nowMs - Date.parse(s.createdAt) < AUTO_BACKUP_INTERVAL_MS,
               )
@@ -716,27 +944,59 @@ export class CloudSyncRuntime {
             if (recentAuto) {
               // Another synced computer already saved today's automatic backup.
               lastAutoBackupAt = recentAuto.createdAt;
+              lastBackupStatus = "ok";
+              lastBackupError = undefined;
+              oldestRestorePointAt = oldestSnapshotCreatedAt(existingSnaps);
             } else {
-              if (existingSnaps.length >= 29) {
-                const autoSnaps = existingSnaps
-                  .filter((s) => s.label.startsWith(AUTO_BACKUP_LABEL_PREFIX))
-                  .sort(
-                    (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
-                  );
-                const oldest = autoSnaps[0];
-                if (oldest) {
-                  await client.deleteSnapshot(oldest.snapshotId);
-                }
-              }
-              const dateStamp = new Date(nowMs).toISOString().slice(0, 10);
-              await client.createSnapshot(
+              // 1. Commit the replacement snapshot FIRST (never prune before commit!).
+              const dateStamp = nowIso.slice(0, 10);
+              const created = await client.createSnapshot(
                 `${AUTO_BACKUP_LABEL_PREFIX} ${dateStamp}`,
                 backupCollection.records,
               );
-              lastAutoBackupAt = new Date(nowMs).toISOString();
+              // 2. Verify the new snapshot is stored & visible before pruning anything.
+              const afterSnaps = await client.listSnapshots();
+              const verified = afterSnaps.some(
+                (s) => s.snapshotId === created.snapshotId,
+              );
+              if (!verified) {
+                throw new Error(
+                  "Automatic backup could not be verified after upload; previous backups were kept intact.",
+                );
+              }
+              // 3. Only now prune excess automatic snapshots outside the GFS schedule.
+              const { pruneIds } = planAutomaticBackupPruning(
+                afterSnaps,
+                backupPolicy,
+                nowMs,
+                created.snapshotId,
+              );
+              const deletedIds = new Set<string>();
+              for (const pruneId of pruneIds) {
+                if (pruneId === created.snapshotId) continue;
+                try {
+                  await client.deleteSnapshot(pruneId);
+                  deletedIds.add(pruneId);
+                } catch {
+                  // Keeping an extra backup copy is always safer than failing rotation.
+                }
+              }
+              const remainingSnaps = afterSnaps.filter(
+                (s) => !deletedIds.has(s.snapshotId),
+              );
+              lastAutoBackupAt = created.createdAt;
+              lastBackupStatus = "ok";
+              lastBackupError = undefined;
+              oldestRestorePointAt = oldestSnapshotCreatedAt(remainingSnaps);
             }
-          } catch {
-            // Automatic backup failure is non-fatal to normal sync; retry next sync.
+          } catch (backupErr) {
+            // Automatic backup failure is non-fatal to normal sync, never deletes
+            // any existing restore point, and surfaces separately from sync status.
+            lastBackupStatus = "failed";
+            lastBackupError =
+              backupErr instanceof Error
+                ? backupErr.message
+                : "Automatic cloud backup failed; previous restore points were kept.";
           }
         }
       }
@@ -746,7 +1006,11 @@ export class CloudSyncRuntime {
         cursor: nextCursor,
         enabled: true,
         ...(lastAutoBackupAt ? { lastAutoBackupAt } : {}),
-        lastSyncedAt: new Date(nowMs).toISOString(),
+        ...(lastBackupAttemptAt ? { lastBackupAttemptAt } : {}),
+        ...(lastBackupError ? { lastBackupError } : {}),
+        ...(lastBackupStatus ? { lastBackupStatus } : {}),
+        lastSyncedAt: nowIso,
+        ...(oldestRestorePointAt ? { oldestRestorePointAt } : {}),
         projectIdMap,
         pushedDigests,
         recordRevisions,
@@ -1182,6 +1446,7 @@ export class CloudSyncRuntime {
     }
     return {
       available: this.#options.channel !== undefined,
+      backupPolicy: cloudSyncBackupPolicyForPlan(paid?.planId),
       canDeleteCloudData:
         this.#options.channel !== undefined && deletionLicence !== undefined,
       cursor: saved.cursor,
@@ -1192,6 +1457,15 @@ export class CloudSyncRuntime {
       ...(saved.lastAutoBackupAt
         ? { lastAutoBackupAt: saved.lastAutoBackupAt }
         : {}),
+      ...(saved.lastBackupAttemptAt
+        ? { lastBackupAttemptAt: saved.lastBackupAttemptAt }
+        : {}),
+      ...(saved.lastBackupError
+        ? { lastBackupError: saved.lastBackupError }
+        : {}),
+      ...(saved.lastBackupStatus
+        ? { lastBackupStatus: saved.lastBackupStatus }
+        : {}),
       ...(saved.lastError ? { lastError: saved.lastError } : {}),
       ...(saved.lastSyncedAt ? { lastSyncedAt: saved.lastSyncedAt } : {}),
       localCounts: {
@@ -1200,6 +1474,9 @@ export class CloudSyncRuntime {
         projects: projectCount,
         skills: skillCount,
       },
+      ...(saved.oldestRestorePointAt
+        ? { oldestRestorePointAt: saved.oldestRestorePointAt }
+        : {}),
       ...(paid ? { planId: paid.planId, planName: paid.planName } : {}),
       schemaVersion: 1,
       ...(this.#options.channel
@@ -1249,11 +1526,25 @@ export class CloudSyncRuntime {
         ...(typeof parsed["lastAutoBackupAt"] === "string"
           ? { lastAutoBackupAt: parsed["lastAutoBackupAt"] }
           : {}),
+        ...(typeof parsed["lastBackupAttemptAt"] === "string"
+          ? { lastBackupAttemptAt: parsed["lastBackupAttemptAt"] }
+          : {}),
+        ...(typeof parsed["lastBackupError"] === "string"
+          ? { lastBackupError: parsed["lastBackupError"] }
+          : {}),
+        ...(parsed["lastBackupStatus"] === "ok" ||
+        parsed["lastBackupStatus"] === "failed" ||
+        parsed["lastBackupStatus"] === "skipped"
+          ? { lastBackupStatus: parsed["lastBackupStatus"] }
+          : {}),
         ...(typeof parsed["lastError"] === "string"
           ? { lastError: parsed["lastError"] }
           : {}),
         ...(typeof parsed["lastSyncedAt"] === "string"
           ? { lastSyncedAt: parsed["lastSyncedAt"] }
+          : {}),
+        ...(typeof parsed["oldestRestorePointAt"] === "string"
+          ? { oldestRestorePointAt: parsed["oldestRestorePointAt"] }
           : {}),
         projectIdMap:
           parsed["projectIdMap"] &&

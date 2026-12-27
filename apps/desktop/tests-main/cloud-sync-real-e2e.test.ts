@@ -474,6 +474,7 @@ async function createRealComputer(options: {
   readonly deviceName: string;
   readonly fetcher: typeof fetch;
   readonly getNow: () => number;
+  readonly plan?: "cloud_sync" | "pro";
   readonly platform: "macos" | "windows";
   readonly privateKey: KeyObject;
 }): Promise<RealComputerFixture> {
@@ -494,6 +495,7 @@ async function createRealComputer(options: {
   const skills = new Map<string, CloudSyncSkillRecordV1>();
   let expired = false;
 
+  const plan = options.plan ?? "cloud_sync";
   const makeToken = (valid: boolean) => {
     const now = options.getNow();
     return signLicence(
@@ -502,7 +504,7 @@ async function createRealComputer(options: {
         expiresAt: valid ? now + 30 * 86_400_000 : now - 5 * 86_400_000,
         issuedAt: now - 40 * 86_400_000,
         paidThrough: valid ? now + 30 * 86_400_000 : now - 10 * 86_400_000,
-        plan: "cloud_sync",
+        plan,
         seats: 1,
         subscriptionId: "sub_real_e2e_owner",
         v: 1,
@@ -578,8 +580,8 @@ async function createRealComputer(options: {
         ? undefined
         : {
             deviceId: options.deviceId,
-            planId: "cloud_sync",
-            planName: "Cloud Sync",
+            planId: plan,
+            planName: plan === "pro" ? "Teyrin Pro" : "Cloud Sync",
             state: "active",
             token: makeToken(true),
           },
@@ -1187,6 +1189,218 @@ test("Real SQLite D1 Cloud Sync E2E (Finding #8): automatic daily backups + 300 
     mac.close();
     cleanPc.close();
     server.close();
+    rmSync(dir, { force: true, maxRetries: 5, recursive: true });
+  }
+});
+
+test("Product review P0 #1: 400-day Pro GFS backup retention, commit-before-prune on failed day-30 upload, manual slot separation, and oldest restore verification", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-pro-400d-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const DAY_MS = 24 * 60 * 60 * 1_000;
+  let nowMs = Date.parse("2026-01-01T12:00:00.000Z");
+  let failSnapshotUploads = false;
+
+  const baseServer = await createRealSyncServer({
+    getNow: () => nowMs,
+    publicKey,
+  });
+  const wrappedFetcher: typeof fetch = async (input, init) => {
+    const rawUrl =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
+    if (
+      failSnapshotUploads &&
+      method === "POST" &&
+      rawUrl.includes("/v1/sync/snapshots")
+    ) {
+      return Response.json({ error: "temporary_outage" }, { status: 503 });
+    }
+    return baseServer.fetcher(input, init);
+  };
+
+  const mac = await createRealComputer({
+    baseDir: dir,
+    deviceId: "55555555-5555-4555-8555-555555555555",
+    deviceName: "Pro Mac",
+    fetcher: wrappedFetcher,
+    getNow: () => nowMs,
+    plan: "pro",
+    platform: "macos",
+    privateKey,
+  });
+  const pc = await createRealComputer({
+    baseDir: dir,
+    deviceId: "66666666-6666-4666-8666-666666666666",
+    deviceName: "Pro PC",
+    fetcher: wrappedFetcher,
+    getNow: () => nowMs,
+    plan: "pro",
+    platform: "windows",
+    privateKey,
+  });
+  const restorePc = await createRealComputer({
+    baseDir: dir,
+    deviceId: "77777777-7777-4777-8777-777777777777",
+    deviceName: "Restore PC",
+    fetcher: wrappedFetcher,
+    getNow: () => nowMs,
+    plan: "pro",
+    platform: "windows",
+    privateKey,
+  });
+
+  try {
+    // Day 1: seed unique Day-1 marker chat & set up Pro vault
+    mac.addChatMessage("conv_day1", {
+      content: "DAY_ONE_ANCHOR_PRO_VAULT",
+      role: "user",
+    });
+    const setup = await mac.sync.setupNewVault();
+    await pc.sync.connectExistingVault(setup.recoveryKey);
+
+    const day1Snaps = await mac.sync.listBackups();
+    assert.equal(day1Snaps.length, 1);
+    const day1SnapshotId = day1Snaps[0]!.snapshotId;
+
+    // Create 2 manual snapshots early on (must NEVER be pruned by automatic rotation)
+    const manual1 = await mac.sync.createBackup("Manual Milestone Q1");
+    let countBeforeDay30Failure = 0;
+
+    // Simulate Days 2..400 with two computers, offline gaps, manual snapshots, and failed Day-30 upload!
+    for (let day = 2; day <= 400; day += 1) {
+      nowMs += DAY_MS;
+
+      // Offline gap on Days 70..74 (neither computer syncs)
+      if (day >= 70 && day <= 74) continue;
+
+      if (day === 15) {
+        await pc.sync.createBackup("Manual Milestone Day 15");
+      }
+
+      if (day === 30) {
+        // Inject Day-30 upload outage: existing backups MUST NOT be deleted!
+        countBeforeDay30Failure = (await mac.sync.listBackups()).length;
+        failSnapshotUploads = true;
+        const failedRun = await mac.sync.syncNow();
+        failSnapshotUploads = false;
+
+        const countAfterDay30Failure = (await mac.sync.listBackups()).length;
+        assert.equal(
+          countAfterDay30Failure,
+          countBeforeDay30Failure,
+          "Commit-before-prune: failed Day-30 backup upload MUST NOT delete any existing backup!",
+        );
+        assert.equal(
+          failedRun.status.lastBackupStatus,
+          "failed",
+          "Failed automatic backup must surface separately from sync status",
+        );
+        assert.ok(failedRun.status.lastBackupError);
+
+        // Next sync succeeds cleanly and clears the backup error
+        const recoveredRun = await mac.sync.syncNow();
+        assert.equal(recoveredRun.status.lastBackupStatus, "ok");
+        assert.equal(recoveredRun.status.lastBackupError, undefined);
+        continue;
+      }
+
+      // Alternate syncing between Mac and PC across days
+      if (day % 2 === 0) {
+        await mac.sync.syncNow();
+      } else {
+        await pc.sync.syncNow();
+      }
+
+      if (day === 40) {
+        const snapsDay40 = await mac.sync.listBackups();
+        assert.ok(
+          snapsDay40.some((s) => s.snapshotId === day1SnapshotId),
+          "Day 1 snapshot must STILL be recoverable on Day 40 on Pro!",
+        );
+        assert.ok(
+          snapsDay40.some((s) => s.snapshotId === manual1.snapshotId),
+          "Manual snapshots must never be evicted by automatic rotation",
+        );
+      }
+
+      if (day === 365) {
+        const snapsDay365 = await mac.sync.listBackups();
+        assert.ok(
+          snapsDay365.some((s) => s.snapshotId === day1SnapshotId),
+          "Day 1 snapshot must STILL be recoverable on Day 365 (full 365-day Pro GFS promise)!",
+        );
+        const autoCount = snapsDay365.filter((s) =>
+          s.label.startsWith("Automatic daily backup"),
+        ).length;
+        assert.ok(
+          autoCount >= 30 && autoCount <= 43,
+          `Expected bounded 30 daily + up to 12 monthly auto snapshots on Day 365, got ${autoCount}`,
+        );
+      }
+    }
+
+    // Day 400: verify oldest promised restore point is ~1 year old (within 365 days),
+    // total stays bounded, and restoring the oldest automatic restore point works cleanly!
+    const snapsDay400 = await mac.sync.listBackups();
+    const autoDay400 = snapsDay400
+      .filter((s) => s.label.startsWith("Automatic daily backup"))
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    assert.ok(autoDay400.length >= 30 && autoDay400.length <= 43);
+    const oldestAuto = autoDay400[0]!;
+    const oldestAgeDays = (nowMs - Date.parse(oldestAuto.createdAt)) / DAY_MS;
+    assert.ok(
+      oldestAgeDays >= 300 && oldestAgeDays <= 366,
+      `Oldest Pro restore point on Day 400 should span ~11-12 months (got ${oldestAgeDays.toFixed(1)} days)`,
+    );
+    assert.ok(
+      snapsDay400.some((s) => s.snapshotId === manual1.snapshotId) ||
+        Date.parse(manual1.expiresAt) <= nowMs,
+      "Manual snapshot preserved until its 365-day expiry",
+    );
+
+    // Restore oldest promised restore point onto a fresh Pro computer!
+    await restorePc.sync.connectExistingVault(setup.recoveryKey);
+    const restored = await restorePc.sync.restoreBackup(oldestAuto.snapshotId);
+    assert.ok(restored.restoredConversations >= 0);
+    const restoredChats = restorePc.runtime.exportCloudSyncConversations([
+      ...restorePc.projects.keys(),
+    ]).conversations;
+    assert.ok(
+      restoredChats.some((c) =>
+        c.messages.some((m) => m.content.includes("DAY_ONE_ANCHOR_PRO_VAULT")),
+      ),
+      "Restoring the oldest Pro restore point must recover the original Day-1 chat",
+    );
+
+    // Verify manual backup cap (10 on Pro) gives a clear error without evicting automatic backups
+    const currentManualCount = snapsDay400.filter(
+      (s) => !s.label.startsWith("Automatic daily backup"),
+    ).length;
+    for (let m = currentManualCount; m < 10; m += 1) {
+      await mac.sync.createBackup(`Manual extra #${m + 1}`);
+    }
+    await assert.rejects(
+      () => mac.sync.createBackup("Manual overflow"),
+      /manual backup limit/iu,
+    );
+    const afterManualCap = await mac.sync.listBackups();
+    assert.equal(
+      afterManualCap.filter((s) => s.label.startsWith("Automatic daily backup"))
+        .length,
+      autoDay400.length,
+      "Hitting manual backup limit must leave every automatic restore point untouched",
+    );
+  } finally {
+    mac.close();
+    pc.close();
+    restorePc.close();
+    baseServer.close();
     rmSync(dir, { force: true, maxRetries: 5, recursive: true });
   }
 });

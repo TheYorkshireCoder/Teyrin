@@ -12,6 +12,12 @@ interface CloudSyncSkippedItem {
 
 interface CloudSyncStatus {
   readonly available: boolean;
+  readonly backupPolicy?: {
+    readonly dailyAutoLimit: number;
+    readonly manualLimit: number;
+    readonly monthlyAutoLimit: number;
+    readonly retentionDays: number;
+  };
   readonly canDeleteCloudData?: boolean;
   readonly cursor: number;
   readonly deviceId?: string;
@@ -19,6 +25,9 @@ interface CloudSyncStatus {
   readonly enabled: boolean;
   readonly hasPaidPlan: boolean;
   readonly lastAutoBackupAt?: string;
+  readonly lastBackupAttemptAt?: string;
+  readonly lastBackupError?: string;
+  readonly lastBackupStatus?: "failed" | "ok" | "skipped";
   readonly lastError?: string;
   readonly lastSyncedAt?: string;
   readonly localCounts: {
@@ -27,6 +36,7 @@ interface CloudSyncStatus {
     readonly projects: number;
     readonly skills: number;
   };
+  readonly oldestRestorePointAt?: string;
   readonly planId?: "business" | "cloud_sync" | "pro" | "professional";
   readonly planName?: string;
   readonly serviceUrl?: string;
@@ -76,6 +86,9 @@ interface CloudSyncBridge {
   readonly createBackup: (input?: {
     readonly label?: string;
   }) => Promise<CloudSyncSnapshot>;
+  readonly deleteBackup?: (input: {
+    readonly snapshotId: string;
+  }) => Promise<{ readonly deleted: boolean; readonly snapshotId: string }>;
   readonly deleteCloudData: () => Promise<CloudSyncStatus>;
   readonly disable: () => Promise<CloudSyncStatus>;
   readonly listBackups: () => Promise<readonly CloudSyncSnapshot[]>;
@@ -353,6 +366,25 @@ export function CloudSyncCard({
       );
     } catch (err) {
       const message = errorMessage(err, "Could not restore cloud backup.");
+      if (!/cancel/iu.test(message)) {
+        setError(message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteBackup(snapshot: CloudSyncSnapshot) {
+    if (!bridge?.deleteBackup) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await bridge.deleteBackup({ snapshotId: snapshot.snapshotId });
+      await refreshAll();
+      setNotice(`Deleted cloud backup "${snapshot.label}".`);
+    } catch (err) {
+      const message = errorMessage(err, "Could not delete cloud backup.");
       if (!/cancel/iu.test(message)) {
         setError(message);
       }
@@ -659,13 +691,30 @@ export function CloudSyncCard({
               </div>
               <div className="backup-stat">
                 <span className="backup-stat__label">
-                  Automatic daily backup
+                  Last successful backup
                 </span>
                 <strong className="backup-stat__value">
                   {formatDateTime(
                     status.lastAutoBackupAt,
                     "Runs automatically each day",
                   )}
+                </strong>
+              </div>
+              <div className="backup-stat">
+                <span className="backup-stat__label">Oldest restore point</span>
+                <strong className="backup-stat__value">
+                  {(() => {
+                    const liveOldest =
+                      backups.length > 0
+                        ? [...backups].sort(
+                            (a, b) =>
+                              Date.parse(a.createdAt) - Date.parse(b.createdAt),
+                          )[0]?.createdAt
+                        : status.oldestRestorePointAt;
+                    return liveOldest
+                      ? new Date(liveOldest).toLocaleDateString(DATE_LOCALE)
+                      : "None yet";
+                  })()}
                 </strong>
               </div>
               <div className="backup-stat">
@@ -766,11 +815,31 @@ export function CloudSyncCard({
             <SettingRow
               detail={
                 status.planId === "pro" || status.planId === "business"
-                  ? "Automatic daily backup plus manual snapshots for chats, projects and custom skills, kept for 365 days. Does not include local files, memories, automations or Local-only chats."
-                  : "Automatic daily backup plus manual snapshots for chats, projects and custom skills, kept for 30 days. Does not include local files, memories, automations or Local-only chats."
+                  ? "Automatic encrypted backups kept for up to 365 days (30 daily + 12 monthly restore points) plus up to 10 separate manual snapshots for chats, projects and custom skills. Manual snapshots have their own slots and never displace automatic history. Does not include local files, memories, automations or Local-only chats."
+                  : "Automatic encrypted daily backups kept for 30 days (30 daily restore points) plus up to 5 separate manual snapshots for chats, projects and custom skills. Manual snapshots have their own slots and never displace automatic history. Does not include local files, memories, automations or Local-only chats."
               }
               title="Encrypted cloud backups"
             />
+            {(status.lastBackupStatus === "failed" ||
+              status.lastBackupStatus === "skipped") &&
+              status.lastBackupError && (
+                <div
+                  className={
+                    status.lastBackupStatus === "failed"
+                      ? "conn-alert conn-alert--warn"
+                      : "conn-alert"
+                  }
+                  data-testid="cloud-sync-backup-status"
+                  role="status"
+                >
+                  <strong>
+                    {status.lastBackupStatus === "failed"
+                      ? "Last automatic backup failed (sync unaffected):"
+                      : "Last automatic backup skipped:"}
+                  </strong>{" "}
+                  {status.lastBackupError}
+                </div>
+              )}
             <div className="backup-actions-row">
               <input
                 aria-label="Cloud backup label"
@@ -833,15 +902,29 @@ export function CloudSyncCard({
                         )}
                       </span>
                     </div>
-                    <button
-                      className="secondary-button"
-                      data-testid="cloud-sync-restore-backup"
-                      disabled={busy}
-                      onClick={() => void handleRestoreBackup(snap)}
-                      type="button"
-                    >
-                      Restore
-                    </button>
+                    <div style={{ display: "flex", gap: "0.45rem" }}>
+                      <button
+                        className="secondary-button"
+                        data-testid="cloud-sync-restore-backup"
+                        disabled={busy}
+                        onClick={() => void handleRestoreBackup(snap)}
+                        type="button"
+                      >
+                        Restore
+                      </button>
+                      {bridge?.deleteBackup &&
+                        !snap.label.startsWith("Automatic daily backup") && (
+                          <button
+                            className="text-button"
+                            data-testid="cloud-sync-delete-backup"
+                            disabled={busy}
+                            onClick={() => void handleDeleteBackup(snap)}
+                            type="button"
+                          >
+                            Delete
+                          </button>
+                        )}
+                    </div>
                   </div>
                 ))}
               </div>

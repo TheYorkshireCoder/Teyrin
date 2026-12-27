@@ -335,7 +335,7 @@ export function Sidebar({
               }
             : {
                 label: "Teyrin Plans",
-                sublabel: "Plus £12 · Pro £30",
+                sublabel: "Sync £7 · Plus £12 · Pro £30",
               },
         );
       })

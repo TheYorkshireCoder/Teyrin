@@ -1270,6 +1270,8 @@ contextBridge.exposeInMainWorld("teyrin", {
       ipcRenderer.invoke("teyrin:cloud-sync:connect-existing"),
     createBackup: (input?: { readonly label?: string }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:create-backup", input ?? {}),
+    deleteBackup: (input: { readonly snapshotId: string }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:delete-backup", input),
     deleteCloudData: () =>
       ipcRenderer.invoke("teyrin:cloud-sync:delete-cloud-data"),
     disable: () => ipcRenderer.invoke("teyrin:cloud-sync:disable"),

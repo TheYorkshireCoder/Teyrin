@@ -2245,12 +2245,25 @@ export class DocumentAuthoring {
               rawNegKind === "uncertain"
                 ? (rawNegKind as OfficeWriterModule.QuoteNegativeLineKindV1)
                 : undefined;
+            const rawDupRes =
+              typeof item["duplicateResolution"] === "string"
+                ? item["duplicateResolution"].trim()
+                : "";
+            const duplicateResolution =
+              rawDupRes === "confirmed_distinct" || rawDupRes === "discarded"
+                ? (rawDupRes as OfficeWriterModule.QuoteDuplicateLineResolutionV1)
+                : undefined;
             return {
               amountMinor,
               ...(typeof item["assumptionNote"] === "string" &&
               item["assumptionNote"].trim()
                 ? { assumptionNote: item["assumptionNote"].trim() }
                 : {}),
+              ...(typeof item["duplicateReason"] === "string" &&
+              item["duplicateReason"].trim()
+                ? { duplicateReason: item["duplicateReason"].trim() }
+                : {}),
+              ...(duplicateResolution ? { duplicateResolution } : {}),
               id:
                 typeof item["id"] === "string" && item["id"].trim()
                   ? item["id"].trim()
@@ -2270,7 +2283,21 @@ export class DocumentAuthoring {
                 : {}),
             };
           });
+        const rawBidDupRes =
+          typeof entry["bidDuplicateResolution"] === "string"
+            ? entry["bidDuplicateResolution"].trim()
+            : "";
+        const bidDuplicateResolution =
+          rawBidDupRes === "confirmed_separate_bid" ||
+          rawBidDupRes === "discarded"
+            ? (rawBidDupRes as OfficeWriterModule.QuoteDuplicateBidResolutionV1)
+            : undefined;
         return {
+          ...(typeof entry["bidDuplicateReason"] === "string" &&
+          entry["bidDuplicateReason"].trim()
+            ? { bidDuplicateReason: entry["bidDuplicateReason"].trim() }
+            : {}),
+          ...(bidDuplicateResolution ? { bidDuplicateResolution } : {}),
           ...(supplierCurrency ? { currency: supplierCurrency } : {}),
           id,
           items,

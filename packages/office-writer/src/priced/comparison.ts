@@ -11,10 +11,19 @@ export type QuoteVatBasisV1 =
 export type QuoteNegativeLineKindV1 =
   "discount" | "scope_omission" | "uncertain";
 
+export type QuoteDuplicateLineResolutionV1 = "confirmed_distinct" | "discarded";
+
+export type QuoteDuplicateBidResolutionV1 =
+  "confirmed_separate_bid" | "discarded";
+
 export interface QuoteLineItemInputV1 {
   /** Exact price in major currency units (e.g. pounds/dollars). Omit or set null when unresolved. */
   readonly amountMinor?: bigint | null;
   readonly assumptionNote?: string;
+  /** Visible reason required when confirming a legitimate repeated line or discarding a duplicate. */
+  readonly duplicateReason?: string;
+  /** Explicit user resolution when a line repeats a source span/amount or is a discarded duplicate. */
+  readonly duplicateResolution?: QuoteDuplicateLineResolutionV1;
   readonly id: string;
   readonly label: string;
   /** Optional explicit classification for negative lines ("discount", "scope_omission", or "uncertain"). */
@@ -25,6 +34,10 @@ export interface QuoteLineItemInputV1 {
 }
 
 export interface QuoteSupplierInputV1 {
+  /** Visible reason when confirming two bids sharing source evidence are distinct or discarding a duplicate bid. */
+  readonly bidDuplicateReason?: string;
+  /** Explicit user resolution when two bids share overlapping source evidence. */
+  readonly bidDuplicateResolution?: QuoteDuplicateBidResolutionV1;
   /** Optional per-supplier ISO currency code (e.g. GBP, EUR, USD). Conflicting currencies pause ranking. */
   readonly currency?: string;
   readonly id: string;
@@ -62,13 +75,30 @@ export interface QuoteSourceIndexEntryV1 {
   readonly supplierName: string;
 }
 
+export interface QuoteAuditResolutionEntryV1 {
+  readonly amountMinor?: bigint | null;
+  readonly itemId?: string;
+  readonly itemLabel?: string;
+  readonly kind:
+    | "confirmed_repeat"
+    | "confirmed_separate_bid"
+    | "discarded_bid"
+    | "discarded_duplicate";
+  readonly reason: string;
+  readonly sourceRef?: string;
+  readonly supplierName: string;
+}
+
 export interface QuoteExceptionEntryV1 {
   readonly kind:
     | "currency_conflict"
+    | "duplicate_line_id"
+    | "duplicate_line_item"
     | "empty_quote"
     | "insufficient_bids"
     | "missing_scope"
     | "missing_source_ref"
+    | "overlapping_supplier_bid"
     | "unconfirmed_quote"
     | "unit_conflict"
     | "vat_conflict";
@@ -103,6 +133,7 @@ export interface QuoteComparisonResultV1 {
   readonly leaderIds: readonly string[];
   readonly projectTitle: string;
   readonly rankingBlocked: boolean;
+  readonly resolvedDuplicates: readonly QuoteAuditResolutionEntryV1[];
   readonly sourceIndex: readonly QuoteSourceIndexEntryV1[];
   readonly suppliers: readonly QuoteSupplierSummaryV1[];
   readonly winningGapMinor: bigint | null;
@@ -169,6 +200,10 @@ export function evaluateQuoteComparison(
   const sourceIndex: QuoteSourceIndexEntryV1[] = [];
   const exceptions: QuoteExceptionEntryV1[] = [];
   const blockingReasons: string[] = [];
+  const resolvedDuplicates: QuoteAuditResolutionEntryV1[] = [];
+
+  const normalizeTextKey = (value: string | undefined): string =>
+    (value ?? "").trim().toLowerCase().replace(/\s+/gu, " ");
 
   const hasCurrencyConflict =
     (!rawTopCurrency && supplierCurrencies.size === 0) ||
@@ -217,7 +252,7 @@ export function evaluateQuoteComparison(
     const normName = (supplier.name.trim() || trimmedId).toLowerCase();
     nameCounts.set(normName, (nameCounts.get(normName) ?? 0) + 1);
   }
-  const normalizedSuppliers = input.suppliers.map((supplier) => {
+  const allNormalizedSuppliers = input.suppliers.map((supplier) => {
     const trimmedId = supplier.id.trim();
     const trimmedName = supplier.name.trim() || trimmedId;
     const displayName =
@@ -226,6 +261,34 @@ export function evaluateQuoteComparison(
         : trimmedName;
     return { ...supplier, displayName, id: trimmedId };
   });
+
+  // Handle explicitly discarded duplicate bids (requiring a visible reason).
+  let duplicateBidBlockerCount = 0;
+  const normalizedSuppliers: typeof allNormalizedSuppliers = [];
+  for (const supplier of allNormalizedSuppliers) {
+    if (supplier.bidDuplicateResolution === "discarded") {
+      const reason = supplier.bidDuplicateReason?.trim() ?? "";
+      if (reason) {
+        resolvedDuplicates.push({
+          kind: "discarded_bid",
+          reason,
+          supplierName: supplier.displayName,
+        });
+        continue;
+      }
+      duplicateBidBlockerCount += 1;
+      blockingReasons.push(
+        `${supplier.displayName} was marked as a discarded duplicate bid without a visible reason.`,
+      );
+      exceptions.push({
+        kind: "overlapping_supplier_bid",
+        message: `${supplier.displayName} is marked as discarded but lacks a visible reason.`,
+        question: `Confirm why ${supplier.displayName} should be discarded as a duplicate bid.`,
+        supplierName: supplier.displayName,
+      });
+    }
+    normalizedSuppliers.push(supplier);
+  }
 
   const vatBases = new Set(normalizedSuppliers.map((s) => s.vatBasis));
   const hasVatConflict = vatBases.size > 1 || vatBases.has("unspecified");
@@ -285,9 +348,11 @@ export function evaluateQuoteComparison(
   for (const supplier of normalizedSuppliers) {
     const seenInSupplier = new Set<string>();
     for (const item of supplier.items) {
+      if (item.duplicateResolution === "discarded") continue;
       labelByItemId.set(item.id, item.label);
       if (
         !seenInSupplier.has(item.id) &&
+        item.duplicateResolution !== "confirmed_distinct" &&
         item.status !== "unresolved_scope" &&
         item.amountMinor !== undefined &&
         item.amountMinor !== null &&
@@ -334,6 +399,24 @@ export function evaluateQuoteComparison(
   let missingScopeCount = 0;
   let missingSourceRefTotal = 0;
   let unconfirmedQuoteCount = 0;
+  let duplicateLineBlockerCount = 0;
+  const activeEvidencedSignaturesBySupplier = new Map<
+    string,
+    {
+      readonly displayName: string;
+      readonly resolution?: QuoteDuplicateBidResolutionV1;
+      readonly reason?: string;
+      readonly signatures: Map<
+        string,
+        {
+          readonly amountMinor: bigint;
+          readonly label: string;
+          readonly sourceRef: string;
+        }
+      >;
+    }
+  >();
+
   const suppliers: QuoteSupplierSummaryV1[] = normalizedSuppliers.map(
     (supplier) => {
       let confirmedTotalMinor = 0n;
@@ -343,7 +426,156 @@ export function evaluateQuoteComparison(
       let assumptionItemCount = 0;
       let missingSourceRefCount = 0;
       let unresolvedCount = 0;
-      const isEmptyQuote = supplier.items.length === 0;
+      let supplierDuplicateBlockerCount = 0;
+
+      // Filter out validly discarded duplicate lines first, and enforce unique
+      // line IDs + overlapping source-span/amount duplicate detection per bid.
+      const activeItems: QuoteLineItemInputV1[] = [];
+      const seenLineIds = new Set<string>();
+      const seenSourceAmount = new Map<string, QuoteLineItemInputV1>();
+      const seenLabelAmountUnit = new Map<string, QuoteLineItemInputV1>();
+      const evidencedSignatures = new Map<
+        string,
+        {
+          readonly amountMinor: bigint;
+          readonly label: string;
+          readonly sourceRef: string;
+        }
+      >();
+
+      for (const item of supplier.items) {
+        const dupReason = item.duplicateReason?.trim() ?? "";
+        if (item.duplicateResolution === "discarded") {
+          if (dupReason) {
+            resolvedDuplicates.push({
+              amountMinor: item.amountMinor ?? null,
+              itemId: item.id,
+              itemLabel: item.label,
+              kind: "discarded_duplicate",
+              reason: dupReason,
+              ...(item.sourceRef?.trim()
+                ? { sourceRef: item.sourceRef.trim() }
+                : {}),
+              supplierName: supplier.displayName,
+            });
+            continue;
+          }
+          duplicateLineBlockerCount += 1;
+          supplierDuplicateBlockerCount += 1;
+          unresolvedCount += 1;
+          exceptions.push({
+            kind: "duplicate_line_item",
+            message: `${supplier.displayName} marked "${item.label}" as a discarded duplicate without recording a visible reason.`,
+            question: `Record a visible reason for discarding "${item.label}" from ${supplier.displayName}.`,
+            supplierName: supplier.displayName,
+          });
+          continue;
+        }
+
+        const normId = normalizeTextKey(item.id);
+        if (!normId || seenLineIds.has(normId)) {
+          duplicateLineBlockerCount += 1;
+          supplierDuplicateBlockerCount += 1;
+          unresolvedCount += 1;
+          const amtText =
+            item.amountMinor !== undefined && item.amountMinor !== null
+              ? ` (${formatMinorMoney(item.amountMinor, currency, decimals)})`
+              : "";
+          exceptions.push({
+            kind: "duplicate_line_id",
+            message: `${supplier.displayName} contains duplicate line ID "${item.id}" for "${item.label}"${amtText}${item.sourceRef?.trim() ? ` [${item.sourceRef.trim()}]` : ""}. Unique line IDs are required per bid; confirm repeated quantities with distinct IDs or discard the duplicate.`,
+            question: `Confirm whether the repeated "${item.label}"${amtText} line in ${supplier.displayName} is a genuine second quantity (assign a distinct line ID and reason) or a duplicate import to discard.`,
+            supplierName: supplier.displayName,
+          });
+          continue;
+        }
+        seenLineIds.add(normId);
+
+        if (
+          item.status !== "unresolved_scope" &&
+          item.amountMinor !== undefined &&
+          item.amountMinor !== null
+        ) {
+          const normRef = normalizeTextKey(item.sourceRef);
+          const normLabel = normalizeTextKey(item.label);
+          const normUnit = normalizeTextKey(item.unit);
+          const sourceAmtKey = normRef
+            ? `${normRef}::${item.amountMinor.toString()}`
+            : "";
+          const labelAmtKey = `${normLabel}::${item.amountMinor.toString()}::${normUnit}`;
+          const matchedBySource = sourceAmtKey
+            ? seenSourceAmount.get(sourceAmtKey)
+            : undefined;
+          const matchedByLabel = seenLabelAmountUnit.get(labelAmtKey);
+          const dupMatch = matchedBySource ?? matchedByLabel;
+
+          if (dupMatch) {
+            if (
+              item.duplicateResolution === "confirmed_distinct" &&
+              dupReason
+            ) {
+              resolvedDuplicates.push({
+                amountMinor: item.amountMinor,
+                itemId: item.id,
+                itemLabel: item.label,
+                kind: "confirmed_repeat",
+                reason: dupReason,
+                ...(item.sourceRef?.trim()
+                  ? { sourceRef: item.sourceRef.trim() }
+                  : {}),
+                supplierName: supplier.displayName,
+              });
+            } else {
+              duplicateLineBlockerCount += 1;
+              supplierDuplicateBlockerCount += 1;
+              unresolvedCount += 1;
+              const amtText = formatMinorMoney(
+                item.amountMinor,
+                currency,
+                decimals,
+              );
+              const matchBasis = matchedBySource
+                ? `matching source reference "${item.sourceRef?.trim()}" and amount ${amtText}`
+                : `matching item label "${item.label}" and amount ${amtText}`;
+              exceptions.push({
+                kind: "duplicate_line_item",
+                message: `${supplier.displayName} has a potential duplicate line "${item.label}" (${item.id}) duplicating "${dupMatch.label}" (${dupMatch.id}) with ${matchBasis}. Ranking is paused until confirmed as a repeated quantity with a visible reason or discarded.`,
+                question: `Confirm whether "${item.label}" (${amtText}) in ${supplier.displayName} is a separate repeated quantity or a duplicate of "${dupMatch.label}".`,
+                supplierName: supplier.displayName,
+              });
+              continue;
+            }
+          } else {
+            if (sourceAmtKey) seenSourceAmount.set(sourceAmtKey, item);
+            seenLabelAmountUnit.set(labelAmtKey, item);
+          }
+
+          if (normRef && item.status === "confirmed") {
+            evidencedSignatures.set(sourceAmtKey, {
+              amountMinor: item.amountMinor,
+              label: item.label,
+              sourceRef: item.sourceRef!.trim(),
+            });
+          }
+        }
+
+        activeItems.push(item);
+      }
+
+      activeEvidencedSignaturesBySupplier.set(supplier.id, {
+        displayName: supplier.displayName,
+        ...(supplier.bidDuplicateReason?.trim()
+          ? { reason: supplier.bidDuplicateReason.trim() }
+          : {}),
+        ...(supplier.bidDuplicateResolution
+          ? { resolution: supplier.bidDuplicateResolution }
+          : {}),
+        signatures: evidencedSignatures,
+      });
+
+      const isEmptyQuote =
+        supplier.items.length === 0 ||
+        (activeItems.length === 0 && supplierDuplicateBlockerCount === 0);
 
       if (isEmptyQuote) {
         emptyQuoteCount += 1;
@@ -355,7 +587,7 @@ export function evaluateQuoteComparison(
           supplierName: supplier.displayName,
         });
       } else {
-        const presentItemIds = new Set(supplier.items.map((item) => item.id));
+        const presentItemIds = new Set(activeItems.map((item) => item.id));
         for (const expectedId of requiredScopeIds) {
           if (!presentItemIds.has(expectedId)) {
             const expectedLabel = labelByItemId.get(expectedId) ?? expectedId;
@@ -371,7 +603,7 @@ export function evaluateQuoteComparison(
         }
       }
 
-      for (const item of supplier.items) {
+      for (const item of activeItems) {
         if (
           item.status === "unresolved_scope" ||
           item.amountMinor === undefined ||
@@ -463,17 +695,19 @@ export function evaluateQuoteComparison(
         unresolvedCount > 0 ? null : confirmedTotalMinor + inferredTotalMinor;
       const statusLabel = isEmptyQuote
         ? "Empty or unextracted quote"
-        : confirmedItemCount === 0
-          ? "Estimates only — no confirmed quote"
-          : missingSourceRefCount > 0
-            ? "Missing source reference"
-            : unresolvedCount > 0
-              ? `Unresolved scope (${unresolvedCount})`
-              : hasVatConflict || hasUnitConflict || hasCurrencyConflict
-                ? "Ranking paused — resolve exceptions"
-                : inferredTotalMinor !== 0n
-                  ? "Includes inferred allowance"
-                  : "Confirmed scope";
+        : supplierDuplicateBlockerCount > 0
+          ? `Duplicate line check required (${supplierDuplicateBlockerCount})`
+          : confirmedItemCount === 0
+            ? "Estimates only — no confirmed quote"
+            : missingSourceRefCount > 0
+              ? "Missing source reference"
+              : unresolvedCount > 0
+                ? `Unresolved scope (${unresolvedCount})`
+                : hasVatConflict || hasUnitConflict || hasCurrencyConflict
+                  ? "Ranking paused — resolve exceptions"
+                  : inferredTotalMinor !== 0n
+                    ? "Includes inferred allowance"
+                    : "Confirmed scope";
 
       return {
         adjustedTotalMinor,
@@ -491,6 +725,72 @@ export function evaluateQuoteComparison(
       };
     },
   );
+
+  // Detect overlapping source evidence across distinct supplier IDs (e.g.
+  // replaying the same quotation under supplier A and supplier A2).
+  const supplierEntries = [...activeEvidencedSignaturesBySupplier.entries()];
+  for (let i = 0; i < supplierEntries.length; i += 1) {
+    const [, first] = supplierEntries[i]!;
+    if (first.signatures.size === 0) continue;
+    for (let j = i + 1; j < supplierEntries.length; j += 1) {
+      const [, second] = supplierEntries[j]!;
+      if (second.signatures.size === 0) continue;
+      const overlaps: {
+        readonly amountMinor: bigint;
+        readonly label: string;
+        readonly sourceRef: string;
+      }[] = [];
+      for (const [sigKey, info] of first.signatures) {
+        if (second.signatures.has(sigKey)) {
+          overlaps.push(info);
+        }
+      }
+      if (overlaps.length === 0) continue;
+
+      const confirmedReason =
+        (first.resolution === "confirmed_separate_bid" && first.reason) ||
+        (second.resolution === "confirmed_separate_bid" && second.reason) ||
+        "";
+      if (confirmedReason) {
+        resolvedDuplicates.push({
+          kind: "confirmed_separate_bid",
+          reason: confirmedReason,
+          sourceRef: overlaps
+            .slice(0, 3)
+            .map(
+              (o) =>
+                `${o.sourceRef} (${formatMinorMoney(o.amountMinor, currency, decimals)})`,
+            )
+            .join("; "),
+          supplierName: `${first.displayName} & ${second.displayName}`,
+        });
+      } else {
+        duplicateBidBlockerCount += 1;
+        const overlapPreview = overlaps
+          .slice(0, 3)
+          .map(
+            (o) =>
+              `"${o.sourceRef}" (${formatMinorMoney(o.amountMinor, currency, decimals)})`,
+          )
+          .join(", ");
+        blockingReasons.push(
+          `${first.displayName} and ${second.displayName} share overlapping source evidence (${overlapPreview}); confirm whether these are genuinely separate bids or discard the duplicate.`,
+        );
+        exceptions.push({
+          kind: "overlapping_supplier_bid",
+          message: `${first.displayName} and ${second.displayName} cite identical source evidence and amounts (${overlapPreview}). Matching or distinct supplier IDs alone cannot confirm separate bids.`,
+          question: `Confirm whether ${first.displayName} and ${second.displayName} are genuinely separate quotations (with a visible reason) or discard one as a duplicate import.`,
+          supplierName: `${first.displayName} / ${second.displayName}`,
+        });
+      }
+    }
+  }
+
+  if (duplicateLineBlockerCount > 0) {
+    blockingReasons.push(
+      `${duplicateLineBlockerCount} duplicate or repeated line item${duplicateLineBlockerCount === 1 ? "" : "s"} must be confirmed as repeated quantities or discarded with a visible reason before ranking.`,
+    );
+  }
 
   const evidencedBids = suppliers.filter(
     (s) => !s.isEmptyQuote && s.evidencedConfirmedCount > 0,
@@ -542,6 +842,8 @@ export function evaluateQuoteComparison(
     hasVatConflict ||
     hasUnitConflict ||
     hasInsufficientBids ||
+    duplicateLineBlockerCount > 0 ||
+    duplicateBidBlockerCount > 0 ||
     totalUnresolved > 0;
   let leaderIds: string[] = [];
   let isTie = false;
@@ -578,6 +880,7 @@ export function evaluateQuoteComparison(
     leaderIds,
     projectTitle: input.projectTitle,
     rankingBlocked,
+    resolvedDuplicates,
     sourceIndex,
     suppliers,
     winningGapMinor,
@@ -623,6 +926,9 @@ export function buildQuoteComparisonWorkbook(
   const hasNonScopeBlockers = result.exceptions.some(
     (ex) =>
       ex.kind === "currency_conflict" ||
+      ex.kind === "duplicate_line_id" ||
+      ex.kind === "duplicate_line_item" ||
+      ex.kind === "overlapping_supplier_bid" ||
       ex.kind === "vat_conflict" ||
       ex.kind === "unit_conflict" ||
       ex.kind === "insufficient_bids" ||
@@ -733,13 +1039,21 @@ export function buildQuoteComparisonWorkbook(
         ],
         name: "Exceptions & Questions",
         rows:
-          result.exceptions.length > 0
-            ? result.exceptions.map((entry) => [
-                entry.kind,
-                entry.supplierName,
-                entry.message,
-                entry.question,
-              ])
+          result.exceptions.length > 0 || result.resolvedDuplicates.length > 0
+            ? [
+                ...result.exceptions.map((entry) => [
+                  entry.kind,
+                  entry.supplierName,
+                  entry.message,
+                  entry.question,
+                ]),
+                ...result.resolvedDuplicates.map((entry) => [
+                  entry.kind,
+                  entry.supplierName,
+                  `${entry.itemLabel ? `${entry.itemLabel}: ` : ""}${entry.amountMinor !== undefined && entry.amountMinor !== null ? `${formatMinorMoney(entry.amountMinor, result.currency, result.decimals)} — ` : ""}${entry.reason}${entry.sourceRef ? ` [${entry.sourceRef}]` : ""}`,
+                  "Resolved by owner",
+                ]),
+              ]
             : [
                 [
                   "none",
@@ -827,6 +1141,23 @@ export function buildQuoteComparisonBriefPlan(
         items: result.assumptions.map(
           (a) =>
             `${a.supplierName} — ${a.itemLabel}: ${formatMinorMoney(a.amountMinor, result.currency, result.decimals)} (${a.note})`,
+        ),
+        type: "bullets",
+      },
+    );
+  }
+
+  if (result.resolvedDuplicates.length > 0) {
+    blocks.push(
+      {
+        level: 2,
+        text: "Confirmed repeats & discarded duplicates",
+        type: "heading",
+      },
+      {
+        items: result.resolvedDuplicates.map(
+          (entry) =>
+            `${entry.supplierName}${entry.itemLabel ? ` — ${entry.itemLabel}` : ""}${entry.amountMinor !== undefined && entry.amountMinor !== null ? ` (${formatMinorMoney(entry.amountMinor, result.currency, result.decimals)})` : ""}: [${entry.kind}] ${entry.reason}${entry.sourceRef ? ` (${entry.sourceRef})` : ""}`,
         ),
         type: "bullets",
       },

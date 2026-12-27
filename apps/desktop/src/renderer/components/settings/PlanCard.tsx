@@ -80,7 +80,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Cloud Sync",
     summary:
-      "End-to-end encrypted multi-computer sync, 30-day encrypted cloud backups and multi-PC phone link on up to three computers, plus always-on free models.",
+      "End-to-end encrypted multi-computer sync, 30-day automatic daily backups (30 daily + 5 manual) and multi-PC phone link on up to three computers, plus the included free model (up to 40 calls or $0.05/UTC day).",
   },
   {
     computersPerSeat: 3,
@@ -90,7 +90,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Plus",
     summary:
-      "Monthly zero-retention AI allowance plus encrypted Cloud Sync & 30-day backups, with no key to set up. For one person, on up to three computers.",
+      "Monthly zero-retention AI allowance plus encrypted Cloud Sync, 30-day automatic daily backups (30 daily + 5 manual) and free overflow (up to 40 calls or $0.05/UTC day). For one person, on up to three computers.",
   },
   {
     computersPerSeat: 5,
@@ -100,7 +100,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Pro",
     summary:
-      "Larger monthly zero-retention AI allowance plus encrypted Cloud Sync & 365-day backups, for one person, on up to five computers.",
+      "More than three times the monthly Plus AI allowance plus encrypted Cloud Sync, 365-day backups (30 daily + 12 monthly + 10 manual) and free overflow (up to 40 calls or $0.05/UTC day), on up to five computers.",
   },
 ];
 
@@ -488,9 +488,9 @@ export function PlanCard({
                 data-testid="plan-tiers-grid"
                 style={{
                   display: "grid",
-                  gap: "0.75rem",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))",
-                  padding: "0.5rem 0",
+                  gap: "0.65rem",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))",
+                  padding: "0.4rem 0",
                 }}
               >
                 {visiblePlans.map((entry) => {
@@ -505,11 +505,11 @@ export function PlanCard({
                         ? "£30 / month"
                         : "Per seat";
                   const allowanceDetail = isSync
-                    ? "End-to-end encrypted multi-PC sync, 30-day encrypted cloud backups & multi-PC phone link + always-on free model"
+                    ? "E2EE multi-PC sync, 30-day daily backups (30 daily + 5 manual) & multi-PC phone link + free model (40 calls / $0.05 UTC day)"
                     : isPlus
-                      ? "$6.50 monthly wholesale AI ($1.625 / 5h · $3.90 / week fixed UTC) + encrypted Cloud Sync & 30-day backups + always-on free overflow"
+                      ? "$6.50 monthly wholesale AI ($1.625 / 5h · $3.90 / week fixed UTC) + E2EE sync & 30-day daily backups + free overflow (40 calls / $0.05 UTC day)"
                       : isPro
-                        ? "$20 monthly wholesale AI ($5 / 5h · $12 / week fixed UTC) + encrypted Cloud Sync & 365-day backups + always-on free overflow"
+                        ? "$20 monthly wholesale AI ($5 / 5h · $12 / week fixed UTC) + E2EE sync & 365-day backups (30 daily + 12 monthly + 10 manual) + free overflow (40 calls / $0.05 UTC day)"
                         : entry.summary;
                   const ctaLabel = isSync
                     ? "Get Cloud Sync — £7/mo"
@@ -529,9 +529,9 @@ export function PlanCard({
                         borderRadius: "12px",
                         display: "flex",
                         flexDirection: "column",
-                        gap: "0.5rem",
+                        gap: "0.45rem",
                         justifyContent: "space-between",
-                        padding: "0.95rem",
+                        padding: "0.8rem",
                       }}
                     >
                       <div

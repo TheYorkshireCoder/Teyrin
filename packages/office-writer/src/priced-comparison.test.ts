@@ -1411,3 +1411,269 @@ test("0.10.14 Finding 6: 'Discount - painting done by client' pauses comparison,
   );
   assert.equal(mislabelledOmission.leaderIds.length, 0);
 });
+
+test("Product review P0 #2: repeated lines (same or distinct IDs) and overlapping supplier bids pause ranking until resolved with a visible reason", () => {
+  // Baseline: A = £1,200, B = £1,300, C = £1,400 -> A leads by £100
+  const baseSuppliers = [
+    {
+      id: "a",
+      items: [
+        {
+          amountMinor: 100_000n,
+          id: "materials",
+          label: "Materials",
+          sourceRef: "QuoteA.pdf#p1:L4",
+          status: "confirmed" as const,
+        },
+        {
+          amountMinor: 20_000n,
+          id: "fitting",
+          label: "Fitting",
+          sourceRef: "QuoteA.pdf#p1:L5",
+          status: "confirmed" as const,
+        },
+      ],
+      name: "Supplier A",
+      vatBasis: "ex_vat" as const,
+    },
+    {
+      id: "b",
+      items: [
+        {
+          amountMinor: 110_000n,
+          id: "materials",
+          label: "Materials",
+          sourceRef: "QuoteB.pdf#p1:L4",
+          status: "confirmed" as const,
+        },
+        {
+          amountMinor: 20_000n,
+          id: "fitting",
+          label: "Fitting",
+          sourceRef: "QuoteB.pdf#p1:L5",
+          status: "confirmed" as const,
+        },
+      ],
+      name: "Supplier B",
+      vatBasis: "ex_vat" as const,
+    },
+    {
+      id: "c",
+      items: [
+        {
+          amountMinor: 120_000n,
+          id: "materials",
+          label: "Materials",
+          sourceRef: "QuoteC.pdf#p1:L4",
+          status: "confirmed" as const,
+        },
+        {
+          amountMinor: 20_000n,
+          id: "fitting",
+          label: "Fitting",
+          sourceRef: "QuoteC.pdf#p1:L5",
+          status: "confirmed" as const,
+        },
+      ],
+      name: "Supplier C",
+      vatBasis: "ex_vat" as const,
+    },
+  ];
+
+  const baseline = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Baseline Bids",
+    suppliers: baseSuppliers,
+  });
+  assert.equal(baseline.rankingBlocked, false);
+  assert.deepEqual(baseline.leaderIds, ["a"]);
+  assert.equal(baseline.winningGapMinor, 10_000n);
+
+  // 1. Exact reproduction: repeating A's £1,000 materials row with the same ID must NEVER flip the winner to B!
+  const repeatedSameId = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Repeated Materials Same ID",
+    suppliers: [
+      {
+        ...baseSuppliers[0]!,
+        items: [...baseSuppliers[0]!.items, { ...baseSuppliers[0]!.items[0]! }],
+      },
+      baseSuppliers[1]!,
+      baseSuppliers[2]!,
+    ],
+  });
+  assert.equal(repeatedSameId.rankingBlocked, true);
+  assert.equal(repeatedSameId.leaderIds.length, 0);
+  assert.ok(
+    repeatedSameId.exceptions.some((e) => e.kind === "duplicate_line_id"),
+  );
+  // Confirmed total must NOT silently double to £2,200!
+  assert.equal(repeatedSameId.suppliers[0]!.confirmedTotalMinor, 120_000n);
+  const sameIdBrief = buildQuoteComparisonBriefPlan(repeatedSameId);
+  assert.equal(sameIdBrief.kind, "document");
+  if (sameIdBrief.kind === "document") {
+    assert.equal(sameIdBrief.blocks[0]?.type, "callout");
+    assert.match(
+      sameIdBrief.blocks[0]?.type === "callout"
+        ? sameIdBrief.blocks[0].text
+        : "",
+      /paused/iu,
+    );
+  }
+  const sameIdWb = parseWorkbookDataV1(
+    buildQuoteComparisonWorkbook(repeatedSameId),
+  );
+  const compSheetSameId = sameIdWb.sheets.find((s) => s.name === "Comparison");
+  assert.ok(compSheetSameId);
+  const verdictCellSameId = String(
+    compSheetSameId.rows[compSheetSameId.rows.length - 1]?.[7]?.raw ?? "",
+  );
+  assert.match(verdictCellSameId, /Ranking paused/iu);
+
+  // 2. Repeated line with a DIFFERENT ID but matching source span & amount must ALSO pause ranking!
+  const repeatedDiffId = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Repeated Source Span Diff ID",
+    suppliers: [
+      {
+        ...baseSuppliers[0]!,
+        items: [
+          ...baseSuppliers[0]!.items,
+          {
+            amountMinor: 100_000n,
+            id: "materials_page_break_dup",
+            label: "Materials (carried forward)",
+            sourceRef: "QuoteA.pdf#p1:L4",
+            status: "confirmed",
+          },
+        ],
+      },
+      baseSuppliers[1]!,
+      baseSuppliers[2]!,
+    ],
+  });
+  assert.equal(repeatedDiffId.rankingBlocked, true);
+  assert.equal(repeatedDiffId.leaderIds.length, 0);
+  assert.ok(
+    repeatedDiffId.exceptions.some((e) => e.kind === "duplicate_line_item"),
+  );
+
+  // 3. Discarding the duplicate with a visible reason restores A as winner by £100 and records the reason.
+  const discardedDup = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Discarded Duplicate Line",
+    suppliers: [
+      {
+        ...baseSuppliers[0]!,
+        items: [
+          ...baseSuppliers[0]!.items,
+          {
+            amountMinor: 100_000n,
+            duplicateReason: "Duplicate OCR row across PDF page break",
+            duplicateResolution: "discarded",
+            id: "materials_page_break_dup",
+            label: "Materials (carried forward)",
+            sourceRef: "QuoteA.pdf#p1:L4",
+            status: "confirmed",
+          },
+        ],
+      },
+      baseSuppliers[1]!,
+      baseSuppliers[2]!,
+    ],
+  });
+  assert.equal(discardedDup.rankingBlocked, false);
+  assert.deepEqual(discardedDup.leaderIds, ["a"]);
+  assert.equal(discardedDup.winningGapMinor, 10_000n);
+  assert.equal(discardedDup.resolvedDuplicates.length, 1);
+  assert.equal(discardedDup.resolvedDuplicates[0]?.kind, "discarded_duplicate");
+  assert.match(discardedDup.resolvedDuplicates[0]?.reason ?? "", /page break/u);
+
+  // 4. Legitimate repeat confirmed with distinct ID & visible reason is included cleanly and documented.
+  const confirmedRepeat = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Confirmed Legitimate Repeat",
+    suppliers: [
+      {
+        ...baseSuppliers[0]!,
+        items: [
+          ...baseSuppliers[0]!.items,
+          {
+            amountMinor: 100_000n,
+            duplicateReason: "Second identical wing confirmed with estimator",
+            duplicateResolution: "confirmed_distinct",
+            id: "materials_wing_2",
+            label: "Materials",
+            sourceRef: "QuoteA.pdf#p1:L4",
+            status: "confirmed",
+          },
+        ],
+      },
+      baseSuppliers[1]!,
+      baseSuppliers[2]!,
+    ],
+  });
+  assert.equal(confirmedRepeat.rankingBlocked, false);
+  assert.equal(confirmedRepeat.suppliers[0]!.confirmedTotalMinor, 220_000n);
+  assert.deepEqual(confirmedRepeat.leaderIds, ["b"]);
+  assert.equal(confirmedRepeat.resolvedDuplicates.length, 1);
+  assert.equal(confirmedRepeat.resolvedDuplicates[0]?.kind, "confirmed_repeat");
+  const repeatBrief = buildQuoteComparisonBriefPlan(confirmedRepeat);
+  assert.equal(repeatBrief.kind, "document");
+  if (repeatBrief.kind === "document") {
+    assert.ok(
+      repeatBrief.blocks.some(
+        (b) => b.type === "heading" && /Confirmed repeats/u.test(b.text),
+      ),
+    );
+  }
+
+  // 5. Replaying Supplier A under a new supplier ID (A2) must pause ranking instead of reporting an A / A2 tie!
+  const replayedBid = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Replayed Supplier Bid",
+    suppliers: [
+      baseSuppliers[0]!,
+      {
+        ...baseSuppliers[0]!,
+        id: "a2",
+        name: "Supplier A Copy",
+      },
+      baseSuppliers[1]!,
+    ],
+  });
+  assert.equal(replayedBid.rankingBlocked, true);
+  assert.equal(replayedBid.isTie, false);
+  assert.equal(replayedBid.leaderIds.length, 0);
+  assert.ok(
+    replayedBid.exceptions.some((e) => e.kind === "overlapping_supplier_bid"),
+  );
+  const replayedWb = parseWorkbookDataV1(
+    buildQuoteComparisonWorkbook(replayedBid),
+  );
+  const replayedComp = replayedWb.sheets.find((s) => s.name === "Comparison");
+  assert.match(
+    String(replayedComp?.rows[replayedComp.rows.length - 1]?.[7]?.raw ?? ""),
+    /Ranking paused/iu,
+  );
+
+  // 6. Discarding the replayed bid A2 with a visible reason restores clean ranking!
+  const discardedBid = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Discarded Replayed Bid",
+    suppliers: [
+      baseSuppliers[0]!,
+      {
+        ...baseSuppliers[0]!,
+        bidDuplicateReason: "Accidental re-upload of Supplier A PDF",
+        bidDuplicateResolution: "discarded",
+        id: "a2",
+        name: "Supplier A Copy",
+      },
+      baseSuppliers[1]!,
+    ],
+  });
+  assert.equal(discardedBid.rankingBlocked, false);
+  assert.deepEqual(discardedBid.leaderIds, ["a"]);
+  assert.equal(discardedBid.resolvedDuplicates[0]?.kind, "discarded_bid");
+});

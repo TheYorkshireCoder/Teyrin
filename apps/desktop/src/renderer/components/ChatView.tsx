@@ -51,9 +51,16 @@ const QUIET_REMOTE_STATES: ReadonlySet<CodeRemoteStatusView["status"]> =
 
 const UNIFIED_STARTER_ACTIONS = [
   {
-    id: "create",
-    label: "Create something",
-    prompt: "Create a polished document, deck, or spreadsheet from my notes",
+    id: "compare-quotes",
+    label: "Compare three quotes",
+    prompt:
+      "Compare these supplier quotes line by line, flag any missing scope, VAT or duplicate rows, and build an auditable comparison workbook and decision brief",
+  },
+  {
+    id: "turn-notes-into-brief",
+    label: "Turn notes into a brief",
+    prompt:
+      "Turn my notes and source files into a clear, sourced client decision brief in Word",
   },
   {
     id: "develop",
