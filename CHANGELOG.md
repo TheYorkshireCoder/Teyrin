@@ -4,6 +4,20 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.19 (27 December 2026)
+
+### Added
+
+- **Official brand logos across all Connections & MCP integrations (`BrandLogos.tsx`, `tokens.css`):** Upgraded all 23 remaining directory connectors from single-letter monogram tiles to crisp tokenised vector marks plus the official Model Context Protocol logo, and sent connector `logoKey` metadata to mobile companions.
+- **Phone-to-desktop connection setup launcher (`POST /api/v1/connections/:id/open`):** Tapping **Open setup** or **Manage** on a connector in Teyrin Companion now brings Teyrin Desktop forward straight to **Settings → Connections** focused on that exact connector.
+- **Upfront connector setup badges (`ConnectionsSettingsTab.tsx`):** Disconnected connector cards now display their real setup requirement (`Browser sign-in`, `Browser / admin approval`, `Org URL & token`, `API token`, `Local setup`, or `Google review pending`) before the Connect button.
+
+### Fixed
+
+- **Pro 365-day backup retention & commit-before-prune (`cloud-sync-runtime.ts`, `services/sync`, `CloudSyncCard.tsx`):** Replaced the flat 30-snapshot cap with Grandfather-Father-Son retention (`30 daily + 5 separate manual snapshots` on Cloud Sync & Plus; `30 daily + 12 monthly restore points spanning up to 365 days + 10 separate manual snapshots` on Pro). New automatic backups now upload, commit, and verify before any older automatic copy is pruned; manual backups have dedicated slots with individual delete controls; and last successful backup, oldest restore point, and failed/skipped backup runs surface separately from sync status.
+- **Quote comparison duplicate line & overlapping bid protection (`packages/office-writer`, `document-authoring.ts`):** Required unique line IDs per bid, flagged lines matching source spans and amounts (or label/amount/unit) even with distinct IDs, and flagged replayed supplier bids sharing source evidence across distinct supplier IDs. Unresolved duplicates now pause ranking in both the live-formula Excel workbook and the Word decision brief; explicit confirmed repeats or discarded duplicates record a visible reason in both outputs.
+- **Accurate free model caps & consistent plan presentation (`PlanCard.tsx`, `PlanUsageRow.tsx`, `Sidebar.tsx`, `ChatView.tsx`):** Replaced "always-on" wording with exact daily limits (`20 calls or $0.03/UTC day` starter; `40 calls or $0.05/UTC day` paid plans), added Cloud Sync (£7) consistently across the sidebar and pricing metadata, aligned the three paid plan cards cleanly on desktop screens, and replaced the vague "Create something" welcome button with **Compare three quotes** and **Turn notes into a brief**.
+
 ## 0.10.18 (27 December 2026)
 
 ### Fixed
