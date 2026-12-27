@@ -2179,3 +2179,186 @@ test("0.10.20 P0 #01: file-level evidence distinguishes genuinely separate origi
     ),
   );
 });
+
+function appendWorkbookRowAt(
+  bytes: Uint8Array,
+  rowNumber: number,
+  cells: readonly (string | number | null)[],
+  sheetFile: string,
+): Uint8Array {
+  const files = unzipSync(bytes);
+  const doc = new DOMParser().parseFromString(
+    strFromU8(files[sheetFile]!),
+    "application/xml",
+  );
+  const sheetData = doc.getElementsByTagName("sheetData")[0];
+  assert.ok(sheetData, `sheetData missing in ${sheetFile}`);
+  const rowEl = doc.createElement("row");
+  rowEl.setAttribute("r", String(rowNumber));
+  const colLetters = ["A", "B", "C", "D", "E", "F", "G", "H"];
+  cells.forEach((value, idx) => {
+    if (value === null || value === undefined) return;
+    const cellEl = doc.createElement("c");
+    cellEl.setAttribute("r", `${colLetters[idx]!}${rowNumber}`);
+    if (typeof value === "number") {
+      const vEl = doc.createElement("v");
+      vEl.appendChild(doc.createTextNode(String(value)));
+      cellEl.appendChild(vEl);
+    } else {
+      cellEl.setAttribute("t", "inlineStr");
+      const isEl = doc.createElement("is");
+      const tEl = doc.createElement("t");
+      tEl.setAttribute("xml:space", "preserve");
+      tEl.appendChild(doc.createTextNode(value));
+      isEl.appendChild(tEl);
+      cellEl.appendChild(isEl);
+    }
+    rowEl.appendChild(cellEl);
+  });
+  sheetData.appendChild(rowEl);
+  files[sheetFile] = strToU8(new XMLSerializer().serializeToString(doc));
+  return zipSync(files, { level: 6, mtime: new Date("2026-01-01T00:00:00Z") });
+}
+
+test("W14: pasting data beyond monitored row 200 in Source Index or Assumptions pauses ranking automatically instead of silently ignoring it", () => {
+  const result = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Overflow Guard Check",
+    suppliers: [
+      {
+        id: "sup-a",
+        items: [
+          {
+            amountMinor: 100_000n,
+            id: "core",
+            label: "Core",
+            sourceRef: "A.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Extras",
+            sourceRef: "A.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "sup-b",
+        items: [
+          {
+            amountMinor: 110_000n,
+            id: "core",
+            label: "Core",
+            sourceRef: "B.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Extras",
+            sourceRef: "B.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "sup-c",
+        items: [
+          {
+            amountMinor: 120_000n,
+            id: "core",
+            label: "Core",
+            sourceRef: "C.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Extras",
+            sourceRef: "C.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier C",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+
+  const baseBytes = buildQuoteComparisonWorkbook(result);
+  assert.deepEqual(verifyWorkbookFormulas(baseBytes).mismatches, []);
+  const getVerdict = (bytes: Uint8Array) =>
+    parseWorkbookDataV1(bytes).sheets[0]!.rows[4]![7]!.computed;
+
+  assert.equal(
+    getVerdict(baseBytes),
+    "Lowest adjusted: Supplier A (leads by 100.00)",
+  );
+
+  // Within monitored range (row 200): £500 added to Supplier A flips leader to Supplier B.
+  const atRow200 = appendWorkbookRowAt(
+    baseBytes,
+    200,
+    ["sup-a", "Supplier A", "Late variation", 500, "A.pdf#p3", "a3"],
+    "xl/worksheets/sheet3.xml",
+  );
+  assert.equal(
+    getVerdict(atRow200),
+    "Lowest adjusted: Supplier B (leads by 100.00)",
+  );
+
+  // Past monitored range (row 201 in Source Index): MUST pause ranking instead of silently ignoring!
+  const atRow201 = appendWorkbookRowAt(
+    baseBytes,
+    201,
+    ["sup-a", "Supplier A", "Overflow variation", 500, "A.pdf#p4", "a4"],
+    "xl/worksheets/sheet3.xml",
+  );
+  assert.equal(
+    getVerdict(atRow201),
+    "Ranking paused — data found past monitored row 200; re-import and regenerate workbook",
+  );
+
+  // Bulk paste far past range (row 500, 5,200, 5,201, and full Excel sheet boundary 1,048,576): ALL pause!
+  for (const rowNum of [500, 5_200, 5_201, 1_048_576]) {
+    const srcOverflow = appendWorkbookRowAt(
+      baseBytes,
+      rowNum,
+      [
+        "sup-a",
+        "Supplier A",
+        `Overflow row ${rowNum}`,
+        500,
+        `A.pdf#p${rowNum}`,
+        `a_${rowNum}`,
+      ],
+      "xl/worksheets/sheet3.xml",
+    );
+    assert.equal(
+      getVerdict(srcOverflow),
+      "Ranking paused — data found past monitored row 200; re-import and regenerate workbook",
+      `Expected Source Index row ${rowNum} to pause ranking`,
+    );
+  }
+
+  // Overflow pasted into Assumptions at rows 201, 5,201, and 1,048,576: ALL pause!
+  for (const rowNum of [201, 5_201, 1_048_576]) {
+    const assumpOverflow = appendWorkbookRowAt(
+      baseBytes,
+      rowNum,
+      ["sup-a", "Supplier A", `Extra allowance ${rowNum}`, 300, "Bulk paste"],
+      "xl/worksheets/sheet2.xml",
+    );
+    assert.equal(
+      getVerdict(assumpOverflow),
+      "Ranking paused — data found past monitored row 200; re-import and regenerate workbook",
+      `Expected Assumptions row ${rowNum} to pause ranking`,
+    );
+  }
+});

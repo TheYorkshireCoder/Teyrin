@@ -404,7 +404,7 @@ img {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding-block: clamp(48px, 7vw, 84px) clamp(32px, 4vw, 48px);
+  padding-block: clamp(24px, 3vw, 38px) clamp(16px, 2vw, 24px);
 }
 
 .eyebrow {
@@ -439,16 +439,17 @@ img {
 }
 
 .hero h1 {
-  max-width: 16ch;
-  margin-top: 22px;
+  max-width: 24ch;
+  margin-top: 12px;
+  font-size: clamp(2.15rem, 4.1vw, 3.35rem);
 }
 
 .lead {
-  max-width: 56ch;
-  margin-top: 20px;
+  max-width: 58ch;
+  margin-top: 12px;
   color: var(--muted);
-  font-size: clamp(1.06rem, 1.8vw, 1.24rem);
-  line-height: 1.55;
+  font-size: clamp(1.02rem, 1.5vw, 1.16rem);
+  line-height: 1.5;
   text-wrap: pretty;
 }
 
@@ -457,13 +458,13 @@ img {
   flex-wrap: wrap;
   justify-content: center;
   gap: 12px;
-  margin-top: 30px;
+  margin-top: 18px;
 }
 
 .hero-note {
-  margin-top: 16px;
+  margin-top: 10px;
   color: var(--subtle);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
 }
 
 /* ---------- Framed macOS Showcase Stage ---------- */
@@ -490,7 +491,7 @@ img {
   gap: 6px;
   width: fit-content;
   max-width: 100%;
-  margin: 0 auto 22px;
+  margin: 0 auto 14px;
   padding: 5px;
   border: 1px solid var(--line);
   border-radius: 999px;

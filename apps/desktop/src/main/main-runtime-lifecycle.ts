@@ -328,6 +328,16 @@ export function createCompanionLifecycleController(deps: {
   readonly onBypassPermissionsChanged?: (enabled: boolean) => void;
   readonly confirmBypassPermissions?: () => Promise<void>;
   readonly openConnectionSetup?: (connectionId: string) => void;
+  readonly requestCloudSyncHandoff?: (deviceName: string) => Promise<{
+    readonly activationCode?: string;
+    readonly billingUrl?: string;
+    readonly planId?: string;
+    readonly planName?: string;
+    readonly recoveryKey?: string;
+    readonly syncEnabled: boolean;
+    readonly syncProviderKeys: boolean;
+    readonly syncServiceUrl?: string;
+  }>;
   readonly syncDesktopTray: (config?: {
     readonly enabled: boolean;
     readonly runInTray: boolean;
@@ -637,6 +647,12 @@ export function createCompanionLifecycleController(deps: {
                 message: "Opened in Settings → Connections on your computer.",
               };
             },
+          }
+        : {}),
+      ...(deps.requestCloudSyncHandoff
+        ? {
+            requestCloudSyncHandoff: (deviceName: string) =>
+              deps.requestCloudSyncHandoff!(deviceName),
           }
         : {}),
       ...(deps.onBypassPermissionsChanged

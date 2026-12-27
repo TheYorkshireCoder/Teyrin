@@ -18,6 +18,9 @@ const MAX_ZIP_ENTRIES = 2_048;
 const MAX_EXPANDED_BYTES = 128 * 1024 * 1024;
 const MAX_PARSE_ROWS = 5_000;
 const MAX_PARSE_COLS = 100;
+const MAX_SPARSE_CELLS = 50_000;
+const EXCEL_MAX_ROW = 1_048_576;
+const EXCEL_MAX_COL = 16_384;
 
 export type ParsedColumnKindV1 =
   "currency" | "percent" | "number" | "date" | "text";
@@ -339,9 +342,16 @@ function profileColumns(
   });
 }
 
+interface RawSparseCell {
+  readonly col: number;
+  readonly row: number;
+  readonly value: CellValueV1;
+}
+
 function resolveGridFormulas(
   sheetsRaw: readonly {
     readonly name: string;
+    readonly sparseCells?: readonly RawSparseCell[];
     readonly grid: (readonly {
       readonly col: number;
       readonly currency?: string;
@@ -382,6 +392,38 @@ function resolveGridFormulas(
     );
 
   const grids = sheetsRaw.map((_, idx) => cellValueGrid(idx));
+  const sparseMaps = sheetsRaw.map((rawSheet) => {
+    const map = new Map<string, CellValueV1>();
+    for (const entry of rawSheet.sparseCells ?? []) {
+      map.set(`${entry.col}:${entry.row}`, entry.value);
+    }
+    return map;
+  });
+  const populatedBySheet = sheetsRaw.map((rawSheet, idx) => {
+    const coords: { readonly column: number; readonly row: number }[] = [];
+    const seen = new Set<string>();
+    const grid = grids[idx]!;
+    for (let r = 0; r < grid.length; r += 1) {
+      const rowCells = grid[r]!;
+      for (let c = 0; c < rowCells.length; c += 1) {
+        if (rowCells[c]!.kind !== "empty") {
+          const key = `${c + 1}:${r + 1}`;
+          seen.add(key);
+          coords.push({ column: c + 1, row: r + 1 });
+        }
+      }
+    }
+    for (const entry of rawSheet.sparseCells ?? []) {
+      if (entry.value.kind === "empty") continue;
+      const key = `${entry.col}:${entry.row}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        coords.push({ column: entry.col, row: entry.row });
+      }
+    }
+    return coords;
+  });
+
   const lookup =
     (homeIdx: number) =>
     (sheetName: string | undefined, col: number, row: number): CellValueV1 => {
@@ -392,12 +434,42 @@ function resolveGridFormulas(
               (s) => s.name.toLowerCase() === sheetName.toLowerCase(),
             );
       if (targetIdx < 0) return { kind: "empty" };
-      return grids[targetIdx]?.[row - 1]?.[col - 1] ?? { kind: "empty" };
+      const dense = grids[targetIdx]?.[row - 1]?.[col - 1];
+      if (dense !== undefined) return dense;
+      return sparseMaps[targetIdx]?.get(`${col}:${row}`) ?? { kind: "empty" };
+    };
+
+  const listPopulatedCells =
+    (homeIdx: number) =>
+    (
+      sheetName: string | undefined,
+      minCol: number,
+      minRow: number,
+      maxCol: number,
+      maxRow: number,
+    ) => {
+      const targetIdx =
+        sheetName === undefined
+          ? homeIdx
+          : sheetsRaw.findIndex(
+              (s) => s.name.toLowerCase() === sheetName.toLowerCase(),
+            );
+      if (targetIdx < 0) return [];
+      const coords = populatedBySheet[targetIdx] ?? [];
+      return coords.filter(
+        (coord) =>
+          coord.column >= minCol &&
+          coord.column <= maxCol &&
+          coord.row >= minRow &&
+          coord.row <= maxRow,
+      );
     };
 
   const sheets: ParsedWorkbookSheetV1[] = sheetsRaw.map(
     (rawSheet, sheetIdx) => {
       let formulaCount = 0;
+      const sheetLookup = lookup(sheetIdx);
+      const sheetCellIndex = listPopulatedCells(sheetIdx);
       const rows: ParsedWorkbookCellV1[][] = rawSheet.grid.map((row) =>
         row.map((cell) => {
           let computed: string | number | boolean | null = cell.raw;
@@ -405,10 +477,11 @@ function resolveGridFormulas(
             formulaCount += 1;
             const evaluated: FormulaValueV1 | undefined = evaluateFormula(
               cell.formula,
-              lookup(sheetIdx),
+              sheetLookup,
               new Set<string>(),
               0,
               rawSheet.name,
+              sheetCellIndex,
             );
             if (evaluated !== undefined) {
               computed = evaluated;
@@ -545,6 +618,7 @@ export function parseWorkbookDataV1(bytes: Uint8Array): ParsedWorkbookDataV1 {
 
   const parsedSheetsRaw: {
     readonly name: string;
+    readonly sparseCells?: readonly RawSparseCell[];
     readonly grid: (readonly {
       readonly col: number;
       readonly currency?: string;
@@ -598,6 +672,7 @@ export function parseWorkbookDataV1(bytes: Uint8Array): ParsedWorkbookDataV1 {
         readonly unit?: string;
       }
     >();
+    const sparseCells: RawSparseCell[] = [];
     let maxRow = 0;
     let maxCol = 0;
 
@@ -608,9 +683,8 @@ export function parseWorkbookDataV1(bytes: Uint8Array): ParsedWorkbookDataV1 {
         const coords = parseCellRef(refAttr);
         const col = coords ? coords.column : maxCol + 1;
         const row = coords ? coords.row : Math.max(explicitRow, 1);
-        if (row > MAX_PARSE_ROWS || col > MAX_PARSE_COLS) continue;
-        maxRow = Math.max(maxRow, row);
-        maxCol = Math.max(maxCol, col);
+        if (row < 1 || row > EXCEL_MAX_ROW || col < 1 || col > EXCEL_MAX_COL)
+          continue;
 
         const typeAttr = cEl.getAttribute("t") ?? "";
         const styleAttr = cEl.getAttribute("s");
@@ -658,6 +732,32 @@ export function parseWorkbookDataV1(bytes: Uint8Array): ParsedWorkbookDataV1 {
           missing = true;
         }
 
+        if (row > MAX_PARSE_ROWS || col > MAX_PARSE_COLS) {
+          // Retain sparse cells beyond the dense display cap so full-sheet formulas
+          // (e.g. COUNTA overflow guards up to row 1,048,576) evaluate accurately.
+          if (sparseCells.length < MAX_SPARSE_CELLS) {
+            let value: CellValueV1 = { kind: "empty" };
+            if (formula) {
+              value = { formula, kind: "formula" };
+            } else if (!missing && scalar !== null && scalar !== "") {
+              if (typeof scalar === "number") {
+                value = { kind: "number", value: scalar };
+              } else if (typeof scalar === "boolean") {
+                value = { kind: "boolean", value: scalar };
+              } else {
+                value = cellValue(scalar);
+              }
+            }
+            if (value.kind !== "empty") {
+              sparseCells.push({ col, row, value });
+            }
+          }
+          continue;
+        }
+
+        maxRow = Math.max(maxRow, row);
+        maxCol = Math.max(maxCol, col);
+
         const stringHints =
           typeof scalar === "string"
             ? extractInlineOrNumericText(scalar)
@@ -702,7 +802,11 @@ export function parseWorkbookDataV1(bytes: Uint8Array): ParsedWorkbookDataV1 {
       }),
     );
 
-    parsedSheetsRaw.push({ grid, name });
+    parsedSheetsRaw.push({
+      grid,
+      name,
+      ...(sparseCells.length > 0 ? { sparseCells } : {}),
+    });
   });
 
   return resolveGridFormulas(parsedSheetsRaw);

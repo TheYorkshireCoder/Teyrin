@@ -130,6 +130,43 @@ function parseSheetRangeRef(
   };
 }
 
+function makeGridCellIndex(
+  sheets: readonly SheetPlanV1[],
+  grids: readonly (readonly (readonly CellValueV1[])[])[],
+  homeIndex: number,
+) {
+  return (
+    sheetName: string | undefined,
+    minCol: number,
+    minRow: number,
+    maxCol: number,
+    maxRow: number,
+  ) => {
+    const idx =
+      sheetName === undefined
+        ? homeIndex
+        : sheets.findIndex(
+            (s) => s.name.toLowerCase() === sheetName.toLowerCase(),
+          );
+    const grid = grids[idx];
+    if (!grid || grid.length === 0 || minRow > grid.length) return [];
+    const lastRow = Math.min(maxRow, grid.length);
+    const coords: { readonly column: number; readonly row: number }[] = [];
+    for (let r = Math.max(1, minRow); r <= lastRow; r += 1) {
+      const rowCells = grid[r - 1];
+      if (!rowCells || minCol > rowCells.length) continue;
+      const lastCol = Math.min(maxCol, rowCells.length);
+      for (let c = Math.max(1, minCol); c <= lastCol; c += 1) {
+        const cell = rowCells[c - 1];
+        if (cell && cell.kind !== "empty") {
+          coords.push({ column: c, row: r });
+        }
+      }
+    }
+    return coords;
+  };
+}
+
 function resolveCellScalar(
   sheetIndex: number,
   col: number,
@@ -165,6 +202,7 @@ function resolveCellScalar(
     new Set<string>(),
     0,
     sheets[sheetIndex]?.name,
+    makeGridCellIndex(sheets, grids, sheetIndex),
   );
 }
 
@@ -516,9 +554,16 @@ export function buildWorkbook(request: {
         return explicit ?? "auto";
       },
     );
+    const cellIndex = makeGridCellIndex(sheets, grids, index);
     const evalCell = (formula: string) =>
-      evaluateFormula(formula, (sheetName, column, cellRow) =>
-        lookup(sheetName, index)(column, cellRow),
+      evaluateFormula(
+        formula,
+        (sheetName, column, cellRow) =>
+          lookup(sheetName, index)(column, cellRow),
+        new Set<string>(),
+        0,
+        sheet.name,
+        cellIndex,
       );
     const width = Math.max(1, ...grid.map((cells) => cells.length));
     const numericFormats = new Set<ColumnFormatV1>([

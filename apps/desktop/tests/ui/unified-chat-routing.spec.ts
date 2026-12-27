@@ -127,10 +127,10 @@ test("Unified Calm Home, starter actions, Context & Privacy Anchor Strip, and Ma
   await expect(page.getByTestId("home-attention-strip")).toHaveCount(0);
 
   for (const label of [
-    "Compare three quotes",
-    "Turn notes into a brief",
-    "Develop software",
+    "Build software",
     "Research a topic",
+    "Create a file",
+    "Compare three quotes",
     "Open a project",
   ]) {
     await expect(page.getByRole("button", { name: label })).toBeVisible();

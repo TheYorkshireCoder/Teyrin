@@ -1560,6 +1560,19 @@ export class FounderDesktopRuntime {
     return executionOps.applyCloudSyncConversation(this.#ctx, record, options);
   }
 
+  public exportCloudSyncProviderKeys(): Promise<
+    readonly providerOps.CloudSyncProviderKeyRecordV1[]
+  > {
+    return providerOps.exportCloudSyncProviderKeys(this.#ctx);
+  }
+
+  public applyCloudSyncProviderKey(
+    record: providerOps.CloudSyncProviderKeyRecordV1,
+    options?: { readonly locallyModified?: boolean },
+  ): Promise<{ readonly changed: boolean; readonly keptLocal?: boolean }> {
+    return providerOps.applyCloudSyncProviderKey(this.#ctx, record, options);
+  }
+
   public reserveAttachmentConversation(): string {
     return executionOps.reserveAttachmentConversation(this.#ctx);
   }

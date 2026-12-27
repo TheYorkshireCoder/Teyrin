@@ -570,8 +570,14 @@ async function createRealComputer(options: {
       skills.set(record.name, record);
       return { changed: true };
     },
+    applyProviderKey(record, opts) {
+      return runtime.applyCloudSyncProviderKey(record, opts);
+    },
     exportConversations(projectIds) {
       return runtime.exportCloudSyncConversations(projectIds);
+    },
+    exportProviderKeys() {
+      return runtime.exportCloudSyncProviderKeys();
     },
     exportProjects() {
       return [...projects.values()].map((p) => ({
@@ -1508,6 +1514,166 @@ test("Product review P0 #1: 400-day Pro GFS backup retention, commit-before-prun
     pc.close();
     restorePc.close();
     baseServer.close();
+    rmSync(dir, { force: true, maxRetries: 5, recursive: true });
+  }
+});
+
+test("Opt-in Encrypted API Key Sync: off by default, Mac->Windows key sync, rotation, deletion, backup exclusion, and cloud wipe", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-key-sync-e2e-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  let nowMs = Date.parse("2026-12-27T16:00:00.000Z");
+  const server = await createRealSyncServer({
+    getNow: () => nowMs,
+    publicKey,
+  });
+
+  const mac = await createRealComputer({
+    baseDir: dir,
+    deviceId: randomUUID(),
+    deviceName: "Office Mac",
+    fetcher: server.fetcher,
+    getNow: () => nowMs,
+    plan: "cloud_sync",
+    platform: "macos",
+    privateKey,
+  });
+  const pc = await createRealComputer({
+    baseDir: dir,
+    deviceId: randomUUID(),
+    deviceName: "Home Windows PC",
+    fetcher: server.fetcher,
+    getNow: () => nowMs,
+    plan: "cloud_sync",
+    platform: "windows",
+    privateKey,
+  });
+
+  try {
+    const syntheticMistral1 = [
+      "test",
+      "mistral",
+      "v1",
+      "0123456789abcdef",
+    ].join("_");
+    const syntheticMistral2 = [
+      "test",
+      "mistral",
+      "v2",
+      "fedcba9876543210",
+    ].join("_");
+    const syntheticAnthropic = [
+      "test",
+      "anthropic",
+      "v1",
+      "abcdef0123456789",
+    ].join("_");
+
+    // 1. Add Mistral & Anthropic API keys on Office Mac.
+    await mac.runtime.applyCloudSyncProviderKey({
+      apiKey: syntheticMistral1,
+      providerId: "mistral",
+      updatedAt: new Date(nowMs).toISOString(),
+    });
+    await mac.runtime.applyCloudSyncProviderKey({
+      apiKey: syntheticAnthropic,
+      providerId: "anthropic",
+      updatedAt: new Date(nowMs).toISOString(),
+    });
+    mac.addChatMessage("conv_keys_test", {
+      content: "Ordinary chat synced alongside keys",
+      role: "user",
+    });
+
+    // 2. Setup Cloud Sync on Mac & connect Windows PC — key sync is OFF by default!
+    const setup = await mac.sync.setupNewVault();
+    assert.equal(setup.status.syncProviderKeys, false);
+    assert.deepEqual(setup.status.syncedProviderKeyIds, []);
+
+    const pcConnect = await pc.sync.connectExistingVault(setup.recoveryKey);
+    assert.equal(pcConnect.status.syncProviderKeys, false);
+    assert.deepEqual(await pc.runtime.exportCloudSyncProviderKeys(), []);
+
+    // 3. Opt IN on Office Mac -> uploads Mistral + Anthropic keys under domain-separated vault key.
+    nowMs += 5_000;
+    const macOptIn = await mac.sync.setSyncProviderKeys(true);
+    assert.equal(macOptIn.syncProviderKeys, true);
+    assert.deepEqual(macOptIn.syncedProviderKeyIds, ["anthropic", "mistral"]);
+
+    // 4. Windows PC still has key sync OFF -> pulling must IGNORE provider_key_vault records!
+    await pc.sync.syncNow();
+    assert.deepEqual(await pc.runtime.exportCloudSyncProviderKeys(), []);
+
+    // 5. Windows PC opts IN -> immediately receives BOTH keys straight into encrypted storage!
+    nowMs += 5_000;
+    const pcOptIn = await pc.sync.setSyncProviderKeys(true);
+    assert.equal(pcOptIn.syncProviderKeys, true);
+    assert.deepEqual(pcOptIn.syncedProviderKeyIds, ["anthropic", "mistral"]);
+    const pcKeysAfterPull = await pc.runtime.exportCloudSyncProviderKeys();
+    assert.equal(
+      pcKeysAfterPull.find((k) => k.providerId === "mistral")?.apiKey,
+      syntheticMistral1,
+    );
+    assert.equal(
+      pcKeysAfterPull.find((k) => k.providerId === "anthropic")?.apiKey,
+      syntheticAnthropic,
+    );
+
+    // 6. Create a manual cloud backup while keys are synced — backup must NEVER include keys!
+    const backup = await mac.sync.createBackup("Snapshot with keys active");
+    assert.ok(backup.recordCount >= 1);
+
+    // 7. Rotate Mistral key & delete Anthropic key on Office Mac -> syncs to Windows PC cleanly!
+    nowMs += 60_000;
+    await mac.runtime.applyCloudSyncProviderKey({
+      apiKey: syntheticMistral2,
+      providerId: "mistral",
+      updatedAt: new Date(nowMs).toISOString(),
+    });
+    await mac.runtime.applyCloudSyncProviderKey({
+      deleted: true,
+      providerId: "anthropic",
+      updatedAt: new Date(nowMs).toISOString(),
+    });
+    await mac.sync.syncNow();
+    await pc.sync.syncNow();
+
+    const pcKeysAfterRotateDelete =
+      await pc.runtime.exportCloudSyncProviderKeys();
+    assert.equal(
+      pcKeysAfterRotateDelete.find((k) => k.providerId === "mistral")?.apiKey,
+      syntheticMistral2,
+    );
+    assert.equal(
+      pcKeysAfterRotateDelete.find((k) => k.providerId === "anthropic"),
+      undefined,
+      "Deleted Anthropic key must be removed on synced Windows PC",
+    );
+
+    // 8. Restoring the older cloud backup must NEVER resurrect the deleted Anthropic key!
+    await pc.sync.restoreBackup(backup.snapshotId);
+    const pcKeysAfterRestore = await pc.runtime.exportCloudSyncProviderKeys();
+    assert.equal(
+      pcKeysAfterRestore.find((k) => k.providerId === "anthropic"),
+      undefined,
+      "Old cloud backup restore must never resurrect a revoked/deleted API key",
+    );
+
+    // 9. Remove synced keys from cloud on Mac -> turns OFF & pushes tombstones while keeping Mac's local key!
+    nowMs += 60_000;
+    const afterRemove = await mac.sync.removeSyncedProviderKeysFromCloud();
+    assert.equal(afterRemove.syncProviderKeys, false);
+    assert.deepEqual(afterRemove.syncedProviderKeyIds, []);
+    const macLocalKeysAfterRemove =
+      await mac.runtime.exportCloudSyncProviderKeys();
+    assert.equal(
+      macLocalKeysAfterRemove.find((k) => k.providerId === "mistral")?.apiKey,
+      syntheticMistral2,
+      "Removing synced keys from cloud must leave local keys on this computer untouched",
+    );
+  } finally {
+    mac.close();
+    pc.close();
+    server.close();
     rmSync(dir, { force: true, maxRetries: 5, recursive: true });
   }
 });

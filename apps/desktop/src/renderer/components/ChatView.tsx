@@ -51,26 +51,26 @@ const QUIET_REMOTE_STATES: ReadonlySet<CodeRemoteStatusView["status"]> =
 
 const UNIFIED_STARTER_ACTIONS = [
   {
-    id: "compare-quotes",
-    label: "Compare three quotes",
-    prompt:
-      "Compare these supplier quotes line by line, flag any missing scope, VAT or duplicate rows, and build an auditable comparison workbook and decision brief",
-  },
-  {
-    id: "turn-notes-into-brief",
-    label: "Turn notes into a brief",
-    prompt:
-      "Turn my notes and source files into a clear, sourced client decision brief in Word",
-  },
-  {
     id: "develop",
-    label: "Develop software",
+    label: "Build software",
     prompt: "Help me build or fix a software feature in this project",
   },
   {
     id: "research",
     label: "Research a topic",
     prompt: "Research this topic thoroughly and compare the best options",
+  },
+  {
+    id: "create-file",
+    label: "Create a file",
+    prompt:
+      "Turn my notes and source files into a clear, sourced Word brief, spreadsheet or slide deck",
+  },
+  {
+    id: "compare-quotes",
+    label: "Compare three quotes",
+    prompt:
+      "Compare these supplier quotes line by line, flag any missing scope, VAT or duplicate rows, and build an auditable comparison workbook and decision brief",
   },
   {
     id: "open-project",

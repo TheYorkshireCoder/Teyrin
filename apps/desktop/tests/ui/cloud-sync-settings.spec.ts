@@ -4,6 +4,8 @@ function mockCloudSyncTeyrin(initialHasPaidPlan: boolean) {
   const hasPaidPlan = initialHasPaidPlan;
   let enabled = false;
   let syncDeletions = true;
+  let syncProviderKeys = false;
+  let syncedProviderKeyIds: string[] = [];
   let lastAutoBackupAt: string | undefined;
   let lastSyncedAt: string | undefined;
   let backups: {
@@ -55,6 +57,8 @@ function mockCloudSyncTeyrin(initialHasPaidPlan: boolean) {
     serviceUrl: "https://sync.teyrin.app",
     skippedItems: [],
     syncDeletions,
+    syncProviderKeys,
+    syncedProviderKeyIds,
     syncing: false,
   });
 
@@ -126,6 +130,11 @@ function mockCloudSyncTeyrin(initialHasPaidPlan: boolean) {
         listBackups: async () => backups,
         listDevices: async () => devices,
         onUpdated: () => () => undefined,
+        removeSyncedProviderKeys: async () => {
+          syncProviderKeys = false;
+          syncedProviderKeyIds = [];
+          return makeStatus();
+        },
         restoreBackup: async () => ({
           conflicts: 0,
           restoredConversations: 5,
@@ -143,6 +152,11 @@ function mockCloudSyncTeyrin(initialHasPaidPlan: boolean) {
         },
         setSyncDeletions: async (input: { enabled: boolean }) => {
           syncDeletions = input.enabled;
+          return makeStatus();
+        },
+        setSyncProviderKeys: async (input: { enabled: boolean }) => {
+          syncProviderKeys = input.enabled;
+          syncedProviderKeyIds = input.enabled ? ["anthropic", "mistral"] : [];
           return makeStatus();
         },
         setupNew: async () => {
@@ -309,6 +323,21 @@ test("Cloud Sync Settings UI: paid user sets up vault, views recovery key, syncs
     "Local-only chat stays strictly on this computer",
   );
   await expect(page.getByTestId("cloud-sync-deletions-toggle")).toBeChecked();
+  // Opt-in Encrypted API Key Sync starts strictly OFF by default.
+  await expect(
+    page.getByTestId("cloud-sync-provider-keys-toggle"),
+  ).not.toBeChecked();
+  await page.getByTestId("cloud-sync-provider-keys-toggle").check();
+  await expect(
+    page.getByTestId("cloud-sync-provider-keys-toggle"),
+  ).toBeChecked();
+  await expect(page.getByTestId("cloud-sync-key-pill-mistral")).toHaveText(
+    "mistral",
+  );
+  await page.getByTestId("cloud-sync-remove-keys").click();
+  await expect(
+    page.getByTestId("cloud-sync-provider-keys-toggle"),
+  ).not.toBeChecked();
 
   // 2. Sync now
   await page.getByTestId("cloud-sync-sync-now").click();

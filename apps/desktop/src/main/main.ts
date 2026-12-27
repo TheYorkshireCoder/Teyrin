@@ -125,7 +125,11 @@ import {
   registerChatAndFilesIpc,
 } from "./main-ipc-chat.js";
 import { registerAppUpdateIpc } from "./main-ipc-app-update.js";
-import { registerCloudSyncIpc } from "./main-ipc-cloud-sync.js";
+import {
+  getCloudSyncRuntime,
+  registerCloudSyncIpc,
+} from "./main-ipc-cloud-sync.js";
+import { readBillingChannel } from "./subscription.js";
 import {
   openSubscription,
   registerSubscriptionIpc,
@@ -488,6 +492,64 @@ const companionLifecycle = createCompanionLifecycleController({
     } else {
       send();
     }
+  },
+  requestCloudSyncHandoff: async (deviceName) => {
+    if (primaryWindow && !primaryWindow.isDestroyed()) {
+      if (primaryWindow.isMinimized()) primaryWindow.restore();
+      primaryWindow.show();
+    }
+    const cloudSyncRuntime = getCloudSyncRuntime();
+    const handoff = cloudSyncRuntime
+      ? await (await cloudSyncRuntime).exportPhoneHandoffData()
+      : { syncEnabled: false, syncProviderKeys: false };
+    const sub = await openSubscription();
+    const paid = await sub.paidLicence().catch(() => undefined);
+    const billingChannel = readBillingChannel(app.getAppPath());
+
+    const parts: string[] = [];
+    if (paid) {
+      parts.push(
+        `• A one-time activation code for your ${paid.planName} plan so your phone can use Cloud Chat while this computer is off.`,
+      );
+    }
+    if (handoff.syncEnabled && handoff.recoveryKey) {
+      parts.push(
+        handoff.syncProviderKeys
+          ? "• Your encrypted Cloud Sync recovery key (so your phone can sync chats, projects and your opt-in synced AI model API keys)."
+          : "• Your encrypted Cloud Sync recovery key (so your phone can sync chats and projects directly while this computer is off).",
+      );
+    }
+    if (parts.length === 0) {
+      return {
+        ...(billingChannel ? { billingUrl: billingChannel.serviceUrl } : {}),
+        ...(handoff.serviceUrl ? { syncServiceUrl: handoff.serviceUrl } : {}),
+        syncEnabled: false,
+        syncProviderKeys: false,
+      };
+    }
+
+    await requireNativeConfirmation(
+      `Link "${deviceName}" to Cloud Chat & Sync`,
+      `Your phone "${deviceName}" asked to import:\n\n${parts.join("\n")}\n\nEverything travels over your encrypted phone link and stays inside your phone's secure keystore. If you did not request this on your phone, choose Cancel.`,
+    );
+
+    let activationCode: string | undefined;
+    if (paid) {
+      const minted = await sub.addComputer().catch(() => undefined);
+      activationCode = minted?.code;
+    }
+
+    return {
+      ...(activationCode ? { activationCode } : {}),
+      ...(billingChannel ? { billingUrl: billingChannel.serviceUrl } : {}),
+      ...(paid ? { planId: paid.planId, planName: paid.planName } : {}),
+      ...(handoff.syncEnabled && handoff.recoveryKey
+        ? { recoveryKey: handoff.recoveryKey }
+        : {}),
+      syncEnabled: handoff.syncEnabled,
+      syncProviderKeys: handoff.syncProviderKeys,
+      ...(handoff.serviceUrl ? { syncServiceUrl: handoff.serviceUrl } : {}),
+    };
   },
   syncDesktopTray,
   syncLoginItemSetting,

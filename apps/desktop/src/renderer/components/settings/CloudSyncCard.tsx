@@ -42,6 +42,8 @@ interface CloudSyncStatus {
   readonly serviceUrl?: string;
   readonly skippedItems: readonly CloudSyncSkippedItem[];
   readonly syncDeletions?: boolean;
+  readonly syncProviderKeys?: boolean;
+  readonly syncedProviderKeyIds?: readonly string[];
   readonly syncing: boolean;
 }
 
@@ -102,6 +104,7 @@ interface CloudSyncBridge {
   readonly disable: () => Promise<CloudSyncStatus>;
   readonly listBackups: () => Promise<readonly CloudSyncSnapshot[]>;
   readonly listDevices: () => Promise<readonly CloudSyncDevice[]>;
+  readonly removeSyncedProviderKeys?: () => Promise<CloudSyncStatus>;
   readonly restoreBackup: (input: {
     readonly snapshotId: string;
   }) => Promise<CloudSyncRestoreResult>;
@@ -110,6 +113,9 @@ interface CloudSyncBridge {
     readonly deviceId: string;
   }) => Promise<readonly CloudSyncDevice[]>;
   readonly setSyncDeletions?: (input: {
+    readonly enabled: boolean;
+  }) => Promise<CloudSyncStatus>;
+  readonly setSyncProviderKeys?: (input: {
     readonly enabled: boolean;
   }) => Promise<CloudSyncStatus>;
   readonly setupNew: () => Promise<{
@@ -303,6 +309,58 @@ export function CloudSyncCard({
       );
     } catch (err) {
       setError(errorMessage(err, "Could not update deletion sync preference."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleSyncProviderKeys(enabled: boolean) {
+    if (!bridge?.setSyncProviderKeys) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await bridge.setSyncProviderKeys({ enabled });
+      setStatus(next);
+      setNotice(
+        enabled
+          ? next.syncedProviderKeyIds && next.syncedProviderKeyIds.length > 0
+            ? `Encrypted API Key Sync is on (${next.syncedProviderKeyIds.join(", ")}). Your other opted-in computers and linked phone can now use these models without re-typing keys.`
+            : "Encrypted API Key Sync is on. Any approved AI model API keys you add in Settings → Models will sync end-to-end encrypted to your other opted-in devices."
+          : "Encrypted API Key Sync is turned off on this computer. Your local API keys remain untouched.",
+      );
+    } catch (err) {
+      const message = errorMessage(
+        err,
+        "Could not update Encrypted API Key Sync.",
+      );
+      if (!/cancel/iu.test(message)) {
+        setError(message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveSyncedProviderKeys() {
+    if (!bridge?.removeSyncedProviderKeys) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await bridge.removeSyncedProviderKeys();
+      setStatus(next);
+      setNotice(
+        "Synced provider API keys were removed from the cloud vault and Encrypted API Key Sync is now off. Keys already saved on this computer stay untouched.",
+      );
+    } catch (err) {
+      const message = errorMessage(
+        err,
+        "Could not remove synced API keys from the cloud vault.",
+      );
+      if (!/cancel/iu.test(message)) {
+        setError(message);
+      }
     } finally {
       setBusy(false);
     }
@@ -603,8 +661,10 @@ export function CloudSyncCard({
             </div>
             <div className="muted">
               <strong>Stays on this computer only:</strong> local files and
-              folders, memories, automations, API keys, passwords, folder
-              permissions, and Local-only, Incognito or Private Vault chats.
+              folders, memories, automations, passwords, local CLI logins,
+              folder permissions, and Local-only, Incognito or Private Vault
+              chats. AI model API keys stay strictly on this computer unless you
+              explicitly turn on optional Encrypted API Key Sync after setup.
             </div>
             <div className="muted">
               <strong>Retention &amp; leaving a plan:</strong> active plans keep
@@ -795,6 +855,95 @@ export function CloudSyncCard({
                 computer removes it on your others)
               </span>
             </label>
+
+            <div
+              data-testid="cloud-sync-provider-keys-box"
+              style={{
+                border: "1px solid var(--teyrin-border)",
+                borderRadius: "8px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "0.45rem",
+                padding: "0.65rem 0.75rem",
+              }}
+            >
+              <label
+                style={{
+                  alignItems: "center",
+                  cursor: "pointer",
+                  display: "flex",
+                  gap: "8px",
+                  fontSize: "0.88rem",
+                }}
+              >
+                <input
+                  checked={status.syncProviderKeys === true}
+                  data-testid="cloud-sync-provider-keys-toggle"
+                  disabled={busy}
+                  onChange={(event) =>
+                    void handleToggleSyncProviderKeys(event.target.checked)
+                  }
+                  type="checkbox"
+                />
+                <span>
+                  <strong>
+                    Sync AI model API keys across devices (optional, off by
+                    default)
+                  </strong>
+                </span>
+              </label>
+              <p className="muted" style={{ fontSize: "0.82rem", margin: 0 }}>
+                Add an OpenAI, Anthropic, Mistral, DeepSeek, Google Gemini or
+                OpenRouter key once on this computer and use it automatically on
+                your other computers and linked phone. Encrypted on this device
+                under a separate vault key derived from your Sync Recovery Key —
+                Teyrin servers never see your keys, backups never store them,
+                and local CLI logins, OAuth sessions and shell permissions never
+                sync. If you lose a device, revoke it below and rotate synced
+                keys at your provider.
+              </p>
+              {status.syncProviderKeys === true && (
+                <div
+                  style={{
+                    alignItems: "center",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: "0.4rem",
+                  }}
+                >
+                  <span className="muted" style={{ fontSize: "0.8rem" }}>
+                    Synced keys:
+                  </span>
+                  {status.syncedProviderKeyIds &&
+                  status.syncedProviderKeyIds.length > 0 ? (
+                    status.syncedProviderKeyIds.map((id) => (
+                      <span
+                        key={id}
+                        className="pill-badge"
+                        data-testid={`cloud-sync-key-pill-${id}`}
+                        style={{ fontSize: "0.78rem" }}
+                      >
+                        {id}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="muted" style={{ fontSize: "0.8rem" }}>
+                      None added yet — add a key in Settings → Models and sync.
+                    </span>
+                  )}
+                  <button
+                    className="text-button"
+                    data-testid="cloud-sync-remove-keys"
+                    disabled={busy}
+                    onClick={() => void handleRemoveSyncedProviderKeys()}
+                    style={{ fontSize: "0.8rem", marginLeft: "auto" }}
+                    type="button"
+                  >
+                    Remove synced keys from cloud
+                  </button>
+                </div>
+              )}
+            </div>
 
             <div className="backup-actions-row">
               <button

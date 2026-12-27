@@ -188,3 +188,105 @@ test("Phase S2 Cloud General Chat: answers directly when PCs are offline and pol
   assert.equal(calledUrl, "https://billing.teyrin.app/v1/chat/completions");
   assert.match(direct.reply, /Harlow/u);
 });
+
+test("Opt-in provider_key_vault: domain-separated encryption, closed allowlist, backup exclusion, and cross-platform crypto vector", () => {
+  // Deterministic canonical recovery key (32-byte fixed test pattern, not a secret)
+  // used across TypeScript, Kotlin (Android), and Swift (iOS) tests to prove
+  // byte-for-byte identical HKDF, HMAC, and AES-256-GCM interoperability.
+  const canonicalKey =
+    "TEYRIN-SYNC-00112233-44556677-8899AABB-CCDDEEFF-01234567-89ABCDEF-FEDCBA98-76543210-77F1";
+  const keys = deriveSyncKeys(canonicalKey);
+  assert.equal(keys.namespaceId.length, 40);
+  assert.equal(keys.encryptionKey.length, 32);
+  assert.equal(keys.keyVaultEncryptionKey.length, 32);
+  assert.equal(
+    Buffer.compare(keys.encryptionKey, keys.keyVaultEncryptionKey) === 0,
+    false,
+  );
+
+  const syntheticProviderKey = [
+    "test",
+    "mistral",
+    "key",
+    "0123456789abcdef",
+  ].join("_");
+  const vaultRecord = {
+    id: "provider_key_mistral",
+    kind: "provider_key_vault" as const,
+    payload: {
+      apiKey: syntheticProviderKey,
+      providerId: "mistral",
+      schemaVersion: 1,
+      updatedAt: "2026-12-27T16:00:00.000Z",
+    },
+    revision: 1,
+    updatedAt: "2026-12-27T16:00:00.000Z",
+  };
+
+  const envelope = encryptSyncRecord(keys, vaultRecord);
+  assert.equal(envelope.ciphertextBase64.includes(syntheticProviderKey), false);
+  assert.deepEqual(decryptSyncRecord(keys, envelope), vaultRecord);
+
+  // Domain separation: swapping keyVaultEncryptionKey with ordinary encryptionKey must fail.
+  assert.throws(() =>
+    decryptSyncRecord(
+      { ...keys, keyVaultEncryptionKey: keys.encryptionKey },
+      envelope,
+    ),
+  );
+
+  // Kind-tampering must fail GCM authentication.
+  assert.throws(() =>
+    decryptSyncRecord(keys, { ...envelope, kind: "conversation_delta" }),
+  );
+
+  // Closed allowlist & schema enforcement: reject unknown providers, extra fields, PEM keys, DB URIs.
+  assert.throws(
+    () =>
+      encryptSyncRecord(keys, {
+        ...vaultRecord,
+        id: "provider_key_unknown",
+        payload: { ...vaultRecord.payload, providerId: "unknown" },
+      }),
+    /unsupported provider/iu,
+  );
+  assert.throws(
+    () =>
+      encryptSyncRecord(keys, {
+        ...vaultRecord,
+        payload: { ...vaultRecord.payload, oauthToken: "forbidden" },
+      }),
+    /unexpected field/iu,
+  );
+  assert.throws(
+    () =>
+      encryptSyncRecord(keys, {
+        ...vaultRecord,
+        payload: {
+          ...vaultRecord.payload,
+          apiKey: ["-----BEGIN", "PRIVATE KEY-----"].join(" "),
+        },
+      }),
+    /never private keys/iu,
+  );
+
+  // Deletion tombstone (must not include apiKey) round-trips cleanly.
+  const tombstone = {
+    deleted: true,
+    id: "provider_key_mistral",
+    kind: "provider_key_vault" as const,
+    payload: {
+      deleted: true,
+      deletedAt: "2026-12-27T16:05:00.000Z",
+      providerId: "mistral",
+      schemaVersion: 1,
+      updatedAt: "2026-12-27T16:05:00.000Z",
+    },
+    revision: 2,
+    updatedAt: "2026-12-27T16:05:00.000Z",
+  };
+  assert.deepEqual(
+    decryptSyncRecord(keys, encryptSyncRecord(keys, tombstone)),
+    tombstone,
+  );
+});

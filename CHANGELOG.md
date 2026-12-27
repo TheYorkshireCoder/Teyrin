@@ -4,6 +4,25 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.21 (27 December 2026)
+
+### Added
+
+- **Standalone mobile Cloud Chat, Direct Phone Cloud Sync, Opt-In Encrypted API Key Sync, Push Notifications & Optional Approximate Location (`packages/cloud-sync`, `services/sync`, `services/billing`, `apps/desktop`, `apps/android` 1.5.7, `apps/ios` 1.0.0 Build 2):**
+  - Teyrin Companion on Android and iPhone now works standalone even when your computer is turned off — chat directly using the free starter model, Teyrin Plus/Pro, or your own API keys (OpenAI, Anthropic, Mistral, DeepSeek, Gemini, OpenRouter), and sync encrypted chats and projects directly with Teyrin Cloud Sync.
+  - Added optional, off-by-default **Encrypted API Key Sync** using a dedicated domain-separated vault key (`HKDF-SHA256`), strictly scoped to approved model API keys and excluded from cloud backups across three enforcement layers. Desktop one-tap phone handoff requires native confirmation on your computer and separate phone-side consent before importing synced API keys.
+  - Added dedicated companion mobile device slots (`2 × seats`) alongside desktop slots in `services/billing` and `services/sync`.
+  - Added zero-content reply notifications and opt-in "When In Use" approximate location (~1 km rounded, 30-minute freshness cap, disabled in Incognito/Local-only chats, with visible place preview in Settings) on both Android and iPhone.
+
+### Fixed
+
+- **Mobile safety, offline queue isolation & paired-vs-cloud history separation (Android & iOS):**
+  - Prevented silent attachment drops on text-only direct phone routes (preserving draft and attachments with clear destination cues `" · Text only"` and a one-tap `"Use <Computer>"` switcher when paired).
+  - Hardened both apps against delayed network replies during sign-out, key-sync opt-off, and account switching; bound offline pending sync writes to their origin account/vault across unified vault transitions; and strictly separated independently paired computer history from cloud-only history across immediate sign-out and cold offline restarts.
+  - Added full cold-start encrypted local persistence on iOS, bidirectional key push and removal scope dialogs on both phones, and explicit provider-switch confirmation dialogs.
+- **Full Excel/Calc sheet-boundary workbook overflow guard (`packages/office-writer`):** Extended live `COUNTA` overflow detection on `Source Index` and `Assumptions` all the way to row `1,048,576` with a fast sparse formula evaluator (verified across 8 live headless LibreOffice Calc recalculations with cleared caches).
+- **Broader first-screen & website balance (`apps/desktop`, `site/`):** Balanced desktop welcome actions and website homepage showcase (`Coding team` default above the fold), replaced `"45+ one-click"` copy with `"48 integrations, browser sign-in where available, plus custom MCP servers"`, and updated the Privacy Policy for standalone mobile Cloud Chat, opt-in key sync, notifications and optional approximate location.
+
 ## 0.10.20 (27 December 2026)
 
 ### Fixed

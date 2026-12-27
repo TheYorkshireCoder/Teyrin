@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
+import { mkdir, readFile, rm, utimes } from "node:fs/promises";
 
 import { writePrivateFile } from "./private-files.js";
 import { providerSetup } from "./provider-sign-in.js";
@@ -1781,6 +1781,119 @@ export async function rtWriteProviderCredential(
     rtProviderCredentialPath(ctx, providerId),
     ctx.state.encryption.encryptString(apiKey),
   );
+}
+
+export interface CloudSyncProviderKeyRecordV1 {
+  readonly apiKey?: string;
+  readonly deleted?: boolean;
+  readonly deletedAt?: string;
+  readonly providerId: CredentialledProviderId;
+  readonly updatedAt: string;
+}
+
+/**
+ * Main-process-only export of approved AI model provider API keys for opt-in
+ * zero-knowledge Cloud Sync (`provider_key_vault`). Never exposed to IPC or
+ * renderer; local CLI logins, OAuth sessions, MCP secrets and generic keys are
+ * never included.
+ */
+export async function exportCloudSyncProviderKeys(
+  ctx: FounderRuntimeContext,
+): Promise<readonly CloudSyncProviderKeyRecordV1[]> {
+  const out: CloudSyncProviderKeyRecordV1[] = [];
+  for (const providerId of CREDENTIALLED_PROVIDER_IDS) {
+    if (!rtHasProviderCredential(ctx, providerId)) continue;
+    const path = rtProviderCredentialPath(ctx, providerId);
+    try {
+      const apiKey = (await rtReadProviderCredential(ctx, providerId)).trim();
+      if (apiKey.length < 16 || apiKey.length > 2_048) continue;
+      let updatedAt: string;
+      try {
+        updatedAt = statSync(path).mtime.toISOString();
+      } catch {
+        updatedAt = new Date().toISOString();
+      }
+      out.push({ apiKey, providerId, updatedAt });
+    } catch {
+      // Skip unreadable credentials without blocking other providers.
+    }
+  }
+  return out;
+}
+
+/**
+ * Main-process-only application of a decrypted `provider_key_vault` record
+ * directly into OS `safeStorage`. Respects newer local key rotations and
+ * deletes removed keys cleanly without ever passing secrets to the renderer.
+ */
+export async function applyCloudSyncProviderKey(
+  ctx: FounderRuntimeContext,
+  record: CloudSyncProviderKeyRecordV1,
+  options?: { readonly locallyModified?: boolean },
+): Promise<{ readonly changed: boolean; readonly keptLocal?: boolean }> {
+  if (
+    !(CREDENTIALLED_PROVIDER_IDS as readonly string[]).includes(
+      record.providerId,
+    )
+  ) {
+    return { changed: false };
+  }
+  const path = rtProviderCredentialPath(ctx, record.providerId);
+  const remoteMs = Date.parse(record.updatedAt);
+  let localMs = 0;
+  const hasLocal = rtHasProviderCredential(ctx, record.providerId);
+  if (hasLocal) {
+    try {
+      localMs = statSync(path).mtimeMs;
+    } catch {
+      localMs = 0;
+    }
+  }
+  const localBeatsRemote =
+    options?.locallyModified === true &&
+    Number.isFinite(remoteMs) &&
+    localMs > remoteMs + 1_000;
+
+  if (record.deleted === true) {
+    if (!hasLocal) return { changed: false };
+    if (localBeatsRemote) {
+      return { changed: false, keptLocal: true };
+    }
+    await rm(path, { force: true });
+    directDiscoveryBackoffMap(ctx).delete(record.providerId);
+    rtClearProviderCooldown(ctx, record.providerId);
+    return { changed: true };
+  }
+
+  const nextKey = record.apiKey?.trim() ?? "";
+  if (nextKey.length < 16 || nextKey.length > 2_048) {
+    return { changed: false };
+  }
+  if (hasLocal) {
+    try {
+      const existing = (
+        await rtReadProviderCredential(ctx, record.providerId)
+      ).trim();
+      if (existing === nextKey) {
+        return { changed: false };
+      }
+    } catch {
+      // Overwrite corrupted local file if remote is newer.
+    }
+    if (localBeatsRemote) {
+      return { changed: false, keptLocal: true };
+    }
+  }
+
+  await mkdir(ctx.state.secureDirectory, { recursive: true });
+  await rtWriteProviderCredential(ctx, record.providerId, nextKey);
+  if (Number.isFinite(remoteMs) && remoteMs > 0) {
+    const stamp = new Date(remoteMs);
+    await utimes(path, stamp, stamp).catch(() => undefined);
+  }
+  directDiscoveryBackoffMap(ctx).delete(record.providerId);
+  rtClearProviderCooldown(ctx, record.providerId);
+  return { changed: true };
 }
 
 export async function rtWriteGenericProviderCredential(

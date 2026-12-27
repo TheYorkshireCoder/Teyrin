@@ -1289,6 +1289,8 @@ contextBridge.exposeInMainWorld("teyrin", {
         ipcRenderer.removeListener("teyrin:cloud-sync:updated", wrapped);
       };
     },
+    removeSyncedProviderKeys: () =>
+      ipcRenderer.invoke("teyrin:cloud-sync:remove-synced-provider-keys"),
     restoreBackup: (input: { readonly snapshotId: string }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:restore-backup", input),
     revealKey: () => ipcRenderer.invoke("teyrin:cloud-sync:reveal-key"),
@@ -1296,6 +1298,8 @@ contextBridge.exposeInMainWorld("teyrin", {
       ipcRenderer.invoke("teyrin:cloud-sync:revoke-device", input),
     setSyncDeletions: (input: { readonly enabled: boolean }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:set-sync-deletions", input),
+    setSyncProviderKeys: (input: { readonly enabled: boolean }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:set-sync-provider-keys", input),
     setupNew: () => ipcRenderer.invoke("teyrin:cloud-sync:setup-new"),
     status: () => ipcRenderer.invoke("teyrin:cloud-sync:status"),
     syncNow: () => ipcRenderer.invoke("teyrin:cloud-sync:sync-now"),

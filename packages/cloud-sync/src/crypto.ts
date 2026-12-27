@@ -24,6 +24,7 @@ export type SyncRecordKindV1 =
   | "favourite_models"
   | "memory"
   | "project"
+  | "provider_key_vault"
   | "repo_binding"
   | "skill"
   | "vault_manifest";
@@ -37,11 +38,52 @@ export const ALLOWED_SYNC_RECORD_KINDS: ReadonlySet<SyncRecordKindV1> = new Set(
     "favourite_models",
     "memory",
     "project",
+    "provider_key_vault",
     "repo_binding",
     "skill",
     "vault_manifest",
   ],
 );
+
+/**
+ * Closed allowlist of AI model provider IDs permitted inside opt-in
+ * `provider_key_vault` envelopes. Local CLI sessions, OAuth tokens, MCP local
+ * secrets, and host permissions are NEVER allowed here.
+ */
+export type VaultProviderIdV1 =
+  | "alibaba"
+  | "allmodels"
+  | "anthropic"
+  | "deepseek"
+  | "google"
+  | "minimax"
+  | "mistral"
+  | "nvidia"
+  | "openai"
+  | "openrouter";
+
+export const ALLOWED_VAULT_PROVIDER_IDS: ReadonlySet<VaultProviderIdV1> =
+  new Set([
+    "alibaba",
+    "allmodels",
+    "anthropic",
+    "deepseek",
+    "google",
+    "minimax",
+    "mistral",
+    "nvidia",
+    "openai",
+    "openrouter",
+  ]);
+
+const ALLOWED_VAULT_PAYLOAD_KEYS = new Set([
+  "apiKey",
+  "deleted",
+  "deletedAt",
+  "providerId",
+  "schemaVersion",
+  "updatedAt",
+]);
 
 export interface SyncPlaintextRecordV1 {
   readonly deleted?: boolean;
@@ -66,6 +108,12 @@ export interface EncryptedSyncEnvelopeV1 {
 
 export interface DerivedSyncKeysV1 {
   readonly encryptionKey: Buffer;
+  /**
+   * Separate domain-separated AES-256-GCM key used strictly for opt-in
+   * `provider_key_vault` envelopes so provider API keys are cryptographically
+   * isolated from ordinary chat/project sync payloads.
+   */
+  readonly keyVaultEncryptionKey: Buffer;
   readonly namespaceId: string;
 }
 
@@ -147,12 +195,22 @@ export function normalizeRecoveryKey(raw: string): Buffer {
 
 export function deriveSyncKeys(recoveryKey: string): DerivedSyncKeysV1 {
   const master = normalizeRecoveryKey(recoveryKey);
+  const salt = Buffer.from("teyrin-cloud-sync-v1-salt", "utf8");
   const encryptionKey = Buffer.from(
     hkdfSync(
       "sha256",
       master,
-      Buffer.from("teyrin-cloud-sync-v1-salt", "utf8"),
+      salt,
       Buffer.from("teyrin-cloud-sync-v1-aes256gcm", "utf8"),
+      32,
+    ),
+  );
+  const keyVaultEncryptionKey = Buffer.from(
+    hkdfSync(
+      "sha256",
+      master,
+      salt,
+      Buffer.from("teyrin-key-vault-v1-aes256gcm", "utf8"),
       32,
     ),
   );
@@ -160,7 +218,7 @@ export function deriveSyncKeys(recoveryKey: string): DerivedSyncKeysV1 {
     .update("teyrin-cloud-sync-v1-namespace")
     .digest("hex")
     .slice(0, 40);
-  return { encryptionKey, namespaceId };
+  return { encryptionKey, keyVaultEncryptionKey, namespaceId };
 }
 
 function scanPayloadForForbiddenContent(value: unknown, depth = 0): void {
@@ -195,12 +253,92 @@ function scanPayloadForForbiddenContent(value: unknown, depth = 0): void {
   }
 }
 
+function assertValidProviderKeyVaultRecord(
+  record: SyncPlaintextRecordV1,
+): void {
+  const match = /^provider_key_([a-z0-9_-]{2,32})$/u.exec(record.id);
+  const providerId = match?.[1] as VaultProviderIdV1 | undefined;
+  if (!providerId || !ALLOWED_VAULT_PROVIDER_IDS.has(providerId)) {
+    throw new TypeError(
+      `Provider key vault refused: unsupported provider record id "${record.id}".`,
+    );
+  }
+  const payload = record.payload;
+  for (const key of Object.keys(payload)) {
+    if (!ALLOWED_VAULT_PAYLOAD_KEYS.has(key)) {
+      throw new TypeError(
+        `Provider key vault refused: unexpected field "${key}".`,
+      );
+    }
+  }
+  if (payload["schemaVersion"] !== 1) {
+    throw new TypeError("Provider key vault requires schemaVersion 1.");
+  }
+  if (payload["providerId"] !== providerId) {
+    throw new TypeError(
+      "Provider key vault providerId must match the record id.",
+    );
+  }
+  if (
+    typeof payload["updatedAt"] !== "string" ||
+    !Number.isFinite(Date.parse(payload["updatedAt"]))
+  ) {
+    throw new TypeError(
+      "Provider key vault requires a valid updatedAt timestamp.",
+    );
+  }
+  const isDeleted = record.deleted === true || payload["deleted"] === true;
+  if (isDeleted) {
+    if (payload["apiKey"] !== undefined && payload["apiKey"] !== "") {
+      throw new TypeError(
+        "Deleted provider key vault records must not include an apiKey.",
+      );
+    }
+    return;
+  }
+  const apiKey = payload["apiKey"];
+  if (typeof apiKey !== "string") {
+    throw new TypeError("Provider key vault record requires an apiKey string.");
+  }
+  const trimmed = apiKey.trim();
+  if (trimmed.length < 16 || trimmed.length > 2_048) {
+    throw new TypeError(
+      "Provider key vault apiKey must be between 16 and 2048 characters.",
+    );
+  }
+  // eslint-disable-next-line no-control-regex -- rejects NUL and ASCII control chars
+  if (/[\u0000-\u001f\u007f]/u.test(trimmed)) {
+    throw new TypeError(
+      "Provider key vault apiKey must not contain control characters.",
+    );
+  }
+  if (
+    /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/u.test(
+      trimmed,
+    ) ||
+    /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^/\s@:]+:[^/\s@]+@/iu.test(
+      trimmed,
+    )
+  ) {
+    throw new TypeError(
+      "Provider key vault only stores model provider API keys, never private keys or database URIs.",
+    );
+  }
+}
+
 export function assertSyncSafeRecord(record: SyncPlaintextRecordV1): void {
   if (!ALLOWED_SYNC_RECORD_KINDS.has(record.kind)) {
     throw new TypeError(`Unsupported sync record kind: ${String(record.kind)}`);
   }
   if (!record.id.trim() || record.id.length > 160) {
     throw new TypeError("Sync record id must be between 1 and 160 characters.");
+  }
+  if (!Number.isInteger(record.revision) || record.revision < 1) {
+    throw new TypeError("Sync record revision must be a positive integer.");
+  }
+  if (record.kind === "provider_key_vault") {
+    assertValidProviderKeyVaultRecord(record);
+    return;
   }
   if (
     record.id.startsWith("incog_") ||
@@ -220,9 +358,6 @@ export function assertSyncSafeRecord(record: SyncPlaintextRecordV1): void {
     throw new TypeError(
       "Sync refused: incognito, vault, and Local-only conversations never leave the device.",
     );
-  }
-  if (!Number.isInteger(record.revision) || record.revision < 1) {
-    throw new TypeError("Sync record revision must be a positive integer.");
   }
   scanPayloadForForbiddenContent(record.payload);
 }
@@ -245,7 +380,11 @@ export function encryptSyncRecord(
 ): EncryptedSyncEnvelopeV1 {
   assertSyncSafeRecord(record);
   const iv = randomBytes(IV_BYTES);
-  const cipher = createCipheriv("aes-256-gcm", keys.encryptionKey, iv);
+  const cipherKey =
+    record.kind === "provider_key_vault"
+      ? keys.keyVaultEncryptionKey
+      : keys.encryptionKey;
+  const cipher = createCipheriv("aes-256-gcm", cipherKey, iv);
   cipher.setAAD(
     buildAad({
       id: record.id,
@@ -283,7 +422,11 @@ export function decryptSyncRecord(
   const iv = Buffer.from(envelope.ivBase64, "base64");
   const tag = Buffer.from(envelope.tagBase64, "base64");
   const ciphertext = Buffer.from(envelope.ciphertextBase64, "base64");
-  const decipher = createDecipheriv("aes-256-gcm", keys.encryptionKey, iv);
+  const decipherKey =
+    envelope.kind === "provider_key_vault"
+      ? keys.keyVaultEncryptionKey
+      : keys.encryptionKey;
+  const decipher = createDecipheriv("aes-256-gcm", decipherKey, iv);
   decipher.setAAD(
     buildAad({
       id: envelope.id,
@@ -297,5 +440,15 @@ export function decryptSyncRecord(
     decipher.update(ciphertext),
     decipher.final(),
   ]).toString("utf8");
-  return JSON.parse(plaintext) as SyncPlaintextRecordV1;
+  const record = JSON.parse(plaintext) as SyncPlaintextRecordV1;
+  if (
+    record.kind !== envelope.kind ||
+    record.id !== envelope.id ||
+    record.revision !== envelope.revision
+  ) {
+    throw new TypeError(
+      "Encrypted sync record metadata does not match envelope header.",
+    );
+  }
+  return record;
 }

@@ -285,25 +285,45 @@
             recovery key. We never receive or store your recovery key and cannot
             read the contents of your chats, projects, skills or backups. “Local
             only” chats, Incognito and Private Vault chats, local files,
-            memories, automations, API keys, passwords, OAuth tokens and local
-            folder permissions are never uploaded. Our sync service can still
-            see technical routing metadata needed to deliver updates and enforce
-            plan limits: your opaque subscription ID, device ID, computer name,
-            operating system, opaque vault namespace ID, record kind and ID,
-            revision numbers, timestamps, backup snapshot labels and expiry
-            times, and your IP address while syncing. Encrypted automatic backup
-            snapshots follow a fixed retention schedule: 30 daily restore points
-            (plus up to 5 separate manual snapshots, expiring after 30 days) on
-            Cloud Sync and Plus plans, or 30 daily plus 12 monthly restore
-            points spanning up to 365 days (plus up to 10 separate manual
-            snapshots, expiring after 365 days) on Pro plans. Manual snapshots
-            occupy dedicated slots and never overwrite or displace automatic
-            restore points. If a paid plan ends, synced records, backups and
-            device records are automatically deleted 30 days after the paid
-            period finishes. You can delete all of your synced cloud data and
-            backups immediately at any time from Settings → Backups &amp; Cloud
-            Sync → Delete all synced cloud data, even after turning Cloud Sync
-            off on a computer or after a plan ends.
+            memories, automations, passwords, OAuth tokens, local CLI logins and
+            local folder permissions are never uploaded. AI model API keys stay
+            strictly on each device by default; only if you explicitly opt in to
+            <strong>Encrypted API Key Sync</strong> in Settings → Backups &amp;
+            Cloud Sync does Teyrin upload your approved model provider API keys
+            encrypted under a separate vault key derived from your Sync Recovery
+            Key (never included in cloud backups, and never readable by Teyrin).
+            If you lose a device while Encrypted API Key Sync is enabled, revoke
+            that device in Settings and rotate synced keys with your model
+            providers. When using <strong>Cloud Chat</strong> on the phone app
+            without a computer online, prompts go either to Teyrin's
+            zero-retention hosted model service (for Teyrin plan or free starter
+            models) or directly over HTTPS from your phone to your chosen model
+            provider using your own API key.
+            <strong>Optional phone location and notifications:</strong> location
+            sharing on Android and iPhone is strictly off by default and never
+            runs in the background. If you turn it on in Settings, Teyrin reads
+            your approximate city-level location (rounded to roughly 1 km) only
+            while the app is open to help answer nearby questions in standard
+            chats (never in Incognito or Local-only chats), and Teyrin does not
+            store location history. Phone notifications use neutral lock-screen
+            text and never expose private prompts or secrets. Our sync service
+            can still see technical routing metadata needed to deliver updates
+            and enforce plan limits: your opaque subscription ID, device ID,
+            computer name, operating system, opaque vault namespace ID, record
+            kind and ID, revision numbers, timestamps, backup snapshot labels
+            and expiry times, and your IP address while syncing. Encrypted
+            automatic backup snapshots follow a fixed retention schedule: 30
+            daily restore points (plus up to 5 separate manual snapshots,
+            expiring after 30 days) on Cloud Sync and Plus plans, or 30 daily
+            plus 12 monthly restore points spanning up to 365 days (plus up to
+            10 separate manual snapshots, expiring after 365 days) on Pro plans.
+            Manual snapshots occupy dedicated slots and never overwrite or
+            displace automatic restore points. If a paid plan ends, synced
+            records, backups and device records are automatically deleted 30
+            days after the paid period finishes. You can delete all of your
+            synced cloud data and backups immediately at any time from Settings
+            → Backups &amp; Cloud Sync → Delete all synced cloud data, even
+            after turning Cloud Sync off on a computer or after a plan ends.
           </li>
           <li>
             <strong>Optional paid plans and free starter model.</strong> If you

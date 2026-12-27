@@ -187,6 +187,16 @@ export interface CompanionRuntimeBridgeV1 {
     readonly connectionId: string;
     readonly message?: string;
   }>;
+  requestCloudSyncHandoff?(deviceName: string): Promise<{
+    readonly activationCode?: string;
+    readonly billingUrl?: string;
+    readonly planId?: string;
+    readonly planName?: string;
+    readonly recoveryKey?: string;
+    readonly syncEnabled: boolean;
+    readonly syncProviderKeys: boolean;
+    readonly syncServiceUrl?: string;
+  }>;
   startChat(
     request: CompanionChatStartRequestV1,
     context?: { readonly deviceId: string },
@@ -1701,6 +1711,22 @@ export class CompanionServerV1 {
           await this.#bridge.removeConnection(
             decodeURIComponent(connectionDeleteMatch[1]!),
           ),
+        );
+        return;
+      }
+
+      if (method === "POST" && path === "/api/v1/cloud-sync/handoff") {
+        if (!this.#bridge.requestCloudSyncHandoff) {
+          sendJson(res, 503, {
+            error: "Cloud Sync handoff is unavailable on this computer.",
+          });
+          return;
+        }
+        res.setHeader("Cache-Control", "no-store");
+        sendJson(
+          res,
+          200,
+          await this.#bridge.requestCloudSyncHandoff(device.deviceName),
         );
         return;
       }

@@ -411,7 +411,28 @@ export class SyncClientV1 {
     options?: { readonly kind?: SyncSnapshotKindV1 },
   ): Promise<SyncSnapshotSummaryV1> {
     const kind: SyncSnapshotKindV1 = options?.kind ?? "manual";
-    const { envelopes, skipped } = this.#encryptForSync(records);
+    // Provider API keys are NEVER stored inside backup snapshots so restoring
+    // an older backup can never resurrect a rotated or revoked API key.
+    const snapshotRecords = records.filter(
+      (record) => record.kind !== "provider_key_vault",
+    );
+    const excludedKeyCount = records.length - snapshotRecords.length;
+    const { envelopes, skipped: encryptSkipped } =
+      this.#encryptForSync(snapshotRecords);
+    const skipped: SyncSkippedRecordV1[] = [
+      ...encryptSkipped,
+      ...(excludedKeyCount > 0
+        ? [
+            {
+              id: "provider_key_vault",
+              reason:
+                "Synced provider API keys are excluded from backups so old backups never restore revoked keys.",
+              reasonKind: "secret" as const,
+              title: "Provider API keys",
+            },
+          ]
+        : []),
+    ];
     const totalPayloadBytes = Buffer.byteLength(
       JSON.stringify({
         envelopes,

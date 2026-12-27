@@ -18,6 +18,7 @@ import type {
   CloudSyncConversationRecordV1,
   CloudSyncConversationsExportV1,
 } from "./founder-runtime-executions.js";
+import type { CloudSyncProviderKeyRecordV1 } from "./founder-runtime-providers.js";
 import { writePrivateFile } from "./private-files.js";
 import type { SkillRecordV1, SkillSaveInputV1 } from "./skills-studio.js";
 
@@ -255,6 +256,13 @@ export interface CloudSyncDataBridgeV1 {
     readonly changed: boolean;
     readonly localProjectId: string;
   };
+  applyProviderKey?(
+    record: CloudSyncProviderKeyRecordV1,
+    options?: { readonly locallyModified?: boolean },
+  ): Promise<{
+    readonly changed: boolean;
+    readonly keptLocal?: boolean;
+  }>;
   applySkill(record: CloudSyncSkillRecordV1): Promise<{
     readonly changed: boolean;
   }>;
@@ -262,8 +270,10 @@ export interface CloudSyncDataBridgeV1 {
     projectIds: readonly string[],
   ): CloudSyncConversationsExportV1 | readonly CloudSyncConversationRecordV1[];
   exportProjects(): readonly CloudSyncProjectRecordV1[];
+  exportProviderKeys?(): Promise<readonly CloudSyncProviderKeyRecordV1[]>;
   exportSkills(): Promise<readonly CloudSyncSkillRecordV1[]>;
   onDataChanged?(): void;
+  onProviderKeysChanged?(): void;
 }
 
 export interface CloudSyncPaidLicenceV1 {
@@ -332,7 +342,18 @@ export interface CloudSyncStatusViewV1 {
   readonly serviceUrl?: string;
   readonly skippedItems: readonly CloudSyncSkippedItemV1[];
   readonly syncDeletions: boolean;
+  /** Opt-in zero-knowledge sync of approved AI model provider API keys (off by default). */
+  readonly syncProviderKeys: boolean;
+  /** Provider IDs currently synced (IDs only — raw keys never cross IPC). */
+  readonly syncedProviderKeyIds: readonly string[];
   readonly syncing: boolean;
+}
+
+export interface CloudSyncPhoneHandoffDataV1 {
+  readonly recoveryKey?: string;
+  readonly serviceUrl?: string;
+  readonly syncEnabled: boolean;
+  readonly syncProviderKeys: boolean;
 }
 
 export interface CloudSyncRunResultV1 {
@@ -362,6 +383,7 @@ export interface CloudSyncRestoreResultV1 {
 interface CloudSyncSavedV1 {
   readonly cursor: number;
   readonly enabled: boolean;
+  readonly knownSyncedProviderKeys?: Record<string, string>;
   readonly lastAutoBackupAt?: string;
   readonly lastBackupAttemptAt?: string;
   readonly lastBackupError?: string;
@@ -376,6 +398,7 @@ interface CloudSyncSavedV1 {
   readonly schemaVersion: 1;
   readonly skippedItems?: readonly CloudSyncSkippedItemV1[];
   readonly syncDeletions?: boolean;
+  readonly syncProviderKeys?: boolean;
 }
 
 function defaultPlatform(): "linux" | "macos" | "windows" {
@@ -617,6 +640,137 @@ export class CloudSyncRuntime {
     });
   }
 
+  /**
+   * Explicitly enables or disables opt-in zero-knowledge syncing of approved AI
+   * model provider API keys across devices. When enabled, triggers a full pull
+   * from cursor 0 so keys already uploaded by another device are retrieved
+   * immediately while pushing this computer's keys.
+   */
+  public setSyncProviderKeys(enabled: boolean): Promise<CloudSyncStatusViewV1> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      if (!saved.enabled || !saved.recoveryKey) {
+        throw new Error(
+          "Turn on Cloud Sync first before syncing model API keys.",
+        );
+      }
+      const next: CloudSyncSavedV1 = {
+        ...saved,
+        // Reset cursor to 0 on opt-in so previously-ignored key vault envelopes
+        // from earlier syncs on other devices are pulled immediately.
+        ...(enabled && saved.syncProviderKeys !== true ? { cursor: 0 } : {}),
+        syncProviderKeys: enabled,
+      };
+      await this.#save(next);
+      if (enabled) {
+        const res = await this.#syncUnlocked(next);
+        return res.status;
+      }
+      return this.#buildStatus(next);
+    });
+  }
+
+  /**
+   * Turns off Encrypted API Key Sync on this computer and pushes deletion
+   * tombstones for synced provider key envelopes in the cloud vault while
+   * keeping all local API keys untouched.
+   */
+  public removeSyncedProviderKeysFromCloud(): Promise<CloudSyncStatusViewV1> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      if (!saved.enabled || !saved.recoveryKey) {
+        return this.#buildStatus(saved);
+      }
+      const { client } = await this.#makeClient(saved);
+      const localKeys =
+        (await this.#options.dataBridge.exportProviderKeys?.()) ?? [];
+      const providerIds = new Set<string>([
+        ...Object.keys(saved.knownSyncedProviderKeys ?? {}),
+        ...localKeys.map((k) => k.providerId),
+      ]);
+      // Also inspect remote vault for any provider_key_vault entries uploaded by other devices.
+      const pulled = await client.pull(0);
+      const recordRevisions = { ...saved.recordRevisions };
+      for (const rec of pulled.records) {
+        if (rec.kind !== "provider_key_vault") continue;
+        const pid = rec.payload["providerId"];
+        if (typeof pid === "string") providerIds.add(pid);
+        const key = `${rec.kind}:${rec.id}`;
+        recordRevisions[key] = Math.max(
+          recordRevisions[key] ?? 0,
+          rec.revision,
+        );
+      }
+      const nowIso = new Date(this.#now()).toISOString();
+      const tombstones: CloudSyncModule.SyncPlaintextRecordV1[] = [];
+      for (const providerId of providerIds) {
+        if (
+          !this.#cloudSync.ALLOWED_VAULT_PROVIDER_IDS.has(
+            providerId as CloudSyncModule.VaultProviderIdV1,
+          )
+        ) {
+          continue;
+        }
+        const id = `provider_key_${providerId}`;
+        const key = `provider_key_vault:${id}`;
+        const nextRev = (recordRevisions[key] ?? 0) + 1;
+        recordRevisions[key] = nextRev;
+        tombstones.push({
+          deleted: true,
+          id,
+          kind: "provider_key_vault",
+          payload: {
+            deleted: true,
+            deletedAt: nowIso,
+            providerId,
+            schemaVersion: 1,
+            updatedAt: nowIso,
+          },
+          revision: nextRev,
+          updatedAt: nowIso,
+        });
+      }
+      if (tombstones.length > 0) {
+        await client.push(tombstones);
+      }
+      const pushedDigests = { ...saved.pushedDigests };
+      for (const key of Object.keys(pushedDigests)) {
+        if (key.startsWith("provider_key_vault:")) {
+          delete pushedDigests[key];
+        }
+      }
+      const next: CloudSyncSavedV1 = {
+        ...saved,
+        knownSyncedProviderKeys: {},
+        pushedDigests,
+        recordRevisions,
+        syncProviderKeys: false,
+      };
+      await this.#save(next);
+      return this.#buildStatus(next);
+    });
+  }
+
+  /**
+   * Main-process-only helper for native-confirmed one-tap phone handoff over
+   * the TLS-pinned companion link. Never exposed to the desktop renderer.
+   */
+  public exportPhoneHandoffData(): Promise<CloudSyncPhoneHandoffDataV1> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      return {
+        ...(saved.enabled && saved.recoveryKey
+          ? { recoveryKey: saved.recoveryKey }
+          : {}),
+        ...(this.#options.channel
+          ? { serviceUrl: this.#options.channel.serviceUrl }
+          : {}),
+        syncEnabled: saved.enabled && Boolean(saved.recoveryKey),
+        syncProviderKeys: saved.syncProviderKeys === true,
+      };
+    });
+  }
+
   public syncNow(): Promise<CloudSyncRunResultV1> {
     return this.#inTurn(async () => {
       const saved = await this.#load();
@@ -718,6 +872,12 @@ export class CloudSyncRuntime {
           schemaVersion: 1,
           ...(saved.skippedItems ? { skippedItems: saved.skippedItems } : {}),
           syncDeletions: saved.syncDeletions,
+          ...(saved.knownSyncedProviderKeys
+            ? { knownSyncedProviderKeys: saved.knownSyncedProviderKeys }
+            : {}),
+          ...(saved.syncProviderKeys !== undefined
+            ? { syncProviderKeys: saved.syncProviderKeys }
+            : {}),
         };
         await this.#save(nextSaved);
       }
@@ -758,6 +918,12 @@ export class CloudSyncRuntime {
           schemaVersion: 1,
           ...(saved.skippedItems ? { skippedItems: saved.skippedItems } : {}),
           syncDeletions: saved.syncDeletions,
+          ...(saved.knownSyncedProviderKeys
+            ? { knownSyncedProviderKeys: saved.knownSyncedProviderKeys }
+            : {}),
+          ...(saved.syncProviderKeys !== undefined
+            ? { syncProviderKeys: saved.syncProviderKeys }
+            : {}),
         };
         await this.#save(nextSaved).catch(() => undefined);
       }
@@ -874,18 +1040,28 @@ export class CloudSyncRuntime {
       const pushedDigests = { ...saved.pushedDigests };
       const recordRevisions = { ...saved.recordRevisions };
       const applyRemoteDeletions = saved.syncDeletions !== false;
+      const syncProviderKeys = saved.syncProviderKeys === true;
+      const knownSyncedProviderKeys: Record<string, string> = {
+        ...(saved.knownSyncedProviderKeys ?? {}),
+      };
 
       // 1. Pull remote encrypted updates since our last pull cursor.
       const pullRes = await client.pull(saved.cursor);
       const applied = await this.#applyRecords(pullRes.records, projectIdMap, {
         applyRemoteDeletions,
+        knownRecordRevisions: recordRevisions,
+        knownSyncedProviderKeys,
         mode: "sync",
+        syncProviderKeys,
       });
 
       // Record digests of pulled records that now match local state so we never
       // bounce unchanged data back. Skip records where local won a clash so the
       // winning local branch is still pushed if not yet uploaded.
       for (const rec of pullRes.records) {
+        if (rec.kind === "provider_key_vault" && !syncProviderKeys) {
+          continue;
+        }
         const key = `${rec.kind}:${rec.id}`;
         recordRevisions[key] = Math.max(
           recordRevisions[key] ?? 0,
@@ -894,12 +1070,30 @@ export class CloudSyncRuntime {
         if (!applied.keptLocalKeys.has(key)) {
           pushedDigests[key] = digestPayload(rec.payload);
         }
+        if (rec.kind === "provider_key_vault") {
+          const pid = rec.payload["providerId"];
+          if (typeof pid === "string") {
+            if (rec.deleted === true || rec.payload["deleted"] === true) {
+              if (!applied.keptLocalKeys.has(key)) {
+                delete knownSyncedProviderKeys[pid];
+              }
+            } else if (typeof rec.payload["apiKey"] === "string") {
+              knownSyncedProviderKeys[pid] = createHash("sha256")
+                .update(rec.payload["apiKey"].trim())
+                .digest("hex");
+            }
+          }
+        }
       }
 
       // 2. Collect local records and push only new or modified items.
       const { records: localRecords } = await this.#collectAllLocalRecords(
         recordRevisions,
-        { includeDeletions: applyRemoteDeletions },
+        {
+          includeDeletions: applyRemoteDeletions,
+          includeProviderKeys: syncProviderKeys,
+          knownSyncedProviderKeys,
+        },
       );
       const toPush: CloudSyncModule.SyncPlaintextRecordV1[] = [];
       const pendingDigests = new Map<
@@ -929,6 +1123,18 @@ export class CloudSyncRuntime {
         const key = `${rec.kind}:${rec.id}`;
         pushedDigests[key] = info.digest;
         recordRevisions[key] = info.revision;
+        if (rec.kind === "provider_key_vault") {
+          const pid = rec.payload["providerId"];
+          if (typeof pid === "string") {
+            if (rec.deleted === true || rec.payload["deleted"] === true) {
+              delete knownSyncedProviderKeys[pid];
+            } else if (typeof rec.payload["apiKey"] === "string") {
+              knownSyncedProviderKeys[pid] = createHash("sha256")
+                .update(rec.payload["apiKey"].trim())
+                .digest("hex");
+            }
+          }
+        }
       }
 
       // Finding #5: Advance the pull cursor ONLY as far as what we actually
@@ -1040,6 +1246,7 @@ export class CloudSyncRuntime {
       const nextSaved: CloudSyncSavedV1 = {
         cursor: nextCursor,
         enabled: true,
+        knownSyncedProviderKeys,
         ...(lastAutoBackupAt ? { lastAutoBackupAt } : {}),
         ...(lastBackupAttemptAt ? { lastBackupAttemptAt } : {}),
         ...(lastBackupError ? { lastBackupError } : {}),
@@ -1053,11 +1260,15 @@ export class CloudSyncRuntime {
         schemaVersion: 1,
         ...(skippedItems.length > 0 ? { skippedItems } : {}),
         syncDeletions: applyRemoteDeletions,
+        syncProviderKeys,
       };
       await this.#save(nextSaved);
 
       if (applied.dataChanged) {
         this.#options.dataBridge.onDataChanged?.();
+      }
+      if (applied.providerKeys > 0) {
+        this.#options.dataBridge.onProviderKeysChanged?.();
       }
 
       const status = await this.#buildStatus(nextSaved);
@@ -1067,7 +1278,8 @@ export class CloudSyncRuntime {
           applied.conversations +
           applied.deletedConversations +
           applied.projects +
-          applied.skills,
+          applied.skills +
+          applied.providerKeys,
         pushed: pushRes.accepted,
         skipped: skippedItems,
         status,
@@ -1100,7 +1312,11 @@ export class CloudSyncRuntime {
   async #applyRecords(
     records: readonly CloudSyncModule.SyncPlaintextRecordV1[],
     projectIdMap: Record<string, string>,
-    options: CloudSyncApplyConversationOptionsV1,
+    options: CloudSyncApplyConversationOptionsV1 & {
+      readonly knownRecordRevisions?: Readonly<Record<string, number>>;
+      readonly knownSyncedProviderKeys?: Readonly<Record<string, string>>;
+      readonly syncProviderKeys?: boolean;
+    },
   ): Promise<{
     readonly conflicts: number;
     readonly conversations: number;
@@ -1108,12 +1324,14 @@ export class CloudSyncRuntime {
     readonly deletedConversations: number;
     readonly keptLocalKeys: ReadonlySet<string>;
     readonly projects: number;
+    readonly providerKeys: number;
     readonly skills: number;
   }> {
     let projectsApplied = 0;
     let conversationsApplied = 0;
     let deletedConversations = 0;
     let skillsApplied = 0;
+    let providerKeysApplied = 0;
     let conflicts = 0;
     let dataChanged = false;
     const keptLocalKeys = new Set<string>();
@@ -1296,6 +1514,87 @@ export class CloudSyncRuntime {
       }
     }
 
+    // 4. Opt-in encrypted AI model provider API keys (never during backup restore,
+    // never when `syncProviderKeys` is off).
+    if (
+      options.syncProviderKeys === true &&
+      options.mode !== "restore" &&
+      this.#options.dataBridge.applyProviderKey
+    ) {
+      const localKeyDigests = new Map<string, string>();
+      if (this.#options.dataBridge.exportProviderKeys) {
+        const currentLocalKeys = await this.#options.dataBridge
+          .exportProviderKeys()
+          .catch(() => []);
+        for (const k of currentLocalKeys) {
+          if (k.apiKey) {
+            localKeyDigests.set(
+              k.providerId,
+              createHash("sha256").update(k.apiKey.trim()).digest("hex"),
+            );
+          }
+        }
+      }
+      for (const rec of records) {
+        if (rec.kind !== "provider_key_vault") continue;
+        // Skip our own already-seen revisions so pulling an earlier echo
+        // never resurrects a key the owner just deleted or rotated locally.
+        const knownRev =
+          options.knownRecordRevisions?.[`${rec.kind}:${rec.id}`] ?? 0;
+        if (rec.revision <= knownRev) {
+          keptLocalKeys.add(`${rec.kind}:${rec.id}`);
+          continue;
+        }
+        try {
+          const p = rec.payload;
+          const providerId =
+            typeof p["providerId"] === "string" ? p["providerId"] : "";
+          if (
+            !this.#cloudSync.ALLOWED_VAULT_PROVIDER_IDS.has(
+              providerId as CloudSyncModule.VaultProviderIdV1,
+            )
+          ) {
+            continue;
+          }
+          const isDeleted = rec.deleted === true || p["deleted"] === true;
+          const updatedAt =
+            typeof p["updatedAt"] === "string" ? p["updatedAt"] : rec.updatedAt;
+          const lastSyncedDigest =
+            options.knownSyncedProviderKeys?.[providerId];
+          const currentDigest = localKeyDigests.get(providerId);
+          // Only treat local key as a conflicting local edit if a local key exists
+          // AND differs from the last synced value for this provider.
+          const locallyModified =
+            currentDigest !== undefined &&
+            lastSyncedDigest !== undefined &&
+            currentDigest !== lastSyncedDigest;
+          const result = await this.#options.dataBridge.applyProviderKey(
+            {
+              ...(typeof p["apiKey"] === "string" && !isDeleted
+                ? { apiKey: p["apiKey"] }
+                : {}),
+              ...(isDeleted ? { deleted: true } : {}),
+              ...(typeof p["deletedAt"] === "string"
+                ? { deletedAt: p["deletedAt"] }
+                : {}),
+              providerId:
+                providerId as CloudSyncProviderKeyRecordV1["providerId"],
+              updatedAt,
+            },
+            { locallyModified },
+          );
+          if (result.keptLocal === true) {
+            keptLocalKeys.add(`${rec.kind}:${rec.id}`);
+          }
+          if (result.changed) {
+            providerKeysApplied += 1;
+          }
+        } catch {
+          // Isolate per-provider failures.
+        }
+      }
+    }
+
     return {
       conflicts,
       conversations: conversationsApplied,
@@ -1303,13 +1602,18 @@ export class CloudSyncRuntime {
       deletedConversations,
       keptLocalKeys,
       projects: projectsApplied,
+      providerKeys: providerKeysApplied,
       skills: skillsApplied,
     };
   }
 
   async #collectAllLocalRecords(
     revisions: Readonly<Record<string, number>>,
-    options?: { readonly includeDeletions?: boolean },
+    options?: {
+      readonly includeDeletions?: boolean;
+      readonly includeProviderKeys?: boolean;
+      readonly knownSyncedProviderKeys?: Readonly<Record<string, string>>;
+    },
   ): Promise<{
     readonly records: readonly CloudSyncModule.SyncPlaintextRecordV1[];
     readonly skippedLocalOnly: readonly {
@@ -1417,6 +1721,62 @@ export class CloudSyncRuntime {
       });
     }
 
+    // Opt-in provider API keys are ONLY included during live sync when explicitly
+    // enabled — NEVER during backup snapshots (`includeProviderKeys` is omitted).
+    if (
+      options?.includeProviderKeys === true &&
+      this.#options.dataBridge.exportProviderKeys
+    ) {
+      const localKeys = await this.#options.dataBridge.exportProviderKeys();
+      const presentProviders = new Set<string>();
+      for (const entry of localKeys) {
+        if (!entry.apiKey || entry.deleted) continue;
+        presentProviders.add(entry.providerId);
+        const id = `provider_key_${entry.providerId}`;
+        out.push({
+          id,
+          kind: "provider_key_vault",
+          payload: {
+            apiKey: entry.apiKey,
+            providerId: entry.providerId,
+            schemaVersion: 1,
+            updatedAt: entry.updatedAt,
+          },
+          revision: Math.max(1, revisions[`provider_key_vault:${id}`] ?? 1),
+          updatedAt: entry.updatedAt,
+        });
+      }
+      // Emit deletion tombstones for provider keys that were previously synced
+      // and have since been removed locally on this computer.
+      for (const providerId of Object.keys(
+        options.knownSyncedProviderKeys ?? {},
+      )) {
+        if (presentProviders.has(providerId)) continue;
+        if (
+          !this.#cloudSync.ALLOWED_VAULT_PROVIDER_IDS.has(
+            providerId as CloudSyncModule.VaultProviderIdV1,
+          )
+        ) {
+          continue;
+        }
+        const id = `provider_key_${providerId}`;
+        out.push({
+          deleted: true,
+          id,
+          kind: "provider_key_vault",
+          payload: {
+            deleted: true,
+            deletedAt: nowIso,
+            providerId,
+            schemaVersion: 1,
+            updatedAt: nowIso,
+          },
+          revision: Math.max(1, revisions[`provider_key_vault:${id}`] ?? 1),
+          updatedAt: nowIso,
+        });
+      }
+    }
+
     return { records: out, skippedLocalOnly: exported.skippedLocalOnly };
   }
 
@@ -1519,6 +1879,11 @@ export class CloudSyncRuntime {
         : {}),
       skippedItems: saved.skippedItems ?? [],
       syncDeletions: saved.syncDeletions !== false,
+      syncProviderKeys: saved.syncProviderKeys === true,
+      syncedProviderKeyIds:
+        saved.syncProviderKeys === true
+          ? Object.keys(saved.knownSyncedProviderKeys ?? {}).sort()
+          : [],
       syncing: this.#syncing,
     };
   }
@@ -1527,11 +1892,13 @@ export class CloudSyncRuntime {
     return {
       cursor: 0,
       enabled: false,
+      knownSyncedProviderKeys: {},
       projectIdMap: {},
       pushedDigests: {},
       recordRevisions: {},
       schemaVersion: 1,
       syncDeletions: true,
+      syncProviderKeys: false,
     };
   }
 
@@ -1558,6 +1925,12 @@ export class CloudSyncRuntime {
             ? parsed["cursor"]
             : 0,
         enabled: parsed["enabled"] === true,
+        knownSyncedProviderKeys:
+          parsed["knownSyncedProviderKeys"] &&
+          typeof parsed["knownSyncedProviderKeys"] === "object" &&
+          !Array.isArray(parsed["knownSyncedProviderKeys"])
+            ? (parsed["knownSyncedProviderKeys"] as Record<string, string>)
+            : {},
         ...(typeof parsed["lastAutoBackupAt"] === "string"
           ? { lastAutoBackupAt: parsed["lastAutoBackupAt"] }
           : {}),
@@ -1611,6 +1984,7 @@ export class CloudSyncRuntime {
             }
           : {}),
         syncDeletions: parsed["syncDeletions"] !== false,
+        syncProviderKeys: parsed["syncProviderKeys"] === true,
       };
     } catch {
       throw new Error("Could not read the saved Cloud Sync settings.");

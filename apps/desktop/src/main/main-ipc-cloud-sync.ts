@@ -16,6 +16,13 @@ import { openSubscription } from "./main-ipc-subscription.js";
 const AUTO_SYNC_STARTUP_DELAY_MS = 15_000;
 const AUTO_SYNC_INTERVAL_MS = 3 * 60_000;
 
+let sharedCloudSyncLoading: Promise<CloudSyncRuntime> | undefined;
+
+/** Returns the active Cloud Sync runtime once IPC has registered it. */
+export function getCloudSyncRuntime(): Promise<CloudSyncRuntime> | undefined {
+  return sharedCloudSyncLoading;
+}
+
 export function registerCloudSyncIpc(ctx: MainIpcContext): void {
   const {
     getCompanionServer,
@@ -160,8 +167,29 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
         }));
     },
 
+    async exportProviderKeys() {
+      const runtime = getFounderRuntime();
+      if (!runtime) return [];
+      return runtime.exportCloudSyncProviderKeys();
+    },
+
+    async applyProviderKey(record, options) {
+      const runtime = getFounderRuntime();
+      if (!runtime) return { changed: false };
+      return runtime.applyCloudSyncProviderKey(record, options);
+    },
+
     onDataChanged() {
       getCompanionServer()?.publishConversationsChanged();
+      const win = getPrimaryWindow();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send("teyrin:cloud-sync:updated", {
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    },
+
+    onProviderKeysChanged() {
       const win = getPrimaryWindow();
       if (win && !win.isDestroyed()) {
         win.webContents.send("teyrin:cloud-sync:updated", {
@@ -181,6 +209,7 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
       (await openSubscription()).anyLicenceForDeletion(),
     getPaidLicence: async () => (await openSubscription()).paidLicence(),
   });
+  sharedCloudSyncLoading = loading;
 
   if (channel) {
     const runBackgroundSync = () =>
@@ -244,6 +273,38 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
           ? ((raw as Record<string, unknown>)["enabled"] as boolean)
           : true;
       return (await loading).setSyncDeletions(enabled);
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:set-sync-provider-keys",
+    "workspace.configure",
+    async (raw) => {
+      const enabled =
+        raw &&
+        typeof raw === "object" &&
+        typeof (raw as Record<string, unknown>)["enabled"] === "boolean"
+          ? ((raw as Record<string, unknown>)["enabled"] as boolean)
+          : false;
+      if (enabled) {
+        await requireNativeConfirmation(
+          "Turn on Encrypted API Key Sync",
+          "Your AI model provider API keys (such as OpenAI, Anthropic, Mistral, DeepSeek, Google Gemini and OpenRouter) will be encrypted on this computer using a separate vault key derived from your Sync Recovery Key before upload, so your other computers and linked phone can use the same models without re-typing keys.\n\nTeyrin servers never see your keys, backups never store them, and local CLI logins, OAuth sessions and shell permissions are never synced. If you ever lose a device, revoke it in Settings and rotate synced API keys at your provider.",
+        );
+      }
+      return (await loading).setSyncProviderKeys(enabled);
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:remove-synced-provider-keys",
+    "workspace.configure",
+    async () => {
+      await requireNativeConfirmation(
+        "Remove synced API keys from cloud",
+        "Turn off Encrypted API Key Sync on this computer and delete synced provider API key envelopes from your encrypted cloud vault? API keys already saved on this computer stay untouched.",
+      );
+      return (await loading).removeSyncedProviderKeysFromCloud();
     },
   );
 

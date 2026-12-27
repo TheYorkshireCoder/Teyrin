@@ -91,8 +91,25 @@ no automatic crash reports.
   a key derived from your Cloud Sync recovery key. We never receive or store
   your recovery key and cannot read the contents of your chats, projects, skills
   or backups. "Local only" chats, Incognito and Private Vault chats, local
-  files, memories, automations, API keys, passwords, OAuth tokens and local
-  folder permissions are never uploaded. Our sync service can still see
+  files, memories, automations, passwords, OAuth tokens, local CLI logins and
+  local folder permissions are never uploaded. AI model API keys stay strictly
+  on each device by default; only if you explicitly opt in to **Encrypted API
+  Key Sync** in Settings → Backups & Cloud Sync does Teyrin upload your approved
+  model provider API keys encrypted under a separate vault key derived from your
+  Sync Recovery Key (never included in cloud backups, and never readable by
+  Teyrin). If you lose a device while Encrypted API Key Sync is enabled, revoke
+  that device in Settings and rotate synced keys with your model providers.
+  When using **Cloud Chat** on the phone app without a computer online, prompts
+  go either to Teyrin's zero-retention hosted model service (for Teyrin plan or
+  free starter models) or directly over HTTPS from your phone to your chosen
+  model provider using your own API key. **Optional phone location and
+  notifications:** location sharing on Android and iPhone is strictly off by
+  default and never runs in the background. If you turn it on in Settings,
+  Teyrin reads your approximate city-level location (rounded to roughly 1 km)
+  only while the app is open to help answer nearby questions in standard chats
+  (never in Incognito or Local-only chats), and Teyrin does not store location
+  history. Phone notifications use neutral lock-screen text and never expose
+  private prompts or secrets. Our sync service can still see
   technical routing metadata needed to deliver updates and enforce plan limits:
   your opaque subscription ID, device ID, computer name, operating system,
   opaque vault namespace ID, record kind and ID, revision numbers, timestamps,

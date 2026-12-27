@@ -74,6 +74,20 @@ export type CellLookup = (
   row: number,
 ) => CellValueV1;
 
+export interface PopulatedCellCoord {
+  readonly column: number;
+  readonly row: number;
+}
+
+/** Optional sparse cell index for scanning large sheet ranges (e.g. to row 1,048,576) without allocating millions of empty cells. */
+export type SheetCellIndex = (
+  sheet: string | undefined,
+  minCol: number,
+  minRow: number,
+  maxCol: number,
+  maxRow: number,
+) => readonly PopulatedCellCoord[];
+
 export type Scalar = boolean | number | string | null;
 
 export interface RangeValue {
@@ -215,6 +229,7 @@ export function evaluateFormula(
   visiting = new Set<string>(),
   depth = 0,
   currentSheet?: string,
+  listPopulatedCells?: SheetCellIndex,
 ): FormulaValueV1 | undefined {
   if (formula.length > MAX_FORMULA_LENGTH || depth > MAX_EVAL_DEPTH)
     return undefined;
@@ -225,6 +240,7 @@ export function evaluateFormula(
     const context: EvalContext = {
       ...(currentSheet !== undefined ? { currentSheet } : {}),
       depth,
+      ...(listPopulatedCells !== undefined ? { listPopulatedCells } : {}),
       lookup,
       visiting,
     };
@@ -506,6 +522,7 @@ export interface EvalContext {
    */
   readonly currentSheet?: string;
   readonly depth: number;
+  readonly listPopulatedCells?: SheetCellIndex;
   readonly lookup: CellLookup;
   readonly visiting: Set<string>;
 }
@@ -573,6 +590,9 @@ export function evaluateCell(
         const result = evaluateExpr(ast, {
           ...(targetSheet !== undefined ? { currentSheet: targetSheet } : {}),
           depth: ctx.depth + 1,
+          ...(ctx.listPopulatedCells !== undefined
+            ? { listPopulatedCells: ctx.listPopulatedCells }
+            : {}),
           lookup: ctx.lookup,
           visiting: ctx.visiting,
         });
@@ -1070,6 +1090,32 @@ function evaluateCall(
       requireArity(name, args, 1, 255);
       let count = 0;
       for (const arg of args) {
+        if (
+          arg.type === "ref" &&
+          arg.value.includes(":") &&
+          ctx.listPopulatedCells !== undefined
+        ) {
+          const [start, end] = arg.value.split(":");
+          const from = parseCellRef(start!);
+          const to = end ? parseCellRef(end) : from;
+          if (!from || !to) throw new FormulaError("#REF!", "bad reference");
+          const minRow = Math.min(from.row, to.row);
+          const maxRow = Math.max(from.row, to.row);
+          const minCol = Math.min(from.column, to.column);
+          const maxCol = Math.max(from.column, to.column);
+          const populated = ctx.listPopulatedCells(
+            arg.sheet ?? ctx.currentSheet,
+            minCol,
+            minRow,
+            maxCol,
+            maxRow,
+          );
+          for (const coord of populated) {
+            const cell = evaluateCell(arg.sheet, coord.column, coord.row, ctx);
+            if (cell !== null) count++;
+          }
+          continue;
+        }
         const val = evaluateExpr(arg, ctx);
         if (isRange(val)) {
           for (const row of val.rows) {

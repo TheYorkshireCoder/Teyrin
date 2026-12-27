@@ -1254,13 +1254,17 @@ export function buildQuoteComparisonWorkbook(
           `(COUNTIF('Source Index'!$A$2:$A$${sourceScanEnd},A${idx + 2})-COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${idx + 2},'Source Index'!$E$2:$E$${sourceScanEnd},"<>")+COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${idx + 2},'Source Index'!$E$2:$E$${sourceScanEnd},"Source reference missing")+COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${idx + 2},'Source Index'!$E$2:$E$${sourceScanEnd},"—"))`,
       )
       .join("+");
+    const EXCEL_MAX_ROW = 1_048_576;
+    const sourceOverflowStart = sourceScanEnd + 1;
+    const assumpOverflowStart = assumpScanEnd + 1;
+    const overflowCheck = `COUNTA('Source Index'!$A$${sourceOverflowStart}:$Z$${EXCEL_MAX_ROW},Assumptions!$A$${assumpOverflowStart}:$Z$${EXCEL_MAX_ROW})>0`;
     const orphanSourceCheck = hasConfirmedSourceRows
       ? `OR(COUNTIF('Source Index'!$G$2:$G$${sourceScanEnd},"Unknown supplier")>0,COUNT('Source Index'!$D$2:$D$${sourceScanEnd})>(${matchedSourceRowsExpr}))`
       : `COUNTIF('Source Index'!$G$2:$G$${sourceScanEnd},"Unknown supplier")>0`;
     const decisionFormula =
       hasNonScopeBlockers || result.suppliers.length < 2
         ? `Ranking paused (${result.blockingReasons.length} blocker${result.blockingReasons.length === 1 ? "" : "s"})`
-        : `=IF(COUNTIF('Source Index'!$G$2:$G$${sourceScanEnd},"Duplicate line")>0,"Ranking paused — duplicate line in Source Index (see Row Check)",IF(OR(COUNTIF('Source Index'!$G$2:$G$${sourceScanEnd},"Missing source")>0,(${totalMissingSourceExpr})>0),"Ranking paused — missing source reference in Source Index (see Row Check)",IF(${orphanSourceCheck},"Ranking paused — unmapped row in Source Index; re-import and regenerate",IF(F${summaryRow}>0,"Ranking paused — unresolved price or allowance",IF(COUNTIF(E2:E${lastRow},MIN(E2:E${lastRow}))>1,"Tie on adjusted total","Lowest adjusted: "&INDEX(B2:B${lastRow},MATCH(MIN(E2:E${lastRow}),E2:E${lastRow},0))&" (leads by "&TEXT(SMALL(E2:E${lastRow},2)-MIN(E2:E${lastRow}),"0.00")&")")))))`;
+        : `=IF(${overflowCheck},"Ranking paused — data found past monitored row ${sourceScanEnd}; re-import and regenerate workbook",IF(COUNTIF('Source Index'!$G$2:$G$${sourceScanEnd},"Duplicate line")>0,"Ranking paused — duplicate line in Source Index (see Row Check)",IF(OR(COUNTIF('Source Index'!$G$2:$G$${sourceScanEnd},"Missing source")>0,(${totalMissingSourceExpr})>0),"Ranking paused — missing source reference in Source Index (see Row Check)",IF(${orphanSourceCheck},"Ranking paused — unmapped row in Source Index; re-import and regenerate",IF(F${summaryRow}>0,"Ranking paused — unresolved price or allowance",IF(COUNTIF(E2:E${lastRow},MIN(E2:E${lastRow}))>1,"Tie on adjusted total","Lowest adjusted: "&INDEX(B2:B${lastRow},MATCH(MIN(E2:E${lastRow}),E2:E${lastRow},0))&" (leads by "&TEXT(SMALL(E2:E${lastRow},2)-MIN(E2:E${lastRow}),"0.00")&")"))))))`;
     comparisonRows.push([
       "",
       "Total across suppliers",
@@ -1371,7 +1375,7 @@ export function buildQuoteComparisonWorkbook(
           [
             "revision",
             "Workbook",
-            `Revision ${result.revisionId}. Safe to edit amounts in existing rows; re-import and regenerate both workbook and Word brief for scope, source or structural row changes.`,
+            `Revision ${result.revisionId}. Safe to edit amounts in rows 2–${sourceScanEnd}; any data entered in rows ${sourceScanEnd + 1}–1,048,576 on Source Index or Assumptions pauses ranking automatically — re-import and regenerate both workbook and Word brief for bulk edits or structural row changes.`,
             "—",
           ],
         ],
