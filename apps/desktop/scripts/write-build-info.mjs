@@ -123,6 +123,17 @@ export function phoneLink(env = process.env) {
   return { schemaVersion: 1, relayUrl: url.origin };
 }
 
+/** Zero-knowledge encrypted cloud sync endpoint. */
+export function syncChannel(env = process.env) {
+  const address = env.TEYRIN_SYNC_URL?.trim();
+  if (!address) return undefined;
+  const url = new URL(address);
+  if (url.protocol !== "https:" || url.href !== `${url.origin}/`) {
+    throw new Error("TEYRIN_SYNC_URL must be an https: address alone.");
+  }
+  return { schemaVersion: 1, serviceUrl: url.origin };
+}
+
 /** Set only by scripts/windows-store.mjs, for the Microsoft Store copy. */
 export function storePackage(env = process.env) {
   const familyName = env.TEYRIN_STORE_FAMILY_NAME?.trim();
@@ -135,6 +146,35 @@ export function storePackage(env = process.env) {
   return { schemaVersion: 1, familyName };
 }
 
+/**
+ * Optional Google Desktop OAuth client secret for signed release builds.
+ * Google's installed-app OAuth guide notes desktop client secrets are not
+ * confidential, yet Google's token endpoint still requires the matching secret
+ * alongside the Desktop Client ID. Read from a local file outside the repo
+ * (`TEYRIN_GOOGLE_CLIENT_SECRET_FILE`) or build env; omitted on normal dev
+ * builds and never stored in Git.
+ */
+export function googleDesktopOAuth(env = process.env) {
+  const filePath = env.TEYRIN_GOOGLE_CLIENT_SECRET_FILE?.trim();
+  const raw = filePath
+    ? readFileSync(filePath, "utf8").trim()
+    : env.TEYRIN_GOOGLE_OAUTH_CLIENT_SECRET?.trim() ||
+      env.TEYRIN_GOOGLE_CLIENT_SECRET?.trim() ||
+      "";
+  if (!raw) return undefined;
+  if (
+    raw.includes("PRIVATE KEY") ||
+    raw.length < 4 ||
+    raw.length > 512 ||
+    /[\s\p{C}]/u.test(raw)
+  ) {
+    throw new Error(
+      "Google Desktop OAuth client secret must be a single usable secret string without whitespace or private keys.",
+    );
+  }
+  return { schemaVersion: 1, clientSecret: raw };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const target = join(desktopRoot, "dist", "main", "build-info.json");
   mkdirSync(dirname(target), { recursive: true });
@@ -143,7 +183,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ["release-channel.json", releaseChannel()],
     ["billing-channel.json", billingChannel()],
     ["phone-link.json", phoneLink()],
+    ["sync-channel.json", syncChannel()],
     ["windows-store.json", storePackage()],
+    ["google-oauth.json", googleDesktopOAuth()],
   ]) {
     const file = join(dirname(target), name);
     if (channel) writeFileSync(file, JSON.stringify(channel, null, 2) + "\n");

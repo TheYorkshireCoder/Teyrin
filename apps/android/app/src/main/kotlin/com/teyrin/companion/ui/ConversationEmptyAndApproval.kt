@@ -138,6 +138,7 @@ private const val COLLAPSED_PAYLOAD_LINES = 8
 @Composable
 fun InlineApprovalCard(
     approval: ApprovalItemDto,
+    hostName: String? = null,
     isOffline: Boolean = false,
     isSubmitting: Boolean = false,
     onOpenChat: (() -> Unit)? = null,
@@ -182,7 +183,11 @@ fun InlineApprovalCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(Icons.Outlined.Shield, contentDescription = null, tint = sem.warning, modifier = Modifier.size(18.dp))
-            Text("Needs your approval", style = MaterialTheme.typography.labelMedium, color = sem.warning)
+            Text(
+                text = if (!hostName.isNullOrBlank()) "Needs your approval · on $hostName" else "Needs your approval",
+                style = MaterialTheme.typography.labelMedium,
+                color = sem.warning,
+            )
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(approval.title, style = MaterialTheme.typography.titleLarge)

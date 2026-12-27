@@ -51,6 +51,7 @@ interface PlanUsage {
     | "weekly";
   readonly mode?: "free" | "paid";
   readonly monthly?: PlanWindowUsage;
+  readonly planId?: "business" | "cloud_sync" | "pro" | "professional";
   readonly resetsAt: number;
   readonly schemaVersion?: 2;
   readonly topUp?: PlanTopUpUsage;
@@ -162,6 +163,18 @@ export function PlanUsageRow() {
           value={usage.usedPercent}
         />
       </SettingRow>
+    );
+  }
+
+  if (usage.planId === "cloud_sync" || usage.monthly?.limitMicroUsd === 0) {
+    const freeDetail = usage.free
+      ? `Included free model: ${formatMicroUsdRemaining(usage.free.remainingMicroUsd)} (${Math.max(0, usage.free.requestsLimit - usage.free.requestsUsed)} of ${usage.free.requestsLimit} requests left today).`
+      : "Encrypted multi-computer sync and always-on free model active.";
+    return (
+      <SettingRow
+        detail={`${freeDetail} Use your own API keys, subscriptions or local models, or upgrade to Plus for included hosted models.${checkedNote}`}
+        title="Cloud Sync"
+      />
     );
   }
 

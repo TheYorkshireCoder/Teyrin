@@ -43,6 +43,31 @@ test("accepts only a connection-bound incremental capability request", () => {
   );
 });
 
+test("allows only supported Microsoft account types or tenant UUIDs", () => {
+  for (const tenantId of ["common", "organizations", "consumers"]) {
+    assert.doesNotThrow(() =>
+      assertMicrosoftAuthorisationRequest({ ...request, tenantId }),
+    );
+  }
+  for (const tenantId of [
+    "",
+    "invalid",
+    "common/other",
+    ["organizations"],
+    "common?",
+  ]) {
+    assert.throws(
+      () => assertMicrosoftAuthorisationRequest({ ...request, tenantId }),
+      /tenant UUID/,
+    );
+  }
+  assert.throws(
+    () =>
+      assertMicrosoftAuthorisationRequest({ ...request, clientId: "common" }),
+    /client UUID/,
+  );
+});
+
 test("rejects unsafe redirects, identifiers, and capabilities", () => {
   assert.throws(
     () =>

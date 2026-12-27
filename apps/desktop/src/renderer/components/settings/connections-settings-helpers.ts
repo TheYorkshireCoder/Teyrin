@@ -129,7 +129,7 @@ export interface CachedMcpServerSummaryV1 {
   readonly enabled: boolean;
   readonly id: string;
   readonly name: string;
-  readonly status: "error" | "off" | "ready" | "waiting";
+  readonly status: McpServerView["status"];
   readonly target: string;
   readonly toolCount: number;
   readonly transport: "http" | "stdio";
@@ -226,6 +226,7 @@ export function readConnectionsCache(): ConnectionsSummaryCacheV1 | null {
           s["status"] === "error" ||
           s["status"] === "off" ||
           s["status"] === "ready" ||
+          s["status"] === "needs_reauth" ||
           s["status"] === "waiting"
             ? s["status"]
             : "ready";
@@ -480,7 +481,7 @@ export function findMatchingMcpServer(
   entry: ConnectorDirectoryEntryView,
   servers: readonly McpServerView[],
 ): McpServerView | undefined {
-  if (entry.kind === "builtin") return undefined;
+  if (entry.kind === "builtin" && !entry.endpointUrl) return undefined;
   const entryName = entry.name.trim().toLowerCase();
   const entryUrl = entry.endpointUrl?.trim().toLowerCase();
   return servers.find((server) => {

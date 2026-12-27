@@ -144,6 +144,8 @@ export interface CalendarAccountDrawerProps {
   readonly defaultProvider?: PersonalCalendarProviderId;
   readonly entryName: string;
   readonly googleAccount?: ConnectionSummaryView;
+  readonly googleError?: string | null;
+  readonly googleNeedsSetup?: boolean;
   readonly isBusy: boolean;
   readonly onBusyChange: (busy: boolean) => void;
   readonly onClose: () => void;
@@ -158,6 +160,8 @@ export function CalendarAccountDrawer({
   defaultProvider = "google_ics",
   entryName,
   googleAccount,
+  googleError,
+  googleNeedsSetup,
   isBusy,
   onBusyChange,
   onClose,
@@ -283,9 +287,9 @@ export function CalendarAccountDrawer({
       className="conn-drawer conn-mail-drawer"
       role="region"
     >
-      {drawerError && (
+      {(drawerError || googleError) && (
         <div className="conn-alert conn-alert--danger" role="alert">
-          {drawerError}
+          {drawerError ?? googleError}
         </div>
       )}
 
@@ -385,127 +389,137 @@ export function CalendarAccountDrawer({
         </div>
       )}
 
-      <div className="conn-drawer__section">
-        <div className="conn-mail-section-title">
-          {hasAnyConnected ? "Add another calendar" : "Connect a calendar"}
-        </div>
-
-        <p className="conn-drawer__hint">
-          {preset.hint}{" "}
-          {preset.docsUrl && preset.docsLabel && (
-            <a
-              className="conn-drawer__link"
-              href={preset.docsUrl}
-              onClick={(event) => {
-                event.preventDefault();
-                if (preset.docsUrl) openSafeExternalUrl(preset.docsUrl);
-              }}
-              rel="noreferrer"
-            >
-              {preset.docsLabel}
-            </a>
-          )}
-        </p>
-
-        <form
-          className="conn-drawer__form"
-          onSubmit={(event) => void handleAddCalendar(event)}
-        >
-          <div className="conn-drawer__row">
-            <label className="conn-drawer__field">
-              <span>Calendar provider</span>
-              <select
-                onChange={(event) =>
-                  handleProviderChange(
-                    event.target.value as PersonalCalendarProviderId,
-                  )
-                }
-                value={provider}
-              >
-                {PROVIDER_ORDER.map((id) => (
-                  <option key={id} value={id}>
-                    {CALENDAR_PRESETS[id].label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="conn-drawer__field">
-              <span>Calendar label</span>
-              <input
-                onChange={(event) => setLabel(event.target.value)}
-                placeholder="Personal, Work, Family…"
-                required
-                value={label}
-              />
-            </label>
-          </div>
-
-          <label className="conn-drawer__field">
-            <span>{preset.urlLabel}</span>
-            <input
-              onChange={(event) => setUrl(event.target.value)}
-              placeholder={preset.urlPlaceholder}
-              required
-              spellCheck={false}
-              value={url}
-            />
-          </label>
-
-          {preset.needsCredentials && (
-            <div className="conn-drawer__row">
-              <label className="conn-drawer__field">
-                <span>Account email / username</span>
-                <input
-                  autoComplete="username"
-                  onChange={(event) => setUsername(event.target.value)}
-                  placeholder="you@icloud.com"
-                  required
-                  value={username}
-                />
-              </label>
-              <p className="conn-drawer__hint">
-                Teyrin asks for the app password in its secure key window when
-                you add the calendar.
-              </p>
-            </div>
-          )}
-
-          <div className="conn-drawer__actions">
-            <button
-              className="primary-button"
-              disabled={isBusy || !url.trim() || !label.trim()}
-              type="submit"
-            >
-              {isBusy ? "Saving calendar…" : "Add calendar"}
-            </button>
-            <button
-              className="text-button"
-              disabled={isBusy}
-              onClick={onClose}
-              type="button"
-            >
-              Done
-            </button>
-          </div>
-        </form>
-      </div>
-
       {onGoogleConnect && !googleAccount && (
         <div className="conn-mail-oauth-alt">
           <span className="conn-drawer__hint">
-            Prefer browser sign-in for Google Calendar, Gmail, and Drive
-            together?
+            {googleNeedsSetup
+              ? "Google browser sign-in needs to be configured for this installation first. Calendar, Gmail and Drive share the same setup."
+              : "Use your Google account for Calendar, Gmail and Drive. Manage access in Connections."}
           </span>
           <button
-            className="secondary-button"
+            className="primary-button"
             disabled={isBusy}
             onClick={() => void onGoogleConnect()}
             type="button"
           >
-            Connect Google via OAuth
+            {googleNeedsSetup ? "Open Google setup" : "Sign in with Google"}
           </button>
         </div>
       )}
+      <details
+        className="conn-oauth-details"
+        open={!onGoogleConnect || undefined}
+      >
+        <summary>
+          {onGoogleConnect
+            ? "Other ways to connect (calendar feed or CalDAV)"
+            : "iCloud, CalDAV or calendar feed"}
+        </summary>
+        <div className="conn-drawer__section">
+          <div className="conn-mail-section-title">
+            {hasAnyConnected ? "Add another calendar" : "Connect a calendar"}
+          </div>
+
+          <p className="conn-drawer__hint">
+            {preset.hint}{" "}
+            {preset.docsUrl && preset.docsLabel && (
+              <a
+                className="conn-drawer__link"
+                href={preset.docsUrl}
+                onClick={(event) => {
+                  event.preventDefault();
+                  if (preset.docsUrl) openSafeExternalUrl(preset.docsUrl);
+                }}
+                rel="noreferrer"
+              >
+                {preset.docsLabel}
+              </a>
+            )}
+          </p>
+
+          <form
+            className="conn-drawer__form"
+            onSubmit={(event) => void handleAddCalendar(event)}
+          >
+            <div className="conn-drawer__row">
+              <label className="conn-drawer__field">
+                <span>Calendar provider</span>
+                <select
+                  onChange={(event) =>
+                    handleProviderChange(
+                      event.target.value as PersonalCalendarProviderId,
+                    )
+                  }
+                  value={provider}
+                >
+                  {PROVIDER_ORDER.map((id) => (
+                    <option key={id} value={id}>
+                      {CALENDAR_PRESETS[id].label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="conn-drawer__field">
+                <span>Calendar label</span>
+                <input
+                  onChange={(event) => setLabel(event.target.value)}
+                  placeholder="Personal, Work, Family…"
+                  required
+                  value={label}
+                />
+              </label>
+            </div>
+
+            <label className="conn-drawer__field">
+              <span>{preset.urlLabel}</span>
+              <input
+                onChange={(event) => setUrl(event.target.value)}
+                placeholder={preset.urlPlaceholder}
+                required
+                spellCheck={false}
+                value={url}
+              />
+            </label>
+
+            {preset.needsCredentials && (
+              <div className="conn-drawer__row">
+                <label className="conn-drawer__field">
+                  <span>Account email / username</span>
+                  <input
+                    autoComplete="username"
+                    onChange={(event) => setUsername(event.target.value)}
+                    placeholder="you@icloud.com"
+                    required
+                    value={username}
+                  />
+                </label>
+                <p className="conn-drawer__hint">
+                  Teyrin asks for the app password in its secure key window when
+                  you add the calendar.
+                </p>
+              </div>
+            )}
+
+            <div className="conn-drawer__actions">
+              <button
+                className="primary-button"
+                disabled={isBusy || !url.trim() || !label.trim()}
+                type="submit"
+              >
+                {isBusy ? "Saving calendar…" : "Add calendar"}
+              </button>
+              <button
+                className="text-button"
+                disabled={isBusy}
+                onClick={onClose}
+                type="button"
+              >
+                Done
+              </button>
+            </div>
+          </form>
+        </div>
+      </details>
     </div>
   );
 }

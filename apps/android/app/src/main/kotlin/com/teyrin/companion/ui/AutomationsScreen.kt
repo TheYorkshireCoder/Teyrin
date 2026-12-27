@@ -205,6 +205,7 @@ fun AutomationsScreen(
         items(state.pendingApprovals, key = { "approval-${it.approvalId}" }) { approval ->
             InlineApprovalCard(
                 approval = approval,
+                hostName = state.hostName.ifBlank { null },
                 isOffline = isDisconnected,
                 onOpenChat = approval.conversationId?.let { cid -> { onOpenConversation(cid) } },
                 onDecision = { decision -> onDecideApproval(approval.approvalId, decision, approval.payloadDigest) },

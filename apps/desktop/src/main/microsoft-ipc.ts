@@ -26,7 +26,7 @@ export interface MicrosoftConfigurationInput {
 export interface MicrosoftOAuthConfigStatusView {
   readonly clientIdHint?: string;
   readonly configured: boolean;
-  readonly source: "custom" | "env" | "none";
+  readonly source: "builtin" | "custom" | "env" | "none";
   readonly tenantId?: string;
 }
 

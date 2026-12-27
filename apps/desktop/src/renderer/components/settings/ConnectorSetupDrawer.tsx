@@ -5,6 +5,7 @@ import { parseEnvNames } from "../../mcp-settings";
 import { openSafeExternalUrl } from "../../services/use-chat-helpers";
 import { errorMessage } from "../../types/app";
 import { SECURE_STORAGE } from "../../utils/platform-copy";
+import type { ExtendedConnectorEntry } from "./connections-settings-helpers";
 import { nativeConnectorTools } from "./native-connector-tools";
 
 export interface DeployTargetStatusView {
@@ -259,6 +260,43 @@ export function ConnectedToolsPanel({
     }
   }
 
+  const [allowReadOnly, setAllowReadOnly] = useState(
+    mcpServer?.allowReadOnlyWithoutAsking === true,
+  );
+  const [togglingReadOnly, setTogglingReadOnly] = useState(false);
+
+  useEffect(() => {
+    setAllowReadOnly(mcpServer?.allowReadOnlyWithoutAsking === true);
+  }, [mcpServer?.allowReadOnlyWithoutAsking, mcpServer?.id]);
+
+  async function handleToggleAllowReadOnly(nextAllow: boolean) {
+    if (!mcpServer) return;
+    setTogglingReadOnly(true);
+    setToolNotice(null);
+    try {
+      await window.teyrin?.mcp?.setAllowReadOnly?.(mcpServer.id, nextAllow);
+      setAllowReadOnly(nextAllow);
+      setTools((prev) =>
+        prev.map((item) =>
+          item.mode === "read" && !item.destructiveHint
+            ? { ...item, alwaysAsk: !nextAllow }
+            : item,
+        ),
+      );
+      setToolNotice(
+        nextAllow
+          ? `Read-only tools for ${connectorName} can now run without asking. Changes, deletions, and payments always ask.`
+          : `All ${connectorName} tools will ask for your approval first.`,
+      );
+    } catch (error) {
+      setToolNotice(
+        errorMessage(error, "Could not update read-only approval setting."),
+      );
+    } finally {
+      setTogglingReadOnly(false);
+    }
+  }
+
   return (
     <div
       aria-label={`${connectorName} tools and permissions`}
@@ -267,13 +305,36 @@ export function ConnectedToolsPanel({
     >
       <div className="conn-tools-panel__head">
         <strong className="conn-mail-section-title">
-          Connected tools ({tools.length})
+          Connected tools ({tools.length}
+          {tools.length > 24 ? " · up to 24 most relevant loaded per chat" : ""}
+          )
         </strong>
         <span className="conn-drawer__hint">
-          Read tools run automatically. Write actions wait for your approval
-          unless allowed.
+          {mcpServer
+            ? "Every MCP tool asks for your approval by default. Turn on the option below if you want read-only lookups to run without asking."
+            : "Read tools run automatically. Write actions wait for your approval unless allowed."}
         </span>
       </div>
+
+      {mcpServer && (
+        <label
+          className="conn-tool-toggle"
+          style={{ marginBottom: "8px", display: "inline-flex", gap: "8px" }}
+        >
+          <input
+            checked={allowReadOnly}
+            disabled={togglingReadOnly}
+            onChange={(event) =>
+              void handleToggleAllowReadOnly(event.target.checked)
+            }
+            type="checkbox"
+          />
+          <span>
+            Allow read-only tools without asking (changes, deletions &amp;
+            payments still ask)
+          </span>
+        </label>
+      )}
 
       {toolNotice && (
         <p className="memory-feedback" role="status">
@@ -315,8 +376,12 @@ export function ConnectedToolsPanel({
                 <span className="conn-tool-item__desc">{tool.description}</span>
               </div>
               <div className="conn-tool-item__control">
-                {tool.mode === "read" ? (
+                {!mcpServer && tool.mode === "read" ? (
                   <span className="conn-tool-auto">Automatic</span>
+                ) : mcpServer && tool.mode === "read" ? (
+                  <span className="conn-tool-auto">
+                    {tool.alwaysAsk ? "Asks first" : "Allowed"}
+                  </span>
                 ) : (
                   <label className="conn-tool-toggle">
                     <input
@@ -341,13 +406,14 @@ export function ConnectedToolsPanel({
 
 export interface ConnectorSetupDrawerProps {
   readonly deployStatus?: DeployTargetStatusView | null;
-  readonly entry: ConnectorDirectoryEntryView;
+  readonly entry: ExtendedConnectorEntry;
   readonly googleError: string | null;
   readonly googleOAuthStatus: GoogleOAuthConfigStatusView | null;
   readonly isBusy: boolean;
   readonly isConnected?: boolean;
   readonly mcpServer?: McpServerView;
   readonly msConfigured: boolean;
+  readonly msPending: boolean;
   readonly msError: string | null;
   readonly msOAuthStatus: MicrosoftOAuthConfigStatusView | null;
   readonly onBusyChange: (busy: boolean) => void;
@@ -381,6 +447,7 @@ export function ConnectorSetupDrawer({
   isConnected = false,
   mcpServer,
   msConfigured,
+  msPending,
   msError,
   msOAuthStatus,
   onBusyChange,
@@ -412,9 +479,25 @@ export function ConnectorSetupDrawer({
 
   const [mcpUrl, setMcpUrl] = useState(entry.endpointUrl ?? "");
   const [mcpClientId, setMcpClientId] = useState("");
-  const [useTokenFallback, setUseTokenFallback] = useState(
-    entry.kind === "mcp_remote_token",
-  );
+  const [useTokenFallback, setUseTokenFallback] = useState(false);
+  const isRemote =
+    entry.kind === "mcp_remote_oauth" ||
+    entry.kind === "mcp_remote_token" ||
+    entry.id === "sentry";
+  const needsRegistration =
+    entry.authAvailability === "requires_registered_app";
+  const context7 = entry.id === "context7";
+  function switchSignIn(manual: boolean) {
+    setUseTokenFallback(manual);
+    setDrawerError(null);
+    // Context7 uses separate paths for browser sign-in and public/API-key access.
+    if (context7) {
+      setMcpUrl(
+        manual ? "https://mcp.context7.com/mcp" : (entry.endpointUrl ?? ""),
+      );
+      setHeaderName(manual ? "CONTEXT7_API_KEY" : "Authorization");
+    }
+  }
   const [headerName, setHeaderName] = useState("Authorization");
   const [needsToken, setNeedsToken] = useState(true);
   const [stdioCommand, setStdioCommand] = useState(entry.command ?? "npx");
@@ -617,7 +700,7 @@ export function ConnectorSetupDrawer({
     }
   }
 
-  async function connectMcpBrowserOAuth() {
+  async function connectMcpBrowserOAuth(existing?: McpServerView) {
     const connectOAuth = window.teyrin?.mcp?.connectOAuth;
     if (!connectOAuth) {
       setDrawerError(
@@ -625,7 +708,7 @@ export function ConnectorSetupDrawer({
       );
       return;
     }
-    const targetUrl = mcpUrl.trim();
+    const targetUrl = existing?.target ?? mcpUrl.trim();
     if (!targetUrl) {
       setDrawerError("Enter the MCP server HTTPS URL to continue.");
       return;
@@ -634,12 +717,18 @@ export function ConnectorSetupDrawer({
     setDrawerError(null);
     onStatusMessage(null);
     try {
-      await connectOAuth({
-        name: entry.name,
+      const result = await connectOAuth({
+        name: existing?.name ?? entry.name,
         url: targetUrl,
         ...(mcpClientId.trim() ? { clientId: mcpClientId.trim() } : {}),
       });
       await onRefresh(false);
+      if (!result.connected) {
+        setDrawerError(
+          "Sign-in finished, but the tools are not ready. Test the connection or sign in again.",
+        );
+        return;
+      }
       onStatusMessage(`${entry.name} connected via browser sign-in.`);
       onClose();
     } catch (error) {
@@ -681,8 +770,7 @@ export function ConnectorSetupDrawer({
       } else {
         // The fallback form is only used when a token is needed; the
         // token itself is typed in Teyrin's secure key window.
-        const wantsToken =
-          entry.kind === "mcp_remote_token" ? needsToken : true;
+        const wantsToken = needsToken;
         if (wantsToken) {
           if (!mcp.addWithToken) {
             throw new Error("Secure token entry is unavailable in this build.");
@@ -759,7 +847,7 @@ export function ConnectorSetupDrawer({
 
   const mcpConnectBlock = (
     <>
-      {entry.kind !== "builtin" && mcpServer && (
+      {(isRemote || entry.kind === "mcp_stdio") && mcpServer && (
         <div className="conn-drawer__section">
           <div className="conn-drawer__status-row">
             <span className="route-copy">
@@ -775,6 +863,17 @@ export function ConnectorSetupDrawer({
             </pre>
           )}
           <div className="conn-drawer__actions">
+            {mcpServer.transport === "http" &&
+              mcpServer.status === "needs_reauth" && (
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={isBusy}
+                  onClick={() => void connectMcpBrowserOAuth(mcpServer)}
+                >
+                  Sign in again
+                </button>
+              )}
             <button
               className="secondary-button"
               disabled={isBusy || !mcpServer.enabled}
@@ -803,92 +902,89 @@ export function ConnectorSetupDrawer({
         </div>
       )}
 
-      {entry.kind === "mcp_remote_oauth" && !mcpServer && (
+      {isRemote && !mcpServer && !useTokenFallback && (
         <div className="conn-drawer__section">
-          {!useTokenFallback ? (
-            <>
-              <div className="conn-drawer__actions">
-                <button
-                  className="primary-button"
-                  disabled={isBusy}
-                  onClick={() => void connectMcpBrowserOAuth()}
-                  type="button"
-                >
-                  {isBusy ? "Opening browser…" : "Connect with browser sign-in"}
-                </button>
-                <button
-                  className="text-button"
-                  onClick={() => setUseTokenFallback(true)}
-                  type="button"
-                >
-                  Use token instead
-                </button>
-              </div>
-              <details className="conn-oauth-details">
-                <summary>Advanced endpoint &amp; OAuth Client ID</summary>
-                <div className="conn-drawer__form">
-                  <label className="conn-drawer__field">
-                    <span>MCP server URL</span>
-                    <input
-                      onChange={(event) => setMcpUrl(event.target.value)}
-                      placeholder="https://mcp.example.com/mcp"
-                      type="url"
-                      value={mcpUrl}
-                    />
-                  </label>
-                  <label className="conn-drawer__field">
-                    <span>OAuth Client ID (optional)</span>
-                    <input
-                      onChange={(event) => setMcpClientId(event.target.value)}
-                      placeholder="Leave blank for automatic registration"
-                      value={mcpClientId}
-                    />
-                  </label>
-                </div>
-              </details>
-            </>
-          ) : (
-            <form
-              className="conn-drawer__form"
-              onSubmit={(event) => void submitMcpAdd(event)}
+          {!entry.endpointUrl && (
+            <label className="conn-drawer__field">
+              <span>MCP server URL</span>
+              <input
+                type="url"
+                placeholder="https://…"
+                value={mcpUrl}
+                disabled={isBusy}
+                onChange={(event) => setMcpUrl(event.target.value)}
+              />
+            </label>
+          )}
+          <div className="conn-drawer__actions">
+            <button
+              className="primary-button"
+              disabled={
+                isBusy ||
+                !mcpUrl.trim() ||
+                (needsRegistration && !mcpClientId.trim())
+              }
+              onClick={() => void connectMcpBrowserOAuth()}
+              type="button"
             >
+              {isBusy ? "Opening browser…" : "Connect with browser sign-in"}
+            </button>
+            {entry.id !== "sentry" && (
+              <button
+                className="text-button"
+                disabled={isBusy}
+                onClick={() => switchSignIn(true)}
+                type="button"
+              >
+                {context7
+                  ? "Use public access or API key"
+                  : "Use token instead"}
+              </button>
+            )}
+          </div>
+          <details
+            className="conn-oauth-details"
+            open={needsRegistration || undefined}
+          >
+            <summary>
+              {needsRegistration
+                ? "Registered app required"
+                : "Advanced sign-in settings"}
+            </summary>
+            <div className="conn-drawer__form">
+              {entry.endpointUrl && (
+                <label className="conn-drawer__field">
+                  <span>MCP server URL</span>
+                  <input
+                    disabled={isBusy}
+                    onChange={(event) => setMcpUrl(event.target.value)}
+                    type="url"
+                    value={mcpUrl}
+                  />
+                </label>
+              )}
               <label className="conn-drawer__field">
-                <span>MCP server URL</span>
+                <span>
+                  {needsRegistration
+                    ? "Registered OAuth Client ID"
+                    : "OAuth Client ID (optional)"}
+                </span>
                 <input
-                  onChange={(event) => setMcpUrl(event.target.value)}
-                  placeholder="https://mcp.example.com/mcp"
-                  required
-                  type="url"
-                  value={mcpUrl}
+                  disabled={isBusy}
+                  onChange={(event) => setMcpClientId(event.target.value)}
+                  placeholder={
+                    needsRegistration
+                      ? "Public client ID from your administrator"
+                      : "Leave blank for automatic registration"
+                  }
+                  value={mcpClientId}
                 />
               </label>
-              <p className="conn-drawer__hint">
-                After you choose Save &amp; connect, Teyrin opens its secure key
-                window for the access token. It is stored encrypted and never
-                shown here.
-              </p>
-              <div className="conn-drawer__actions">
-                <button
-                  className="primary-button"
-                  disabled={isBusy || !mcpUrl.trim()}
-                  type="submit"
-                >
-                  Save &amp; connect
-                </button>
-                <button
-                  className="text-button"
-                  onClick={() => setUseTokenFallback(false)}
-                  type="button"
-                >
-                  Back to browser sign-in
-                </button>
-              </div>
-            </form>
-          )}
+            </div>
+          </details>
         </div>
       )}
-
-      {entry.kind === "mcp_remote_token" && !mcpServer && (
+      {isRemote && !mcpServer && useTokenFallback && (
         <form
           className="conn-drawer__form"
           onSubmit={(event) => void submitMcpAdd(event)}
@@ -930,6 +1026,14 @@ export function ConnectorSetupDrawer({
               type="submit"
             >
               Save &amp; connect
+            </button>
+            <button
+              className="text-button"
+              type="button"
+              disabled={isBusy}
+              onClick={() => switchSignIn(false)}
+            >
+              Back to browser sign-in
             </button>
           </div>
         </form>
@@ -1024,72 +1128,77 @@ export function ConnectorSetupDrawer({
         />
       )}
 
+      {mcpConnectBlock}
+
       {isDeployProvider && (
-        <div className="conn-drawer__section">
-          <div className="conn-drawer__status-row">
-            <span className="route-copy">
-              {deployConfigured
-                ? `${entry.name} deploy token is saved in ${SECURE_STORAGE}${entry.id === "vercel" && deployStatus?.vercel.teamId ? ` · Team: ${deployStatus.vercel.teamId}` : ""}.`
-                : `Add your ${entry.name} Personal Access Token to deploy apps and websites with one-click approval.`}
-            </span>
-            {deployConfigured && (
-              <button
-                className="text-button danger-button"
-                disabled={isBusy}
-                onClick={() => void removeDeployTarget()}
-                type="button"
-              >
-                Remove token
-              </button>
-            )}
-          </div>
-
-          <form
-            className="conn-drawer__form"
-            onSubmit={(event) => void saveDeployTarget(event)}
-          >
-            <p className="conn-drawer__hint">
-              The token is typed in Teyrin&apos;s secure key window, so it never
-              enters this page, and is stored encrypted in {SECURE_STORAGE}.
-            </p>
-            {entry.id === "vercel" && (
-              <label className="conn-drawer__field">
-                <span>Vercel Team ID (optional)</span>
-                <input
-                  autoComplete="off"
-                  onChange={(event) => setVercelTeamId(event.target.value)}
-                  placeholder="team_… (leave blank for personal account)"
-                  spellCheck={false}
-                  value={vercelTeamId}
-                />
-              </label>
-            )}
-            <div className="conn-drawer__actions">
-              <button
-                className="primary-button"
-                disabled={isBusy}
-                type="submit"
-              >
+        <details className="conn-oauth-details">
+          <summary>
+            {deployConfigured
+              ? "Manage direct deployment token"
+              : "Optional setup for direct deployments"}
+          </summary>
+          <div className="conn-drawer__section">
+            <div className="conn-drawer__status-row">
+              <span className="route-copy">
                 {deployConfigured
-                  ? "Replace deploy token…"
-                  : "Enter deploy token…"}
-              </button>
-              <button
-                className="text-button"
-                disabled={isBusy}
-                onClick={onClose}
-                type="button"
-              >
-                Done
-              </button>
+                  ? `${entry.name} deploy token is saved in ${SECURE_STORAGE}${entry.id === "vercel" && deployStatus?.vercel.teamId ? ` · Team: ${deployStatus.vercel.teamId}` : ""}.`
+                  : `Add your ${entry.name} Personal Access Token to deploy apps and websites with one-click approval.`}
+              </span>
+              {deployConfigured && (
+                <button
+                  className="text-button danger-button"
+                  disabled={isBusy}
+                  onClick={() => void removeDeployTarget()}
+                  type="button"
+                >
+                  Remove token
+                </button>
+              )}
             </div>
-          </form>
 
-          <details className="conn-oauth-details">
-            <summary>Or connect {entry.name} via MCP server</summary>
-            {mcpConnectBlock}
-          </details>
-        </div>
+            <form
+              className="conn-drawer__form"
+              onSubmit={(event) => void saveDeployTarget(event)}
+            >
+              <p className="conn-drawer__hint">
+                The token is typed in Teyrin&apos;s secure key window, so it
+                never enters this page, and is stored encrypted in{" "}
+                {SECURE_STORAGE}.
+              </p>
+              {entry.id === "vercel" && (
+                <label className="conn-drawer__field">
+                  <span>Vercel Team ID (optional)</span>
+                  <input
+                    autoComplete="off"
+                    onChange={(event) => setVercelTeamId(event.target.value)}
+                    placeholder="team_… (leave blank for personal account)"
+                    spellCheck={false}
+                    value={vercelTeamId}
+                  />
+                </label>
+              )}
+              <div className="conn-drawer__actions">
+                <button
+                  className="primary-button"
+                  disabled={isBusy}
+                  type="submit"
+                >
+                  {deployConfigured
+                    ? "Replace deploy token…"
+                    : "Enter deploy token…"}
+                </button>
+                <button
+                  className="text-button"
+                  disabled={isBusy}
+                  onClick={onClose}
+                  type="button"
+                >
+                  Done
+                </button>
+              </div>
+            </form>
+          </div>
+        </details>
       )}
 
       {isGoogleEntry(entry.id) && (
@@ -1217,17 +1326,23 @@ export function ConnectorSetupDrawer({
         <div className="conn-drawer__section">
           <div className="conn-drawer__status-row">
             <span className="route-copy">
-              {msConfigured
-                ? `Azure App Registration configured${msHint ? ` (${msHint})` : ""}${msOAuthStatus?.tenantId ? ` · Tenant: ${msOAuthStatus.tenantId}` : ""}.`
-                : "Enter your Azure App Registration Client ID and Tenant ID below to enable Microsoft 365 sign-in."}
+              {msOAuthStatus?.source === "builtin"
+                ? "Use your Microsoft work or school account. Teyrin will request access to your profile, mail and files."
+                : msConfigured
+                  ? `Azure App Registration configured${msHint ? ` (${msHint})` : ""}${msOAuthStatus?.tenantId ? ` · Tenant: ${msOAuthStatus.tenantId}` : ""}.`
+                  : "Enter your Azure App Registration Client ID and Tenant ID below to enable Microsoft 365 sign-in."}
             </span>
             <button
               className="primary-button"
-              disabled={isBusy || !msConfigured}
+              disabled={isBusy || msPending || !msConfigured}
               onClick={() => void onMicrosoftConnect()}
               type="button"
             >
-              {isBusy ? "Signing in…" : "Sign in with Microsoft"}
+              {msPending
+                ? "Waiting for Microsoft…"
+                : isBusy
+                  ? "Signing in…"
+                  : "Sign in with Microsoft"}
             </button>
           </div>
 
@@ -1236,7 +1351,9 @@ export function ConnectorSetupDrawer({
             open={!msConfigured || Boolean(msError)}
           >
             <summary>
-              Azure App Registration credentials (Client ID &amp; Tenant ID)
+              {msConfigured
+                ? "Advanced settings for a custom Microsoft app"
+                : "Azure App Registration credentials (Client ID & Tenant ID)"}
             </summary>
             <form
               className="conn-drawer__form"
@@ -1290,62 +1407,74 @@ export function ConnectorSetupDrawer({
       )}
 
       {(entry.id === "notion" || entry.id === "sentry") && (
-        <form
-          className="conn-drawer__form"
-          onSubmit={(event) => void submitBuiltIn(event)}
+        <details
+          className="conn-oauth-details"
+          open={entry.id === "notion" || undefined}
         >
-          {entry.id === "notion" && (
-            <>
-              <label className="conn-drawer__field">
-                <span>Notion page URL or UUID</span>
-                <input
-                  onChange={(event) => setNotionRoot(event.target.value)}
-                  placeholder="https://www.notion.so/…"
-                  required
-                  value={notionRoot}
-                />
-              </label>
-              <label className="conn-drawer__field">
-                <span>Label (optional)</span>
-                <input
-                  onChange={(event) => setNotionName(event.target.value)}
-                  placeholder="Workspace Wiki"
-                  value={notionName}
-                />
-              </label>
-            </>
-          )}
-          {entry.id === "sentry" && (
-            <>
-              <label className="conn-drawer__field">
-                <span>Sentry organisation slug</span>
-                <input
-                  onChange={(event) => setSentryOrg(event.target.value)}
-                  placeholder="my-org"
-                  required
-                  value={sentryOrg}
-                />
-              </label>
-              <label className="conn-drawer__field">
-                <span>Sentry project slug</span>
-                <input
-                  onChange={(event) => setSentryProject(event.target.value)}
-                  placeholder="web-app"
-                  required
-                  value={sentryProject}
-                />
-              </label>
-            </>
-          )}
-          <div className="conn-drawer__actions">
-            <button className="primary-button" disabled={isBusy} type="submit">
-              Connect {entry.name}
-            </button>
-          </div>
-        </form>
+          <summary>
+            {entry.id === "sentry"
+              ? "Optional native project connection"
+              : "Choose a Notion page"}
+          </summary>
+          <form
+            className="conn-drawer__form"
+            onSubmit={(event) => void submitBuiltIn(event)}
+          >
+            {entry.id === "notion" && (
+              <>
+                <label className="conn-drawer__field">
+                  <span>Notion page URL or UUID</span>
+                  <input
+                    onChange={(event) => setNotionRoot(event.target.value)}
+                    placeholder="https://www.notion.so/…"
+                    required
+                    value={notionRoot}
+                  />
+                </label>
+                <label className="conn-drawer__field">
+                  <span>Label (optional)</span>
+                  <input
+                    onChange={(event) => setNotionName(event.target.value)}
+                    placeholder="Workspace Wiki"
+                    value={notionName}
+                  />
+                </label>
+              </>
+            )}
+            {entry.id === "sentry" && (
+              <>
+                <label className="conn-drawer__field">
+                  <span>Sentry organisation slug</span>
+                  <input
+                    onChange={(event) => setSentryOrg(event.target.value)}
+                    placeholder="my-org"
+                    required
+                    value={sentryOrg}
+                  />
+                </label>
+                <label className="conn-drawer__field">
+                  <span>Sentry project slug</span>
+                  <input
+                    onChange={(event) => setSentryProject(event.target.value)}
+                    placeholder="web-app"
+                    required
+                    value={sentryProject}
+                  />
+                </label>
+              </>
+            )}
+            <div className="conn-drawer__actions">
+              <button
+                className="primary-button"
+                disabled={isBusy}
+                type="submit"
+              >
+                Connect {entry.name}
+              </button>
+            </div>
+          </form>
+        </details>
       )}
-
-      {!isDeployProvider && mcpConnectBlock}
     </div>
   );
 }

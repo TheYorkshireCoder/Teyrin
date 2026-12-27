@@ -2801,6 +2801,13 @@ export class FounderDesktopRuntime {
     return integrationOps.setMcpServerEnabled(this.#ctx, id, enabled);
   }
 
+  public async setMcpServerAllowReadOnly(
+    id: unknown,
+    allow: unknown,
+  ): Promise<readonly McpServerViewV1[]> {
+    return integrationOps.setMcpServerAllowReadOnly(this.#ctx, id, allow);
+  }
+
   public async testMcpServer(id: unknown): Promise<readonly McpServerViewV1[]> {
     return integrationOps.testMcpServer(this.#ctx, id);
   }

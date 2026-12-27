@@ -125,7 +125,10 @@ function fixtureFetch(
 
 async function connectedFixture(
   routes: Parameters<typeof fixtureFetch>[1] = [],
-  options: { sleep?: (milliseconds: number) => Promise<void> } = {},
+  options: {
+    sleep?: (milliseconds: number) => Promise<void>;
+    tenantId?: string;
+  } = {},
 ) {
   const calls: FetchCall[] = [];
   const broker = new FixtureBroker();
@@ -141,7 +144,7 @@ async function connectedFixture(
     contractVersion: CONNECTOR_CONTRACT_VERSION,
     redirectUri: "http://127.0.0.1:43125/oauth/callback",
     scope,
-    tenantId: EXTERNAL_TENANT_ID,
+    tenantId: options.tenantId ?? EXTERNAL_TENANT_ID,
   });
   const authorisationUrl = new URL(flow.authorisationUrl);
   const connection = await connector.completeAuthorisation({
@@ -152,6 +155,23 @@ async function connectedFixture(
   });
   return { broker, calls, connection, connector, flow };
 }
+
+test("keeps the selected authority through browser consent and token exchange", async () => {
+  for (const tenantId of ["organizations", "common", "consumers"]) {
+    const { calls, connection, flow } = await connectedFixture([], {
+      tenantId,
+    });
+    assert.equal(
+      new URL(flow.authorisationUrl).pathname,
+      "/" + tenantId + "/oauth2/v2.0/authorize",
+    );
+    assert.equal(
+      calls.find((call) => call.url.endsWith("/token"))?.url,
+      "https://login.microsoftonline.com/" + tenantId + "/oauth2/v2.0/token",
+    );
+    assert.equal(connection.externalTenantId, tenantId);
+  }
+});
 
 test("uses S256 PKCE, one-time state, and broker-only refresh-token custody", async () => {
   const fixture = await connectedFixture();

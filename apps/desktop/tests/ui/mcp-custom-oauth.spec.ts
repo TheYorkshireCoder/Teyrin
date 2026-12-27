@@ -229,14 +229,14 @@ test("Custom remote MCP OAuth sign-in works on existing server cards, Add server
     fieldRadarRow.getByRole("button", { name: "Re-authenticate" }),
   ).toBeVisible();
 
-  // 2. Add server form in Plugins (MCP): Remote (HTTP) + Sign in in browser (OAuth)
+  // 2. Add server form in Plugins (MCP): Remote (HTTP) + Browser sign-in (OAuth)
   await mcpSection.getByLabel("Name", { exact: true }).fill("Pocket");
   await mcpSection.getByRole("radio", { name: /Remote \(HTTP\)/ }).click();
   await mcpSection
     .getByLabel("URL", { exact: true })
     .fill("https://mcp.pocket.example/mcp");
   await mcpSection
-    .getByRole("radio", { name: /Sign in in browser \(OAuth\)/ })
+    .getByRole("radio", { name: /Browser sign-in \(OAuth\)/ })
     .click();
   await mcpSection
     .locator("summary", { hasText: "OAuth Client ID (optional)" })
@@ -266,7 +266,7 @@ test("Custom remote MCP OAuth sign-in works on existing server cards, Add server
   await mcpSection.getByRole("button", { name: "Add server" }).click();
   await expect(mcpSection.getByText("Server added.")).toBeVisible();
 
-  // 3. Connections tab -> Add custom connector (MCP) drawer -> Sign in in browser (OAuth)
+  // 3. Connections tab -> Add custom connector (MCP) drawer -> Browser sign-in (OAuth)
   await page.getByRole("tab", { name: "Connections" }).click();
   await page.getByRole("button", { name: "More for connections" }).click();
   await page.getByRole("menuitem", { name: /Add your own/u }).click();
@@ -277,7 +277,7 @@ test("Custom remote MCP OAuth sign-in works on existing server cards, Add server
     .getByLabel("Remote MCP server URL")
     .fill("https://cloud.fieldradar.co.uk/mcp");
   await drawer
-    .getByRole("radio", { name: /Sign in in browser \(OAuth\)/ })
+    .getByRole("radio", { name: /Browser sign-in \(OAuth\)/ })
     .click();
   await drawer.getByRole("button", { name: "Sign in & connect" }).click();
 

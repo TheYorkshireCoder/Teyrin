@@ -99,8 +99,6 @@ export const CONNECTOR_META: Readonly<Record<string, ConnectorMetaInfo>> = {
   jira: { by: "Atlassian" },
   confluence: { by: "Atlassian" },
   asana: { by: "Asana" },
-  figma: { by: "Figma" },
-  spotify: { by: "Spotify" },
   stripe: { by: "Stripe" },
   hubspot: { by: "HubSpot" },
   salesforce: { by: "Salesforce" },
@@ -191,14 +189,14 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       name: "Outlook & Hotmail (Personal)",
       tagline: "Personal @outlook.com, @hotmail.com, and @live.com inboxes.",
       description:
-        "Connect multiple personal Microsoft email accounts directly over encrypted IMAP/SMTP — no Microsoft 365 work tenant required.",
+        "Personal Outlook and Hotmail browser sign-in requires a compatible Microsoft registration. Work and school accounts can use Microsoft 365.",
       category: "mail_calendar",
       logoKey: "outlook",
       kind: "builtin",
       popular: true,
       docsUrl: "https://account.microsoft.com/security",
       authHint:
-        "Works directly with personal Outlook.com, Hotmail, and Live accounts using an app password.",
+        "Personal accounts require a compatible Microsoft registration or supported mail settings.",
     },
     {
       id: "personal_email",
@@ -216,9 +214,9 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
     {
       id: "microsoft",
       name: "Microsoft 365",
-      tagline: "Work Outlook mail, Teams, OneDrive, and SharePoint.",
+      tagline: "Outlook mail, OneDrive and SharePoint.",
       description:
-        "Read work Outlook threads, inspect calendar availability, and search approved OneDrive or SharePoint folders.",
+        "Read Outlook mail and search approved OneDrive or SharePoint folders.",
       category: "mail_calendar",
       logoKey: "microsoft",
       kind: "builtin",
@@ -248,15 +246,15 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       tagline:
         "Deploy web apps and sites, check builds, previews, and domains.",
       description:
-        "Save your Vercel API token in encrypted storage so Teyrin can deploy apps and sites with your approval.",
+        "Use Vercel tools to inspect deployments, sites and build logs.",
       category: "developer",
       logoKey: "vercel",
       kind: "mcp_remote_oauth",
       popular: true,
       endpointUrl: "https://mcp.vercel.com",
-      docsUrl: "https://vercel.com/account/tokens",
+      docsUrl: "https://vercel.com/docs/agent-resources/vercel-mcp",
       authHint:
-        "Save an encrypted Vercel Personal Access Token (optional Team ID) for direct deploys.",
+        "Sign in to Vercel in your browser for hosted tools. Direct deployments use a separate token.",
     },
     {
       id: "netlify",
@@ -264,16 +262,16 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       tagline:
         "Deploy static sites and web apps, inspect previews and functions.",
       description:
-        "Save your Netlify Personal Access Token in encrypted storage so Teyrin can publish sites with your approval.",
+        "Use Netlify tools to inspect deployments, sites and build logs.",
       category: "developer",
       logoKey: "netlify",
       kind: "mcp_remote_oauth",
       popular: true,
-      endpointUrl: "https://netlify-mcp.netlify.app/mcp",
+      endpointUrl: "https://mcp.netlify.com/mcp",
       docsUrl:
-        "https://app.netlify.com/user/applications#personal-access-tokens",
+        "https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/",
       authHint:
-        "Save an encrypted Netlify Personal Access Token for direct site deploys.",
+        "Sign in to Netlify in your browser for hosted tools. Direct deployments use a separate token.",
     },
     {
       id: "github",
@@ -324,8 +322,10 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       category: "developer",
       logoKey: "sentry",
       kind: "builtin",
-      docsUrl: "https://docs.sentry.io/api/",
-      authHint: "Enter your Sentry organisation and project slug.",
+      docsUrl: "https://mcp.sentry.dev/",
+      authHint:
+        "Sign in to Sentry in your browser for hosted tools. A separate project connection is optional.",
+      endpointUrl: "https://mcp.sentry.dev/mcp",
     },
     {
       id: "slack",
@@ -365,7 +365,7 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       logoKey: "jira",
       kind: "mcp_remote_oauth",
       popular: true,
-      endpointUrl: "https://mcp.atlassian.com/v1/sse",
+      endpointUrl: "https://mcp.atlassian.com/v1/mcp",
       docsUrl: "https://support.atlassian.com/",
       authHint: "Sign in with Atlassian in your browser.",
     },
@@ -381,20 +381,8 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       popular: true,
       endpointUrl: "https://mcp.figma.com/mcp",
       docsUrl: "https://help.figma.com/",
-      authHint: "1-click browser sign-in with your Figma account.",
-    },
-    {
-      id: "spotify",
-      name: "Spotify",
-      tagline: "Playlists, saved tracks, and playback control.",
-      description:
-        "Connect a Spotify MCP server to search tracks, organise playlists, and check what is playing.",
-      category: "productivity",
-      logoKey: "spotify",
-      kind: "mcp_remote_oauth",
-      endpointUrl: "https://mcp.spotify.com/mcp",
-      docsUrl: "https://developer.spotify.com/",
-      authHint: "Connect with Spotify browser sign-in or an MCP token.",
+      authHint:
+        "Waiting for Figma MCP app approval. Connect with a registered Client ID in Advanced setup.",
     },
     {
       id: "confluence",
@@ -405,7 +393,7 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       category: "knowledge",
       logoKey: "confluence",
       kind: "mcp_remote_oauth",
-      endpointUrl: "https://mcp.atlassian.com/v1/sse",
+      endpointUrl: "https://mcp.atlassian.com/v1/mcp",
       docsUrl: "https://support.atlassian.com/",
       authHint: "Sign in with Atlassian in your browser.",
     },
@@ -418,9 +406,10 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       category: "productivity",
       logoKey: "asana",
       kind: "mcp_remote_oauth",
-      endpointUrl: "https://mcp.asana.com/sse",
-      docsUrl: "https://developers.asana.com/",
-      authHint: "1-click browser sign-in with your Asana workspace.",
+      endpointUrl: "https://mcp.asana.com/v2/mcp",
+      docsUrl: "https://developers.asana.com/docs/mcp-server",
+      authHint:
+        "Waiting for Asana app approval. Connect with a registered Client ID in Advanced setup.",
     },
     {
       id: "stripe",
@@ -458,8 +447,10 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       category: "finance_crm",
       logoKey: "salesforce",
       kind: "mcp_remote_token",
-      docsUrl: "https://developer.salesforce.com/",
-      authHint: "Provide your Salesforce MCP endpoint URL and access token.",
+      docsUrl:
+        "https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/server-urls.html",
+      authHint:
+        "Enter the hosted MCP URL provided by your Salesforce administrator. Browser sign-in depends on your organisation’s OAuth configuration.",
     },
     {
       id: "airtable",
@@ -469,9 +460,12 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
         "Query records, summarise tracker tables, and propose structured updates.",
       category: "design_data",
       logoKey: "airtable",
-      kind: "mcp_remote_token",
-      docsUrl: "https://airtable.com/developers/web/api/introduction",
-      authHint: "Connect with an Airtable MCP URL and personal access token.",
+      kind: "mcp_remote_oauth",
+      docsUrl:
+        "https://support.airtable.com/articles/9897799762-using-the-airtable-mcp-server",
+      authHint:
+        "Sign in to Airtable in your browser and choose the bases you want to share.",
+      endpointUrl: "https://mcp.airtable.com/mcp",
     },
     {
       id: "todoist",
@@ -509,24 +503,25 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
       logoKey: "discord",
       kind: "mcp_stdio",
       command: "npx",
-      args: ["-y", "discord-mcp"],
+      args: ["mcp-discord@1.5.3"],
       docsUrl: "https://discord.com/developers/docs/intro",
-      authHint: "Runs locally via stdio with your Discord bot token.",
+      authHint:
+        "Runs locally using the pinned mcp-discord@1.5.3 package with your Discord bot token.",
     },
     {
       id: "postgres",
       name: "PostgreSQL",
       tagline: "Direct read-only SQL queries and schema inspection.",
       description:
-        "Connect a local Postgres MCP server to explore tables and answer data questions.",
+        "Inspect database schemas and run direct read-only SQL queries against a PostgreSQL instance.",
       category: "design_data",
       logoKey: "postgres",
       kind: "mcp_stdio",
       command: "npx",
-      args: ["-y", "@modelcontextprotocol/server-postgres"],
-      docsUrl: "https://github.com/modelcontextprotocol/servers",
+      args: ["@bytebase/dbhub@2.1.0", "--readonly"],
+      docsUrl: "https://dbhub.ai/",
       authHint:
-        "Runs locally via stdio; pass your read-only connection string.",
+        "Runs locally using pinned @bytebase/dbhub@2.1.0 in read-only mode. Append --dsn with your PostgreSQL URI.",
     },
     {
       id: "context7",
@@ -536,11 +531,12 @@ export const FALLBACK_CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntryView[
         "Fetch current API documentation and examples for packages while writing code.",
       category: "knowledge",
       logoKey: "context7",
-      kind: "mcp_remote_token",
+      kind: "mcp_remote_oauth",
       popular: true,
-      endpointUrl: "https://mcp.context7.com/mcp",
-      docsUrl: "https://context7.com/",
-      authHint: "Connect directly or paste an optional Context7 API key.",
+      endpointUrl: "https://mcp.context7.com/mcp/oauth",
+      docsUrl: "https://context7.com/docs/howto/oauth",
+      authHint:
+        "Sign in to Context7 in your browser. You can also use the public endpoint without signing in.",
     },
     {
       id: "paypal",
@@ -588,6 +584,8 @@ export function mergeConnectorDirectory(
       ...base,
       ...(override
         ? {
+            kind: override.kind,
+            docsUrl: override.docsUrl ?? base.docsUrl,
             endpointUrl: override.endpointUrl ?? base.endpointUrl,
           }
         : {}),

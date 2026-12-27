@@ -11,8 +11,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Cable
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -23,6 +26,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -46,6 +51,9 @@ import com.teyrin.companion.ui.theme.ThemeMode
 fun SettingsScreen(
     state: CompanionUiState,
     onReconnect: () -> Unit,
+    onSwitchComputer: (String) -> Unit = {},
+    onAddComputer: () -> Unit = {},
+    onRemoveComputer: (String) -> Unit = {},
     onThemeChange: (ThemeMode) -> Unit,
     onBiometricChange: (Boolean) -> Unit,
     onBackgroundAlertsChange: (Boolean) -> Unit,
@@ -154,6 +162,54 @@ fun SettingsScreen(
                     showChevron = true,
                     onClick = onOpenConnections,
                 )
+            }
+
+            if (!state.isDemoMode) {
+                SectionLabel("Computers", modifier = Modifier.padding(start = 6.dp, top = 14.dp))
+                GroupPanel {
+                    state.pairedComputers.forEach { computer ->
+                        val isActive = computer.deviceId == state.activeComputerId ||
+                            (state.activeComputerId == null && computer.hostName == state.hostName)
+                        GroupRow(
+                            title = computer.hostName.ifBlank { "Computer" },
+                            icon = Icons.Outlined.Computer,
+                            subtitle = if (isActive) {
+                                "Active · ${computer.serverUrl.removePrefix("https://")}"
+                            } else {
+                                "Tap to switch · ${computer.serverUrl.removePrefix("https://")}"
+                            },
+                            trailing = {
+                                if (isActive) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = "Active computer",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                } else {
+                                    IconButton(onClick = { onRemoveComputer(computer.deviceId) }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Remove ${computer.hostName}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = if (!isActive) {
+                                { onSwitchComputer(computer.deviceId) }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                    GroupRow(
+                        title = "Add another computer",
+                        subtitle = "Pair a second Mac, Windows, or Linux PC via private link",
+                        icon = Icons.Outlined.Add,
+                        showChevron = true,
+                        onClick = onAddComputer,
+                    )
+                }
             }
 
             SectionLabel("Appearance", modifier = Modifier.padding(start = 6.dp, top = 14.dp))

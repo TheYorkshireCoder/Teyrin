@@ -570,7 +570,8 @@ export function createCompanionLifecycleController(deps: {
                     canTest: true,
                   }
                 : {
-                    setupNote: entry.authHint || "Connect in Teyrin on your computer",
+                    setupNote:
+                      entry.authHint || "Connect in Teyrin on your computer",
                   }),
             };
           });

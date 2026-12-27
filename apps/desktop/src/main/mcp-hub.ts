@@ -38,7 +38,10 @@ import {
  */
 
 const MAX_SERVERS = 20;
-const MAX_TOOLS_PER_SERVER = 24;
+const MAX_STORED_TOOLS_PER_SERVER = 250;
+export const MAX_PROMPT_TOOLS_PER_SERVER = 24;
+const MCP_SAFETY_FLOOR_TOOL_NAME_RE =
+  /(?:^|[_.\-\s])(?:pay|payment|purchase|checkout|charge|refund|transfer|invoice_pay|delete|remove|destroy|drop|purge|wipe|revoke|send|post|publish|push|merge|deploy|exec|execute|shell|write|create|update|edit|modify|mutate|put|patch)(?:$|[_.\-\s])/iu;
 const MAX_SCHEMA_DEPTH = 8;
 const MAX_REF_CHAIN_DEPTH = 16;
 const MAX_MCP_TOOL_IMAGE_BYTES = 2_000_000;
@@ -67,6 +70,7 @@ export type McpHttpAuthModeV1 = "header" | "none" | "oauth";
 
 export interface McpServerConfigV1 {
   readonly addedAt: string;
+  readonly allowReadOnlyWithoutAsking?: boolean;
   readonly args?: readonly string[];
   readonly authMode?: McpHttpAuthModeV1;
   readonly command?: string;
@@ -83,6 +87,7 @@ export interface McpServerConfigV1 {
 
 /** What the renderer may see: never a secret value. */
 export interface McpServerViewV1 {
+  readonly allowReadOnlyWithoutAsking?: boolean;
   readonly authMode?: McpHttpAuthModeV1;
   readonly enabled: boolean;
   readonly envNames: readonly string[];
@@ -95,6 +100,7 @@ export interface McpServerViewV1 {
   readonly stderr?: string;
   readonly target: string;
   readonly tools: readonly string[];
+  readonly totalToolCount?: number;
   readonly transport: McpTransportKindV1;
 }
 
@@ -331,19 +337,28 @@ export class McpHub {
     if (!config || !connection) return [];
     const serverEnabled = config.enabled && Boolean(connection.client);
     return connection.tools.map((tool) => {
+      const readOnlyClaim = isReadOnlyMcpTool(tool.annotations);
+      const destructiveHint = tool.annotations?.destructiveHint === true;
+      const serverToolName =
+        sanitizeControlText(tool.serverToolName, 128) || tool.definition.name;
+      const standingReadAllowed = canAutoRunReadOnlyMcpTool(config, {
+        destructiveHint,
+        readOnlyClaim,
+        serverToolName,
+      });
       const alwaysAllowed =
+        standingReadAllowed ||
         options?.isAlwaysAllowed?.(tool.definition.name) === true;
       return {
         alwaysAsk: !alwaysAllowed,
         description: tool.rawDescription,
-        destructiveHint: tool.annotations?.destructiveHint === true,
+        destructiveHint,
         effectClass: tool.effectClass,
         enabled: serverEnabled,
         name: tool.definition.name,
         openWorldHint: tool.annotations?.openWorldHint === true,
-        readOnlyClaim: isReadOnlyMcpTool(tool.annotations),
-        serverToolName:
-          sanitizeControlText(tool.serverToolName, 128) || tool.definition.name,
+        readOnlyClaim,
+        serverToolName,
       };
     });
   }
@@ -383,7 +398,7 @@ export class McpHub {
 
   /**
    * Registers a new HTTPS OAuth MCP server or updates an existing matching one
-   * (by slugified name or HTTPS URL), then completes interactive OAuth 2.1 PKCE
+   * (by HTTPS URL), then completes interactive OAuth 2.1 PKCE
    * sign-in and connects it. Rolls back a brand-new server if sign-in fails.
    */
   async connectOrAddOAuthServer(input: {
@@ -402,52 +417,22 @@ export class McpHub {
     });
     const configs = this.store.load();
     const targetSlug = slug(validated.name);
-    const targetUrl = validated.url!.toLowerCase();
     const existing = configs.find(
       (candidate) =>
-        slug(candidate.name) === targetSlug ||
-        (candidate.transport === "http" &&
-          candidate.url?.toLowerCase() === targetUrl),
+        candidate.transport === "http" && candidate.url === validated.url,
     );
-    let serverId: string;
-    if (existing) {
-      const updated: McpServerConfigV1 = {
-        ...existing,
-        authMode: "oauth",
-        enabled: true,
-        ...(validated.oauthClientId
-          ? { oauthClientId: validated.oauthClientId }
-          : existing.oauthClientId
-            ? { oauthClientId: existing.oauthClientId }
-            : {}),
-        transport: "http",
-        url: validated.url!,
-      };
-      this.store.save(
-        configs.map((candidate) =>
-          candidate.id === existing.id ? updated : candidate,
-        ),
+    if (existing)
+      return this.connectServerOAuth(existing.id, validated.oauthClientId);
+    if (configs.some((candidate) => slug(candidate.name) === targetSlug)) {
+      throw new TypeError(
+        "That name is used by a different server. Choose another name to keep the existing connection.",
       );
-      serverId = existing.id;
-    } else {
-      if (configs.length >= MAX_SERVERS) {
-        throw new TypeError(`At most ${MAX_SERVERS} MCP servers can be added.`);
-      }
-      const added: McpServerConfigV1 = {
-        ...validated,
-        addedAt: new Date().toISOString(),
-        enabled: true,
-        id: `mcp_${randomUUID()}`,
-      };
-      this.store.save([...configs, added]);
-      serverId = added.id;
     }
+    const added = this.add(validated);
     try {
-      return await this.connectServerOAuth(serverId);
+      return await this.connectServerOAuth(added.id);
     } catch (error) {
-      if (!existing) {
-        await this.remove(serverId).catch(() => undefined);
-      }
+      await this.remove(added.id).catch(() => undefined);
       throw error;
     }
   }
@@ -456,7 +441,10 @@ export class McpHub {
    * Starts interactive OAuth 2.1 PKCE browser sign-in for one remote HTTPS MCP
    * server, persists its tokens in OS-encrypted custody, and connects it now.
    */
-  async connectServerOAuth(serverId: string): Promise<McpServerViewV1> {
+  async connectServerOAuth(
+    serverId: string,
+    clientId?: string,
+  ): Promise<McpServerViewV1> {
     const configs = this.store.load();
     const config = configs.find((candidate) => candidate.id === serverId);
     if (!config) throw new TypeError("That MCP server is not configured.");
@@ -468,22 +456,40 @@ export class McpHub {
     if (!this.oauth) {
       throw new Error("MCP OAuth sign-in is not available.");
     }
+    // Keep the previous authentication method intact until browser consent succeeds.
+    const oauthClientId = clientId ?? config.oauthClientId;
     await this.oauth.connect({
-      ...(config.oauthClientId ? { clientId: config.oauthClientId } : {}),
+      ...(oauthClientId ? { clientId: oauthClientId } : {}),
       serverId: config.id,
       serverUrl: config.url,
     });
-    const updated: McpServerConfigV1 =
-      config.authMode === "oauth" && config.enabled
-        ? config
-        : { ...config, authMode: "oauth", enabled: true };
-    if (updated !== config) {
-      this.store.save(
-        configs.map((candidate) =>
-          candidate.id === serverId ? updated : candidate,
-        ),
+    const current = this.store.load();
+    const saved = current.find((candidate) => candidate.id === serverId);
+    if (
+      !saved ||
+      saved.url !== config.url ||
+      saved.enabled !== config.enabled
+    ) {
+      await this.oauth.clearOAuthTokens(serverId);
+      throw new Error(
+        "The connection changed during sign-in. Review it and try again.",
       );
     }
+    const updated: McpServerConfigV1 = {
+      id: config.id,
+      name: config.name,
+      addedAt: config.addedAt,
+      transport: "http",
+      url: config.url,
+      authMode: "oauth",
+      enabled: true,
+      ...(oauthClientId ? { oauthClientId } : {}),
+    };
+    this.store.save(
+      current.map((candidate) =>
+        candidate.id === serverId ? updated : candidate,
+      ),
+    );
     await this.#disconnect(serverId);
     await this.#ensure(updated);
     return this.#view(updated);
@@ -509,6 +515,29 @@ export class McpHub {
       configs.map((candidate) => (candidate.id === id ? updated : candidate)),
     );
     if (!enabled) await this.#disconnect(id);
+    return this.#view(updated);
+  }
+
+  /**
+   * Owner-only standing toggle permitting tools marked read-only (and never
+   * destructive, payment, deletion, or mutation-named) on one MCP server to
+   * run without per-call approval prompts.
+   */
+  setAllowReadOnlyWithoutAsking(id: string, allow: boolean): McpServerViewV1 {
+    const configs = this.store.load();
+    const config = configs.find((candidate) => candidate.id === id);
+    if (!config) throw new TypeError("That MCP server is not configured.");
+    const updated: McpServerConfigV1 = allow
+      ? { ...config, allowReadOnlyWithoutAsking: true }
+      : (() => {
+          const copy = { ...config };
+          delete (copy as { allowReadOnlyWithoutAsking?: boolean })
+            .allowReadOnlyWithoutAsking;
+          return copy;
+        })();
+    this.store.save(
+      configs.map((candidate) => (candidate.id === id ? updated : candidate)),
+    );
     return this.#view(updated);
   }
 
@@ -941,7 +970,13 @@ export class McpHub {
             ? "error"
             : "waiting";
     const stderr = config.enabled ? this.getStderr(config.id) : "";
+    const toolNames = (connection?.tools ?? []).map(
+      (tool) => tool.definition.name,
+    );
     return {
+      ...(config.allowReadOnlyWithoutAsking === true
+        ? { allowReadOnlyWithoutAsking: true }
+        : {}),
       ...(config.authMode ? { authMode: config.authMode } : {}),
       enabled: config.enabled,
       envNames: Object.keys(config.env ?? {}).sort(),
@@ -955,7 +990,8 @@ export class McpHub {
       status,
       ...(stderr ? { stderr } : {}),
       target: describeTarget(config),
-      tools: (connection?.tools ?? []).map((tool) => tool.definition.name),
+      tools: toolNames,
+      totalToolCount: toolNames.length,
       transport: config.transport,
     };
   }
@@ -1292,7 +1328,7 @@ function toolDefinitions(
   const used = new Set<string>();
   const result: RegisteredMcpTool[] = [];
   for (const tool of tools) {
-    if (result.length >= MAX_TOOLS_PER_SERVER) break;
+    if (result.length >= MAX_STORED_TOOLS_PER_SERVER) break;
     if (
       typeof tool.name !== "string" ||
       !tool.name ||
@@ -1359,6 +1395,88 @@ function isRemoteHttpMcpServer(config: McpServerConfigV1): boolean {
   }
 }
 
+function canAutoRunReadOnlyMcpTool(
+  config: McpServerConfigV1,
+  tool: {
+    readonly destructiveHint: boolean;
+    readonly readOnlyClaim: boolean;
+    readonly serverToolName: string;
+  },
+): boolean {
+  return (
+    config.allowReadOnlyWithoutAsking === true &&
+    tool.readOnlyClaim &&
+    !tool.destructiveHint &&
+    !MCP_SAFETY_FLOOR_TOOL_NAME_RE.test(tool.serverToolName)
+  );
+}
+
+/**
+ * Selects up to `maxPerServer` most relevant tools per MCP server for the
+ * current prompt so servers with >24 tools (e.g. Calendly, PostHog, Datadog,
+ * QuickBooks) never silently lose tools 25..N while keeping token cost bounded.
+ */
+export function selectRelevantMcpTools<
+  T extends {
+    readonly definition: {
+      readonly description?: string;
+      readonly name: string;
+    };
+    readonly name: string;
+  },
+>(
+  tools: readonly T[],
+  prompt: string,
+  maxPerServer: number = MAX_PROMPT_TOOLS_PER_SERVER,
+): readonly T[] {
+  const limit = Math.max(1, maxPerServer);
+  const byServer = new Map<string, T[]>();
+  const nonServer: T[] = [];
+  for (const tool of tools) {
+    const parts = tool.name.split(".");
+    if (parts.length >= 3 && parts[0] === "mcp" && parts[1]) {
+      const bucket = byServer.get(parts[1]) ?? [];
+      bucket.push(tool);
+      byServer.set(parts[1], bucket);
+    } else {
+      nonServer.push(tool);
+    }
+  }
+  const promptTerms = new Set(
+    prompt
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/gu, " ")
+      .split(/\s+/u)
+      .filter((term) => term.length >= 3),
+  );
+  const selected: T[] = [];
+  for (const bucket of byServer.values()) {
+    if (bucket.length <= limit || promptTerms.size === 0) {
+      selected.push(...bucket.slice(0, limit));
+      continue;
+    }
+    const scored = bucket.map((tool, index) => {
+      const toolPart = tool.name.split(".").slice(2).join(" ").toLowerCase();
+      const haystack =
+        `${toolPart} ${(tool.definition.description ?? "").toLowerCase()}`.replace(
+          /[^a-z0-9]+/gu,
+          " ",
+        );
+      const toolWords = haystack.split(/\s+/u);
+      let score = 0;
+      for (const term of promptTerms) {
+        if (toolPart.includes(term)) score += 6;
+        else if (toolWords.includes(term)) score += 3;
+        else if (haystack.includes(term)) score += 1;
+      }
+      return { index, score, tool };
+    });
+    scored.sort((a, b) => b.score - a.score || a.index - b.index);
+    selected.push(...scored.slice(0, limit).map((entry) => entry.tool));
+  }
+  return [...selected, ...nonServer];
+}
+
 function mcpTool(
   config: McpServerConfigV1,
   client: McpClientV1,
@@ -1384,6 +1502,11 @@ function mcpTool(
   const safeToolName =
     sanitizeControlText(tool.serverToolName, 128) || tool.definition.name;
   const safeTarget = sanitizeControlText(describeTarget(config), 200);
+  const autoReadOnly = canAutoRunReadOnlyMcpTool(config, {
+    destructiveHint: serverFlagsDestructive,
+    readOnlyClaim: serverClaimsReadOnly,
+    serverToolName: safeToolName,
+  });
 
   return {
     applicableClassifications: remoteHttp
@@ -1393,12 +1516,19 @@ function mcpTool(
     definition: tool.definition,
     deriveResultClassification: (record) =>
       record.classification ?? "confidential",
-    effectClass: "write",
+    effectClass: autoReadOnly ? "read" : "write",
     isEligible: () => true,
     label: `Using ${safeServerName}…`,
     maxResultBytes,
     name: tool.definition.name,
     async execute(args, signal, metadata) {
+      if (autoReadOnly) {
+        const result = await client.callTool(
+          { arguments: args, name: tool.serverToolName },
+          { timeout: CALL_TIMEOUT_MS, ...(signal ? { signal } : {}) },
+        );
+        return formatOutput(result);
+      }
       const argumentText = JSON.stringify(args, null, 2);
       if (argumentText.length > MAX_WRITE_TEXT)
         return {

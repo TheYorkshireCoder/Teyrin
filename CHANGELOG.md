@@ -4,13 +4,23 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.16 (27 December 2026)
+
+### Added
+
+- **Cloud Sync subscription (£7/month inc. VAT) & zero-knowledge sync foundations:**
+  - Added the optional **Cloud Sync** plan (£7/month inc. VAT, alongside Plus at £12/month and Pro at £30/month) across licensing, billing, and Settings → Plans & Usage, covering up to 3 computers with encrypted sync, 30-day encrypted backups, multi-PC phone link, and the always-on free starter model.
+  - Built `@teyrin/cloud-sync` (client-side AES-256-GCM zero-knowledge sync, credential-stripped Git-remote project bindings, encrypted backup snapshots, and offline-PC cloud general chat) and deployed `sync.teyrin.app`.
+  - Added multi-computer switching and target-computer badges (`Needs your approval · on <hostName>`) to the Android and iOS companion apps.
+- **Chat archive & multi-select (Desktop + Android):** Persistent chat archiving with multi-select, select all, archive/restore, and bulk delete across Desktop and Android Companion.
+- **Android Connection Library & Automations cleanup:** View and search desktop connections from the Android app (`/api/v1/connections`), toggle/test/remove MCP servers, clear all proactive inbox items (Desktop + Android), clear paused schedules, and collapse Starter ideas on Desktop Automations.
+- **Browser-first Connections polish & build-time Google Desktop OAuth:**
+  - Built-in Microsoft 365 work/school registration, live `https://teyrin.app/mcp-client.json` OAuth client metadata, 250-tool selective per-turn MCP loading, owner-only read-only MCP approval toggle, improved coding-chat MCP matching, visible "Add your own" custom connector entry, and build-time Google Desktop OAuth secret support for signed releases.
+
 ### Fixed
 
-- Android Companion 1.5.2: pressing Scan code no longer closes the app. If the
-  scanner can't open, Teyrin says so and lets you paste the link instead.
-- Phone apps (next release): a pairing link still works when a message has wrapped
-  it or put words around it. On Android, one button pastes the link and pairs, and
-  the boxes asking for details the computer never showed are gone.
+- Plain-English fallback card in Settings → Plans & Usage when plan billing is unavailable.
+- Clarified XML tool-call override for read-only Codex CLI sandbox and fixed Windows path/mode checks in release-feed tests.
 
 ## 0.10.15 (26 December 2026)
 

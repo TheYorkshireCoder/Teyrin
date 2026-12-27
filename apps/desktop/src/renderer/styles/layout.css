@@ -603,8 +603,8 @@ button:disabled {
   padding: 2px 8px;
   border: var(--teyrin-border-width) solid var(--teyrin-border);
   border-radius: var(--teyrin-radius-xs);
-  background: var(--teyrin-surface-subtle);
-  color: var(--teyrin-text);
+  background: var(--teyrin-surface-sunken);
+  color: var(--teyrin-ink);
   font-size: var(--teyrin-text-xs);
   font-weight: 500;
 }

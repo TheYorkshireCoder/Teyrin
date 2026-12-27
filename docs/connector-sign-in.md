@@ -1,45 +1,38 @@
 # Connector sign-in
 
-Teyrin's aim is the same as any good connector experience: click the service,
-sign in through a browser you already trust, done. No API keys typed into the
-app.
+Choose **Settings → Connections**, select a service and use its browser sign-in when available. Review the provider, account and requested access in your browser. If you cancel, the app should preserve the previous connection. Use **Sign in again** for an expired MCP session.
 
-GitHub, Google, Microsoft and Notion reach that today. Teyrin's Google and
-Microsoft registrations have their own limits on who may use them; see step 7 of
-[the Mac release path](release-mac.md) for Google.
+## Sign-in options by service
 
-| Connector     | How it signs in                      | Needs Teyrin to register? |
-| ------------- | ------------------------------------ | ------------------------- |
-| Microsoft 365 | Delegated browser consent            | No                        |
-| Notion        | Browser, dynamic client registration | No                        |
-| Google        | Browser, OAuth with PKCE             | Done                      |
-| GitHub        | Browser, OAuth device flow           | Done                      |
-| Cloudflare    | Browser, OAuth                       | **Yes**                   |
-| Sentry        | Browser, OAuth                       | **Yes**                   |
-| Supabase      | Browser, OAuth                       | **Yes**                   |
+| Connection                                    | Recommended route                                                  | When additional setup is needed                                                                                                                                                       |
+| --------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub and Notion                             | GitHub device authorisation or Notion browser consent              | Choose the repositories or Notion pages to share.                                                                                                                                     |
+| Gmail, Google Drive and Google Calendar       | Shared Google consent                                              | Requires the matching Google Desktop OAuth credentials in the main process. Google verification and test-account eligibility still apply. See [the Mac release path](release-mac.md). |
+| Outlook, Hotmail and Microsoft 365            | Microsoft work or school sign-in                                   | Personal accounts need a compatible registration. Manage Outlook mail and OneDrive under Microsoft 365. Calendar permissions are separate.                                            |
+| Airtable, Context7, Pipedrive and GitLab.com  | Hosted MCP sign-in                                                 | Provider eligibility, plan and administrator settings apply. Context7 also supports a separate public endpoint.                                                                       |
+| Cloudflare, Supabase and Sentry               | Hosted MCP sign-in                                                 | Native account integrations are separate. Sentry’s native project option remains available.                                                                                           |
+| Vercel and Netlify                            | Hosted MCP sign-in                                                 | The separate direct deployment tools still require their own deployment credentials.                                                                                                  |
+| Salesforce                                    | Enter the organisation’s hosted MCP URL and select browser sign-in | The administrator must enable a compatible OAuth client.                                                                                                                              |
+| Slack, Asana and HubSpot                      | Check the registered app requirements with the administrator first | A public client ID alone may be insufficient. Teyrin does not accept a confidential OAuth client secret in the MCP drawer.                                                            |
+| Other mail, calendar feeds and local programs | Use a provider’s browser option where offered                      | IMAP, CalDAV, private calendar feeds and local programs can require separate credentials or configuration.                                                                            |
 
-## Why three of them still ask for a token
+Microsoft 365 defaults to Teyrin’s work and school registration. A saved custom app takes precedence over deployment settings. A deployment can supply `TEYRIN_MICROSOFT_CLIENT_ID` and optionally `TEYRIN_MICROSOFT_TENANT_ID`. The tenant must match the accounts supported by the app registration. The default Microsoft sign-in requests profile, mail and file access. SharePoint requires a separate consent step.
 
-Browser sign-in requires the application to be registered with the provider
-first, and that registration belongs to Teyrin rather than to a user. Notion is
-the exception because its authorisation server offers dynamic client
-registration, so Teyrin registers itself at the moment of connecting. The others
-have no such endpoint, so somebody has to create one application per provider,
-once, under a Teyrin account.
+### Custom MCP
 
-This is the same shape as any product offering one-click connectors: the vendor
-registered the applications, which is why the user never sees a client
-identifier.
+Go to **Settings → Connections → ⋯ → Add your own**, choose a remote server and enter the HTTPS MCP address. Browser sign-in is the default. The registry under **For developers → Find more connections** opens the same form. Verify the publisher and address before proceeding. A registry listing does not guarantee browser support.
 
-Until that is done, those connectors offer "Connect with a token" and say why.
-They do not silently present a token box as though it were the intended
-experience.
+If a provider explicitly requires an API token, use the separate secure entry option. For a custom header use **For developers → MCP servers**. For local programs enter one argument per line and variable names only. Teyrin asks for the values separately. Never put credentials in server URLs, commands or arguments.
 
-## Registering them
+### Compatibility checks
 
-Each registration produces a public client identifier. There is no secret to
-protect: Teyrin connects as a public client and uses PKCE or the device flow, so
-nothing confidential is shipped in the package.
+Run `node scripts/check-connectors-health.mjs` to check public endpoints and registration metadata. A responding address does not establish a working account connection. With an authorised test account, check browser consent, a permitted read, cancellation, expiry, reconnect and revocation before promising compatibility.
+
+## Native connector registrations
+
+The following registration notes apply to the native provider integrations. Hosted MCP services have a separate browser flow.
+
+Use public client registrations with PKCE or device authorisation where supported. Keep credentials in the main process. Never ship a confidential provider secret in the package.
 
 | Provider   | Register at                                | Redirect / flow                               |
 | ---------- | ------------------------------------------ | --------------------------------------------- |

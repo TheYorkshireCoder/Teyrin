@@ -54,6 +54,7 @@ import {
 import type { CodingVerificationTracker } from "./coding-verification.js";
 import type { CommandOutputBufferStoreV1 } from "./command-output-evidence.js";
 import { planUpdateTool } from "./plan-tool.js";
+import { selectRelevantMcpTools } from "./mcp-hub.js";
 import { createOwnerSkillsContext } from "./skill-tools.js";
 
 /**
@@ -607,7 +608,72 @@ export function wantsDocumentsInCoding(
   return intent.hasDocumentIntent && !intent.hasCodingIntent;
 }
 
-function isMcpToolExplicitlyRequested(
+const MCP_NAME_STOP_WORDS = new Set([
+  "api",
+  "app",
+  "cloud",
+  "com",
+  "connector",
+  "data",
+  "dev",
+  "docs",
+  "io",
+  "mcp",
+  "my",
+  "net",
+  "org",
+  "server",
+  "service",
+  "the",
+  "tool",
+  "tools",
+]);
+
+const MCP_INTENT_SERVER_RULES: readonly {
+  readonly promptRe: RegExp;
+  readonly serverRe: RegExp;
+}[] = [
+  {
+    promptRe:
+      /\b(?:tickets?|issues?|backlog|sprint|assigned\s+to\s+me|kanban|board|epics?)\b/iu,
+    serverRe:
+      /(?:linear|jira|asana|clickup|monday|todoist|gitlab|atlassian|youtrack|shortcut)/iu,
+  },
+  {
+    promptRe:
+      /\b(?:error\s+customers?\s+hit|production\s+errors?|exceptions?|stack\s+traces?|crashes?|alerts?|incidents?)\b/iu,
+    serverRe:
+      /(?:sentry|datadog|honeycomb|posthog|newrelic|pagerduty|bugsnag)/iu,
+  },
+  {
+    promptRe:
+      /\b(?:workers?\s+logs?|cloudflare|wrangler|r2|d1|durable\s+objects?)\b/iu,
+    serverRe: /(?:cloudflare)/iu,
+  },
+  {
+    promptRe: /\b(?:deployments?|preview\s+urls?|build\s+logs?)\b/iu,
+    serverRe: /(?:vercel|netlify|railway|cloudflare)/iu,
+  },
+  {
+    promptRe: /\b(?:tables?\s+in|sql|database|schema|postgres|migrations?)\b/iu,
+    serverRe: /(?:neon|supabase|postgres|prisma|planetscale|dbhub)/iu,
+  },
+  {
+    promptRe:
+      /\b(?:react\s+docs|library\s+docs|framework\s+docs|api\s+docs)\b/iu,
+    serverRe: /(?:context7|deepwiki|microsoft_learn)/iu,
+  },
+];
+
+function normalizeMcpMatchText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+export function isMcpToolExplicitlyRequested(
   toolName: string,
   prompt: string,
 ): boolean {
@@ -615,17 +681,37 @@ function isMcpToolExplicitlyRequested(
   const lowerPrompt = prompt.toLowerCase();
   if (lowerPrompt.includes(toolName.toLowerCase())) return true;
   const parts = toolName.toLowerCase().split(".");
+  if (parts.length < 2 || parts[0] !== "mcp" || !parts[1]) return false;
+  const serverSlug = parts[1];
+  const normalizedPrompt = ` ${normalizeMcpMatchText(prompt)} `;
+  const normalizedServer = normalizeMcpMatchText(serverSlug);
+  if (!normalizedServer || normalizedServer.length < 3) return false;
+
+  // 1. Exact phrase match treating spaces, dots, hyphens, and underscores alike
+  //    (e.g. "monday.com" -> "monday com", "Hugging Face" -> "hugging face",
+  //    "My Company Tools" -> "my company tools").
+  if (normalizedPrompt.includes(` ${normalizedServer} `)) return true;
+
+  // 2. Match any distinctive word from multi-word server slugs (e.g. "cloudflare"
+  //    from "cloudflare_observability", or "company" from "my_company_tools").
+  const serverWords = normalizedServer
+    .split(" ")
+    .filter((word) => word.length >= 4 && !MCP_NAME_STOP_WORDS.has(word));
   if (
-    parts.length >= 2 &&
-    parts[0] === "mcp" &&
-    parts[1] &&
-    parts[1].length >= 3
+    serverWords.length > 0 &&
+    serverWords.some((word) => normalizedPrompt.includes(` ${word} `))
   ) {
-    return new RegExp(
-      `\\b${parts[1].replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\b`,
-      "i",
-    ).test(prompt);
+    return true;
   }
+
+  // 3. Domain-intent match for connected ticket, error, log, deployment, and
+  //    database services without leaking unrelated tools into normal coding prompts.
+  for (const rule of MCP_INTENT_SERVER_RULES) {
+    if (rule.serverRe.test(serverSlug) && rule.promptRe.test(prompt)) {
+      return true;
+    }
+  }
+
   return false;
 }
 
@@ -1954,18 +2040,21 @@ export async function assembleChatTurnToolsAndContext(
             })
           : []),
         ...(!options?.scheduledReadOnly && options?.approveWrite
-          ? await (
-              await rtMcpHub(ctx)
-            ).tools(
-              rtWriteGate(
-                ctx,
-                taskId,
-                options.approveWrite,
-                onWriteDeclined,
-                options.evaluateApprovalPolicy,
-                options.isApprovalDenied,
+          ? selectRelevantMcpTools(
+              await (
+                await rtMcpHub(ctx)
+              ).tools(
+                rtWriteGate(
+                  ctx,
+                  taskId,
+                  options.approveWrite,
+                  onWriteDeclined,
+                  options.evaluateApprovalPolicy,
+                  options.isApprovalDenied,
+                ),
+                maxResultBytes,
               ),
-              maxResultBytes,
+              chat.prompt,
             )
           : []),
         ...(options?.scheduledReadOnly

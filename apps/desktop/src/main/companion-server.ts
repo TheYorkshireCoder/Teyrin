@@ -30,7 +30,6 @@ import type {
   CompanionChatCancelRequestV1,
   CompanionChatStartRequestV1,
   CompanionCodeWorkspacesResponseV1,
-  CompanionConnectionItemV1,
   CompanionConnectionsResponseV1,
   CompanionConversationDetailV1,
   CompanionConversationSummaryV1,
@@ -1627,7 +1626,9 @@ export class CompanionServerV1 {
         /^\/api\/v1\/connections\/([^/]+)\/toggle$/u.exec(path);
       if (method === "POST" && connectionToggleMatch) {
         if (!this.#bridge.toggleConnection) {
-          sendJson(res, 503, { error: "Connection management is unavailable." });
+          sendJson(res, 503, {
+            error: "Connection management is unavailable.",
+          });
           return;
         }
         const body = asPlainObject(await readJsonBody(req, SMALL_BODY_BYTES));

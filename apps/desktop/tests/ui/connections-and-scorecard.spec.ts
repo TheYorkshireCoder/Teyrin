@@ -178,12 +178,12 @@ test("Connections app directory renders 25+ SVG brand logos, filters by category
     "Let Teyrin work with your email, calendar, files and apps.",
   );
 
-  // 1. All 31 separated apps render with crisp SVG brand logos; verified/one-click apps
-  //    are front-and-center while requires_registered_app connectors (Slack, Stripe,
-  //    HubSpot, Vercel) start tucked under the expandable Custom app connectors section.
+  // 1. All 30 separated apps render with crisp SVG brand logos (dead Spotify removed);
+  //    verified/one-click apps are front-and-center while requires_registered_app
+  //    connectors start tucked under the expandable Custom app connectors section.
   const rows = page.locator("article.conn-row");
-  await expect(rows).toHaveCount(31);
-  await expect(page.locator("svg[data-brand-logo]")).toHaveCount(31);
+  await expect(rows).toHaveCount(30);
+  await expect(page.locator("svg[data-brand-logo]")).toHaveCount(30);
   await expect(page.locator('svg[data-brand-logo="gmail"]')).toBeVisible();
   await expect(
     page.locator('svg[data-brand-logo="google_calendar"]').first(),
@@ -239,7 +239,7 @@ test("Connections app directory renders 25+ SVG brand logos, filters by category
     page.locator('article[data-connector-id="figma"]'),
   ).toBeVisible();
   await search.fill("");
-  await expect(rows).toHaveCount(31);
+  await expect(rows).toHaveCount(30);
 
   // 3. Google error recovery & custom OAuth Client ID/Secret drawer
   const googleCard = page.locator('article[data-connector-id="google_drive"]');
@@ -290,6 +290,17 @@ test("Connections app directory renders 25+ SVG brand logos, filters by category
     name: "Context7 setup",
   });
   await expect(context7Drawer).toBeVisible();
+  await expect(
+    context7Drawer.getByRole("button", {
+      name: "Connect with browser sign-in",
+    }),
+  ).toBeVisible();
+  await context7Drawer
+    .getByRole("button", { name: "Use public access or API key" })
+    .click();
+  await expect(context7Drawer.getByLabel("MCP server URL")).toHaveValue(
+    "https://mcp.context7.com/mcp",
+  );
   // The token is typed in Teyrin's secure key window, not in the drawer.
   await expect(context7Drawer.locator('input[type="password"]')).toHaveCount(0);
   await expect(context7Drawer.getByLabel(/Needs an API token/u)).toBeChecked();
@@ -601,7 +612,7 @@ test("R2 #9: Official MCP Registry browser searches remote HTTPS servers, labels
         description: "Community remote documentation lookup server over HTTPS.",
         endpointUrl: "https://mcp.community-docs.example/mcp",
         id: "community/docs-server",
-        name: "Community Docs",
+        name: "Community / Docs",
         transport: "http" as const,
         verifiedByTeyrin: false,
         version: "0.4.1",
@@ -627,6 +638,14 @@ test("R2 #9: Official MCP Registry browser searches remote HTTPS servers, labels
           refresh: async () => ({ resources: [] }),
         },
         mcp: {
+          connectOAuth: async (input: { name: string; url: string }) => {
+            if (
+              input.name !== "Community Docs" ||
+              input.url !== "https://mcp.community-docs.example/mcp"
+            )
+              throw new Error("Unexpected server");
+            throw new Error("Browser consent cancelled");
+          },
           add: async (server: {
             name: string;
             transport: "http" | "stdio";
@@ -736,6 +755,20 @@ test("R2 #9: Official MCP Registry browser searches remote HTTPS servers, labels
     "https://mcp.community-docs.example/mcp",
   );
 
+  // The same browser-first form also preserves the unauthenticated route.
+  await expect(
+    prefillDrawer.getByRole("button", { name: "Sign in & connect" }),
+  ).toBeInViewport();
+  await prefillDrawer
+    .getByRole("button", { name: "Sign in & connect" })
+    .click();
+  await expect(prefillDrawer.getByRole("alert")).toContainText(
+    "Browser consent cancelled",
+  );
+  await expect(prefillDrawer.getByLabel("Remote MCP server URL")).toHaveValue(
+    "https://mcp.community-docs.example/mcp",
+  );
+  await prefillDrawer.getByRole("radio", { name: /API key/ }).click();
   // Submit prefilled connector
   await prefillDrawer.getByRole("button", { name: "Add connector" }).click();
   await expect(

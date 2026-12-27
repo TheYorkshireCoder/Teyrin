@@ -138,5 +138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setBackgroundAlerts(enabled: Boolean) = repository.setBackgroundAlerts(enabled)
     fun setBypassPermissions(enabled: Boolean) = repository.setBypassPermissions(enabled)
     fun clearFeedback() = repository.clearFeedback()
+    fun switchComputer(deviceId: String) = repository.switchComputer(deviceId)
+    fun removeComputer(deviceId: String) = repository.removeComputer(deviceId)
     fun unpair() = repository.unpair()
 }

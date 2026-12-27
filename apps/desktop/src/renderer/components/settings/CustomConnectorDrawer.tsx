@@ -1,41 +1,35 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
+import { parseEnvNames } from "../../mcp-settings";
 import { errorMessage } from "../../types/app";
 
 export interface CustomConnectorDrawerProps {
+  readonly preset?: {
+    readonly name: string;
+    readonly url: string;
+    readonly verifiedByTeyrin: boolean;
+  } | null;
   readonly onAdded: (server: McpServerView) => Promise<void> | void;
   readonly onClose: () => void;
   readonly onStatusMessage: (message: string | null) => void;
 }
 
-function parseArgs(raw: string): readonly string[] {
-  return raw.trim().split(/\s+/u).filter(Boolean);
-}
-
-function parseKeyValueLines(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of raw.split(/\r?\n/u)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    const val = trimmed.slice(eq + 1).trim();
-    if (key) out[key] = val;
-  }
-  return out;
-}
-
 export function CustomConnectorDrawer({
+  preset,
   onAdded,
   onClose,
   onStatusMessage,
 }: CustomConnectorDrawerProps) {
   const [transport, setTransport] = useState<"http" | "stdio">("http");
   const [httpAuthMode, setHttpAuthMode] = useState<"oauth" | "token">("oauth");
-  const [name, setName] = useState("");
-  const [url, setUrl] = useState("");
+  const [name, setName] = useState(preset?.name ?? "");
+  const [url, setUrl] = useState(preset?.url ?? "");
+  const nameInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    nameInput.current?.focus({ preventScroll: true });
+    nameInput.current?.closest("section")?.scrollIntoView({ block: "nearest" });
+  }, [preset]);
   const [clientId, setClientId] = useState("");
   const [needsToken, setNeedsToken] = useState(false);
   const [command, setCommand] = useState("");
@@ -54,7 +48,9 @@ export function CustomConnectorDrawer({
 
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setErrorText("Enter a connector name (e.g. Coros, FieldRadar, Pocket).");
+      setErrorText(
+        "Enter a connector name (e.g. Company wiki, Internal tracker).",
+      );
       return;
     }
 
@@ -81,26 +77,17 @@ export function CustomConnectorDrawer({
             url: trimmedUrl,
             ...(trimmedClientId ? { clientId: trimmedClientId } : {}),
           });
-          const servers = (await mcp.list?.()) ?? [];
-          const server: McpServerView = servers.find(
-            (item) =>
-              (result && "serverId" in result && item.id === result.serverId) ||
-              item.name === trimmedName ||
-              item.target === trimmedUrl,
-          ) ?? {
-            enabled: true,
-            envNames: [],
-            headerNames: [],
-            id:
-              (result && "serverId" in result && result.serverId) ||
-              trimmedName,
-            name: trimmedName,
-            status: "ready",
-            target: trimmedUrl,
-            tools: [],
-            transport: "http",
-          };
-          onStatusMessage(`${server.name} connected via browser sign-in.`);
+          const server = (await mcp.list()).find(
+            (item) => item.id === result.serverId,
+          );
+          if (!result.connected || server?.status !== "ready") {
+            if (server) await onAdded(server);
+            setErrorText(
+              "Sign-in finished, but the tools are not ready. Check the connection and try again.",
+            );
+            return;
+          }
+          onStatusMessage(server.name + " connected via browser sign-in.");
           await onAdded(server);
           onClose();
         } catch (error) {
@@ -167,15 +154,18 @@ export function CustomConnectorDrawer({
     setErrorText(null);
     onStatusMessage(null);
     try {
-      const args = parseArgs(argsDraft);
-      const env = parseKeyValueLines(envDraft);
-      const server = await mcp.add({
-        name: trimmedName,
-        transport: "stdio",
-        command: trimmedCmd,
-        ...(args.length > 0 ? { args } : {}),
-        ...(Object.keys(env).length > 0 ? { env } : {}),
-      });
+      const args = argsDraft
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const envNames = parseEnvNames(envDraft);
+      const local = { name: trimmedName, command: trimmedCmd, args };
+      if (envNames.length && !mcp.addLocalWithSecrets) {
+        throw new Error("Secure value entry is unavailable in this build.");
+      }
+      const server = envNames.length
+        ? await mcp.addLocalWithSecrets!({ ...local, envNames })
+        : await mcp.add({ ...local, transport: "stdio" });
       onStatusMessage(`${server.name} added to your active connectors.`);
       await onAdded(server);
       onClose();
@@ -190,6 +180,7 @@ export function CustomConnectorDrawer({
 
   return (
     <section
+      data-testid={preset ? "registry-prefill-drawer" : undefined}
       aria-label="Add custom connector"
       className="conn-drawer conn-custom-drawer"
     >
@@ -199,8 +190,15 @@ export function CustomConnectorDrawer({
             Add custom connector (MCP)
           </strong>
           <p className="conn-drawer__hint">
-            Paste any remote MCP URL (like <code>https://mcp.coros.com</code>)
-            or configure a local stdio MCP command.
+            {preset
+              ? "Check the publisher and address before signing in. "
+              : "Use the HTTPS address from your provider or run a local MCP server."}
+            {preset &&
+              (preset.verifiedByTeyrin &&
+              preset.url === url &&
+              name === preset.name
+                ? "Known endpoint"
+                : "Unverified community server")}
           </p>
         </div>
         <button
@@ -235,7 +233,9 @@ export function CustomConnectorDrawer({
           type="button"
         >
           <strong>Remote MCP URL</strong>
-          <span>HTTPS endpoint (Coros, FieldRadar, Pocket, custom APIs)</span>
+          <span>
+            HTTPS endpoint (Company wiki, Internal tracker, custom APIs)
+          </span>
         </button>
         <button
           aria-checked={transport === "stdio"}
@@ -261,7 +261,9 @@ export function CustomConnectorDrawer({
           <input
             disabled={busy}
             onChange={(event) => setName(event.target.value)}
-            placeholder="e.g. Coros, FieldRadar, Pocket"
+            ref={nameInput}
+            maxLength={40}
+            placeholder="e.g. Research tools"
             required
             value={name}
           />
@@ -299,7 +301,7 @@ export function CustomConnectorDrawer({
                   role="radio"
                   type="button"
                 >
-                  <strong>Sign in in browser (OAuth)</strong>
+                  <strong>Browser sign-in (OAuth)</strong>
                   <span>Opens your browser to sign in with OAuth</span>
                 </button>
                 <button
@@ -363,11 +365,11 @@ export function CustomConnectorDrawer({
                 />
               </label>
               <label className="conn-drawer__field">
-                <span>Arguments (space-separated)</span>
-                <input
+                <span>Arguments (one per line)</span>
+                <textarea
                   disabled={busy}
                   onChange={(event) => setArgsDraft(event.target.value)}
-                  placeholder="-y @modelcontextprotocol/server-..."
+                  placeholder="One argument per line"
                   spellCheck={false}
                   value={argsDraft}
                 />
@@ -375,12 +377,13 @@ export function CustomConnectorDrawer({
             </div>
             <label className="conn-drawer__field">
               <span>
-                Environment variables (optional, one KEY=VALUE per line)
+                Environment variable names, one per line. Enter values only in
+                the secure window.
               </span>
               <textarea
                 disabled={busy}
                 onChange={(event) => setEnvDraft(event.target.value)}
-                placeholder="API_KEY=..."
+                placeholder="API_KEY"
                 rows={2}
                 spellCheck={false}
                 value={envDraft}

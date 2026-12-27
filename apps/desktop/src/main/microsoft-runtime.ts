@@ -7,7 +7,7 @@ import {
   DEFAULT_MICROSOFT_TENANT_MODE,
   isConsumersOnlyMicrosoftTenant,
   normalizeMicrosoftTenantId,
-  resolveMicrosoftEnvConfiguration,
+  resolveMicrosoftDesktopConfiguration,
   resolveMicrosoftSignInTenant,
   supportsPersonalMicrosoftAccounts,
   type MicrosoftTenantModeV1,
@@ -208,21 +208,13 @@ export class MicrosoftDesktopRuntime {
    * Never returns the full raw clientId or any token/secret to the renderer.
    */
   oauthStatus(): MicrosoftOAuthConfigStatusView {
-    if (this.#configuration) {
+    const active = this.#effectiveConfiguration();
+    if (active) {
       return {
-        clientIdHint: formatMicrosoftClientIdHint(this.#configuration.clientId),
+        clientIdHint: formatMicrosoftClientIdHint(active.clientId),
         configured: true,
-        source: "custom",
-        tenantId: this.#configuration.tenantId,
-      };
-    }
-    const envConfig = resolveMicrosoftEnvConfiguration();
-    if (envConfig) {
-      return {
-        clientIdHint: formatMicrosoftClientIdHint(envConfig.clientId),
-        configured: true,
-        source: "env",
-        tenantId: envConfig.tenantId,
+        source: active.source,
+        tenantId: active.tenantId,
       };
     }
     return {
@@ -284,8 +276,8 @@ export class MicrosoftDesktopRuntime {
     return this.getState();
   }
 
-  #effectiveConfiguration(): MicrosoftConfigurationInput | undefined {
-    return this.#configuration ?? resolveMicrosoftEnvConfiguration();
+  #effectiveConfiguration() {
+    return resolveMicrosoftDesktopConfiguration(this.#configuration);
   }
 
   /**

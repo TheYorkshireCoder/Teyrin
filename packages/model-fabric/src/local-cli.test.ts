@@ -2295,41 +2295,48 @@ test("formatModelRequestAsCliPrompt and codex-cli keep --sandbox read-only while
     name,
   });
 
-  // Read-only code inspection tools should NOT emit the edit/test sandbox override note.
-  const readOnlyPrompt = formatModelRequestAsCliPrompt(
+  // Purely non-host tools (e.g. web search) should NOT emit the local-computer override note.
+  const webOnlyPrompt = formatModelRequestAsCliPrompt(
     {
       ...baseReq,
       toolChoice: "auto",
-      tools: [tool("code.read"), tool("code.glob"), tool("code.grep")],
+      tools: [tool("web.search")],
     },
     { toolCallNonce: "deadbeef" },
   );
   assert.equal(
-    readOnlyPrompt.includes(
-      "Note: Your local CLI sandbox is intentionally read-only",
+    webOnlyPrompt.includes(
+      "IMPORTANT: Your local CLI sandbox is intentionally read-only",
     ),
     false,
   );
 
-  // Offered write/verification tools MUST emit the explicit sandbox guidance.
-  for (const writeOrVerifyTool of [
+  // Offered workspace, browser, computer, or document tools MUST emit the explicit sandbox guidance.
+  for (const hostActionTool of [
+    "code.read",
     "code.replace",
     "code.edit",
     "code.write",
     "code.delete",
     "code.test",
     "code.run",
+    "browser.open",
+    "computer.screenshot",
+    "documents.create",
   ]) {
     const promptDefaultTag = formatModelRequestAsCliPrompt({
       ...baseReq,
       toolChoice: "auto",
-      tools: [tool("code.read"), tool(writeOrVerifyTool)],
+      tools: [tool(hostActionTool)],
     });
     assert.ok(
       promptDefaultTag.includes(
-        "Note: Your local CLI sandbox is intentionally read-only, so do NOT try to edit files directly or claim the workspace is read-only. You MUST emit <teyrin_tool_call> calls for the offered `code.*` edit and test tools above—Teyrin executes those approved tools on the workspace and returns their results to you.",
-      ),
-      `Expected read-only sandbox guidance for ${writeOrVerifyTool}`,
+        "IMPORTANT: Your local CLI sandbox is intentionally read-only",
+      ) &&
+        promptDefaultTag.includes(
+          "emit <teyrin_tool_call> blocks for the listed Teyrin tools",
+        ),
+      `Expected read-only sandbox guidance for ${hostActionTool}`,
     );
   }
 
@@ -2390,7 +2397,7 @@ test("formatModelRequestAsCliPrompt and codex-cli keep --sandbox read-only while
   assert.ok(capturedArgs.includes("mcp_servers={}"));
   assert.ok(
     childRef?.stdinText.includes(
-      "You MUST emit <teyrin_tool_call_cafe1234> calls for the offered `code.*` edit and test tools above",
+      "emit <teyrin_tool_call_cafe1234> blocks for the listed Teyrin tools",
     ),
   );
   const completed = events.find((ev) => ev.type === "response.completed");

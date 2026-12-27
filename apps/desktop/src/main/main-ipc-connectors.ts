@@ -84,7 +84,17 @@ function canonicalEndpointKey(urlString: string): string | undefined {
   try {
     const parsed = assertPublicHttpsUrlSync(urlString, "MCP endpoint URL");
     const cleanPath = parsed.pathname.replace(/\/+$/u, "");
-    return `${parsed.origin.toLowerCase()}${cleanPath.toLowerCase()}`;
+    const sortedParams = [...parsed.searchParams.entries()]
+      .sort(([aKey, aVal], [bKey, bVal]) =>
+        aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey),
+      )
+      .map(
+        ([key, value]) =>
+          `${encodeURIComponent(key.toLowerCase())}=${encodeURIComponent(value)}`,
+      )
+      .join("&");
+    const querySuffix = sortedParams ? `?${sortedParams}` : "";
+    return `${parsed.origin.toLowerCase()}${cleanPath.toLowerCase()}${querySuffix}`;
   } catch {
     return undefined;
   }
@@ -1612,6 +1622,17 @@ export function registerMcpAndPersonalConnectorsIpc(ctx: MainIpcContext): void {
       return requireFounderRuntime().setMcpServerEnabled(
         record["id"],
         record["enabled"],
+      );
+    },
+  );
+  secureHandle(
+    "teyrin:mcp:set-allow-read-only",
+    "preferences.write",
+    (input: unknown) => {
+      const record = (input ?? {}) as Record<string, unknown>;
+      return requireFounderRuntime().setMcpServerAllowReadOnly(
+        record["id"],
+        record["allow"],
       );
     },
   );

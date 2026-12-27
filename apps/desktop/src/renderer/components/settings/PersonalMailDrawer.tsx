@@ -162,6 +162,7 @@ export interface PersonalMailDrawerProps {
   readonly isBusy: boolean;
   readonly onBusyChange: (busy: boolean) => void;
   readonly onClose: () => void;
+  readonly microsoftSignIn?: React.ReactNode;
   readonly onGoogleConnect?: () => Promise<void>;
   readonly onGoogleDisconnect?: (connectionId: string) => Promise<void>;
   readonly onGoogleOAuthSaved?: (next: GoogleOAuthConfigStatusView) => void;
@@ -179,6 +180,7 @@ export function PersonalMailDrawer({
   isBusy,
   onBusyChange,
   onClose,
+  microsoftSignIn,
   onGoogleConnect,
   onGoogleDisconnect,
   onGoogleOAuthSaved,
@@ -772,7 +774,8 @@ export function PersonalMailDrawer({
         </div>
       )}
 
-      {isGmailEntry ? (
+      {microsoftSignIn}
+      {isGmailEntry || microsoftSignIn ? (
         <details className="conn-oauth-details conn-mail-alt-section">
           <summary>Other ways to connect (App Password / IMAP)</summary>
           {imapFormBlock}

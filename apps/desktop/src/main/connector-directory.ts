@@ -1,7 +1,7 @@
 /**
  * Curated 1-click Connector Directory (V1).
  *
- * Combines Teyrin's 5 built-in native connectors with 41 curated MCP
+ * Combines Teyrin's 5 built-in native connectors with curated MCP
  * connectors (remote OAuth 2.1, remote token, and local stdio) so the owner
  * can browse and connect everyday tools without hunting for server URLs or
  * package names.
@@ -85,10 +85,10 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
   {
     authAvailability: "ready",
     authHint:
-      "Sign in with your Microsoft work, school, or personal Outlook/Hotmail account in the browser (common, consumers, or organizations tenant mode).",
+      "Sign in with a Microsoft work or school account. Personal accounts require a compatible Microsoft app registration.",
     category: "mail_calendar",
     description:
-      "Connect Outlook mail, Calendar events, OneDrive, and SharePoint folders with workspace-scoped grants and read/write approvals.",
+      "Read Outlook mail and OneDrive files. Enable SharePoint separately for approved folders.",
     docsUrl: "https://learn.microsoft.com/en-us/graph/overview",
     id: "microsoft",
     kind: "native",
@@ -96,7 +96,7 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
     name: "Microsoft 365",
     oneClickSupported: true,
     popular: true,
-    tagline: "Outlook, Calendar & SharePoint",
+    tagline: "Outlook, OneDrive & SharePoint",
     verifiedByTeyrin: true,
   },
   {
@@ -134,24 +134,26 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
     verifiedByTeyrin: true,
   },
   {
-    authAvailability: "manual_setup",
+    authAvailability: "ready",
     authHint:
-      "Connect with a scoped Sentry organisation token or OAuth application.",
+      "Sign in to Sentry in your browser for hosted tools. A separate project connection is optional.",
     category: "developer",
     description:
       "Investigate live exceptions, releases, linked commits, and redacted stack traces without leaving Teyrin.",
-    docsUrl: "https://docs.sentry.io/api/",
+    docsUrl: "https://mcp.sentry.dev/",
     id: "sentry",
     kind: "native",
     logoKey: "sentry",
     name: "Sentry",
-    oneClickSupported: false,
+    oneClickSupported: true,
     popular: false,
     tagline: "Error Tracking & Issues",
-    verifiedByTeyrin: true,
+    verifiedByTeyrin: false,
+    endpointUrl: "https://mcp.sentry.dev/mcp",
+    healthCheckUrl: "https://mcp.sentry.dev/mcp",
   },
 
-  // ── Curated MCP Connectors (20) ────────────────────────────────────────────
+  // ── Curated MCP Connectors ────────────────────────────────────────────
   {
     authAvailability: "requires_registered_app",
     authHint:
@@ -247,8 +249,9 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
     verifiedByTeyrin: false,
   },
   {
-    authAvailability: "ready",
-    authHint: "1-click browser sign-in via Figma's hosted MCP OAuth 2.1.",
+    authAvailability: "requires_registered_app",
+    authHint:
+      "Waiting for Figma MCP app approval. Connect with your own Figma OAuth Client ID or token in Advanced setup.",
     category: "design_data",
     description:
       "Inspect frames, design tokens, component specs, and layout details directly from Figma files.",
@@ -259,10 +262,10 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
     kind: "mcp_remote_oauth",
     logoKey: "figma",
     name: "Figma",
-    oneClickSupported: true,
+    oneClickSupported: false,
     popular: true,
     tagline: "Designs, components & tokens",
-    verifiedByTeyrin: true,
+    verifiedByTeyrin: false,
   },
   {
     authAvailability: "ready",
@@ -306,11 +309,12 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
   {
     authAvailability: "manual_setup",
     authHint:
-      "Enter your Salesforce MCP endpoint URL and an Authorization Bearer token header.",
+      "Enter the hosted MCP URL provided by your Salesforce administrator. Browser sign-in depends on your organisation’s OAuth configuration.",
     category: "finance_crm",
     description:
       "Query Salesforce accounts, opportunities, cases, and activity history from your organisation.",
-    docsUrl: "https://developer.salesforce.com/",
+    docsUrl:
+      "https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/server-urls.html",
     id: "salesforce",
     kind: "mcp_remote_token",
     logoKey: "salesforce",
@@ -321,20 +325,59 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
     verifiedByTeyrin: false,
   },
   {
-    authAvailability: "manual_setup",
+    authAvailability: "ready",
     authHint:
-      "Enter your Airtable MCP server URL and Personal Access Token in the Authorization header.",
+      "Sign in to Airtable in your browser and choose the bases you want to share.",
     category: "design_data",
     description:
       "Browse bases, query table schemas and records, and update structured trackers with approval.",
-    docsUrl: "https://airtable.com/developers/web/api/introduction",
+    docsUrl:
+      "https://support.airtable.com/articles/9897799762-using-the-airtable-mcp-server",
     id: "airtable",
-    kind: "mcp_remote_token",
+    kind: "mcp_remote_oauth",
     logoKey: "airtable",
     name: "Airtable",
-    oneClickSupported: false,
+    oneClickSupported: true,
     popular: false,
     tagline: "Bases & tables",
+    verifiedByTeyrin: false,
+    endpointUrl: "https://mcp.airtable.com/mcp",
+    healthCheckUrl: "https://mcp.airtable.com/mcp",
+  },
+  {
+    authAvailability: "ready",
+    authHint:
+      "Sign in to Pipedrive in your browser and review the requested CRM access.",
+    category: "finance_crm",
+    description: "Review deals, contacts and sales activities in Pipedrive.",
+    docsUrl: "https://support.pipedrive.com/en/article/mcp",
+    endpointUrl: "https://mcp.pipedrive.ai/mcp",
+    healthCheckUrl: "https://mcp.pipedrive.ai/mcp",
+    id: "pipedrive",
+    kind: "mcp_remote_oauth",
+    logoKey: "pipedrive",
+    name: "Pipedrive",
+    oneClickSupported: true,
+    popular: false,
+    tagline: "Sales deals & activities",
+    verifiedByTeyrin: false,
+  },
+  {
+    authAvailability: "ready",
+    authHint:
+      "Sign in to GitLab.com in your browser. Your plan and group must allow MCP access.",
+    category: "developer",
+    description: "Review GitLab projects, merge requests and pipeline results.",
+    docsUrl: "https://docs.gitlab.com/user/model_context_protocol/mcp_server/",
+    endpointUrl: "https://gitlab.com/api/v4/mcp",
+    healthCheckUrl: "https://gitlab.com/api/v4/mcp",
+    id: "gitlab",
+    kind: "mcp_remote_oauth",
+    logoKey: "gitlab",
+    name: "GitLab",
+    oneClickSupported: true,
+    popular: false,
+    tagline: "Projects, merge requests & pipelines",
     verifiedByTeyrin: false,
   },
   {
@@ -431,18 +474,18 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
   {
     authAvailability: "ready",
     authHint:
-      "Save an encrypted Vercel access token so Teyrin can deploy sites with your approval.",
+      "Sign in to Vercel in your browser for hosted tools. Direct deployments use a separate token.",
     category: "developer",
     description:
       "Check deployment statuses, inspect build and runtime logs, and review custom domains.",
-    docsUrl: "https://vercel.com/docs/mcp/vercel-mcp",
+    docsUrl: "https://vercel.com/docs/agent-resources/vercel-mcp",
     endpointUrl: "https://mcp.vercel.com",
     healthCheckUrl: "https://mcp.vercel.com",
     id: "vercel",
     kind: "mcp_remote_oauth",
     logoKey: "vercel",
     name: "Vercel",
-    oneClickSupported: false,
+    oneClickSupported: true,
     popular: false,
     tagline: "Deployments, logs & domains",
     verifiedByTeyrin: true,
@@ -450,19 +493,19 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
   {
     authAvailability: "ready",
     authHint:
-      "Save an encrypted Netlify access token so Teyrin can deploy sites with your approval.",
+      "Sign in to Netlify in your browser for hosted tools. Direct deployments use a separate token.",
     category: "developer",
     description:
       "Review sites, build logs, serverless functions, and environment status on Netlify.",
     docsUrl:
-      "https://docs.netlify.com/welcome/build-with-ai/netlify-mcp-server/",
-    endpointUrl: "https://netlify-mcp.netlify.app/mcp",
-    healthCheckUrl: "https://netlify-mcp.netlify.app/mcp",
+      "https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/",
+    endpointUrl: "https://mcp.netlify.com/mcp",
+    healthCheckUrl: "https://mcp.netlify.com/mcp",
     id: "netlify",
     kind: "mcp_remote_oauth",
     logoKey: "netlify",
     name: "Netlify",
-    oneClickSupported: false,
+    oneClickSupported: true,
     popular: false,
     tagline: "Sites, builds & functions",
     verifiedByTeyrin: true,
@@ -489,15 +532,15 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
   {
     authAvailability: "ready",
     authHint:
-      "Connect with Context7's hosted MCP endpoint (optional API key header for higher rate limits).",
+      "Sign in to Context7 in your browser. You can also use the public endpoint without signing in.",
     category: "knowledge",
     description:
       "Fetch live, version-accurate documentation and code examples for libraries and frameworks.",
-    docsUrl: "https://context7.com/docs",
-    endpointUrl: "https://mcp.context7.com/mcp",
-    healthCheckUrl: "https://mcp.context7.com/mcp",
+    docsUrl: "https://context7.com/docs/howto/oauth",
+    endpointUrl: "https://mcp.context7.com/mcp/oauth",
+    healthCheckUrl: "https://mcp.context7.com/mcp/oauth",
     id: "context7",
-    kind: "mcp_remote_token",
+    kind: "mcp_remote_oauth",
     logoKey: "context7",
     name: "Context7",
     oneClickSupported: true,
@@ -563,8 +606,9 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
     verifiedByTeyrin: true,
   },
   {
-    authAvailability: "ready",
-    authHint: "1-click browser sign-in via Canva's hosted MCP OAuth 2.1.",
+    authAvailability: "requires_registered_app",
+    authHint:
+      "Waiting for Canva MCP app approval. Connect with a registered Canva app Client ID in Advanced setup.",
     category: "design_data",
     description:
       "Find and summarise your designs, create new designs from a brief and export them, with approval before anything is changed.",
@@ -575,10 +619,10 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
     kind: "mcp_remote_oauth",
     logoKey: "canva",
     name: "Canva",
-    oneClickSupported: true,
+    oneClickSupported: false,
     popular: true,
     tagline: "Designs & brand assets",
-    verifiedByTeyrin: true,
+    verifiedByTeyrin: false,
   },
   {
     authAvailability: "ready",

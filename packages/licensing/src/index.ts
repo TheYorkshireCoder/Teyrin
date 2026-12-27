@@ -9,7 +9,8 @@ import { createPublicKey, sign, verify, type KeyObject } from "node:crypto";
  * detail.
  */
 
-export type PlanIdV1 = "business" | "personal" | "pro" | "professional";
+export type PlanIdV1 =
+  "business" | "cloud_sync" | "personal" | "pro" | "professional";
 export type PaidPlanIdV1 = Exclude<PlanIdV1, "personal">;
 
 export interface PlanV1 {
@@ -29,6 +30,14 @@ export const PLANS: Readonly<Record<PlanIdV1, PlanV1>> = {
     name: "Personal",
     summary:
       "The complete desktop application with your own API keys, local models or optional free models.",
+  },
+  cloud_sync: {
+    computersPerSeat: 3,
+    id: "cloud_sync",
+    maxSeats: 1,
+    name: "Cloud Sync",
+    summary:
+      "End-to-end encrypted multi-computer sync, 30-day encrypted backups and multi-PC phone link on up to three computers, plus always-on free models.",
   },
   professional: {
     computersPerSeat: 3,
@@ -95,11 +104,18 @@ export function isFreePlanModel(value: unknown): value is FreePlanModelIdV1 {
 }
 
 export function modelsForPlan(plan: PlanIdV1): readonly PlanModelIdV1[] {
-  return plan === "personal" ? FREE_PLAN_MODELS : PLAN_MODELS;
+  return plan === "personal" || plan === "cloud_sync"
+    ? FREE_PLAN_MODELS
+    : PLAN_MODELS;
 }
 
 export function isPaidPlanId(value: unknown): value is PaidPlanIdV1 {
-  return value === "business" || value === "pro" || value === "professional";
+  return (
+    value === "business" ||
+    value === "cloud_sync" ||
+    value === "pro" ||
+    value === "professional"
+  );
 }
 
 export interface LicenceV1 {

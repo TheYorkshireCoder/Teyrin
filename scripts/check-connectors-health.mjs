@@ -44,7 +44,12 @@ export function parseRemoteMcpDirectoryEntries(source) {
   for (const block of objectBlocks) {
     const id = extractStringField(block, "id");
     const name = extractStringField(block, "name");
-    const kind = extractStringField(block, "kind");
+    // Sentry has both a native project connector and a hosted OAuth endpoint.
+    const declaredKind = extractStringField(block, "kind");
+    const kind =
+      id === "sentry" && declaredKind === "native"
+        ? "mcp_remote_oauth"
+        : declaredKind;
     const endpointUrl = extractStringField(block, "endpointUrl");
     const healthCheckUrl = extractStringField(block, "healthCheckUrl");
     const authAvailability = extractStringField(block, "authAvailability");

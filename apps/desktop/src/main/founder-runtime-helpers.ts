@@ -1258,6 +1258,9 @@ export function storedMcpServer(
   return {
     ...checked,
     addedAt: record["addedAt"],
+    ...(record["allowReadOnlyWithoutAsking"] === true
+      ? { allowReadOnlyWithoutAsking: true }
+      : {}),
     enabled: record["enabled"],
     id: record["id"],
   };

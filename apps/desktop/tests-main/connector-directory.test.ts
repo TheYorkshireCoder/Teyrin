@@ -30,6 +30,8 @@ const EXPECTED_CURATED_MCP_IDS = [
   "hubspot",
   "salesforce",
   "airtable",
+  "pipedrive",
+  "gitlab",
   "todoist",
   "intercom",
   "discord",
@@ -42,10 +44,10 @@ const EXPECTED_CURATED_MCP_IDS = [
   "paypal",
 ] as const;
 
-test("CONNECTOR_DIRECTORY_V1 contains all 46 curated connectors with valid schema metadata", () => {
+test("CONNECTOR_DIRECTORY_V1 contains all curated connectors with valid schema metadata", () => {
   assert.ok(
-    CONNECTOR_DIRECTORY_V1.length >= 46,
-    `Expected at least 46 connectors, got ${CONNECTOR_DIRECTORY_V1.length}`,
+    CONNECTOR_DIRECTORY_V1.length >= 48,
+    `Expected at least 48 connectors, got ${CONNECTOR_DIRECTORY_V1.length}`,
   );
   assert.equal(Object.isFrozen(CONNECTOR_DIRECTORY_V1), true);
 
@@ -124,11 +126,11 @@ test("CONNECTOR_DIRECTORY_V1 contains all 46 curated connectors with valid schem
   );
   assert.equal(
     findConnectorDirectoryEntry("netlify")?.endpointUrl,
-    "https://netlify-mcp.netlify.app/mcp",
+    "https://mcp.netlify.com/mcp",
   );
   assert.equal(
     findConnectorDirectoryEntry("context7")?.endpointUrl,
-    "https://mcp.context7.com/mcp",
+    "https://mcp.context7.com/mcp/oauth",
   );
   assert.equal(
     findConnectorDirectoryEntry("paypal")?.endpointUrl,
@@ -154,7 +156,7 @@ test("CONNECTOR_DIRECTORY_V1 contains all 46 curated connectors with valid schem
     "jira",
     "confluence",
     "linear",
-    "figma",
+    "vercel",
   ] as const) {
     const entry = findConnectorDirectoryEntry(id);
     assert.equal(entry?.verifiedByTeyrin, true);
@@ -180,6 +182,24 @@ test("CONNECTOR_DIRECTORY_V1 contains all 46 curated connectors with valid schem
       getConnectorDirectory({ category }).length > 0,
       `Expected at least one connector in category ${category}`,
     );
+  }
+});
+
+test("browser-first providers use their published endpoints and retain native Sentry", () => {
+  for (const [id, url] of Object.entries({
+    airtable: "https://mcp.airtable.com/mcp",
+    pipedrive: "https://mcp.pipedrive.ai/mcp",
+    gitlab: "https://gitlab.com/api/v4/mcp",
+    context7: "https://mcp.context7.com/mcp/oauth",
+    vercel: "https://mcp.vercel.com",
+    netlify: "https://mcp.netlify.com/mcp",
+    sentry: "https://mcp.sentry.dev/mcp",
+  })) {
+    const item = findConnectorDirectoryEntry(id);
+    assert.equal(item?.kind, id === "sentry" ? "native" : "mcp_remote_oauth");
+    assert.equal(item?.endpointUrl, url);
+    assert.equal(item?.healthCheckUrl, url);
+    assert.equal(item?.oneClickSupported, true);
   }
 });
 
@@ -367,4 +387,31 @@ test("scripts/check-connectors-health.mjs supports --dry-run, --mock, and fails 
       { encoding: "utf8", stdio: "pipe" },
     );
   });
+});
+
+test("Connections Findings 3 & 10: Figma and Canva report approval required, and renderer fallback has no Spotify or unpinned npx -y", async () => {
+  const { readFileSync } = await import("node:fs");
+  const figma = findConnectorDirectoryEntry("figma");
+  const canva = findConnectorDirectoryEntry("canva");
+  assert.equal(figma?.authAvailability, "requires_registered_app");
+  assert.equal(figma?.oneClickSupported, false);
+  assert.equal(canva?.authAvailability, "requires_registered_app");
+  assert.equal(canva?.oneClickSupported, false);
+
+  const fallbackPath = join(
+    process.cwd(),
+    "src",
+    "renderer",
+    "components",
+    "settings",
+    "connector-directory-data.ts",
+  );
+  const fallbackSource = readFileSync(fallbackPath, "utf8");
+  assert.equal(fallbackSource.includes("mcp.spotify.com"), false);
+  assert.equal(fallbackSource.includes("server-postgres"), false);
+  assert.equal(fallbackSource.includes("discord-mcp"), false);
+  assert.equal(fallbackSource.includes("mcp.asana.com/sse"), false);
+  assert.equal(fallbackSource.includes("mcp.atlassian.com/v1/sse"), false);
+  assert.equal(fallbackSource.includes("@bytebase/dbhub@2.1.0"), true);
+  assert.equal(fallbackSource.includes("mcp-discord@1.5.3"), true);
 });

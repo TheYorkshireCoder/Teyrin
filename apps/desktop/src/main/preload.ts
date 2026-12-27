@@ -927,6 +927,8 @@ contextBridge.exposeInMainWorld("teyrin", {
     listToolDetails: (serverId: string) =>
       ipcRenderer.invoke("teyrin:mcp:tool-details", serverId),
     remove: (id: string) => ipcRenderer.invoke("teyrin:mcp:remove", id),
+    setAllowReadOnly: (id: string, allow: boolean) =>
+      ipcRenderer.invoke("teyrin:mcp:set-allow-read-only", { allow, id }),
     setEnabled: (id: string, enabled: boolean) =>
       ipcRenderer.invoke("teyrin:mcp:set-enabled", { enabled, id }),
     test: (id: string) => ipcRenderer.invoke("teyrin:mcp:test", id),

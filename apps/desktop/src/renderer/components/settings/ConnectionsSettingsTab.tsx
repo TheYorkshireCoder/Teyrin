@@ -145,11 +145,6 @@ export function ConnectionsSettingsTab({
     readonly url: string;
     readonly verifiedByTeyrin: boolean;
   } | null>(null);
-  const [prefillName, setPrefillName] = useState("");
-  const [prefillUrl, setPrefillUrl] = useState("");
-  const [prefillNeedsToken, setPrefillNeedsToken] = useState(false);
-  const [prefillBusy, setPrefillBusy] = useState(false);
-  const [prefillError, setPrefillError] = useState<string | null>(null);
 
   // Opt-in local Claude Code CLI connectors state
   const [claudeCliMcp, setClaudeCliMcp] = useState<ClaudeCliMcpStateView>(
@@ -205,62 +200,24 @@ export function ConnectionsSettingsTab({
   }
 
   function openPrefilledCustomConnector(server: McpRegistryServerView) {
-    setCustomConnectorOpen(false);
+    // Registry identifiers often contain slashes or exceed the local name limit.
+    const alias =
+      server.name
+        .replace(/[^A-Za-z0-9 ._-]+/gu, " ")
+        .replace(/^[^A-Za-z0-9]+/u, "")
+        .replace(/ +/gu, " ")
+        .slice(0, 40)
+        .trim() || "MCP server";
+    const endpoint =
+      server.endpointUrl === "https://mcp.context7.com/mcp"
+        ? "https://mcp.context7.com/mcp/oauth"
+        : server.endpointUrl;
     setPrefillConnector({
-      name: server.name,
-      url: server.endpointUrl,
+      name: alias,
+      url: endpoint,
       verifiedByTeyrin: server.verifiedByTeyrin,
     });
-    setPrefillName(server.name);
-    setPrefillUrl(server.endpointUrl);
-    setPrefillNeedsToken(false);
-    setPrefillError(null);
-  }
-
-  async function handlePrefillSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const mcp = window.teyrin?.mcp;
-    if (!mcp?.add) {
-      setPrefillError("Custom MCP connectors are unavailable in this build.");
-      return;
-    }
-    const trimmedName = prefillName.trim();
-    const trimmedUrl = prefillUrl.trim();
-    if (!trimmedName) {
-      setPrefillError("Enter a connector name.");
-      return;
-    }
-    if (!/^https:\/\//iu.test(trimmedUrl)) {
-      setPrefillError("Enter a valid remote MCP URL starting with https://.");
-      return;
-    }
-    setPrefillBusy(true);
-    setPrefillError(null);
-    setStatus(null);
-    try {
-      // A token is typed in Teyrin's secure key window, never here.
-      const added = prefillNeedsToken
-        ? await (mcp.addWithToken
-            ? mcp.addWithToken({ name: trimmedName, url: trimmedUrl })
-            : Promise.reject(
-                new Error("Secure token entry is unavailable in this build."),
-              ))
-        : await mcp.add({
-            name: trimmedName,
-            transport: "http",
-            url: trimmedUrl,
-          });
-      setStatus(`${added.name} added to your active connectors.`);
-      setPrefillConnector(null);
-      setPrefillNeedsToken(false);
-      await refreshAll(false);
-    } catch (error) {
-      setPrefillError(
-        errorMessage(error, "Could not add this remote MCP connector."),
-      );
-    } finally {
-      setPrefillBusy(false);
-    }
+    setCustomConnectorOpen(true);
   }
 
   async function refreshAll(force = false) {
@@ -381,6 +338,40 @@ export function ConnectionsSettingsTab({
   }, []);
 
   useEffect(() => {
+    if (!msState?.authorisationPending) return;
+    let stopped = false;
+    let timer: number;
+    async function checkMicrosoft() {
+      try {
+        const next = await window.teyrin!.microsoft.getState();
+        if (stopped) return;
+        if (!next.authorisationPending) {
+          setMsState(next);
+          const added = next.connections.some(
+            (item) => !msState?.connections.some((old) => old.id === item.id),
+          );
+          setStatus((current) =>
+            current === "Finish signing in with Microsoft in your browser."
+              ? added
+                ? "Signed in with Microsoft. Manage this account under Microsoft 365."
+                : "Microsoft sign-in did not complete. Try again."
+              : current,
+          );
+          return;
+        }
+      } catch {
+        // A transient IPC error must not be reported as completed consent.
+      }
+      if (!stopped) timer = window.setTimeout(checkMicrosoft, 1500);
+    }
+    timer = window.setTimeout(checkMicrosoft, 1000);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [msState]);
+
+  useEffect(() => {
     if (!openMenuId) return;
     function handleCloseMenu(event: KeyboardEvent | MouseEvent) {
       if (event instanceof KeyboardEvent) {
@@ -427,6 +418,15 @@ export function ConnectionsSettingsTab({
         await window.teyrin!.google.connect();
       } else if (provider === "microsoft") {
         await window.teyrin!.microsoft.connect();
+        if (cancelledAttemptRef.current === attemptId) return;
+        // The native call returns when the browser opens, before consent.
+        setStatus("Finish signing in with Microsoft in your browser.");
+        setMsState((previous) => ({
+          configured: true,
+          connections: previous?.connections ?? [],
+          authorisationPending: true,
+        }));
+        return;
       } else {
         setOpenDrawerId(rowId);
         setBusyConnectorId((current) => (current === rowId ? null : current));
@@ -443,6 +443,7 @@ export function ConnectionsSettingsTab({
         setOpenDrawerId(rowId);
       } else if (provider === "microsoft") {
         setMsError(msg);
+        setStatus(msg);
         setOpenDrawerId("microsoft");
       } else {
         setStatus(msg);
@@ -677,7 +678,7 @@ export function ConnectionsSettingsTab({
         account?.lifecycle === "reconnect_required" ||
         rowMailAccounts.some((acc) => acc.status === "error") ||
         rowCalendars.some((cal) => cal.status === "error") ||
-        mcpServer?.status === "error";
+        Boolean(mcpServer?.enabled && mcpServer.status !== "ready");
 
       return {
         account,
@@ -729,8 +730,10 @@ export function ConnectionsSettingsTab({
 
   const connectedCount = useMemo(
     () =>
-      enrichedEntries.filter((item) => item.isConnected).length +
-      customMcpServers.filter((srv) => srv.enabled).length,
+      enrichedEntries.filter((item) => item.isConnected && !item.needsAttention)
+        .length +
+      customMcpServers.filter((srv) => srv.enabled && srv.status === "ready")
+        .length,
     [customMcpServers, enrichedEntries],
   );
 
@@ -964,6 +967,48 @@ export function ConnectionsSettingsTab({
     const dotTone = needsAttention ? "warn" : "ok";
     const accountIdentity =
       section === "active" ? resolveAccountIdentity(item) : undefined;
+
+    const microsoftSignIn = entry.id === "outlook_personal" && (
+      <div className="conn-mail-oauth-alt">
+        <span className="conn-drawer__hint">
+          {msOAuthStatus?.tenantId &&
+          ![
+            "common",
+            "consumers",
+            "9188040d-6c67-4c5b-b112-36a304b66dad",
+          ].includes(msOAuthStatus.tenantId)
+            ? "This Microsoft sign-in is for work or school only. Personal Outlook and Hotmail need a compatible Microsoft app registration."
+            : "Use Microsoft sign-in for Outlook mail. Manage this access under Microsoft 365."}
+        </span>
+        <button
+          className="primary-button"
+          type="button"
+          disabled={isRowBusy || msState?.authorisationPending}
+          onClick={() => {
+            if (isMsConfigured) {
+              void connectBuiltIn("microsoft", entry.id);
+            } else {
+              setSearch("");
+              setFilter("all");
+              setOpenDrawerId("microsoft");
+              requestAnimationFrame(() =>
+                document
+                  .querySelector('[data-connector-id="microsoft"]')
+                  ?.scrollIntoView({ block: "nearest" }),
+              );
+            }
+          }}
+        >
+          {msState?.authorisationPending
+            ? "Waiting for Microsoft…"
+            : isMsConfigured
+              ? msOAuthStatus?.source === "builtin"
+                ? "Sign in with a work or school account"
+                : "Sign in with Microsoft"
+              : "Set up Microsoft sign-in"}
+        </button>
+      </div>
+    );
 
     function handlePrimaryDisconnectedClick() {
       if (isOpen) {
@@ -1220,6 +1265,7 @@ export function ConnectionsSettingsTab({
         {isOpen && isPersonalMailRow && meta?.personalMailDefaultProvider && (
           <div className="conn-row__subpanel">
             <PersonalMailDrawer
+              microsoftSignIn={microsoftSignIn}
               accounts={rowMailAccounts}
               defaultProvider={meta.personalMailDefaultProvider}
               entry={entry}
@@ -1289,9 +1335,25 @@ export function ConnectionsSettingsTab({
                 )
               }
               onClose={() => setOpenDrawerId(null)}
+              googleError={entry.id === "google_calendar" ? googleError : null}
+              googleNeedsSetup={extendedGoogleStatus?.readyForSignIn === false}
               onGoogleConnect={
                 entry.id === "google_calendar"
-                  ? () => connectBuiltIn("google", "google_calendar")
+                  ? async () => {
+                      if (extendedGoogleStatus?.readyForSignIn === false) {
+                        setGoogleError(null);
+                        setSearch("");
+                        setFilter("all");
+                        setOpenDrawerId("google_drive");
+                        requestAnimationFrame(() =>
+                          document
+                            .querySelector('[data-connector-id="google_drive"]')
+                            ?.scrollIntoView({ block: "nearest" }),
+                        );
+                        return;
+                      }
+                      await connectBuiltIn("google", "google_calendar");
+                    }
                   : undefined
               }
               onGoogleDisconnect={
@@ -1329,6 +1391,7 @@ export function ConnectionsSettingsTab({
               isConnected={isConnected}
               mcpServer={mcpServer}
               msConfigured={isMsConfigured}
+              msPending={Boolean(msState?.authorisationPending)}
               msError={msError}
               msOAuthStatus={msOAuthStatus}
               onBusyChange={(next) =>
@@ -1393,6 +1456,29 @@ export function ConnectionsSettingsTab({
     }
   }
 
+  async function reconnectCustom(server: McpServerView) {
+    const connect = window.teyrin?.mcp?.connectOAuth;
+    if (!connect) {
+      setStatus("Browser sign-in is unavailable.");
+      return;
+    }
+    const rowId = "custom-mcp:" + server.id;
+    setBusyConnectorId(rowId);
+    try {
+      const result = await connect({ name: server.name, url: server.target });
+      await refreshAll(false);
+      setStatus(
+        result.connected
+          ? "Connected."
+          : "Signed in, but the tools are not ready. Test the connection again.",
+      );
+    } catch (error) {
+      setStatus(errorMessage(error, "Could not reconnect."));
+    } finally {
+      setBusyConnectorId((value) => (value === rowId ? null : value));
+    }
+  }
+
   async function toggleCustomMcpServer(server: McpServerView) {
     const mcp = window.teyrin?.mcp;
     if (!mcp?.setEnabled) return;
@@ -1417,7 +1503,7 @@ export function ConnectionsSettingsTab({
     const hostLabel = formatMcpHost(server.target);
     const toolCountPart =
       server.tools.length > 0 ? ` · ${server.tools.length} tools` : "";
-    const dotTone = server.status === "error" ? "warn" : "ok";
+    const dotTone = server.status !== "ready" ? "warn" : "ok";
 
     return (
       <article
@@ -1438,11 +1524,11 @@ export function ConnectionsSettingsTab({
               {server.enabled && (
                 <span
                   aria-label={
-                    server.status === "error" ? "Needs attention" : "Connected"
+                    server.status !== "ready" ? "Needs attention" : "Connected"
                   }
                   className={`conn-dot conn-dot--${dotTone}`}
                   title={
-                    server.status === "error"
+                    server.status !== "ready"
                       ? (server.error ?? "Needs attention")
                       : "Connected"
                   }
@@ -1458,12 +1544,12 @@ export function ConnectionsSettingsTab({
             {server.enabled && (
               <span
                 className={
-                  server.status === "error"
+                  server.status !== "ready"
                     ? "conn-status-badge conn-status-badge--warn"
                     : "conn-status-badge conn-status-badge--ok"
                 }
               >
-                {server.status === "error" ? "Needs attention" : "Connected"}
+                {server.status !== "ready" ? "Needs attention" : "Connected"}
               </span>
             )}
             <button
@@ -1493,6 +1579,17 @@ export function ConnectionsSettingsTab({
                   {server.error}
                 </div>
               )}
+              {server.status === "needs_reauth" &&
+                server.transport === "http" && (
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={isRowBusy}
+                    onClick={() => void reconnectCustom(server)}
+                  >
+                    Sign in again
+                  </button>
+                )}
               <ConnectedToolsPanel
                 connectorId={rowId}
                 connectorName={server.name}
@@ -1551,149 +1648,56 @@ export function ConnectionsSettingsTab({
             </p>
           )}
         </div>
-        <Menu
-          items={[
-            {
-              hint: "Any app with an MCP address",
-              icon: "plus",
-              label: "Add your own",
-              onSelect: () => {
-                setPrefillConnector(null);
-                setCustomConnectorOpen(true);
+        <div
+          className="conn-header-actions"
+          style={{ display: "flex", gap: "8px", alignItems: "center" }}
+        >
+          <button
+            className="secondary-btn"
+            onClick={() => {
+              setPrefillConnector(null);
+              setCustomConnectorOpen(true);
+            }}
+            type="button"
+          >
+            Add your own
+          </button>
+          <Menu
+            items={[
+              {
+                hint: "Any app with an MCP address",
+                icon: "plus",
+                label: "Add your own",
+                onSelect: () => {
+                  setPrefillConnector(null);
+                  setCustomConnectorOpen(true);
+                },
               },
-            },
-            {
-              disabled: refreshing,
-              icon: "refresh",
-              label: refreshing ? "Checking…" : "Check again",
-              onSelect: () => void refreshAll(true),
-            },
-          ]}
-          label="More for connections"
-        />
+              {
+                disabled: refreshing,
+                icon: "refresh",
+                label: refreshing ? "Checking…" : "Check again",
+                onSelect: () => void refreshAll(true),
+              },
+            ]}
+            label="More for connections"
+          />
+        </div>
       </header>
 
       {customConnectorOpen && (
         <CustomConnectorDrawer
+          key={prefillConnector?.url ?? "custom"}
+          preset={prefillConnector}
           onAdded={async () => {
             await refreshAll(false);
           }}
-          onClose={() => setCustomConnectorOpen(false)}
+          onClose={() => {
+            setCustomConnectorOpen(false);
+            setPrefillConnector(null);
+          }}
           onStatusMessage={setStatus}
         />
-      )}
-
-      {prefillConnector && (
-        <section
-          aria-label="Add custom connector from MCP Registry"
-          className="conn-drawer conn-custom-drawer"
-          data-testid="registry-prefill-drawer"
-        >
-          <div className="conn-drawer__status-row">
-            <div>
-              <div className="conn-registry-item__head">
-                <strong className="conn-mail-section-title">
-                  Add custom connector (MCP)
-                </strong>
-                <span
-                  className={
-                    prefillConnector.verifiedByTeyrin
-                      ? "conn-registry-badge conn-registry-badge--verified"
-                      : "conn-registry-badge conn-registry-badge--unverified"
-                  }
-                >
-                  {prefillConnector.verifiedByTeyrin
-                    ? "Verified by Teyrin"
-                    : "Unverified community server"}
-                </span>
-              </div>
-              <p className="conn-drawer__hint">
-                Prefilled from the official MCP Registry. Confirm the remote
-                HTTPS URL and add an optional API token if the server requires
-                one.
-              </p>
-            </div>
-            <button
-              className="text-button"
-              disabled={prefillBusy}
-              onClick={() => setPrefillConnector(null)}
-              type="button"
-            >
-              Close
-            </button>
-          </div>
-
-          {!prefillConnector.verifiedByTeyrin && (
-            <div className="conn-alert conn-alert--warning" role="note">
-              This community MCP server has not been vetted by Teyrin. Only
-              connect endpoints from publishers you trust. Every tool call will
-              still ask for your approval.
-            </div>
-          )}
-
-          {prefillError && (
-            <div className="conn-alert conn-alert--danger" role="alert">
-              {prefillError}
-            </div>
-          )}
-
-          <form
-            className="conn-drawer__form"
-            onSubmit={(event) => void handlePrefillSubmit(event)}
-          >
-            <label className="conn-drawer__field">
-              <span>Connector name</span>
-              <input
-                disabled={prefillBusy}
-                onChange={(event) => setPrefillName(event.target.value)}
-                required
-                value={prefillName}
-              />
-            </label>
-            <label className="conn-drawer__field">
-              <span>Remote MCP server URL</span>
-              <input
-                disabled={prefillBusy}
-                onChange={(event) => setPrefillUrl(event.target.value)}
-                required
-                spellCheck={false}
-                type="url"
-                value={prefillUrl}
-              />
-            </label>
-            <label className="companion-checkbox">
-              <input
-                checked={prefillNeedsToken}
-                disabled={prefillBusy}
-                onChange={(event) => setPrefillNeedsToken(event.target.checked)}
-                type="checkbox"
-              />
-              <span>
-                Needs a Bearer token or API key (entered in Teyrin&apos;s secure
-                key window, stored encrypted)
-              </span>
-            </label>
-            <div className="conn-drawer__actions">
-              <button
-                className="primary-button"
-                disabled={
-                  prefillBusy || !prefillName.trim() || !prefillUrl.trim()
-                }
-                type="submit"
-              >
-                {prefillBusy ? "Adding connector…" : "Add connector"}
-              </button>
-              <button
-                className="text-button"
-                disabled={prefillBusy}
-                onClick={() => setPrefillConnector(null)}
-                type="button"
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        </section>
       )}
 
       <div className="conn-toolbar">
@@ -1766,8 +1770,19 @@ export function ConnectionsSettingsTab({
         <div className="empty-state">
           <strong>No matching connections</strong>
           <p className="route-copy">
-            Try clearing your filter or choosing another category.
+            Try clearing your filter, or connect any compatible MCP server by
+            its address.
           </p>
+          <button
+            className="secondary-btn"
+            onClick={() => {
+              setPrefillConnector(null);
+              setCustomConnectorOpen(true);
+            }}
+            type="button"
+          >
+            Add custom MCP server
+          </button>
         </div>
       ) : (
         <div className="conn-sections">

@@ -1252,7 +1252,9 @@ export function Sidebar({
                 type="button"
               >
                 <span className="sidebar__section-title">
-                  {showArchived ? `Archived (${archivedCount})` : "Recent chats"}
+                  {showArchived
+                    ? `Archived (${archivedCount})`
+                    : "Recent chats"}
                 </span>
                 <Icon
                   className={

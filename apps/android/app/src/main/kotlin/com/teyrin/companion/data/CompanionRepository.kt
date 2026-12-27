@@ -77,6 +77,7 @@ class CompanionRepository(
     private fun loadInitialState(): CompanionUiState {
         val prefs = credentialStore.loadPreferences()
         val creds = credentialStore.loadCredentials()
+        val paired = credentialStore.loadPairedComputers()
         return if (creds == null) {
             CompanionUiState(
                 connectionState = ConnectionState.UNPAIRED,
@@ -91,6 +92,8 @@ class CompanionRepository(
                 connectionState = ConnectionState.CONNECTING,
                 hostName = cached?.hostName?.ifBlank { creds.hostName } ?: creds.hostName,
                 serverUrl = creds.serverUrl,
+                activeComputerId = creds.deviceId,
+                pairedComputers = paired,
                 models = cached?.models.orEmpty(),
                 supportsChatModes = cached?.supportsChatModes == true,
                 supportsCodeWorkspaces = cached?.supportsCodeWorkspaces == true,
@@ -229,7 +232,8 @@ class CompanionRepository(
             hostName = response.hostName,
             fingerprint = fingerprint,
         )
-        credentialStore.saveCredentials(creds)
+        credentialStore.savePairedComputer(creds)
+        val paired = credentialStore.loadPairedComputers()
         demoMessages.clear()
         started = true
         _uiState.update {
@@ -239,11 +243,76 @@ class CompanionRepository(
                 connectionState = ConnectionState.CONNECTING,
                 hostName = creds.hostName,
                 serverUrl = creds.serverUrl,
+                activeComputerId = creds.deviceId,
+                pairedComputers = paired,
                 statusMessage = "Paired with ${creds.hostName}.",
                 errorMessage = null,
             )
         }
         connectAndSync(creds)
+    }
+
+    fun switchComputer(deviceId: String) {
+        if (_uiState.value.isDemoMode) return
+        val next = credentialStore.setActiveComputer(deviceId) ?: return
+        val paired = credentialStore.loadPairedComputers()
+        socket.disconnect()
+        synchronized(finishedRunIds) { finishedRunIds.clear() }
+        notifications?.onApprovalsUpdated(emptyList())
+        started = true
+        _uiState.update {
+            CompanionUiState(
+                connectionState = ConnectionState.CONNECTING,
+                hostName = next.hostName,
+                serverUrl = next.serverUrl,
+                activeComputerId = next.deviceId,
+                pairedComputers = paired,
+                selectedModelValue = it.preferences.selectedModelValue,
+                preferences = it.preferences,
+                statusMessage = "Switched to ${next.hostName}.",
+            )
+        }
+        connectAndSync(next)
+    }
+
+    fun removeComputer(deviceId: String) {
+        if (_uiState.value.isDemoMode) {
+            exitDemoMode()
+            return
+        }
+        val wasActive = credentialStore.loadCredentials()?.deviceId == deviceId
+        val next = credentialStore.removePairedComputer(deviceId)
+        val remaining = credentialStore.loadPairedComputers()
+        if (next == null || remaining.isEmpty()) {
+            unpair()
+            return
+        }
+        if (wasActive) {
+            socket.disconnect()
+            synchronized(finishedRunIds) { finishedRunIds.clear() }
+            notifications?.onApprovalsUpdated(emptyList())
+            started = true
+            _uiState.update {
+                CompanionUiState(
+                    connectionState = ConnectionState.CONNECTING,
+                    hostName = next.hostName,
+                    serverUrl = next.serverUrl,
+                    activeComputerId = next.deviceId,
+                    pairedComputers = remaining,
+                    selectedModelValue = it.preferences.selectedModelValue,
+                    preferences = it.preferences,
+                    statusMessage = "Removed computer. Connected to ${next.hostName}.",
+                )
+            }
+            connectAndSync(next)
+        } else {
+            _uiState.update {
+                it.copy(
+                    pairedComputers = remaining,
+                    statusMessage = "Computer removed.",
+                )
+            }
+        }
     }
 
     fun refresh() {

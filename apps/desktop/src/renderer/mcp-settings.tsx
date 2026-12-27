@@ -104,7 +104,17 @@ export function McpServersSettings() {
     if (!mcp) return false;
     setBusy(true);
     try {
-      await action();
+      const outcome = await action();
+      if (
+        outcome &&
+        typeof outcome === "object" &&
+        "connected" in outcome &&
+        !outcome.connected
+      ) {
+        throw new Error(
+          "Sign-in finished, but the tools are not ready. Test the connection again.",
+        );
+      }
       setServers((await mcp.list()) as readonly McpServerOAuthView[]);
       setStatus(done);
       return true;
@@ -450,7 +460,7 @@ export function McpServersSettings() {
                   role="radio"
                   type="button"
                 >
-                  <strong>Sign in in browser (OAuth)</strong>
+                  <strong>Browser sign-in (OAuth)</strong>
                   <span>
                     Opens your browser to sign in with the server&apos;s OAuth
                     flow

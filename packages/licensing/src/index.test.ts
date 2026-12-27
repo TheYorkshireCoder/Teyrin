@@ -80,13 +80,24 @@ test("a licence is active, then in grace, then ended", () => {
 });
 
 test("pro plan and model rosters match paid and free boundaries", () => {
+  assert.equal(isPaidPlanId("cloud_sync"), true);
   assert.equal(isPaidPlanId("pro"), true);
   assert.equal(isPaidPlanId("professional"), true);
   assert.equal(isPaidPlanId("business"), true);
   assert.equal(isPaidPlanId("personal"), false);
+  assert.equal(PLANS.cloud_sync.name, "Cloud Sync");
+  assert.equal(PLANS.cloud_sync.computersPerSeat, 3);
+  assert.equal(PLANS.cloud_sync.maxSeats, 1);
   assert.equal(PLANS.pro.name, "Pro");
   assert.equal(PLANS.pro.computersPerSeat, 5);
   assert.equal(PLANS.pro.maxSeats, 1);
+
+  const syncLicence: LicenceV1 = { ...licence, plan: "cloud_sync", seats: 1 };
+  assert.deepEqual(
+    verifyLicence(signLicence(syncLicence, privateKey), pem),
+    syncLicence,
+  );
+  assert.throws(() => signLicence({ ...syncLicence, seats: 2 }, privateKey));
 
   const proLicence: LicenceV1 = { ...licence, plan: "pro", seats: 1 };
   assert.deepEqual(
@@ -96,6 +107,7 @@ test("pro plan and model rosters match paid and free boundaries", () => {
   assert.throws(() => signLicence({ ...proLicence, seats: 2 }, privateKey));
 
   assert.deepEqual(modelsForPlan("personal"), FREE_PLAN_MODELS);
+  assert.deepEqual(modelsForPlan("cloud_sync"), FREE_PLAN_MODELS);
   assert.deepEqual(modelsForPlan("professional"), PLAN_MODELS);
   assert.deepEqual(modelsForPlan("pro"), PLAN_MODELS);
   assert.deepEqual(modelsForPlan("business"), PLAN_MODELS);

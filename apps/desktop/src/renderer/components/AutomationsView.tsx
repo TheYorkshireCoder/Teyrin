@@ -200,7 +200,9 @@ export function AutomationsView({
       await refresh();
       setStatus("Cleared paused automations.");
     } catch (error) {
-      setStatus(errorMessage(error, "Paused automations could not be cleared."));
+      setStatus(
+        errorMessage(error, "Paused automations could not be cleared."),
+      );
       await refresh().catch(() => undefined);
     } finally {
       setBusy(false);
@@ -327,30 +329,32 @@ export function AutomationsView({
         )}
 
         <div className="page-extras">
-          {schedules && rows.length > 0 && rows.length < SCHEDULE_IDEAS.length && (
-            <details className="more-options">
-              <summary>Starter ideas</summary>
-              <div className="idea-grid" style={{ marginTop: "10px" }}>
-                {SCHEDULE_IDEAS.filter(
-                  ({ name }) =>
-                    !rows.some(({ schedule }) => schedule.name === name),
-                ).map((idea) => (
-                  <button
-                    className="idea"
-                    key={idea.name}
-                    onClick={() => setForm({ idea })}
-                    type="button"
-                  >
-                    <strong>{idea.name}</strong>
-                    <span>{idea.description}</span>
-                    <small>
-                      {weeklyDaysLabel(idea.days)} at {idea.localTime}
-                    </small>
-                  </button>
-                ))}
-              </div>
-            </details>
-          )}
+          {schedules &&
+            rows.length > 0 &&
+            rows.length < SCHEDULE_IDEAS.length && (
+              <details className="more-options">
+                <summary>Starter ideas</summary>
+                <div className="idea-grid" style={{ marginTop: "10px" }}>
+                  {SCHEDULE_IDEAS.filter(
+                    ({ name }) =>
+                      !rows.some(({ schedule }) => schedule.name === name),
+                  ).map((idea) => (
+                    <button
+                      className="idea"
+                      key={idea.name}
+                      onClick={() => setForm({ idea })}
+                      type="button"
+                    >
+                      <strong>{idea.name}</strong>
+                      <span>{idea.description}</span>
+                      <small>
+                        {weeklyDaysLabel(idea.days)} at {idea.localTime}
+                      </small>
+                    </button>
+                  ))}
+                </div>
+              </details>
+            )}
           <WatchSettings inbox={inbox} />
           <details className="more-options" data-testid="specialists">
             <summary>Specialists</summary>

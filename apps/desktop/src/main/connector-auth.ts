@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 /**
  * How each connector signs in, and whether it can yet.
  *
@@ -81,25 +84,64 @@ const MICROSOFT_MSA_CONSUMER_TENANT_ID = "9188040d-6c67-4c5b-b112-36a304b66dad";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
+const BUNDLED_GOOGLE_OAUTH_FILE = join(__dirname, "google-oauth.json");
+
+function readBundledGoogleClientSecret(
+  bundledFilePath: string = BUNDLED_GOOGLE_OAUTH_FILE,
+): string | undefined {
+  let rawJson: string;
+  try {
+    rawJson = readFileSync(bundledFilePath, "utf8");
+  } catch {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    if (
+      parsed["schemaVersion"] !== 1 ||
+      typeof parsed["clientSecret"] !== "string"
+    ) {
+      return undefined;
+    }
+    const secret = parsed["clientSecret"].trim();
+    if (
+      !secret ||
+      secret.length < 4 ||
+      secret.length > 512 ||
+      /[\s\p{C}]/u.test(secret)
+    ) {
+      return undefined;
+    }
+    return secret;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Reads an optional Google Desktop OAuth client secret from the environment.
- * Checks `TEYRIN_GOOGLE_OAUTH_CLIENT_SECRET` first, then falls back to
- * `TEYRIN_GOOGLE_CLIENT_SECRET`. Returns `undefined` when unset or blank;
- * throws if malformed.
+ * Reads an optional Google Desktop OAuth client secret from the environment
+ * or, in signed release builds, from the build-time `google-oauth.json` file
+ * written by `scripts/write-build-info.mjs`.
+ * Checks `TEYRIN_GOOGLE_OAUTH_CLIENT_SECRET` first, then
+ * `TEYRIN_GOOGLE_CLIENT_SECRET`, then the bundled release file.
+ * Returns `undefined` when unset or blank; throws if an env override is malformed.
  */
 export function readGoogleClientSecret(
   environment: NodeJS.ProcessEnv = process.env,
+  options?: { readonly bundledFilePath?: string },
 ): string | undefined {
   const raw =
     nonBlankEnv(environment[GOOGLE_OAUTH_CLIENT_SECRET_ENV_VAR]) ??
     nonBlankEnv(environment[GOOGLE_CLIENT_SECRET_ENV_VAR]);
-  if (raw === undefined) return undefined;
-  if (raw.length < 4 || raw.length > 512 || /[\s\p{C}]/u.test(raw)) {
-    throw new TypeError(
-      "The configured Google OAuth client secret is not a usable value.",
-    );
+  if (raw !== undefined) {
+    if (raw.length < 4 || raw.length > 512 || /[\s\p{C}]/u.test(raw)) {
+      throw new TypeError(
+        "The configured Google OAuth client secret is not a usable value.",
+      );
+    }
+    return raw;
   }
-  return raw;
+  return readBundledGoogleClientSecret(options?.bundledFilePath);
 }
 
 /**
@@ -172,6 +214,27 @@ export function resolveMicrosoftEnvConfiguration(
   const tenantId = normalizeMicrosoftTenantId(rawTenant);
   if (!tenantId) return undefined;
   return { clientId, tenantId };
+}
+
+/** A deployment override must never silently fall back to a different app. */
+export function resolveMicrosoftDesktopConfiguration(
+  saved: { readonly clientId: string; readonly tenantId: string } | undefined,
+  environment: NodeJS.ProcessEnv = process.env,
+) {
+  if (saved) return { ...saved, source: "custom" as const };
+  if (
+    [
+      "TEYRIN_MICROSOFT_CLIENT_ID",
+      MICROSOFT_TENANT_ID_ENV_VAR,
+      MICROSOFT_TENANT_MODE_ENV_VAR,
+    ].some((key) => nonBlankEnv(environment[key]))
+  ) {
+    const config = resolveMicrosoftEnvConfiguration(environment);
+    return config ? { ...config, source: "env" as const } : undefined;
+  }
+  const clientId = REGISTERED_CLIENT_IDS.microsoft;
+  if (!clientId || !UUID_PATTERN.test(clientId)) return undefined;
+  return { clientId, source: "builtin" as const, tenantId: "organizations" };
 }
 
 /**

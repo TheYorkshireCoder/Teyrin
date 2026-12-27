@@ -72,6 +72,7 @@ fun TeyrinApp(
     var onlyActiveProject by rememberSaveable { mutableStateOf(false) }
     var highlightedGoalRunId by remember { mutableStateOf<String?>(null) }
     var inConversation by rememberSaveable { mutableStateOf(false) }
+    var addingComputer by rememberSaveable { mutableStateOf(false) }
     // Android may end the app in the background. Coming back reopens the same chat, but an
     // incognito chat is gone by design, so its id is never written down.
     var savedConversationId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -109,8 +110,9 @@ fun TeyrinApp(
     }
 
     // Back returns to Chats before it leaves the app.
-    BackHandler(enabled = showConnections) { showConnections = false }
-    BackHandler(enabled = !inConversation && !showConnections && activeTab != AppTab.CHATS) { activeTab = AppTab.CHATS }
+    BackHandler(enabled = addingComputer) { addingComputer = false }
+    BackHandler(enabled = !addingComputer && showConnections) { showConnections = false }
+    BackHandler(enabled = !addingComputer && !inConversation && !showConnections && activeTab != AppTab.CHATS) { activeTab = AppTab.CHATS }
     BackHandler(enabled = inConversation) {
         if (state.isIncognito) {
             viewModel.clearAndExitIncognito()
@@ -153,20 +155,34 @@ fun TeyrinApp(
     }
 
     TeyrinTheme(themeMode = state.preferences.themeMode) {
-        if (!state.isDemoMode &&
-            (state.connectionState == ConnectionState.UNPAIRED ||
-                state.connectionState == ConnectionState.REVOKED)
+        if (addingComputer ||
+            (!state.isDemoMode &&
+                (state.connectionState == ConnectionState.UNPAIRED ||
+                    state.connectionState == ConnectionState.REVOKED))
         ) {
+            val pairedCountBefore = state.pairedComputers.size
+            LaunchedEffect(state.activeComputerId, state.pairedComputers.size) {
+                if (addingComputer && state.pairedComputers.size > pairedCountBefore) {
+                    addingComputer = false
+                }
+            }
             PairingScreen(
                 state = state,
-                onPairWithUri = { uri, name -> viewModel.pairWithUri(uri, name) },
+                onPairWithUri = { uri, name ->
+                    viewModel.pairWithUri(uri, name)
+                    addingComputer = false
+                },
                 onStartDemoMode = {
-                    activeTab = AppTab.CHATS
-                    showBuilds = false
-                    highlightedGoalRunId = null
-                    inConversation = false
-                    pendingDraft = ""
-                    viewModel.enterDemoMode()
+                    if (addingComputer) {
+                        addingComputer = false
+                    } else {
+                        activeTab = AppTab.CHATS
+                        showBuilds = false
+                        highlightedGoalRunId = null
+                        inConversation = false
+                        pendingDraft = ""
+                        viewModel.enterDemoMode()
+                    }
                 },
             )
             return@TeyrinTheme
@@ -438,6 +454,13 @@ fun TeyrinApp(
                                 SettingsScreen(
                                     state = state,
                                     onReconnect = if (state.isDemoMode) exitDemoToPair else viewModel::refresh,
+                                    onSwitchComputer = { id ->
+                                        inConversation = false
+                                        showConnections = false
+                                        viewModel.switchComputer(id)
+                                    },
+                                    onAddComputer = { addingComputer = true },
+                                    onRemoveComputer = viewModel::removeComputer,
                                     onThemeChange = viewModel::setThemeMode,
                                     onBiometricChange = viewModel::setBiometricForApprovals,
                                     onBackgroundAlertsChange = viewModel::setBackgroundAlerts,

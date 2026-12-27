@@ -440,6 +440,9 @@ export function rtMcpHub(ctx: FounderRuntimeContext): Promise<McpHub> {
   ctx.state.mcp ??= (async () => {
     const { assertModelToolDefinition } = await import("@teyrin/contracts");
     const oauthManager = new McpOAuthManager({
+      clientMetadataDocumentUrl:
+        process.env["TEYRIN_MCP_CLIENT_METADATA_URL"]?.trim() ||
+        "https://teyrin.app/mcp-client.json",
       encryption: {
         available: () => ctx.state.encryption.isEncryptionAvailable(),
         decrypt: (encrypted) => ctx.state.encryption.decryptString(encrypted),
@@ -489,7 +492,7 @@ export async function connectMcpServerOAuth(
     url: safeUrl.toString(),
   });
   return {
-    connected: view.status === "ready" || view.oauthStatus === "connected",
+    connected: view.status === "ready",
     serverId: view.id,
   };
 }
@@ -542,6 +545,18 @@ export async function setMcpServerEnabled(
   const hub = await rtMcpHub(ctx);
   await hub.setEnabled(mcpServerId(id), enabled);
   if (enabled) await hub.test(mcpServerId(id));
+  return hub.list();
+}
+
+export async function setMcpServerAllowReadOnly(
+  ctx: FounderRuntimeContext,
+  id: unknown,
+  allow: unknown,
+): Promise<readonly McpServerViewV1[]> {
+  if (typeof allow !== "boolean")
+    throw new TypeError("MCP read-only approval setting is invalid.");
+  const hub = await rtMcpHub(ctx);
+  hub.setAllowReadOnlyWithoutAsking(mcpServerId(id), allow);
   return hub.list();
 }
 

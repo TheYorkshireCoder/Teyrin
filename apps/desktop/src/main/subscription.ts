@@ -61,7 +61,7 @@ export type BillingIntervalV1 = "annual" | "monthly";
 
 export interface PlanCatalogEntryV1 {
   readonly computersPerSeat: number;
-  readonly id: "business" | "pro" | "professional";
+  readonly id: "business" | "cloud_sync" | "pro" | "professional";
   readonly intervals: readonly BillingIntervalV1[];
   readonly maxSeats: number;
   readonly models: readonly string[];
@@ -81,7 +81,8 @@ export interface SubscriptionViewV1 {
   readonly available: boolean;
   readonly freeModelsEnabled?: boolean;
   readonly paidThrough?: number;
-  readonly planId?: "business" | "personal" | "pro" | "professional";
+  readonly planId?:
+    "business" | "cloud_sync" | "personal" | "pro" | "professional";
   readonly planName: string;
   readonly schemaVersion: 1;
   readonly seats?: number;
@@ -156,7 +157,7 @@ export interface PlanUsageV1 {
     | "weekly";
   readonly mode?: "free" | "paid";
   readonly monthly?: PlanWindowUsageV2;
-  readonly planId?: "business" | "pro" | "professional";
+  readonly planId?: "business" | "cloud_sync" | "pro" | "professional";
   readonly resetsAt: number;
   readonly schemaVersion?: 2;
   readonly seats?: number;
@@ -527,6 +528,7 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
         : undefined;
     const planIdRaw = raw["planId"];
     const planId =
+      planIdRaw === "cloud_sync" ||
       planIdRaw === "professional" ||
       planIdRaw === "pro" ||
       planIdRaw === "business"

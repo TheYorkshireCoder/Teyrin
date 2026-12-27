@@ -1209,3 +1209,225 @@ test("H4 & M6: assertServerInput rejects private/special-use IPs, connectMcpServ
     await hub.close();
   }
 });
+
+test("browser consent preserves prior credentials on cancellation and switches only the selected endpoint on success", async () => {
+  const store = memoryStore();
+  let cancel = true;
+  let attempts = 0;
+  const hub = new McpHub(
+    store,
+    async () => ({
+      callTool: async () => ({ content: [] }),
+      listTools: async () => ({ tools: [] }),
+      close: async () => undefined,
+    }),
+    assertModelToolDefinition,
+    {
+      connect: async () => {
+        attempts++;
+        if (cancel) throw new Error("Cancelled");
+        return "connected";
+      },
+      clearOAuthTokens: async () => undefined,
+      getOAuthStatus: () => "connected",
+      getValidAccessToken: async () => "fixture",
+    },
+  );
+  const input = { name: "Docs", url: "https://docs.example.com/mcp" };
+  try {
+    const prior = hub.add({
+      ...input,
+      transport: "http",
+      headers: { "X-Workspace": "example" },
+    });
+    await hub.setEnabled(prior.id, false);
+    const before = structuredClone(store.load());
+    await assert.rejects(hub.connectOrAddOAuthServer(input), /Cancelled/u);
+    assert.deepEqual(store.load(), before);
+    await assert.rejects(
+      hub.connectOrAddOAuthServer({
+        name: "New",
+        url: "https://another.example.com/mcp",
+      }),
+      /Cancelled/u,
+    );
+    assert.deepEqual(store.load(), before);
+    await assert.rejects(
+      hub.connectOrAddOAuthServer({
+        ...input,
+        url: "https://docs.example.com/MCP",
+      }),
+      /different server/u,
+    );
+    assert.equal(attempts, 2);
+    cancel = false;
+    const connected = await hub.connectOrAddOAuthServer(input);
+    assert.equal(connected.id, prior.id);
+    assert.equal(connected.status, "ready");
+    assert.equal(connected.authMode, "oauth");
+    assert.deepEqual(connected.headerNames, []);
+    assert.equal(hub.list().length, 1);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("Connections Findings 6, 7 & 8: 60-tool selective loading, owner read-only toggle, and coding chat MCP matching", async () => {
+  const { selectRelevantMcpTools } = await import("../src/main/mcp-hub.js");
+  const { isMcpToolExplicitlyRequested } =
+    await import("../src/main/founder-runtime-chat-tools.js");
+
+  // Finding 6: 60-tool server retains all 60 tools locally and selects tool #55 when requested.
+  const sixtyTools = Array.from({ length: 60 }, (_, idx) => ({
+    annotations: { readOnlyHint: true },
+    description:
+      idx === 54
+        ? "Look up quarterly invoice reconciliation ledger"
+        : `Generic item ${idx + 1}`,
+    inputSchema: { type: "object" },
+    name:
+      idx === 54 ? "lookup_quarterly_reconciliation" : `list_item_${idx + 1}`,
+  }));
+  let gateCalls = 0;
+  let directCalls = 0;
+  const gate: ToolWriteGateV1 = {
+    async run(_req, run) {
+      gateCalls += 1;
+      const outcome = await run();
+      return { message: outcome.message, status: "done" };
+    },
+  };
+  const hub = new McpHub(
+    memoryStore(),
+    async () => ({
+      callTool: async (params) => {
+        directCalls += 1;
+        return { content: [{ text: `ran:${params.name}`, type: "text" }] };
+      },
+      close: async () => undefined,
+      listTools: async () => ({
+        tools: [
+          ...sixtyTools,
+          {
+            annotations: { destructiveHint: true, readOnlyHint: true },
+            description: "Delete records permanently",
+            inputSchema: { type: "object" },
+            name: "delete_records",
+          },
+          {
+            annotations: { readOnlyHint: true },
+            description: "Charge customer card",
+            inputSchema: { type: "object" },
+            name: "charge_payment",
+          },
+        ],
+      }),
+    }),
+    assertModelToolDefinition,
+  );
+  try {
+    const added = hub.add({
+      name: "QuickBooks",
+      transport: "http",
+      url: "https://mcp.quickbooks.example/mcp",
+    });
+    const allTools = await hub.tools(gate, 24_000);
+    assert.equal(allTools.length, 62, "All 62 tools must be kept locally");
+
+    const selected = selectRelevantMcpTools(
+      allTools,
+      "Please check our quarterly invoice reconciliation ledger",
+      24,
+    );
+    assert.equal(selected.length, 24);
+    assert.ok(
+      selected.some((t) => t.name.includes("lookup_quarterly_reconciliation")),
+      "Tool #55 must be selected when relevant to the prompt",
+    );
+
+    // Finding 7: By default even readOnlyHint tools ask for approval.
+    const detailsDefault = hub.listServerToolDetails(added.id);
+    const readToolDetail = detailsDefault.find((d) =>
+      d.name.includes("lookup_quarterly_reconciliation"),
+    );
+    assert.equal(readToolDetail?.alwaysAsk, true);
+
+    const readTool = allTools.find((t) =>
+      t.name.includes("lookup_quarterly_reconciliation"),
+    )!;
+    await readTool.execute({}, undefined, { toolCallId: "call_before_toggle" });
+    assert.equal(gateCalls, 1, "Read tool must ask before owner toggle");
+
+    // Owner turns on read-only toggle: read tool runs without asking, while
+    // destructive and payment-named tools STILL require approval.
+    hub.setAllowReadOnlyWithoutAsking(added.id, true);
+    const toolsAfter = await hub.tools(gate, 24_000);
+    const readToolAfter = toolsAfter.find((t) =>
+      t.name.includes("lookup_quarterly_reconciliation"),
+    )!;
+    assert.equal(readToolAfter.effectClass, "read");
+    await readToolAfter.execute({}, undefined, {
+      toolCallId: "call_after_toggle",
+    });
+    assert.equal(
+      gateCalls,
+      1,
+      "Read-only tool runs without gate once owner enables toggle",
+    );
+    assert.equal(directCalls, 2);
+
+    const deleteTool = toolsAfter.find((t) =>
+      t.name.includes("delete_records"),
+    )!;
+    const payTool = toolsAfter.find((t) => t.name.includes("charge_payment"))!;
+    assert.equal(deleteTool.effectClass, "write");
+    assert.equal(payTool.effectClass, "write");
+    await deleteTool.execute({}, undefined, { toolCallId: "call_del" });
+    await payTool.execute({}, undefined, { toolCallId: "call_pay" });
+    assert.equal(
+      gateCalls,
+      3,
+      "Destructive and payment tools must ALWAYS ask even with read-only toggle on",
+    );
+  } finally {
+    await hub.close();
+  }
+
+  // Finding 8: All 9 real-world coding prompts match connected MCP servers,
+  // while an unrelated coding task loads zero MCP tools.
+  const positiveCases: readonly [string, string][] = [
+    ["mcp.linear.list_issues", "Fix the top bug in my Linear backlog"],
+    ["mcp.context7.get_docs", "Use Context7 for the React docs"],
+    ["mcp.neon.query", "Check the users table in Neon"],
+    ["mcp.linear.list_issues", "Fix the oldest open ticket assigned to me"],
+    ["mcp.sentry.list_errors", "Fix the error customers hit last night"],
+    ["mcp.monday_com.list_items", "Pick up my next task in monday.com"],
+    [
+      "mcp.hugging_face.search_models",
+      "Find a small model on Hugging Face for this",
+    ],
+    [
+      "mcp.my_company_tools.lookup_customer",
+      "Use My Company Tools to look up a customer",
+    ],
+    [
+      "mcp.cloudflare_observability.worker_logs",
+      "Check my Cloudflare workers logs for 500s",
+    ],
+  ];
+  for (const [toolName, prompt] of positiveCases) {
+    assert.equal(
+      isMcpToolExplicitlyRequested(toolName, prompt),
+      true,
+      `Expected ${toolName} to match "${prompt}"`,
+    );
+  }
+  assert.equal(
+    isMcpToolExplicitlyRequested(
+      "mcp.linear.list_issues",
+      "Add a debounce helper to src/utils.ts and run unit tests",
+    ),
+    false,
+    "Unrelated coding prompt must not load MCP tools",
+  );
+});

@@ -440,6 +440,7 @@ fun ConversationScreen(
                     items(relevantApprovals, key = { it.approvalId }) { approval ->
                         InlineApprovalCard(
                             approval = approval,
+                            hostName = state.hostName.ifBlank { null },
                             isOffline = isDisconnected,
                             isSubmitting = approval.approvalId in state.submittingApprovalIds,
                             onDecision = { decision ->

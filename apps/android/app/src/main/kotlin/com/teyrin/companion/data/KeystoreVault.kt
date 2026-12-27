@@ -9,20 +9,37 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+@Serializable
+private data class PairedComputerVaultV1(
+    val activeDeviceId: String? = null,
+    val computers: List<CompanionCredentials> = emptyList(),
+)
 
 interface CompanionCredentialStore {
     fun loadCredentials(): CompanionCredentials?
     fun saveCredentials(credentials: CompanionCredentials)
     fun clearCredentials()
+    fun loadPairedComputers(): List<CompanionCredentials> = listOfNotNull(loadCredentials())
+    fun savePairedComputer(credentials: CompanionCredentials) = saveCredentials(credentials)
+    fun setActiveComputer(deviceId: String): CompanionCredentials? =
+        loadPairedComputers().firstOrNull { it.deviceId == deviceId }?.also { saveCredentials(it) }
+    fun removePairedComputer(deviceId: String): CompanionCredentials? {
+        if (loadCredentials()?.deviceId == deviceId) clearCredentials()
+        return loadCredentials()
+    }
     fun loadPreferences(): CompanionPreferences
     fun savePreferences(preferences: CompanionPreferences)
 }
 
 /**
- * Stores paired device credentials encrypted under a hardware-backed Android
+ * Stores paired computer credentials encrypted under a hardware-backed Android
  * Keystore AES-256-GCM key, never in plain SharedPreferences or cloud backups.
+ * Supports multiple paired computers (Phase S1) with seamless migration from
+ * legacy single-computer storage.
  */
 class KeystoreVault(context: Context) : CompanionCredentialStore {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -31,24 +48,101 @@ class KeystoreVault(context: Context) : CompanionCredentialStore {
         encodeDefaults = true
     }
 
-    override fun loadCredentials(): CompanionCredentials? {
-        val blob = prefs.getString(KEY_CREDS_ENC, null) ?: return null
-        return try {
-            val plaintext = decrypt(blob)
-            json.decodeFromString<CompanionCredentials>(plaintext)
-        } catch (_: Exception) {
-            null
+    private fun loadVault(): PairedComputerVaultV1 {
+        val multiBlob = prefs.getString(KEY_MULTI_CREDS_ENC, null)
+        if (multiBlob != null) {
+            runCatching {
+                json.decodeFromString<PairedComputerVaultV1>(decrypt(multiBlob))
+            }.getOrNull()?.let { return it }
         }
+        val legacyBlob = prefs.getString(KEY_CREDS_ENC, null) ?: return PairedComputerVaultV1()
+        val legacy = runCatching {
+            json.decodeFromString<CompanionCredentials>(decrypt(legacyBlob))
+        }.getOrNull() ?: return PairedComputerVaultV1()
+        val migrated = PairedComputerVaultV1(
+            activeDeviceId = legacy.deviceId,
+            computers = listOf(legacy),
+        )
+        saveVault(migrated)
+        return migrated
     }
 
+    private fun saveVault(vault: PairedComputerVaultV1) {
+        if (vault.computers.isEmpty()) {
+            prefs.edit()
+                .remove(KEY_MULTI_CREDS_ENC)
+                .remove(KEY_CREDS_ENC)
+                .apply()
+            return
+        }
+        val active = vault.computers.firstOrNull { it.deviceId == vault.activeDeviceId }
+            ?: vault.computers.first()
+        val normalized = PairedComputerVaultV1(
+            activeDeviceId = active.deviceId,
+            computers = vault.computers,
+        )
+        val encodedMulti = encrypt(json.encodeToString(normalized))
+        val encodedActive = encrypt(json.encodeToString(active))
+        prefs.edit()
+            .putString(KEY_MULTI_CREDS_ENC, encodedMulti)
+            .putString(KEY_CREDS_ENC, encodedActive)
+            .apply()
+    }
+
+    override fun loadCredentials(): CompanionCredentials? {
+        val vault = loadVault()
+        if (vault.computers.isEmpty()) return null
+        return vault.computers.firstOrNull { it.deviceId == vault.activeDeviceId }
+            ?: vault.computers.first()
+    }
+
+    override fun loadPairedComputers(): List<CompanionCredentials> = loadVault().computers
+
     override fun saveCredentials(credentials: CompanionCredentials) {
-        val encoded = json.encodeToString(credentials)
-        val encrypted = encrypt(encoded)
-        prefs.edit().putString(KEY_CREDS_ENC, encrypted).apply()
+        savePairedComputer(credentials)
+    }
+
+    override fun savePairedComputer(credentials: CompanionCredentials) {
+        val vault = loadVault()
+        val remaining = vault.computers.filterNot {
+            it.deviceId == credentials.deviceId ||
+                (it.serverUrl == credentials.serverUrl &&
+                    it.fingerprint.isNotBlank() &&
+                    it.fingerprint == credentials.fingerprint)
+        }
+        saveVault(
+            PairedComputerVaultV1(
+                activeDeviceId = credentials.deviceId,
+                computers = remaining + credentials,
+            ),
+        )
+    }
+
+    override fun setActiveComputer(deviceId: String): CompanionCredentials? {
+        val vault = loadVault()
+        val target = vault.computers.firstOrNull { it.deviceId == deviceId } ?: return null
+        saveVault(vault.copy(activeDeviceId = target.deviceId))
+        return target
+    }
+
+    override fun removePairedComputer(deviceId: String): CompanionCredentials? {
+        val vault = loadVault()
+        val remaining = vault.computers.filterNot { it.deviceId == deviceId }
+        val nextActive = when {
+            remaining.isEmpty() -> null
+            vault.activeDeviceId != deviceId &&
+                remaining.any { it.deviceId == vault.activeDeviceId } -> vault.activeDeviceId
+            else -> remaining.first().deviceId
+        }
+        saveVault(PairedComputerVaultV1(activeDeviceId = nextActive, computers = remaining))
+        return remaining.firstOrNull { it.deviceId == nextActive }
     }
 
     override fun clearCredentials() {
-        prefs.edit().remove(KEY_CREDS_ENC).apply()
+        prefs.edit()
+            .remove(KEY_MULTI_CREDS_ENC)
+            .remove(KEY_CREDS_ENC)
+            .apply()
     }
 
     override fun loadPreferences(): CompanionPreferences {
@@ -110,6 +204,7 @@ class KeystoreVault(context: Context) : CompanionCredentialStore {
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val PREFS_NAME = "teyrin_companion_vault"
         private const val KEY_CREDS_ENC = "creds_gcm"
+        private const val KEY_MULTI_CREDS_ENC = "creds_multi_v1_gcm"
         private const val KEY_PREFS_JSON = "prefs_json"
     }
 }

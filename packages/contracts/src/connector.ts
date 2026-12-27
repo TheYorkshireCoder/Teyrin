@@ -136,8 +136,16 @@ export function assertMicrosoftAuthorisationRequest(
     throw new TypeError("Unsupported Microsoft authorisation contract.");
   }
   assertScope(value.scope);
-  if (!uuid(value.clientId) || !uuid(value.tenantId)) {
-    throw new TypeError("Microsoft client and tenant IDs must be UUIDs.");
+  if (
+    !uuid(value.clientId) ||
+    (!uuid(value.tenantId) &&
+      value.tenantId !== "organizations" &&
+      value.tenantId !== "common" &&
+      value.tenantId !== "consumers")
+  ) {
+    throw new TypeError(
+      "Microsoft requires a client UUID and a tenant UUID or supported account type.",
+    );
   }
   if (!validLoopbackRedirect(value.redirectUri)) {
     throw new TypeError(

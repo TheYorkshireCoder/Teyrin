@@ -6,13 +6,14 @@ import { PlanUsageRow } from "./PlanUsageRow";
 import { SettingRow } from "./SettingRow";
 
 type BillingInterval = "annual" | "monthly";
-type PaidPlanId = "business" | "pro" | "professional";
+type PaidPlanId = "business" | "cloud_sync" | "pro" | "professional";
 
 interface PlanView {
   readonly available: boolean;
   readonly freeModelsEnabled?: boolean;
   readonly paidThrough?: number;
-  readonly planId?: "business" | "personal" | "pro" | "professional";
+  readonly planId?:
+    "business" | "cloud_sync" | "personal" | "pro" | "professional";
   readonly planName: string;
   readonly seats?: number;
   readonly state: "active" | "ended" | "grace" | "none" | "waiting";
@@ -71,6 +72,16 @@ interface PlanBridge {
 }
 
 const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
+  {
+    computersPerSeat: 3,
+    id: "cloud_sync",
+    intervals: ["monthly"],
+    maxSeats: 1,
+    models: [],
+    name: "Cloud Sync",
+    summary:
+      "End-to-end encrypted multi-computer sync, 30-day encrypted backups and multi-PC phone link on up to three computers, plus always-on free models.",
+  },
   {
     computersPerSeat: 3,
     id: "professional",
@@ -280,27 +291,30 @@ export function PlanCard({
       {paid ? (
         <>
           <PlanUsageRow />
-          {catalog?.topUpAvailable && typeof bridge.topUp === "function" && (
-            <SettingRow
-              detail="£10 adds $8 of wholesale zero-retention AI usage. Unused credit rolls over month to month while you have an active Plus or Pro plan, and waits if your plan pauses or ends. It is never spent automatically unless you authorise a capped amount below."
-              title="Extra AI credit"
-            >
-              <button
-                className="secondary-button"
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    await bridge.topUp?.();
-                    return "";
-                  })
-                }
-                type="button"
+          {catalog?.topUpAvailable &&
+            view.planId !== "cloud_sync" &&
+            typeof bridge.topUp === "function" && (
+              <SettingRow
+                detail="£10 adds $8 of wholesale zero-retention AI usage. Unused credit rolls over month to month while you have an active Plus or Pro plan, and waits if your plan pauses or ends. It is never spent automatically unless you authorise a capped amount below."
+                title="Extra AI credit"
               >
-                Buy extra credit
-              </button>
-            </SettingRow>
-          )}
-          {typeof bridge.setTopUpConsent === "function" &&
+                <button
+                  className="secondary-button"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await bridge.topUp?.();
+                      return "";
+                    })
+                  }
+                  type="button"
+                >
+                  Buy extra credit
+                </button>
+              </SettingRow>
+            )}
+          {view.planId !== "cloud_sync" &&
+            typeof bridge.setTopUpConsent === "function" &&
             typeof bridge.clearTopUpConsent === "function" && (
               <SettingRow
                 detail={
@@ -463,23 +477,30 @@ export function PlanCard({
                 }}
               >
                 {visiblePlans.map((entry) => {
+                  const isSync = entry.id === "cloud_sync";
                   const isPlus = entry.id === "professional";
                   const isPro = entry.id === "pro";
-                  const priceLabel = isPlus
-                    ? "£12 / month"
-                    : isPro
-                      ? "£30 / month"
-                      : "Per seat";
-                  const allowanceDetail = isPlus
-                    ? "$6.50 monthly wholesale AI ($1.625 / 5h · $3.90 / week fixed UTC) + always-on free overflow"
-                    : isPro
-                      ? "$20 monthly wholesale AI ($5 / 5h · $12 / week fixed UTC) + always-on free overflow"
-                      : entry.summary;
-                  const ctaLabel = isPlus
-                    ? "Get Plus — £12/mo"
-                    : isPro
-                      ? "Get Pro — £30/mo"
-                      : "View price";
+                  const priceLabel = isSync
+                    ? "£7 / month"
+                    : isPlus
+                      ? "£12 / month"
+                      : isPro
+                        ? "£30 / month"
+                        : "Per seat";
+                  const allowanceDetail = isSync
+                    ? "End-to-end encrypted multi-PC sync, 30-day encrypted backups & multi-PC phone link + always-on free model"
+                    : isPlus
+                      ? "$6.50 monthly wholesale AI ($1.625 / 5h · $3.90 / week fixed UTC) + encrypted sync & free overflow"
+                      : isPro
+                        ? "$20 monthly wholesale AI ($5 / 5h · $12 / week fixed UTC) + encrypted sync (365-day backups) & free overflow"
+                        : entry.summary;
+                  const ctaLabel = isSync
+                    ? "Get Cloud Sync — £7/mo"
+                    : isPlus
+                      ? "Get Plus — £12/mo"
+                      : isPro
+                        ? "Get Pro — £30/mo"
+                        : "View price";
                   return (
                     <article
                       data-plan-card={entry.id}
@@ -544,8 +565,9 @@ export function PlanCard({
                           className="muted"
                           style={{ fontSize: "0.82rem", margin: 0 }}
                         >
-                          Zero-retention DeepSeek V4.1 Flash, GLM-5.3 &amp; Kimi
-                          K3.1 Pro · Cancel any time.
+                          {isSync
+                            ? "Bring your own API keys, subscriptions or local models · Cancel any time."
+                            : "Zero-retention DeepSeek V4.1 Flash, GLM-5.3 & Kimi K3.1 Pro · Cancel any time."}
                         </p>
                       </div>
                       <div

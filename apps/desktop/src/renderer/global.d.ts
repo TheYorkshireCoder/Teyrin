@@ -419,7 +419,7 @@ declare global {
   interface MicrosoftOAuthConfigStatusView {
     readonly clientIdHint?: string;
     readonly configured: boolean;
-    readonly source: "custom" | "env" | "none";
+    readonly source: "builtin" | "custom" | "env" | "none";
     readonly tenantId?: string;
   }
 
@@ -1169,15 +1169,17 @@ declare global {
   }
 
   interface McpServerView {
+    readonly allowReadOnlyWithoutAsking?: boolean;
     readonly enabled: boolean;
     readonly envNames: readonly string[];
     readonly error?: string;
     readonly headerNames: readonly string[];
     readonly id: string;
     readonly name: string;
-    readonly status: "error" | "off" | "ready" | "waiting";
+    readonly status: "error" | "off" | "ready" | "waiting" | "needs_reauth";
     readonly target: string;
     readonly tools: readonly string[];
+    readonly totalToolCount?: number;
     readonly transport: "http" | "stdio";
   }
 
@@ -3476,6 +3478,10 @@ declare global {
           serverId: string,
         ) => Promise<readonly McpServerToolDetailView[]>;
         readonly remove: (id: string) => Promise<readonly McpServerView[]>;
+        readonly setAllowReadOnly?: (
+          id: string,
+          allow: boolean,
+        ) => Promise<readonly McpServerView[]>;
         readonly setEnabled: (
           id: string,
           enabled: boolean,

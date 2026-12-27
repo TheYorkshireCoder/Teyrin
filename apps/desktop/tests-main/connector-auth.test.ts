@@ -9,10 +9,41 @@ import {
   isValidMicrosoftTenantId,
   normalizeMicrosoftTenantId,
   readGoogleClientSecret,
+  resolveMicrosoftDesktopConfiguration,
   resolveMicrosoftEnvConfiguration,
   resolveMicrosoftSignInTenant,
   supportsPersonalMicrosoftAccounts,
 } from "../src/main/connector-auth.js";
+
+test("fresh Microsoft desktop sign-in uses Teyrin's work and school registration with explicit override precedence", () => {
+  const builtin = resolveMicrosoftDesktopConfiguration(undefined, {});
+  assert.equal(builtin?.source, "builtin");
+  assert.equal(builtin?.tenantId, "organizations");
+  const clientId = "11111111-1111-4111-8111-111111111111";
+  const env = { TEYRIN_MICROSOFT_CLIENT_ID: clientId };
+  assert.deepEqual(resolveMicrosoftDesktopConfiguration(undefined, env), {
+    clientId,
+    tenantId: "common",
+    source: "env",
+  });
+  const saved = { clientId, tenantId: "consumers" };
+  assert.deepEqual(resolveMicrosoftDesktopConfiguration(saved, env), {
+    ...saved,
+    source: "custom",
+  });
+  assert.equal(
+    resolveMicrosoftDesktopConfiguration(undefined, {
+      TEYRIN_MICROSOFT_CLIENT_ID: "invalid",
+    }),
+    undefined,
+  );
+  assert.equal(
+    resolveMicrosoftDesktopConfiguration(undefined, {
+      TEYRIN_MICROSOFT_TENANT_ID: "consumers",
+    }),
+    undefined,
+  );
+});
 
 test("providers that need no registration can always sign in through a browser", () => {
   // Microsoft has its own delegated flow, and Notion's authorisation server
@@ -123,6 +154,35 @@ test("readGoogleClientSecret reads optional env secret without leaking it into c
     }),
     primarySecret,
   );
+});
+
+test("readGoogleClientSecret falls back to build-time google-oauth.json while env overrides win", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-google-oauth-"));
+  const bundledFilePath = join(dir, "google-oauth.json");
+  const bundledSecret = ["GOCSPX", "bundledReleaseSecret123"].join("-");
+  const envSecret = ["GOCSPX", "overrideEnvSecret456"].join("-");
+  try {
+    writeFileSync(
+      bundledFilePath,
+      JSON.stringify({ schemaVersion: 1, clientSecret: bundledSecret }),
+    );
+    assert.equal(
+      readGoogleClientSecret({}, { bundledFilePath }),
+      bundledSecret,
+    );
+    assert.equal(
+      readGoogleClientSecret(
+        { TEYRIN_GOOGLE_OAUTH_CLIENT_SECRET: envSecret },
+        { bundledFilePath },
+      ),
+      envSecret,
+    );
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
 });
 
 test("Microsoft tenant helpers support personal (common/consumers) and work/school (organizations/UUID) modes", () => {

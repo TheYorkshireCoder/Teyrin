@@ -157,11 +157,11 @@ data class ConversationSummaryDto(
     val title: String,
     val updatedAt: String,
     val pinned: Boolean = false,
-    val archived: Boolean = false,
     val projectId: String? = null,
     val codeWorkspaceId: String? = null,
     val preview: String = "",
     val hasActiveRun: Boolean = false,
+    val archived: Boolean = false,
 )
 
 @Serializable
@@ -745,6 +745,8 @@ data class CompanionUiState(
     val isDemoMode: Boolean = false,
     val hostName: String = "",
     val serverUrl: String = "",
+    val activeComputerId: String? = null,
+    val pairedComputers: List<CompanionCredentials> = emptyList(),
     val models: List<ModelOptionDto> = emptyList(),
     val selectedModelValue: String = "auto",
     val supportsChatModes: Boolean = false,
