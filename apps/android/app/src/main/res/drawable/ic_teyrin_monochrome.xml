@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean geometric T mark inside the 66dp Android adaptive safe zone (32..76) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M31,34 H77 A3,3 0 0 1 80,37 V42 A3,3 0 0 1 77,45 H59.5 V75 A3,3 0 0 1 56.5,78 H51.5 A3,3 0 0 1 48.5,75 V45 H31 A3,3 0 0 1 28,42 V37 A3,3 0 0 1 31,34 Z" />
+</vector>
