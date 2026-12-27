@@ -109,6 +109,11 @@ export interface CompanionBridgeDependenciesV1 {
   /** Asks the owner on the computer; rejects when they say no. */
   readonly confirmBypassPermissions?: () => Promise<void>;
   readonly listConnections?: () => Promise<CompanionConnectionsResponseV1>;
+  readonly openConnection?: (connectionId: string) => Promise<{
+    readonly opened: boolean;
+    readonly connectionId: string;
+    readonly message?: string;
+  }>;
 }
 
 const MAX_BOOTSTRAP_PREVIEW_ENRICHMENTS = 30;
@@ -997,6 +1002,12 @@ export function createCompanionRuntimeBridge(
         ? deps.listConnections()
         : { connections: [] };
     },
+    ...(deps.openConnection
+      ? {
+          openConnection: async (connectionId: string) =>
+            deps.openConnection!(connectionId),
+        }
+      : {}),
     deleteConversation: async (conversationId) => {
       const runtime = deps.getFounderRuntime();
       const sidebarSummary = findSidebarSummary(runtime, conversationId);

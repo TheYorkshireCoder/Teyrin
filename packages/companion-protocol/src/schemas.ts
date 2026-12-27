@@ -278,6 +278,7 @@ export interface CompanionConnectionItemV1 {
   readonly description: string;
   readonly category: string;
   readonly kind: string;
+  readonly logoKey?: string;
   readonly connected: boolean;
   readonly enabled?: boolean;
   readonly mcpServerId?: string;
@@ -289,6 +290,12 @@ export interface CompanionConnectionItemV1 {
 
 export interface CompanionConnectionsResponseV1 {
   readonly connections: readonly CompanionConnectionItemV1[];
+}
+
+export interface CompanionConnectionOpenResponseV1 {
+  readonly opened: boolean;
+  readonly connectionId: string;
+  readonly message?: string;
 }
 
 export interface CompanionOrchestrationStepV1 {

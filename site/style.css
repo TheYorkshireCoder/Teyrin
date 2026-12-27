@@ -1207,7 +1207,7 @@ figcaption {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 15px;
+  padding: 8px 14px 8px 11px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface);
@@ -1215,6 +1215,34 @@ figcaption {
   font-size: 0.92rem;
   font-weight: 500;
   box-shadow: var(--rim);
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    transform 0.16s ease;
+}
+
+.provider-pill:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-raised);
+}
+
+.provider-logo {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
+  border-radius: 3px;
+}
+
+.provider-logo-mono {
+  filter: brightness(0) invert(1);
+  opacity: 0.92;
+}
+
+:root:has(#theme-light:checked) .provider-logo-mono {
+  filter: none;
+  opacity: 0.9;
 }
 
 .provider-dot {

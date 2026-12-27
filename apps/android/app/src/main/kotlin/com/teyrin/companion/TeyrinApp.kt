@@ -449,6 +449,8 @@ fun TeyrinApp(
                                     onToggleConnection = viewModel::toggleConnection,
                                     onTestConnection = viewModel::testConnection,
                                     onRemoveConnection = viewModel::removeConnection,
+                                    onOpenConnectionOnComputer = viewModel::openConnectionOnComputer,
+                                    onDismissStatus = viewModel::clearFeedback,
                                 )
                             } else {
                                 SettingsScreen(

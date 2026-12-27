@@ -50,6 +50,7 @@ export type {
   CompanionCodeWorkspaceSummaryV1,
   CompanionCodeWorkspacesResponseV1,
   CompanionConnectionItemV1,
+  CompanionConnectionOpenResponseV1,
   CompanionConnectionsResponseV1,
   CompanionConversationDetailV1,
   CompanionConversationSummaryV1,

@@ -17,8 +17,8 @@ android {
     applicationId = "com.teyrin.companion"
     minSdk = 28
     targetSdk = 36
-    versionCode = 19
-    versionName = "1.5.5"
+    versionCode = 20
+    versionName = "1.5.6"
     manifestPlaceholders["launcherLabel"] = "@string/app_name"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

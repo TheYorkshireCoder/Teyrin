@@ -367,12 +367,17 @@ export interface SettingsViewProps {
   readonly providerState: FounderProviderStateView | null;
   readonly onProviderStateChanged: (next: FounderProviderStateView) => void;
   readonly skillsContent?: ReactNode;
+  readonly focusConnectionRequest?: {
+    readonly connectionId: string;
+    readonly nonce: number;
+  } | null;
   readonly themePreference: AppearancePreference;
   readonly onChangeTheme: (next: AppearancePreference) => void;
 }
 
 export function SettingsView({
   activeTab,
+  focusConnectionRequest,
   localClis,
   onLocalClisChanged,
   onSelectTab,
@@ -602,6 +607,7 @@ export function SettingsView({
               <ConnectionsSettingsTab
                 developerContent={<McpServersSettings />}
                 developerOpen={activeTab === "plugins"}
+                focusConnectionRequest={focusConnectionRequest}
               />
             )}
             {effectiveTab === "memory" && (

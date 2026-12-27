@@ -182,6 +182,11 @@ export interface CompanionRuntimeBridgeV1 {
   removeConnection?(
     connectionId: string,
   ): Promise<CompanionConnectionsResponseV1>;
+  openConnection?(connectionId: string): Promise<{
+    readonly opened: boolean;
+    readonly connectionId: string;
+    readonly message?: string;
+  }>;
   startChat(
     request: CompanionChatStartRequestV1,
     context?: { readonly deviceId: string },
@@ -1658,6 +1663,25 @@ export class CompanionServerV1 {
           200,
           await this.#bridge.testConnection(
             decodeURIComponent(connectionTestMatch[1]!),
+          ),
+        );
+        return;
+      }
+
+      const connectionOpenMatch =
+        /^\/api\/v1\/connections\/([^/]+)\/open$/u.exec(path);
+      if (method === "POST" && connectionOpenMatch) {
+        if (!this.#bridge.openConnection) {
+          sendJson(res, 503, {
+            error: "Opening connection setup on this computer is unavailable.",
+          });
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          await this.#bridge.openConnection(
+            decodeURIComponent(connectionOpenMatch[1]!),
           ),
         );
         return;

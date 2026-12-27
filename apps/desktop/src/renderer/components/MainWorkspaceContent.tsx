@@ -215,6 +215,10 @@ export interface MainWorkspaceContentProps {
   readonly setSettingsTab: Dispatch<SetStateAction<SettingsTabId>>;
   readonly setStatusMessage: Dispatch<SetStateAction<string | null>>;
   readonly setTheme: (next: AppearancePreference) => void;
+  readonly focusConnectionRequest?: {
+    readonly connectionId: string;
+    readonly nonce: number;
+  } | null;
   readonly settingsTab: SettingsTabId;
   readonly skillSlashCommands: readonly {
     readonly cmd: string;
@@ -346,6 +350,7 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
     setSettingsTab,
     setStatusMessage,
     setTheme,
+    focusConnectionRequest,
     settingsTab,
     skillSlashCommands,
     skills,
@@ -659,6 +664,7 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
       {(destination === "settings" || destination === "skills") && (
         <SettingsView
           activeTab={destination === "skills" ? "skills" : settingsTab}
+          focusConnectionRequest={focusConnectionRequest}
           localClis={localClis}
           onChangeTheme={setTheme}
           onLocalClisChanged={setLocalClis}

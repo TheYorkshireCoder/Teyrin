@@ -1416,6 +1416,17 @@ contextBridge.exposeInMainWorld("teyrin", {
     directory: () => ipcRenderer.invoke("teyrin:connectors:directory"),
     getClaudeCliMcp: () =>
       ipcRenderer.invoke("teyrin:connectors:claude-cli-mcp"),
+    onOpen: (
+      listener: (payload: { readonly connectionId: string }) => void,
+    ) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        value: { readonly connectionId: string },
+      ) => listener(value);
+      ipcRenderer.on("teyrin:connectors:open", handler);
+      return () =>
+        ipcRenderer.removeListener("teyrin:connectors:open", handler);
+    },
     setClaudeCliMcp: (enabled: boolean) =>
       ipcRenderer.invoke("teyrin:connectors:set-claude-cli-mcp", enabled),
   },

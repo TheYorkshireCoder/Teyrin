@@ -2865,4 +2865,101 @@ class CompanionRepositoryTest {
             cacheDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `connections refresh clears stale sync pending banner and openConnection handles both modern and legacy desktops`() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val credStore = InMemoryCredStore()
+        val cache = InMemoryCacheStore()
+        val mac = CompanionCredentials(
+            serverUrl = "https://mac.example.ts.net",
+            deviceId = "dev_mac",
+            accessToken = "tyc_" + "c".repeat(24),
+            hostName = "Hedley Mac",
+            fingerprint = "fp_mac",
+        )
+        credStore.savePairedComputer(mac)
+        var failBootstrap = true
+        var failOpen = false
+        val openedIds = mutableListOf<String>()
+        val api = object : FakeApi() {
+            override suspend fun bootstrap(creds: CompanionCredentials): BootstrapResponseDto {
+                if (failBootstrap) throw IOException("offline")
+                return super.bootstrap(creds).copy(hostName = "Hedley Mac")
+            }
+
+            override suspend fun listConnections(creds: CompanionCredentials): ConnectionsResponseDto =
+                ConnectionsResponseDto(
+                    connections = listOf(
+                        ConnectionItemDto(
+                            id = "microsoft",
+                            name = "Microsoft 365",
+                            description = "Outlook, OneDrive & SharePoint",
+                            category = "mail_calendar",
+                            kind = "builtin",
+                            logoKey = "microsoft",
+                            connected = false,
+                        ),
+                    ),
+                )
+
+            override suspend fun openConnection(
+                creds: CompanionCredentials,
+                connectionId: String,
+            ): ConnectionOpenResponseDto {
+                if (failOpen) throw IOException("HTTP 404")
+                openedIds.add(connectionId)
+                return ConnectionOpenResponseDto(
+                    opened = true,
+                    connectionId = connectionId,
+                    message = "Opened in Settings → Connections on your computer.",
+                )
+            }
+        }
+        val socket = FakeSocket(autoConnect = false)
+        val cacheDir = kotlin.io.path.createTempDirectory("teyrin-conn-").toFile()
+        try {
+            val repo = CompanionRepository(childScope, credStore, cache, api, socket, cacheDir)
+            repo.start()
+            childScope.advanceUntilIdle()
+            assertEquals("Sync pending — will retry when connected.", repo.uiState.value.statusMessage)
+
+            // Refreshing connections successfully must clear the stale sync pending banner
+            failBootstrap = false
+            repo.refreshConnections()
+            childScope.advanceUntilIdle()
+            assertNull(repo.uiState.value.statusMessage)
+            assertEquals(1, repo.uiState.value.connections.size)
+
+            // Also verify WebSocket reconnect clears a stale sync pending banner
+            failBootstrap = true
+            repo.refresh()
+            childScope.advanceUntilIdle()
+            assertEquals("Sync pending — will retry when connected.", repo.uiState.value.statusMessage)
+            failBootstrap = false
+            socket.emitState(ConnectionState.CONNECTED)
+            childScope.advanceUntilIdle()
+            assertNull(repo.uiState.value.statusMessage)
+
+            // Opening a connection on modern desktop forwards the request
+            repo.openConnectionOnComputer("microsoft", "Microsoft 365")
+            childScope.advanceUntilIdle()
+            assertEquals(listOf("microsoft"), openedIds)
+            assertEquals(
+                "Opened in Settings → Connections on your computer.",
+                repo.uiState.value.statusMessage,
+            )
+
+            // Older desktop without /open returns friendly setup instructions instead of raw 404
+            failOpen = true
+            repo.openConnectionOnComputer("microsoft", "Microsoft 365")
+            childScope.advanceUntilIdle()
+            assertTrue(
+                repo.uiState.value.statusMessage?.contains("Settings → Connections → Microsoft 365") == true,
+            )
+            assertFalse(repo.uiState.value.statusMessage?.contains("404") == true)
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
 }

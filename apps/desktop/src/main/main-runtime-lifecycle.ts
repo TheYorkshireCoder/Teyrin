@@ -327,6 +327,7 @@ export function createCompanionLifecycleController(deps: {
   readonly requireWorkspaceRuntime: () => DesktopWorkspaceRuntime;
   readonly onBypassPermissionsChanged?: (enabled: boolean) => void;
   readonly confirmBypassPermissions?: () => Promise<void>;
+  readonly openConnectionSetup?: (connectionId: string) => void;
   readonly syncDesktopTray: (config?: {
     readonly enabled: boolean;
     readonly runInTray: boolean;
@@ -560,6 +561,7 @@ export function createCompanionLifecycleController(deps: {
               description: entry.tagline || entry.description,
               category: entry.category,
               kind,
+              logoKey: entry.logoKey,
               connected,
               ...(matchedMcp
                 ? {
@@ -615,6 +617,7 @@ export function createCompanionLifecycleController(deps: {
                 : `${server.tools.length} tool${server.tools.length === 1 ? "" : "s"} · ${sanitizeCompanionTarget(server.target)}`,
             category: "custom",
             kind: "mcp_custom",
+            logoKey: "mcp",
             connected: server.enabled && server.status === "ready",
             enabled: server.enabled,
             mcpServerId: server.id,
@@ -624,6 +627,18 @@ export function createCompanionLifecycleController(deps: {
           }));
         return { connections: [...customMcpItems, ...directoryItems] };
       },
+      ...(deps.openConnectionSetup
+        ? {
+            openConnection: async (connectionId: string) => {
+              deps.openConnectionSetup?.(connectionId);
+              return {
+                opened: true,
+                connectionId,
+                message: "Opened in Settings → Connections on your computer.",
+              };
+            },
+          }
+        : {}),
       ...(deps.onBypassPermissionsChanged
         ? {
             onBypassPermissionsChanged: (enabled: boolean) => {

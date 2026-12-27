@@ -69,11 +69,16 @@ export interface ConnectionsSettingsTabProps {
   /** Technical settings shown in the "For developers" part. */
   readonly developerContent?: ReactNode;
   readonly developerOpen?: boolean;
+  readonly focusConnectionRequest?: {
+    readonly connectionId: string;
+    readonly nonce: number;
+  } | null;
 }
 
 export function ConnectionsSettingsTab({
   developerContent,
   developerOpen = false,
+  focusConnectionRequest = null,
 }: ConnectionsSettingsTabProps = {}) {
   const [directory, setDirectory] = useState<readonly ExtendedConnectorEntry[]>(
     () => mergeDirectoryWithAvailability(FALLBACK_CONNECTOR_DIRECTORY),
@@ -118,6 +123,27 @@ export function ConnectionsSettingsTab({
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<DirectoryFilterId>("all");
   const [openDrawerId, setOpenDrawerId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const rawId = focusConnectionRequest?.connectionId?.trim();
+    if (!rawId) return;
+    const normalized = rawId.toLowerCase();
+    const mappedId = normalized === "google" ? "google_drive" : normalized;
+    setSearch("");
+    setFilter("all");
+    setOpenDrawerId(mappedId);
+    const frame = requestAnimationFrame(() => {
+      const target =
+        document.querySelector(
+          `[data-connector-id="${CSS.escape(mappedId)}"]`,
+        ) ??
+        document.querySelector(
+          `[data-connector-id="${CSS.escape(normalized)}"]`,
+        );
+      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusConnectionRequest]);
   const [customConnectorOpen, setCustomConnectorOpen] = useState(false);
   const [customAppsExpanded, setCustomAppsExpanded] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);

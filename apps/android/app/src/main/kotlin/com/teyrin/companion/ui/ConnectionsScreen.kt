@@ -1,13 +1,17 @@
 package com.teyrin.companion.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -17,7 +21,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Cable
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Search
@@ -25,15 +32,20 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,15 +59,62 @@ import androidx.compose.ui.unit.dp
 import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ConnectionItemDto
 
-private val CONNECTION_FILTERS = listOf(
+internal val CONNECTION_FILTERS = listOf(
     "all" to "All",
     "connected" to "Connected",
     "mail_calendar" to "Mail & Calendar",
     "developer" to "Developer",
-    "deploys" to "Deploys",
+    "productivity" to "Productivity",
+    "knowledge" to "Knowledge",
+    "design_data" to "Design & Data",
+    "finance_crm" to "Finance & CRM",
     "custom" to "Custom",
 )
 
+internal fun formatConnectionCategoryLabel(category: String, kind: String): String {
+    if (kind == "mcp_custom" || category == "custom") return "Custom MCP"
+    return when (category.trim().lowercase()) {
+        "mail_calendar", "email", "calendar", "communication" -> "Mail & Calendar"
+        "developer", "code", "engineering", "databases", "deploys", "hosting", "cloud" -> "Developer"
+        "productivity" -> "Productivity"
+        "knowledge" -> "Knowledge"
+        "design_data" -> "Design & Data"
+        "finance_crm" -> "Finance & CRM"
+        else -> "Integration"
+    }
+}
+
+internal fun filterConnections(
+    connections: List<ConnectionItemDto>,
+    searchQuery: String,
+    activeFilter: String,
+): List<ConnectionItemDto> {
+    val q = searchQuery.trim().lowercase()
+    return connections.filter { item ->
+        val cat = item.category.trim().lowercase()
+        val matchesFilter = when (activeFilter) {
+            "all" -> true
+            "connected" -> item.connected
+            "mail_calendar" -> cat in setOf("email", "calendar", "communication", "mail_calendar")
+            "developer" -> cat in setOf("developer", "code", "engineering", "databases", "deploys", "hosting", "cloud") ||
+                item.id.lowercase() in setOf("cloudflare", "vercel", "netlify")
+            "productivity" -> cat == "productivity"
+            "knowledge" -> cat == "knowledge"
+            "design_data" -> cat == "design_data"
+            "finance_crm" -> cat == "finance_crm"
+            "custom" -> item.kind == "mcp_custom" || cat == "custom" || item.canToggle
+            else -> true
+        }
+        val matchesQuery = q.isEmpty() ||
+            item.name.lowercase().contains(q) ||
+            item.id.lowercase().contains(q) ||
+            item.description.lowercase().contains(q) ||
+            cat.contains(q)
+        matchesFilter && matchesQuery
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectionsScreen(
     state: CompanionUiState,
@@ -64,32 +123,23 @@ fun ConnectionsScreen(
     onToggleConnection: (String, Boolean) -> Unit,
     onTestConnection: (String) -> Unit,
     onRemoveConnection: (String) -> Unit,
+    onOpenConnectionOnComputer: (String, String) -> Unit = { _, _ -> },
+    onDismissStatus: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf("all") }
+    var selectedConnectionId by remember { mutableStateOf<String?>(null) }
     var removeTarget by remember { mutableStateOf<ConnectionItemDto?>(null) }
 
     val filtered = remember(state.connections, searchQuery, activeFilter) {
-        val q = searchQuery.trim().lowercase()
-        state.connections.filter { item ->
-            val matchesFilter = when (activeFilter) {
-                "all" -> true
-                "connected" -> item.connected
-                "mail_calendar" -> item.category in setOf("email", "calendar", "communication", "mail_calendar")
-                "developer" -> item.category in setOf("developer", "code", "engineering", "databases")
-                "deploys" -> item.category in setOf("deploys", "hosting", "cloud") || item.id in setOf("cloudflare", "vercel", "netlify")
-                "custom" -> item.kind == "mcp_custom" || item.canToggle
-                else -> true
-            }
-            val matchesQuery = q.isEmpty() ||
-                item.name.lowercase().contains(q) ||
-                item.description.lowercase().contains(q) ||
-                item.category.lowercase().contains(q)
-            matchesFilter && matchesQuery
-        }
+        filterConnections(state.connections, searchQuery, activeFilter)
+    }
+    val selectedConnection = remember(state.connections, selectedConnectionId) {
+        selectedConnectionId?.let { id -> state.connections.find { it.id == id } }
     }
     val connectedCount = remember(state.connections) { state.connections.count { it.connected } }
+    val hostName = state.hostName.ifBlank { "your computer" }
 
     Column(
         modifier = modifier
@@ -171,6 +221,7 @@ fun ConnectionsScreen(
             NoticeBar(
                 text = state.statusMessage,
                 tone = NoticeTone.INFO,
+                onDismiss = onDismissStatus,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
@@ -198,11 +249,10 @@ fun ConnectionsScreen(
                     items(filtered, key = { "${it.kind}-${it.id}" }) { item ->
                         ConnectionLibraryCard(
                             item = item,
-                            hostName = state.hostName.ifBlank { "your computer" },
+                            hostName = hostName,
                             busy = state.busyConnectionId == item.id,
+                            onClick = { selectedConnectionId = item.id },
                             onToggle = { enabled -> onToggleConnection(item.id, enabled) },
-                            onTest = { onTestConnection(item.id) },
-                            onRemove = { removeTarget = item },
                         )
                     }
                 }
@@ -210,15 +260,42 @@ fun ConnectionsScreen(
         }
     }
 
+    if (selectedConnection != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { selectedConnectionId = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            ConnectionDetailSheetContent(
+                item = selectedConnection,
+                hostName = hostName,
+                busy = state.busyConnectionId == selectedConnection.id,
+                isRefreshing = state.isConnectionsLoading,
+                statusFeedback = state.statusMessage,
+                onToggle = { enabled -> onToggleConnection(selectedConnection.id, enabled) },
+                onTest = { onTestConnection(selectedConnection.id) },
+                onRemove = { removeTarget = selectedConnection },
+                onOpenOnComputer = {
+                    onOpenConnectionOnComputer(selectedConnection.id, selectedConnection.name)
+                },
+                onRefresh = onRefresh,
+            )
+        }
+    }
+
     removeTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { removeTarget = null },
             title = { Text("Remove ${target.name}?") },
-            text = { Text("Teyrin will disconnect this connector on your computer.") },
+            text = { Text("Teyrin will disconnect this connector on $hostName.") },
             confirmButton = {
                 Button(
                     onClick = {
                         onRemoveConnection(target.id)
+                        if (selectedConnectionId == target.id) {
+                            selectedConnectionId = null
+                        }
                         removeTarget = null
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -237,29 +314,24 @@ private fun ConnectionLibraryCard(
     item: ConnectionItemDto,
     hostName: String,
     busy: Boolean,
+    onClick: () -> Unit,
     onToggle: (Boolean) -> Unit,
-    onTest: () -> Unit,
-    onRemove: () -> Unit,
 ) {
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = if (item.connected) Icons.Rounded.CheckCircle else Icons.Outlined.Cable,
-                    contentDescription = null,
-                    tint = if (item.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
+                ConnectorBrandLogo(item = item, size = 42.dp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.name,
@@ -267,11 +339,32 @@ private fun ConnectionLibraryCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = if (item.connected) "Connected" else if (item.canToggle) "Paused" else "Not connected",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (item.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (item.connected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Text(
+                            text = when {
+                                item.connected -> "Connected"
+                                item.canToggle -> "Paused"
+                                else -> "Not connected"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (item.connected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                 }
                 if (item.canToggle) {
                     if (busy) {
@@ -282,6 +375,15 @@ private fun ConnectionLibraryCard(
                             onCheckedChange = onToggle,
                         )
                     }
+                } else if (busy) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Open ${item.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
             if (item.description.isNotBlank()) {
@@ -293,24 +395,235 @@ private fun ConnectionLibraryCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (item.canTest || item.canRemove) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (item.canTest) {
-                        TextButton(onClick = onTest, enabled = !busy) { Text("Test") }
-                    }
-                    if (item.canRemove) {
-                        TextButton(onClick = onRemove, enabled = !busy) {
-                            Text("Remove", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            } else if (!item.connected) {
+            if (!item.connected && !item.canToggle) {
                 Text(
-                    text = item.setupNote?.takeIf { it.isNotBlank() } ?: "Sign in via Settings → Connections on $hostName.",
+                    text = item.setupNote?.takeIf { it.isNotBlank() }
+                        ?: "Tap for setup options on $hostName.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ConnectionDetailSheetContent(
+    item: ConnectionItemDto,
+    hostName: String,
+    busy: Boolean,
+    isRefreshing: Boolean,
+    statusFeedback: String?,
+    onToggle: (Boolean) -> Unit,
+    onTest: () -> Unit,
+    onRemove: () -> Unit,
+    onOpenOnComputer: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val categoryLabel = formatConnectionCategoryLabel(item.category, item.kind)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            ConnectorBrandLogo(item = item, size = 52.dp)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (item.connected) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    Text(
+                        text = buildString {
+                            append(
+                                when {
+                                    item.connected -> "Connected"
+                                    item.canToggle -> "Paused"
+                                    else -> "Not connected"
+                                },
+                            )
+                            append(" · ")
+                            append(categoryLabel)
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (item.connected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+        }
+
+        if (item.description.isNotBlank()) {
+            Text(
+                text = item.description,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+
+        val infoNote = item.setupNote?.takeIf { it.isNotBlank() }
+            ?: if (item.connected) {
+                "Connected on $hostName. Sign-in credentials stay encrypted on your computer."
+            } else {
+                "Sign in on $hostName in Settings → Connections. Credentials stay encrypted on your computer and are never stored on your phone."
+            }
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = infoNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            )
+        }
+
+        if (!statusFeedback.isNullOrBlank()) {
+            NoticeBar(
+                text = statusFeedback,
+                tone = NoticeTone.INFO,
+            )
+        }
+
+        if (item.canToggle) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (item.enabled ?: item.connected) "Connector enabled" else "Connector paused",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = "Allow Teyrin to use ${item.name} tools on $hostName.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (busy) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    } else {
+                        Switch(
+                            checked = item.enabled ?: item.connected,
+                            onCheckedChange = onToggle,
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (item.canTest) {
+                FilledTonalButton(
+                    onClick = onTest,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(if (busy) "Testing…" else "Test connection")
+                }
+            }
+
+            if (!item.canToggle) {
+                Button(
+                    onClick = onOpenOnComputer,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Computer,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        when {
+                            busy -> "Opening on $hostName…"
+                            item.connected -> "Manage on $hostName"
+                            else -> "Open setup on $hostName"
+                        },
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onRefresh,
+                    enabled = !isRefreshing && !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(if (isRefreshing) "Refreshing…" else "Refresh status")
+                }
+            }
+
+            if (item.canRemove) {
+                OutlinedButton(
+                    onClick = onRemove,
+                    enabled = !busy,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text("Remove connection")
+                }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
     }
 }

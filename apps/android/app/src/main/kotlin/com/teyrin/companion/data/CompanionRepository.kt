@@ -53,6 +53,7 @@ private val CANONICAL_ENGINE_IDS = setOf(
 
 private val VALID_MISSION_CONTROL_STEP_ACTIONS = setOf("pause", "resume", "cancel", "retry")
 private const val TOKEN_RENEW_LEAD_SECONDS = 24L * 60L * 60L
+private const val SYNC_PENDING_STATUS = "Sync pending — will retry when connected."
 
 class CompanionRepository(
     private val scope: CoroutineScope,
@@ -934,7 +935,16 @@ class CompanionRepository(
                     val transitionedToConnected = nextState == ConnectionState.CONNECTED &&
                         (previousState != ConnectionState.CONNECTED || needsBootstrapSync)
                     previousState = nextState
-                    _uiState.update { it.copy(connectionState = nextState) }
+                    _uiState.update { state ->
+                        state.copy(
+                            connectionState = nextState,
+                            statusMessage = if (nextState == ConnectionState.CONNECTED && state.statusMessage == SYNC_PENDING_STATUS) {
+                                null
+                            } else {
+                                state.statusMessage
+                            },
+                        )
+                    }
                     if (nextState == ConnectionState.CONNECTED) {
                         if (transitionedToConnected) {
                             needsBootstrapSync = false
@@ -1020,6 +1030,7 @@ class CompanionRepository(
                         activeConversationTitle = activeTitle,
                         isRefreshing = false,
                         syncWarning = null,
+                        statusMessage = if (state.statusMessage == SYNC_PENDING_STATUS) null else state.statusMessage,
                         errorMessage = null,
                         lastUpdatedAt = syncedAt,
                     )
@@ -1047,7 +1058,7 @@ class CompanionRepository(
                         connectionState = ConnectionState.OFFLINE,
                         isRefreshing = false,
                         syncWarning = warning,
-                        statusMessage = "Sync pending — will retry when connected.",
+                        statusMessage = SYNC_PENDING_STATUS,
                         errorMessage = warning,
                     )
                 }
@@ -2316,9 +2327,12 @@ class CompanionRepository(
                 state.copy(
                     isConnectionsLoading = false,
                     connections = listOf(
-                        ConnectionItemDto("gmail", "Gmail", "Search messages, read threads, and draft replies", "mail_calendar", "builtin", connected = true),
-                        ConnectionItemDto("github", "GitHub", "Repositories, issues, pull requests, releases", "developer", "builtin", connected = true),
-                        ConnectionItemDto("notion", "Notion", "Docs, team wikis, and structured databases", "more", "builtin", connected = false, setupNote = "Connect in Teyrin on your computer"),
+                        ConnectionItemDto("google", "Google Workspace", "Gmail, Calendar & Drive", "mail_calendar", "builtin", logoKey = "google", connected = true),
+                        ConnectionItemDto("microsoft", "Microsoft 365", "Outlook, OneDrive & SharePoint", "mail_calendar", "builtin", logoKey = "microsoft", connected = false, setupNote = "Sign in with a Microsoft work or school account on your computer."),
+                        ConnectionItemDto("github", "GitHub", "Repos, Issues, PRs & Code", "developer", "builtin", logoKey = "github", connected = true),
+                        ConnectionItemDto("notion", "Notion", "Docs, Wikis & Databases", "knowledge", "builtin", logoKey = "notion", connected = false, setupNote = "Sign in with Notion in the browser and pick the exact pages or databases to share."),
+                        ConnectionItemDto("linear", "Linear", "Issues, projects and sprints", "productivity", "mcp_remote_oauth", logoKey = "linear", connected = true, enabled = true, mcpServerId = "demo-linear", canToggle = true, canTest = true, canRemove = true),
+                        ConnectionItemDto("stripe", "Stripe", "Payments, subscriptions & invoices", "finance_crm", "mcp_remote_oauth", logoKey = "stripe", connected = false, setupNote = "Sign in to Stripe in your browser on your computer."),
                     ),
                 )
             }
@@ -2330,11 +2344,53 @@ class CompanionRepository(
             runCatching { api.listConnections(creds) }
                 .onSuccess { res ->
                     if (credentialStore.loadCredentials() != creds) return@onSuccess
-                    _uiState.update { it.copy(connections = res.connections, isConnectionsLoading = false) }
+                    _uiState.update { state ->
+                        state.copy(
+                            connections = res.connections,
+                            isConnectionsLoading = false,
+                            statusMessage = if (state.statusMessage == SYNC_PENDING_STATUS) null else state.statusMessage,
+                        )
+                    }
                 }
                 .onFailure { err ->
                     if (err is CompanionUnauthorizedException) handleRevoked(creds, err.isExpired)
                     _uiState.update { it.copy(isConnectionsLoading = false, statusMessage = err.message ?: "Could not load connections.") }
+                }
+        }
+    }
+
+    fun openConnectionOnComputer(connectionId: String, connectionName: String) {
+        val host = _uiState.value.hostName.ifBlank { "your computer" }
+        if (_uiState.value.isDemoMode) {
+            _uiState.update {
+                it.copy(statusMessage = "Demo mode — pair your computer to manage $connectionName.")
+            }
+            return
+        }
+        val creds = credentialStore.loadCredentials() ?: return
+        _uiState.update { it.copy(busyConnectionId = connectionId) }
+        scope.launch {
+            runCatching { api.openConnection(creds, connectionId) }
+                .onSuccess { res ->
+                    if (credentialStore.loadCredentials() != creds) return@onSuccess
+                    _uiState.update {
+                        it.copy(
+                            busyConnectionId = null,
+                            statusMessage = res.message?.takeIf { m -> m.isNotBlank() }
+                                ?: "Opened $connectionName in Settings → Connections on $host.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err is CompanionUnauthorizedException) {
+                        handleRevoked(creds, err.isExpired)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            busyConnectionId = null,
+                            statusMessage = "Open Teyrin on $host → Settings → Connections → $connectionName to sign in securely.",
+                        )
+                    }
                 }
         }
     }

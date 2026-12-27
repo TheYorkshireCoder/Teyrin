@@ -83,6 +83,10 @@ interface CompanionApi {
         creds: CompanionCredentials,
         connectionId: String,
     ): ConnectionsResponseDto = throw UnsupportedOperationException("Connections are unavailable.")
+    suspend fun openConnection(
+        creds: CompanionCredentials,
+        connectionId: String,
+    ): ConnectionOpenResponseDto = throw UnsupportedOperationException("Opening connection setup is unavailable.")
     suspend fun startChat(creds: CompanionCredentials, request: ChatStartRequestDto): ChatStartResponseDto
     suspend fun cancelChat(creds: CompanionCredentials, runId: String)
     suspend fun clearIncognito(creds: CompanionCredentials, conversationId: String)
@@ -271,6 +275,16 @@ class OkHttpCompanionApi(
         executeJson(
             authBuilder(creds, "/api/v1/connections/${java.net.URLEncoder.encode(connectionId, "UTF-8")}")
                 .delete()
+                .build(),
+        )
+
+    override suspend fun openConnection(
+        creds: CompanionCredentials,
+        connectionId: String,
+    ): ConnectionOpenResponseDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/connections/${java.net.URLEncoder.encode(connectionId, "UTF-8")}/open")
+                .post("{}".toRequestBody(jsonMediaType))
                 .build(),
         )
 

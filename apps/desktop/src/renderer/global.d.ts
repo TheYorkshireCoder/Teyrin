@@ -2457,6 +2457,9 @@ declare global {
           readonly enabled: boolean;
           readonly error?: string;
         }>;
+        readonly onOpen?: (
+          listener: (payload: { readonly connectionId: string }) => void,
+        ) => () => void;
         readonly setClaudeCliMcp: (enabled: boolean) => Promise<{
           readonly cliInstalled: boolean;
           readonly complianceNotice: string;

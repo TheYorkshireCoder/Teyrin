@@ -477,6 +477,18 @@ const companionLifecycle = createCompanionLifecycleController({
       "Let Teyrin run coding commands, file edits, Git actions, browser and routine tools without asking each time? Purchases, payments and deleting your data will still ask. If you did not ask for this on your phone, choose Cancel.",
     );
   },
+  openConnectionSetup: (connectionId) => {
+    showOrCreatePrimaryWindow();
+    const target = primaryWindow;
+    if (!target || target.isDestroyed()) return;
+    const send = () =>
+      target.webContents.send("teyrin:connectors:open", { connectionId });
+    if (target.webContents.isLoading()) {
+      target.webContents.once("did-finish-load", send);
+    } else {
+      send();
+    }
+  },
   syncDesktopTray,
   syncLoginItemSetting,
 });

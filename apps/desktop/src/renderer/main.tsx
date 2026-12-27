@@ -84,11 +84,27 @@ function App() {
   const [projectPageAllChats, setProjectPageAllChats] = useState(0);
   const [openOfflineExampleToken, setOpenOfflineExampleToken] = useState(0);
   const [focusScheduleId, setFocusScheduleId] = useState<string | null>(null);
+  const [focusConnectionRequest, setFocusConnectionRequest] = useState<{
+    readonly connectionId: string;
+    readonly nonce: number;
+  } | null>(null);
   useEffect(
     () =>
       window.teyrin?.schedule?.onOpen?.(({ scheduleId }) => {
         setFocusScheduleId(scheduleId);
         setDestination("automations");
+      }),
+    [],
+  );
+  useEffect(
+    () =>
+      window.teyrin?.connectors?.onOpen?.(({ connectionId }) => {
+        setFocusConnectionRequest((prev) => ({
+          connectionId,
+          nonce: (prev?.nonce ?? 0) + 1,
+        }));
+        setSettingsTab("connections");
+        setDestination("settings");
       }),
     [],
   );
@@ -866,6 +882,7 @@ function App() {
         setSettingsTab={setSettingsTab}
         setStatusMessage={setStatusMessage}
         setTheme={setTheme}
+        focusConnectionRequest={focusConnectionRequest}
         settingsTab={settingsTab}
         skillSlashCommands={skillSlashCommands}
         skills={skills}

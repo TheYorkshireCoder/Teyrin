@@ -171,6 +171,7 @@ data class ConnectionItemDto(
     val description: String = "",
     val category: String = "more",
     val kind: String = "builtin",
+    val logoKey: String? = null,
     val connected: Boolean = false,
     val enabled: Boolean? = null,
     val mcpServerId: String? = null,
@@ -183,6 +184,13 @@ data class ConnectionItemDto(
 @Serializable
 data class ConnectionsResponseDto(
     val connections: List<ConnectionItemDto> = emptyList(),
+)
+
+@Serializable
+data class ConnectionOpenResponseDto(
+    val opened: Boolean = false,
+    val connectionId: String = "",
+    val message: String? = null,
 )
 
 @Serializable

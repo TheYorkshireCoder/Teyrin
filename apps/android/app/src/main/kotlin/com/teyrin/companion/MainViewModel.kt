@@ -67,6 +67,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleConnection(id: String, enabled: Boolean) = repository.toggleConnection(id, enabled)
     fun testConnection(id: String) = repository.testConnection(id)
     fun removeConnection(id: String) = repository.removeConnection(id)
+    fun openConnectionOnComputer(id: String, name: String) = repository.openConnectionOnComputer(id, name)
     fun dismissAllProactiveItems() = repository.dismissAllProactiveItems()
     fun setAutomationEnabled(scheduleId: String, enabled: Boolean) =
         repository.setAutomationEnabled(scheduleId, enabled)
