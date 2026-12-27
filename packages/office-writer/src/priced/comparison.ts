@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
+
 import { currencyDecimals } from "../locale.js";
-import type { DocumentBlockV1, DocumentPlanV1 } from "../plan.js";
+import type { CellInputV1, DocumentBlockV1, DocumentPlanV1 } from "../plan.js";
 import { buildWorkbook } from "../xlsx.js";
 
 export type QuoteComparisonStatusV1 =
@@ -28,7 +30,15 @@ export interface QuoteLineItemInputV1 {
   readonly label: string;
   /** Optional explicit classification for negative lines ("discount", "scope_omission", or "uncertain"). */
   readonly negativeLineKind?: QuoteNegativeLineKindV1;
+  /** Optional source file or document identifier (overrides supplier-level sourceDocument). */
+  readonly sourceDocument?: string;
+  /** Optional page locator within the source document. */
+  readonly sourcePage?: number | string;
   readonly sourceRef?: string;
+  /** Optional document revision identifier (e.g. "rev2", "v1"). */
+  readonly sourceRevision?: string;
+  /** Optional row or line locator within the source document. */
+  readonly sourceRow?: number | string;
   readonly status: QuoteComparisonStatusV1;
   readonly unit?: string;
 }
@@ -43,6 +53,8 @@ export interface QuoteSupplierInputV1 {
   readonly id: string;
   readonly items: readonly QuoteLineItemInputV1[];
   readonly name: string;
+  /** Optional source document filename or identifier for this supplier's quotation. */
+  readonly sourceDocument?: string;
   readonly vatBasis: QuoteVatBasisV1;
 }
 
@@ -68,8 +80,10 @@ export interface QuoteAssumptionEntryV1 {
 
 export interface QuoteSourceIndexEntryV1 {
   readonly amountMinor: bigint;
+  readonly confirmedRepeat?: boolean;
   readonly itemId: string;
   readonly itemLabel: string;
+  readonly sourceDocument?: string;
   readonly sourceRef: string;
   readonly supplierId: string;
   readonly supplierName: string;
@@ -134,9 +148,106 @@ export interface QuoteComparisonResultV1 {
   readonly projectTitle: string;
   readonly rankingBlocked: boolean;
   readonly resolvedDuplicates: readonly QuoteAuditResolutionEntryV1[];
+  readonly revisionId: string;
   readonly sourceIndex: readonly QuoteSourceIndexEntryV1[];
   readonly suppliers: readonly QuoteSupplierSummaryV1[];
   readonly winningGapMinor: bigint | null;
+}
+
+const GENERIC_LOCATION_ONLY_REF =
+  /^(?:page|pg\.?|p\.?|sheet|tab|row|line|item|section|sec\.?|table|appendix|annex|clause|schedule|boq|bill)\s*[#:.-]?\s*[a-z0-9./-]+(?:\s*[,;/]\s*(?:page|pg\.?|p\.?|sheet|tab|row|line|item|section|sec\.?|table)\s*[#:.-]?\s*[a-z0-9./-]+)*$/iu;
+
+const FILE_EXT_OR_DOC_PREFIX =
+  /(?:\.[a-z0-9]{2,5}(?:\b|#|\?|!|[:/])|^(?:doc|file|attachment|quote|email|msg|rev)[:/])/iu;
+
+function extractDocumentFromRef(rawRef: string | undefined): string {
+  const trimmed = rawRef?.trim() ?? "";
+  if (!trimmed || GENERIC_LOCATION_ONLY_REF.test(trimmed)) return "";
+  const beforeAnchor = trimmed.split(/[#!?]/u)[0]?.trim() ?? "";
+  if (beforeAnchor && FILE_EXT_OR_DOC_PREFIX.test(trimmed)) {
+    return beforeAnchor.toLowerCase().replace(/\s+/gu, " ");
+  }
+  const beforeCommaOrSpaceLoc = trimmed
+    .replace(
+      /(?:\s*[,;—–-]\s*|\s+)(?:page|pg\.?|p\.?|row|line|sheet|tab|section|table)\s*[#:.-]?\s*[a-z0-9./-]+.*$/iu,
+      "",
+    )
+    .trim();
+  if (
+    beforeCommaOrSpaceLoc &&
+    beforeCommaOrSpaceLoc.toLowerCase() !== trimmed.toLowerCase() &&
+    !GENERIC_LOCATION_ONLY_REF.test(beforeCommaOrSpaceLoc)
+  ) {
+    return beforeCommaOrSpaceLoc.toLowerCase().replace(/\s+/gu, " ");
+  }
+  if (/[\\/]/u.test(trimmed)) {
+    return beforeAnchor.toLowerCase().replace(/\s+/gu, " ");
+  }
+  return "";
+}
+
+function buildEffectiveSourceRef(
+  supplier: QuoteSupplierInputV1,
+  item: QuoteLineItemInputV1,
+): { readonly effectiveDocument: string; readonly formattedRef: string } {
+  const explicitDoc =
+    item.sourceDocument?.trim() || supplier.sourceDocument?.trim() || "";
+  const rawRef = item.sourceRef?.trim() ?? "";
+  const rev = item.sourceRevision?.trim() ?? "";
+  const page =
+    item.sourcePage !== undefined && String(item.sourcePage).trim() !== ""
+      ? String(item.sourcePage).trim()
+      : "";
+  const row =
+    item.sourceRow !== undefined && String(item.sourceRow).trim() !== ""
+      ? String(item.sourceRow).trim()
+      : "";
+
+  const parts: string[] = [];
+  if (rawRef) {
+    if (
+      explicitDoc &&
+      !rawRef.toLowerCase().includes(explicitDoc.toLowerCase())
+    ) {
+      parts.push(explicitDoc);
+    }
+    parts.push(rawRef);
+  } else {
+    if (explicitDoc) parts.push(explicitDoc);
+    if (rev) parts.push(`rev ${rev}`);
+    if (page) parts.push(`p.${page}`);
+    if (row) parts.push(`row ${row}`);
+  }
+  if (rawRef) {
+    if (rev && !rawRef.toLowerCase().includes(rev.toLowerCase())) {
+      parts.push(`rev ${rev}`);
+    }
+    if (
+      page &&
+      !new RegExp(
+        `(?:page|pg\\.?|p\\.?)\\s*${page.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\b`,
+        "iu",
+      ).test(rawRef)
+    ) {
+      parts.push(`p.${page}`);
+    }
+    if (
+      row &&
+      !new RegExp(
+        `(?:row|line)\\s*${row.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\b`,
+        "iu",
+      ).test(rawRef)
+    ) {
+      parts.push(`row ${row}`);
+    }
+  }
+  const formattedRef = parts.join(" · ").trim();
+  const effectiveDocument = (
+    explicitDoc
+      ? explicitDoc.toLowerCase().replace(/\s+/gu, " ")
+      : extractDocumentFromRef(rawRef)
+  ).trim();
+  return { effectiveDocument, formattedRef };
 }
 
 function minorScale(decimals: number): bigint {
@@ -410,7 +521,10 @@ export function evaluateQuoteComparison(
         string,
         {
           readonly amountMinor: bigint;
+          readonly effectiveDocument: string;
           readonly label: string;
+          readonly normLabel: string;
+          readonly normRef: string;
           readonly sourceRef: string;
         }
       >;
@@ -430,7 +544,11 @@ export function evaluateQuoteComparison(
 
       // Filter out validly discarded duplicate lines first, and enforce unique
       // line IDs + overlapping source-span/amount duplicate detection per bid.
-      const activeItems: QuoteLineItemInputV1[] = [];
+      const activeItems: (QuoteLineItemInputV1 & {
+        readonly _confirmedRepeat?: boolean;
+        readonly _effectiveDocument: string;
+        readonly _effectiveRef: string;
+      })[] = [];
       const seenLineIds = new Set<string>();
       const seenSourceAmount = new Map<string, QuoteLineItemInputV1>();
       const seenLabelAmountUnit = new Map<string, QuoteLineItemInputV1>();
@@ -438,12 +556,19 @@ export function evaluateQuoteComparison(
         string,
         {
           readonly amountMinor: bigint;
+          readonly effectiveDocument: string;
           readonly label: string;
+          readonly normLabel: string;
+          readonly normRef: string;
           readonly sourceRef: string;
         }
       >();
 
       for (const item of supplier.items) {
+        const { effectiveDocument, formattedRef } = buildEffectiveSourceRef(
+          supplier,
+          item,
+        );
         const dupReason = item.duplicateReason?.trim() ?? "";
         if (item.duplicateResolution === "discarded") {
           if (dupReason) {
@@ -453,9 +578,7 @@ export function evaluateQuoteComparison(
               itemLabel: item.label,
               kind: "discarded_duplicate",
               reason: dupReason,
-              ...(item.sourceRef?.trim()
-                ? { sourceRef: item.sourceRef.trim() }
-                : {}),
+              ...(formattedRef ? { sourceRef: formattedRef } : {}),
               supplierName: supplier.displayName,
             });
             continue;
@@ -483,7 +606,7 @@ export function evaluateQuoteComparison(
               : "";
           exceptions.push({
             kind: "duplicate_line_id",
-            message: `${supplier.displayName} contains duplicate line ID "${item.id}" for "${item.label}"${amtText}${item.sourceRef?.trim() ? ` [${item.sourceRef.trim()}]` : ""}. Unique line IDs are required per bid; confirm repeated quantities with distinct IDs or discard the duplicate.`,
+            message: `${supplier.displayName} contains duplicate line ID "${item.id}" for "${item.label}"${amtText}${formattedRef ? ` [${formattedRef}]` : ""}. Unique line IDs are required per bid; confirm repeated quantities with distinct IDs or discard the duplicate.`,
             question: `Confirm whether the repeated "${item.label}"${amtText} line in ${supplier.displayName} is a genuine second quantity (assign a distinct line ID and reason) or a duplicate import to discard.`,
             supplierName: supplier.displayName,
           });
@@ -491,12 +614,13 @@ export function evaluateQuoteComparison(
         }
         seenLineIds.add(normId);
 
+        let isConfirmedRepeat = false;
         if (
           item.status !== "unresolved_scope" &&
           item.amountMinor !== undefined &&
           item.amountMinor !== null
         ) {
-          const normRef = normalizeTextKey(item.sourceRef);
+          const normRef = normalizeTextKey(formattedRef);
           const normLabel = normalizeTextKey(item.label);
           const normUnit = normalizeTextKey(item.unit);
           const sourceAmtKey = normRef
@@ -514,15 +638,14 @@ export function evaluateQuoteComparison(
               item.duplicateResolution === "confirmed_distinct" &&
               dupReason
             ) {
+              isConfirmedRepeat = true;
               resolvedDuplicates.push({
                 amountMinor: item.amountMinor,
                 itemId: item.id,
                 itemLabel: item.label,
                 kind: "confirmed_repeat",
                 reason: dupReason,
-                ...(item.sourceRef?.trim()
-                  ? { sourceRef: item.sourceRef.trim() }
-                  : {}),
+                ...(formattedRef ? { sourceRef: formattedRef } : {}),
                 supplierName: supplier.displayName,
               });
             } else {
@@ -535,7 +658,7 @@ export function evaluateQuoteComparison(
                 decimals,
               );
               const matchBasis = matchedBySource
-                ? `matching source reference "${item.sourceRef?.trim()}" and amount ${amtText}`
+                ? `matching source reference "${formattedRef}" and amount ${amtText}`
                 : `matching item label "${item.label}" and amount ${amtText}`;
               exceptions.push({
                 kind: "duplicate_line_item",
@@ -551,15 +674,26 @@ export function evaluateQuoteComparison(
           }
 
           if (normRef && item.status === "confirmed") {
-            evidencedSignatures.set(sourceAmtKey, {
+            const sigKey = effectiveDocument
+              ? `doc:${effectiveDocument}::${normRef}::${item.amountMinor.toString()}`
+              : `loc:${normRef}::${normLabel}::${item.amountMinor.toString()}`;
+            evidencedSignatures.set(sigKey, {
               amountMinor: item.amountMinor,
+              effectiveDocument,
               label: item.label,
-              sourceRef: item.sourceRef!.trim(),
+              normLabel,
+              normRef,
+              sourceRef: formattedRef,
             });
           }
         }
 
-        activeItems.push(item);
+        activeItems.push({
+          ...item,
+          ...(isConfirmedRepeat ? { _confirmedRepeat: true } : {}),
+          _effectiveDocument: effectiveDocument,
+          _effectiveRef: formattedRef,
+        });
       }
 
       activeEvidencedSignaturesBySupplier.set(supplier.id, {
@@ -640,7 +774,7 @@ export function evaluateQuoteComparison(
         if (item.status === "confirmed") {
           confirmedItemCount += 1;
           confirmedTotalMinor += item.amountMinor;
-          const ref = item.sourceRef?.trim() ?? "";
+          const ref = item._effectiveRef;
           if (!ref) {
             missingSourceRefCount += 1;
             missingSourceRefTotal += 1;
@@ -656,8 +790,12 @@ export function evaluateQuoteComparison(
           }
           sourceIndex.push({
             amountMinor: item.amountMinor,
+            ...(item._confirmedRepeat ? { confirmedRepeat: true } : {}),
             itemId: item.id,
             itemLabel: item.label,
+            ...(item._effectiveDocument
+              ? { sourceDocument: item._effectiveDocument }
+              : {}),
             sourceRef: ref || "Source reference missing",
             supplierId: supplier.id,
             supplierName: supplier.displayName,
@@ -727,7 +865,9 @@ export function evaluateQuoteComparison(
   );
 
   // Detect overlapping source evidence across distinct supplier IDs (e.g.
-  // replaying the same quotation under supplier A and supplier A2).
+  // replaying the same quotation under supplier A and supplier A2), while
+  // distinguishing genuinely separate supplier files that happen to share a
+  // generic location label like "Page 2" and an identical line amount.
   const supplierEntries = [...activeEvidencedSignaturesBySupplier.entries()];
   for (let i = 0; i < supplierEntries.length; i += 1) {
     const [, first] = supplierEntries[i]!;
@@ -735,16 +875,44 @@ export function evaluateQuoteComparison(
     for (let j = i + 1; j < supplierEntries.length; j += 1) {
       const [, second] = supplierEntries[j]!;
       if (second.signatures.size === 0) continue;
-      const overlaps: {
+      const documentOverlaps: {
+        readonly amountMinor: bigint;
+        readonly label: string;
+        readonly sourceRef: string;
+      }[] = [];
+      const genericOverlaps: {
         readonly amountMinor: bigint;
         readonly label: string;
         readonly sourceRef: string;
       }[] = [];
       for (const [sigKey, info] of first.signatures) {
-        if (second.signatures.has(sigKey)) {
-          overlaps.push(info);
+        if (!second.signatures.has(sigKey)) continue;
+        if (info.effectiveDocument) {
+          documentOverlaps.push(info);
+        } else {
+          genericOverlaps.push(info);
         }
       }
+      // Always flag when two suppliers cite the exact same source document and
+      // amount. When neither supplier names a file (generic labels like
+      // "Page 2"), only flag when the overlap looks like a replayed bid
+      // (matching all lines of a small bid, or >=2 lines covering >=50% of the
+      // smaller bid) rather than one coincidentally equal generic line.
+      const minBidSize = Math.min(
+        first.signatures.size,
+        second.signatures.size,
+      );
+      const genericLooksLikeReplay =
+        genericOverlaps.length > 0 &&
+        (genericOverlaps.length === minBidSize ||
+          (genericOverlaps.length >= 2 &&
+            genericOverlaps.length * 2 >= minBidSize));
+      const overlaps =
+        documentOverlaps.length > 0
+          ? documentOverlaps
+          : genericLooksLikeReplay
+            ? genericOverlaps
+            : [];
       if (overlaps.length === 0) continue;
 
       const confirmedReason =
@@ -869,6 +1037,36 @@ export function evaluateQuoteComparison(
     (ex) => `[Draft for ${ex.supplierName}] ${ex.question}`,
   );
 
+  const revisionDigest = createHash("sha256")
+    .update(
+      JSON.stringify({
+        assumptions: assumptions.map((a) => ({
+          amount: a.amountMinor.toString(),
+          itemId: a.itemId,
+          supplierId: a.supplierId,
+        })),
+        currency,
+        exceptions: exceptions.map((e) => `${e.kind}:${e.supplierName}`),
+        projectTitle: input.projectTitle,
+        sourceIndex: sourceIndex.map((s) => ({
+          amount: s.amountMinor.toString(),
+          itemId: s.itemId,
+          sourceRef: s.sourceRef,
+          supplierId: s.supplierId,
+        })),
+        suppliers: suppliers.map((s) => ({
+          adjusted: s.adjustedTotalMinor?.toString() ?? null,
+          confirmed: s.confirmedTotalMinor.toString(),
+          id: s.supplierId,
+        })),
+      }),
+      "utf8",
+    )
+    .digest("hex")
+    .slice(0, 8)
+    .toUpperCase();
+  const revisionId = `REV-${revisionDigest}`;
+
   return {
     assumptions,
     blockingReasons,
@@ -881,6 +1079,7 @@ export function evaluateQuoteComparison(
     projectTitle: input.projectTitle,
     rankingBlocked,
     resolvedDuplicates,
+    revisionId,
     sourceIndex,
     suppliers,
     winningGapMinor,
@@ -895,12 +1094,18 @@ function currencyFormatFor(currency: string): `currency_${string}` {
  * Builds an auditable 4-tab Excel workbook with live formulas linking
  * Comparison totals, unresolved checks, and winner/tie/paused status directly
  * to the editable Assumptions and Source Index tabs via immutable Supplier IDs.
+ *
+ * Expanding scan ranges and per-row Row Check formulas ensure that appended
+ * rows, pasted duplicate lines, cleared source references, or unknown supplier
+ * IDs in Source Index recalculate or pause ranking cleanly in Excel and Calc.
  */
 export function buildQuoteComparisonWorkbook(
   result: QuoteComparisonResultV1,
 ): Uint8Array {
   const moneyFmt = currencyFormatFor(result.currency);
-  const assumptionRows =
+  const lastRow = result.suppliers.length + 1;
+  const summaryRow = lastRow + 1;
+  const assumptionRows: CellInputV1[][] =
     result.assumptions.length > 0
       ? result.assumptions.map((entry) => [
           entry.supplierId,
@@ -910,19 +1115,90 @@ export function buildQuoteComparisonWorkbook(
           entry.note,
         ])
       : [["", "None", "No inferred allowances used", 0, "—"]];
-  const sourceRows =
-    result.sourceIndex.length > 0
-      ? result.sourceIndex.map((entry) => [
-          entry.supplierId,
-          entry.supplierName,
-          entry.itemLabel,
-          minorToNumber(entry.amountMinor, result.decimals),
-          entry.sourceRef,
-        ])
-      : [["", "None", "No confirmed line items", 0, "—"]];
 
-  const assumpEndRow = assumptionRows.length + 1;
-  const sourceEndRow = sourceRows.length + 1;
+  const hasConfirmedSourceRows = result.sourceIndex.length > 0;
+  const monitoredExtraSourceRows = hasConfirmedSourceRows ? 30 : 0;
+  const sourceScanEnd = Math.max(
+    result.sourceIndex.length + monitoredExtraSourceRows + 70,
+    200,
+  );
+  const assumpScanEnd = Math.max(assumptionRows.length + 100, 200);
+
+  // Track owner-confirmed duplicate repeat counts so legitimately confirmed
+  // repeated lines pass Row Check while any newly pasted duplicate pauses.
+  const sourceAmtCounts = new Map<string, number>();
+  const sourceAmtConfirmedRepeat = new Set<string>();
+  const itemAmtCounts = new Map<string, number>();
+  const itemAmtConfirmedRepeat = new Set<string>();
+  const normKey = (value: string) =>
+    value.trim().toLowerCase().replace(/\s+/gu, " ");
+  for (const entry of result.sourceIndex) {
+    const sk = `${normKey(entry.supplierId)}::${normKey(entry.sourceRef)}::${entry.amountMinor.toString()}`;
+    const ik = `${normKey(entry.supplierId)}::${normKey(entry.itemLabel)}::${entry.amountMinor.toString()}`;
+    sourceAmtCounts.set(sk, (sourceAmtCounts.get(sk) ?? 0) + 1);
+    itemAmtCounts.set(ik, (itemAmtCounts.get(ik) ?? 0) + 1);
+    if (entry.confirmedRepeat) {
+      sourceAmtConfirmedRepeat.add(sk);
+      itemAmtConfirmedRepeat.add(ik);
+    }
+  }
+
+  const buildSourceRowCheckFormula = (
+    excelRow: number,
+    dupSourceLimit: number,
+    dupItemLimit: number,
+  ): string => {
+    const supplierRange = `Comparison!$A$2:$A$${Math.max(lastRow, 2)}`;
+    const blankRowCheck = `AND(TRIM(A${excelRow})="",TRIM(B${excelRow})="",TRIM(C${excelRow})="",NOT(ISNUMBER(D${excelRow})),TRIM(D${excelRow})="",TRIM(E${excelRow})="",TRIM(F${excelRow})="")`;
+    const unknownSupplierCheck = `OR(TRIM(A${excelRow})="",COUNTIF(${supplierRange},A${excelRow})=0)`;
+    const missingAmountCheck = `NOT(ISNUMBER(D${excelRow}))`;
+    const missingSourceCheck = `OR(TRIM(E${excelRow})="",TRIM(E${excelRow})="Source reference missing",TRIM(E${excelRow})="—")`;
+    const duplicateCheck = `OR(AND(TRIM(F${excelRow})<>"",COUNTIFS($A$2:$A$${sourceScanEnd},A${excelRow},$F$2:$F$${sourceScanEnd},F${excelRow})>1),COUNTIFS($A$2:$A$${sourceScanEnd},A${excelRow},$E$2:$E$${sourceScanEnd},E${excelRow},$D$2:$D$${sourceScanEnd},D${excelRow})>${dupSourceLimit},AND(TRIM(C${excelRow})<>"",COUNTIFS($A$2:$A$${sourceScanEnd},A${excelRow},$C$2:$C$${sourceScanEnd},C${excelRow},$D$2:$D$${sourceScanEnd},D${excelRow})>${dupItemLimit}))`;
+    return `=IF(${blankRowCheck},"",IF(${unknownSupplierCheck},"Unknown supplier",IF(${missingAmountCheck},"Missing amount",IF(${missingSourceCheck},"Missing source",IF(${duplicateCheck},"Duplicate line","OK")))))`;
+  };
+
+  const buildSourceRowActionFormula = (excelRow: number): string =>
+    `=IF(OR(G${excelRow}="",G${excelRow}="OK"),"",G${excelRow}&" (row "&ROW(A${excelRow})&") — fix or re-import and regenerate")`;
+
+  const sourceRows: CellInputV1[][] = hasConfirmedSourceRows
+    ? [
+        ...result.sourceIndex.map((entry, idx) => {
+          const excelRow = idx + 2;
+          const sk = `${normKey(entry.supplierId)}::${normKey(entry.sourceRef)}::${entry.amountMinor.toString()}`;
+          const ik = `${normKey(entry.supplierId)}::${normKey(entry.itemLabel)}::${entry.amountMinor.toString()}`;
+          const dupSourceLimit = sourceAmtConfirmedRepeat.has(sk)
+            ? (sourceAmtCounts.get(sk) ?? 1)
+            : 1;
+          const dupItemLimit = itemAmtConfirmedRepeat.has(ik)
+            ? (itemAmtCounts.get(ik) ?? 1)
+            : 1;
+          return [
+            entry.supplierId,
+            entry.supplierName,
+            entry.itemLabel,
+            minorToNumber(entry.amountMinor, result.decimals),
+            entry.sourceRef,
+            entry.itemId,
+            buildSourceRowCheckFormula(excelRow, dupSourceLimit, dupItemLimit),
+            buildSourceRowActionFormula(excelRow),
+          ];
+        }),
+        ...Array.from({ length: monitoredExtraSourceRows }, (_, extraIdx) => {
+          const excelRow = result.sourceIndex.length + 2 + extraIdx;
+          return [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            buildSourceRowCheckFormula(excelRow, 1, 1),
+            buildSourceRowActionFormula(excelRow),
+          ];
+        }),
+      ]
+    : [["", "None", "No confirmed line items", 0, "—", "", "", ""]];
+
   const hasNonScopeBlockers = result.exceptions.some(
     (ex) =>
       ex.kind === "currency_conflict" ||
@@ -937,37 +1213,54 @@ export function buildQuoteComparisonWorkbook(
       ex.kind === "missing_source_ref",
   );
 
-  const comparisonRows = result.suppliers.map((supplier, idx) => {
-    const excelRow = idx + 2;
-    const confirmedFormula = `=SUMIF('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow},'Source Index'!$D$2:$D$${sourceEndRow})`;
-    const inferredFormula = `=SUMIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$D$2:$D$${assumpEndRow})`;
-    const unresolvedFormula = `=MAX(COUNTIF('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow}),${supplier.confirmedItemCount})-COUNTIFS('Source Index'!$A$2:$A$${sourceEndRow},A${excelRow},'Source Index'!$D$2:$D$${sourceEndRow},">-1000000000000",'Source Index'!$D$2:$D$${sourceEndRow},"<1000000000000")+MAX(COUNTIF(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow}),${supplier.assumptionItemCount})-COUNTIFS(Assumptions!$A$2:$A$${assumpEndRow},A${excelRow},Assumptions!$D$2:$D$${assumpEndRow},">-1000000000000",Assumptions!$D$2:$D$${assumpEndRow},"<1000000000000")+${supplier.unresolvedCount}`;
-    const adjustedFormula = `=IF(F${excelRow}>0,"Unresolved",C${excelRow}+D${excelRow})`;
-    const statusFormula = supplier.isEmptyQuote
-      ? "Empty or unextracted quote"
-      : supplier.confirmedItemCount === 0
-        ? "Estimates only — no confirmed quote"
-        : hasNonScopeBlockers
-          ? "Ranking paused — resolve exceptions"
-          : `=IF(F${excelRow}>0,"Unresolved scope",IF(D${excelRow}<>0,"Includes inferred allowance","Confirmed scope"))`;
-    return [
-      supplier.supplierId,
-      supplier.supplierName,
-      confirmedFormula,
-      inferredFormula,
-      adjustedFormula,
-      unresolvedFormula,
-      supplier.vatBasis,
-      statusFormula,
-    ];
-  });
-  const lastRow = result.suppliers.length + 1;
-  const summaryRow = lastRow + 1;
+  const comparisonRows: CellInputV1[][] = result.suppliers.map(
+    (supplier, idx) => {
+      const excelRow = idx + 2;
+      const confirmedFormula = `=SUMIF('Source Index'!$A$2:$A$${sourceScanEnd},A${excelRow},'Source Index'!$D$2:$D$${sourceScanEnd})`;
+      const inferredFormula = `=SUMIF(Assumptions!$A$2:$A$${assumpScanEnd},A${excelRow},Assumptions!$D$2:$D$${assumpScanEnd})`;
+      const missingSourceExpr = `MAX(COUNTIF('Source Index'!$A$2:$A$${sourceScanEnd},A${excelRow})-COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${excelRow},'Source Index'!$E$2:$E$${sourceScanEnd},"<>")+COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${excelRow},'Source Index'!$E$2:$E$${sourceScanEnd},"Source reference missing")+COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${excelRow},'Source Index'!$E$2:$E$${sourceScanEnd},"—"),COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${excelRow},'Source Index'!$G$2:$G$${sourceScanEnd},"Missing source"))`;
+      const duplicateLineExpr = `COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${excelRow},'Source Index'!$G$2:$G$${sourceScanEnd},"Duplicate line")`;
+      const unresolvedFormula = `=MAX(COUNTIF('Source Index'!$A$2:$A$${sourceScanEnd},A${excelRow}),${supplier.confirmedItemCount})-COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${excelRow},'Source Index'!$D$2:$D$${sourceScanEnd},">-1000000000000",'Source Index'!$D$2:$D$${sourceScanEnd},"<1000000000000")+${missingSourceExpr}+${duplicateLineExpr}+MAX(COUNTIF(Assumptions!$A$2:$A$${assumpScanEnd},A${excelRow}),${supplier.assumptionItemCount})-COUNTIFS(Assumptions!$A$2:$A$${assumpScanEnd},A${excelRow},Assumptions!$D$2:$D$${assumpScanEnd},">-1000000000000",Assumptions!$D$2:$D$${assumpScanEnd},"<1000000000000")+${supplier.unresolvedCount}`;
+      const adjustedFormula = `=IF(F${excelRow}>0,"Unresolved",C${excelRow}+D${excelRow})`;
+      const statusFormula = supplier.isEmptyQuote
+        ? "Empty or unextracted quote"
+        : supplier.confirmedItemCount === 0
+          ? "Estimates only — no confirmed quote"
+          : hasNonScopeBlockers
+            ? "Ranking paused — resolve exceptions"
+            : `=IF(${duplicateLineExpr}>0,"Duplicate line check required",IF(${missingSourceExpr}>0,"Missing source reference",IF(F${excelRow}>0,"Unresolved scope",IF(D${excelRow}<>0,"Includes inferred allowance","Confirmed scope"))))`;
+      return [
+        supplier.supplierId,
+        supplier.supplierName,
+        confirmedFormula,
+        inferredFormula,
+        adjustedFormula,
+        unresolvedFormula,
+        supplier.vatBasis,
+        statusFormula,
+      ];
+    },
+  );
   if (result.suppliers.length > 0) {
+    const matchedSourceRowsExpr = result.suppliers
+      .map(
+        (_, idx) =>
+          `COUNTIF('Source Index'!$A$2:$A$${sourceScanEnd},A${idx + 2})`,
+      )
+      .join("+");
+    const totalMissingSourceExpr = result.suppliers
+      .map(
+        (_, idx) =>
+          `(COUNTIF('Source Index'!$A$2:$A$${sourceScanEnd},A${idx + 2})-COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${idx + 2},'Source Index'!$E$2:$E$${sourceScanEnd},"<>")+COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${idx + 2},'Source Index'!$E$2:$E$${sourceScanEnd},"Source reference missing")+COUNTIFS('Source Index'!$A$2:$A$${sourceScanEnd},A${idx + 2},'Source Index'!$E$2:$E$${sourceScanEnd},"—"))`,
+      )
+      .join("+");
+    const orphanSourceCheck = hasConfirmedSourceRows
+      ? `OR(COUNTIF('Source Index'!$G$2:$G$${sourceScanEnd},"Unknown supplier")>0,COUNT('Source Index'!$D$2:$D$${sourceScanEnd})>(${matchedSourceRowsExpr}))`
+      : `COUNTIF('Source Index'!$G$2:$G$${sourceScanEnd},"Unknown supplier")>0`;
     const decisionFormula =
       hasNonScopeBlockers || result.suppliers.length < 2
         ? `Ranking paused (${result.blockingReasons.length} blocker${result.blockingReasons.length === 1 ? "" : "s"})`
-        : `=IF(F${summaryRow}>0,"Ranking paused — unresolved price or allowance",IF(COUNTIF(E2:E${lastRow},MIN(E2:E${lastRow}))>1,"Tie on adjusted total","Lowest adjusted: "&INDEX(B2:B${lastRow},MATCH(MIN(E2:E${lastRow}),E2:E${lastRow},0))&" (leads by "&TEXT(SMALL(E2:E${lastRow},2)-MIN(E2:E${lastRow}),"0.00")&")"))`;
+        : `=IF(COUNTIF('Source Index'!$G$2:$G$${sourceScanEnd},"Duplicate line")>0,"Ranking paused — duplicate line in Source Index (see Row Check)",IF(OR(COUNTIF('Source Index'!$G$2:$G$${sourceScanEnd},"Missing source")>0,(${totalMissingSourceExpr})>0),"Ranking paused — missing source reference in Source Index (see Row Check)",IF(${orphanSourceCheck},"Ranking paused — unmapped row in Source Index; re-import and regenerate",IF(F${summaryRow}>0,"Ranking paused — unresolved price or allowance",IF(COUNTIF(E2:E${lastRow},MIN(E2:E${lastRow}))>1,"Tie on adjusted total","Lowest adjusted: "&INDEX(B2:B${lastRow},MATCH(MIN(E2:E${lastRow}),E2:E${lastRow},0))&" (leads by "&TEXT(SMALL(E2:E${lastRow},2)-MIN(E2:E${lastRow}),"0.00")&")")))))`;
     comparisonRows.push([
       "",
       "Total across suppliers",
@@ -1019,13 +1312,25 @@ export function buildQuoteComparisonWorkbook(
         rows: assumptionRows,
       },
       {
-        columnFormats: ["auto", "auto", "auto", moneyFmt, "auto"],
+        columnFormats: [
+          "auto",
+          "auto",
+          "auto",
+          moneyFmt,
+          "auto",
+          "auto",
+          "auto",
+          "auto",
+        ],
         columns: [
           "Supplier ID",
           "Supplier",
           "Scope Item",
           "Quoted Amount",
           "Source Reference",
+          "Line ID",
+          "Row Check",
+          "Row Action",
         ],
         name: "Source Index",
         rows: sourceRows,
@@ -1038,8 +1343,9 @@ export function buildQuoteComparisonWorkbook(
           "Draft Clarification Question (Do Not Auto-Send)",
         ],
         name: "Exceptions & Questions",
-        rows:
-          result.exceptions.length > 0 || result.resolvedDuplicates.length > 0
+        rows: [
+          ...(result.exceptions.length > 0 ||
+          result.resolvedDuplicates.length > 0
             ? [
                 ...result.exceptions.map((entry) => [
                   entry.kind,
@@ -1061,7 +1367,14 @@ export function buildQuoteComparisonWorkbook(
                   "No blocking exceptions detected.",
                   "—",
                 ],
-              ],
+              ]),
+          [
+            "revision",
+            "Workbook",
+            `Revision ${result.revisionId}. Safe to edit amounts in existing rows; re-import and regenerate both workbook and Word brief for scope, source or structural row changes.`,
+            "—",
+          ],
+        ],
       },
     ],
     title: `${result.projectTitle} — Quote Comparison`,
@@ -1095,7 +1408,7 @@ export function buildQuoteComparisonBriefPlan(
 
   const blocks: DocumentBlockV1[] = [
     {
-      text: verdict,
+      text: `${verdict} This brief is a point-in-time snapshot of workbook revision ${result.revisionId}; re-import and regenerate both files after scope, source or row edits.`,
       title: result.rankingBlocked ? "Ranking paused" : "Comparison verdict",
       tone: result.rankingBlocked ? "warning" : "key_finding",
       type: "callout",
@@ -1192,7 +1505,7 @@ export function buildQuoteComparisonBriefPlan(
   return {
     blocks,
     kind: "document",
-    subtitle: "Auditable quote comparison brief",
+    subtitle: `Auditable quote comparison brief · Snapshot of workbook revision ${result.revisionId}`,
     template: "decision_brief",
     title: `${result.projectTitle} — Quote Comparison Brief`,
   };

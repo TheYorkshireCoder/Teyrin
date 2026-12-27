@@ -395,6 +395,8 @@
     "tests-main/step-timing.test.ts",
     "src/main/cloud-sync-runtime.ts",
     "tests-main/cloud-sync-runtime.test.ts",
-    "tests-main/cloud-sync-real-e2e.test.ts"
+    "tests-main/cloud-sync-real-e2e.test.ts",
+    "src/renderer/hooks/main-shell-chrome-helpers.ts",
+    "tests-main/main-shell-chrome.test.ts"
   ]
 }

@@ -15,7 +15,9 @@ import {
 import { signLicence, verifyLicence } from "@teyrin/licensing";
 
 import {
+  classifyBackupSnapshotKind,
   CloudSyncRuntime,
+  planAutomaticBackupPruning,
   type CloudSyncDataBridgeV1,
   type CloudSyncDeletionLicenceV1,
   type CloudSyncPaidLicenceV1,
@@ -174,7 +176,7 @@ async function createRealSyncServer(options: {
   db.exec(`
     CREATE TABLE sync_devices (subscription_id TEXT NOT NULL, device_id TEXT NOT NULL, device_name TEXT NOT NULL, platform TEXT NOT NULL, last_seen_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (subscription_id, device_id));
     CREATE TABLE sync_envelopes (seq INTEGER PRIMARY KEY AUTOINCREMENT, subscription_id TEXT NOT NULL, namespace_id TEXT NOT NULL, record_id TEXT NOT NULL, record_kind TEXT NOT NULL, revision INTEGER NOT NULL, device_id TEXT NOT NULL, envelope_json TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (subscription_id, namespace_id, record_id, revision, device_id));
-    CREATE TABLE sync_snapshots (snapshot_id TEXT PRIMARY KEY, subscription_id TEXT NOT NULL, namespace_id TEXT NOT NULL, label TEXT NOT NULL, record_count INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'complete', created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+    CREATE TABLE sync_snapshots (snapshot_id TEXT PRIMARY KEY, subscription_id TEXT NOT NULL, namespace_id TEXT NOT NULL, label TEXT NOT NULL, snapshot_kind TEXT, record_count INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'complete', created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
     CREATE TABLE sync_snapshot_chunks (snapshot_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, chunk_json TEXT NOT NULL, PRIMARY KEY (snapshot_id, chunk_index));
   `);
 
@@ -291,21 +293,25 @@ async function createRealSyncServer(options: {
       url.pathname === "/v1/sync/snapshots/start"
     ) {
       const body = JSON.parse(String(init.body)) as {
+        kind?: "automatic" | "manual";
         label: string;
         namespaceId: string;
       };
       const snapshotId = `snap_${randomUUID()}`;
       const createdAt = new Date(options.getNow()).toISOString();
+      const retentionDays =
+        licence.plan === "pro" || licence.plan === "business" ? 365 : 30;
       const expiresAt = new Date(
-        options.getNow() + 30 * 86_400_000,
+        options.getNow() + retentionDays * 86_400_000,
       ).toISOString();
       db.prepare(
-        "INSERT INTO sync_snapshots (snapshot_id, subscription_id, namespace_id, label, record_count, status, created_at, expires_at) VALUES (?, ?, ?, ?, 0, 'pending', ?, ?)",
+        "INSERT INTO sync_snapshots (snapshot_id, subscription_id, namespace_id, label, snapshot_kind, record_count, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 0, 'pending', ?, ?)",
       ).run(
         snapshotId,
         licence.subscriptionId,
         body.namespaceId,
         body.label,
+        body.kind ?? null,
         createdAt,
         expiresAt,
       );
@@ -345,11 +351,16 @@ async function createRealSyncServer(options: {
         label: string;
         record_count: number;
         snapshot_id: string;
+        snapshot_kind?: string | null;
       };
       return Response.json(
         {
           createdAt: row.created_at,
           expiresAt: row.expires_at,
+          ...(row.snapshot_kind === "automatic" ||
+          row.snapshot_kind === "manual"
+            ? { kind: row.snapshot_kind }
+            : {}),
           label: row.label,
           recordCount: row.record_count,
           snapshotId: row.snapshot_id,
@@ -361,23 +372,27 @@ async function createRealSyncServer(options: {
     if (init?.method === "POST" && url.pathname === "/v1/sync/snapshots") {
       const body = JSON.parse(String(init.body)) as {
         envelopes: unknown[];
+        kind?: "automatic" | "manual";
         label: string;
         namespaceId: string;
         recordCount?: number;
       };
       const snapshotId = `snap_${randomUUID()}`;
       const createdAt = new Date(options.getNow()).toISOString();
+      const retentionDays =
+        licence.plan === "pro" || licence.plan === "business" ? 365 : 30;
       const expiresAt = new Date(
-        options.getNow() + 30 * 86_400_000,
+        options.getNow() + retentionDays * 86_400_000,
       ).toISOString();
       const count = body.recordCount ?? body.envelopes.length;
       db.prepare(
-        "INSERT INTO sync_snapshots (snapshot_id, subscription_id, namespace_id, label, record_count, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'complete', ?, ?)",
+        "INSERT INTO sync_snapshots (snapshot_id, subscription_id, namespace_id, label, snapshot_kind, record_count, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, 'complete', ?, ?)",
       ).run(
         snapshotId,
         licence.subscriptionId,
         body.namespaceId,
         body.label,
+        body.kind ?? null,
         count,
         createdAt,
         expiresAt,
@@ -389,6 +404,9 @@ async function createRealSyncServer(options: {
         {
           createdAt,
           expiresAt,
+          ...(body.kind === "automatic" || body.kind === "manual"
+            ? { kind: body.kind }
+            : {}),
           label: body.label,
           recordCount: count,
           snapshotId,
@@ -399,21 +417,26 @@ async function createRealSyncServer(options: {
 
     if (init?.method === "GET" && url.pathname === "/v1/sync/snapshots") {
       const ns = url.searchParams.get("namespaceId") ?? "";
+      const nowIso = new Date(options.getNow()).toISOString();
       const rows = db
         .prepare(
-          "SELECT * FROM sync_snapshots WHERE subscription_id = ? AND namespace_id = ? AND status = 'complete' ORDER BY created_at DESC",
+          "SELECT * FROM sync_snapshots WHERE subscription_id = ? AND namespace_id = ? AND status = 'complete' AND expires_at > ? ORDER BY created_at DESC",
         )
-        .all(licence.subscriptionId, ns) as {
+        .all(licence.subscriptionId, ns, nowIso) as {
         created_at: string;
         expires_at: string;
         label: string;
         record_count: number;
         snapshot_id: string;
+        snapshot_kind?: string | null;
       }[];
       return Response.json({
         snapshots: rows.map((r) => ({
           createdAt: r.created_at,
           expiresAt: r.expires_at,
+          ...(r.snapshot_kind === "automatic" || r.snapshot_kind === "manual"
+            ? { kind: r.snapshot_kind }
+            : {}),
           label: r.label,
           recordCount: r.record_count,
           snapshotId: r.snapshot_id,
@@ -1268,19 +1291,40 @@ test("Product review P0 #1: 400-day Pro GFS backup retention, commit-before-prun
     assert.equal(day1Snaps.length, 1);
     const day1SnapshotId = day1Snaps[0]!.snapshotId;
 
-    // Create 2 manual snapshots early on (must NEVER be pruned by automatic rotation)
-    const manual1 = await mac.sync.createBackup("Manual Milestone Q1");
+    // Create manual snapshots early on — including a manual backup whose label starts
+    // with "Automatic daily backup" (Review 0.10.19 P1: must stay manual and protected!).
+    const manual1 = await mac.sync.createBackup("Before travel");
+    assert.equal(manual1.kind, "manual");
+    let manualPrefixedId = "";
     let countBeforeDay30Failure = 0;
 
-    // Simulate Days 2..400 with two computers, offline gaps, manual snapshots, and failed Day-30 upload!
+    // Simulate Days 2..400 with two computers, offline gaps, renamed manual snapshots, and failed Day-30 upload!
     for (let day = 2; day <= 400; day += 1) {
       nowMs += DAY_MS;
 
       // Offline gap on Days 70..74 (neither computer syncs)
       if (day >= 70 && day <= 74) continue;
 
+      if (day === 9) {
+        // Add a unique Day-9 chat marker, create a manual backup named with the
+        // automatic prefix BEFORE syncing Day 9, and prove it is stored as `kind: "manual"`,
+        // does NOT suppress Day 9's automatic backup, and survives past Day 45 and Day 365!
+        mac.addChatMessage("conv_day9_travel", {
+          content: "DAY_NINE_BEFORE_TRAVEL_MARKER",
+          role: "user",
+        });
+        const prefixedManual = await mac.sync.createBackup(
+          "Automatic daily backup before travel",
+        );
+        assert.equal(prefixedManual.kind, "manual");
+        manualPrefixedId = prefixedManual.snapshotId;
+      }
+
       if (day === 15) {
-        await pc.sync.createBackup("Manual Milestone Day 15");
+        const day15Manual = await pc.sync.createBackup(
+          "Manual Milestone Day 15",
+        );
+        assert.equal(day15Manual.kind, "manual");
       }
 
       if (day === 30) {
@@ -1317,16 +1361,24 @@ test("Product review P0 #1: 400-day Pro GFS backup retention, commit-before-prun
         await pc.sync.syncNow();
       }
 
-      if (day === 40) {
-        const snapsDay40 = await mac.sync.listBackups();
+      if (day === 45) {
+        const snapsDay45 = await mac.sync.listBackups();
         assert.ok(
-          snapsDay40.some((s) => s.snapshotId === day1SnapshotId),
-          "Day 1 snapshot must STILL be recoverable on Day 40 on Pro!",
+          snapsDay45.some((s) => s.snapshotId === day1SnapshotId),
+          "Day 1 snapshot must STILL be recoverable on Day 45 on Pro!",
         );
         assert.ok(
-          snapsDay40.some((s) => s.snapshotId === manual1.snapshotId),
-          "Manual snapshots must never be evicted by automatic rotation",
+          snapsDay45.some((s) => s.snapshotId === manual1.snapshotId),
+          "Manual snapshot 'Before travel' must never be evicted by automatic rotation",
         );
+        const prefixedOnDay45 = snapsDay45.find(
+          (s) => s.snapshotId === manualPrefixedId,
+        );
+        assert.ok(
+          prefixedOnDay45,
+          "Manual snapshot named 'Automatic daily backup before travel' must survive past Day 45!",
+        );
+        assert.equal(prefixedOnDay45.kind, "manual");
       }
 
       if (day === 365) {
@@ -1335,8 +1387,12 @@ test("Product review P0 #1: 400-day Pro GFS backup retention, commit-before-prun
           snapsDay365.some((s) => s.snapshotId === day1SnapshotId),
           "Day 1 snapshot must STILL be recoverable on Day 365 (full 365-day Pro GFS promise)!",
         );
-        const autoCount = snapsDay365.filter((s) =>
-          s.label.startsWith("Automatic daily backup"),
+        assert.ok(
+          snapsDay365.some((s) => s.snapshotId === manualPrefixedId),
+          "Manual snapshot named 'Automatic daily backup before travel' must remain available through Day 365!",
+        );
+        const autoCount = snapsDay365.filter(
+          (s) => classifyBackupSnapshotKind(s) === "automatic",
         ).length;
         assert.ok(
           autoCount >= 30 && autoCount <= 43,
@@ -1349,7 +1405,7 @@ test("Product review P0 #1: 400-day Pro GFS backup retention, commit-before-prun
     // total stays bounded, and restoring the oldest automatic restore point works cleanly!
     const snapsDay400 = await mac.sync.listBackups();
     const autoDay400 = snapsDay400
-      .filter((s) => s.label.startsWith("Automatic daily backup"))
+      .filter((s) => classifyBackupSnapshotKind(s) === "automatic")
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
     assert.ok(autoDay400.length >= 30 && autoDay400.length <= 43);
     const oldestAuto = autoDay400[0]!;
@@ -1378,12 +1434,23 @@ test("Product review P0 #1: 400-day Pro GFS backup retention, commit-before-prun
       "Restoring the oldest Pro restore point must recover the original Day-1 chat",
     );
 
-    // Verify manual backup cap (10 on Pro) gives a clear error without evicting automatic backups
+    // Fill every manual slot (10/10 on Pro, including another automatic-prefixed manual name),
+    // prove overflow rejects cleanly without touching any automatic snapshot, AND restore the
+    // automatic-prefixed manual copy cleanly!
     const currentManualCount = snapsDay400.filter(
-      (s) => !s.label.startsWith("Automatic daily backup"),
+      (s) => classifyBackupSnapshotKind(s) === "manual",
     ).length;
+    let lastPrefixedManualId = "";
     for (let m = currentManualCount; m < 10; m += 1) {
-      await mac.sync.createBackup(`Manual extra #${m + 1}`);
+      const label =
+        m === currentManualCount
+          ? "Automatic daily backup manual slot test"
+          : `Manual extra #${m + 1}`;
+      const createdManual = await mac.sync.createBackup(label);
+      assert.equal(createdManual.kind, "manual");
+      if (m === currentManualCount) {
+        lastPrefixedManualId = createdManual.snapshotId;
+      }
     }
     await assert.rejects(
       () => mac.sync.createBackup("Manual overflow"),
@@ -1391,10 +1458,50 @@ test("Product review P0 #1: 400-day Pro GFS backup retention, commit-before-prun
     );
     const afterManualCap = await mac.sync.listBackups();
     assert.equal(
-      afterManualCap.filter((s) => s.label.startsWith("Automatic daily backup"))
-        .length,
+      afterManualCap.filter(
+        (s) => classifyBackupSnapshotKind(s) === "automatic",
+      ).length,
       autoDay400.length,
       "Hitting manual backup limit must leave every automatic restore point untouched",
+    );
+    assert.ok(lastPrefixedManualId);
+    const restoredPrefixed =
+      await restorePc.sync.restoreBackup(lastPrefixedManualId);
+    assert.ok(restoredPrefixed.restoredConversations >= 0);
+
+    // Also verify legacy snapshots lacking `kind` with ambiguous labels are NEVER pruned!
+    const legacyPlan = planAutomaticBackupPruning(
+      [
+        {
+          createdAt: "2026-01-01T12:00:00.000Z",
+          expiresAt: "2027-01-01T12:00:00.000Z",
+          label: "Automatic daily backup before travel",
+          recordCount: 5,
+          snapshotId: "snap_legacy_ambiguous",
+        },
+        ...Array.from({ length: 35 }, (_, i) => ({
+          createdAt: new Date(
+            Date.parse("2026-02-01T12:00:00.000Z") + i * DAY_MS,
+          ).toISOString(),
+          expiresAt: "2027-03-10T12:00:00.000Z",
+          kind: "automatic" as const,
+          label: `Automatic daily backup ${new Date(Date.parse("2026-02-01T12:00:00.000Z") + i * DAY_MS).toISOString().slice(0, 10)}`,
+          recordCount: 5,
+          snapshotId: `snap_auto_${i}`,
+        })),
+      ],
+      {
+        dailyAutoLimit: 30,
+        manualLimit: 5,
+        monthlyAutoLimit: 0,
+        retentionDays: 30,
+      },
+      Date.parse("2026-03-10T12:00:00.000Z"),
+    );
+    assert.equal(
+      legacyPlan.pruneIds.includes("snap_legacy_ambiguous"),
+      false,
+      "Ambiguous legacy backups without explicit kind must never be pruned automatically",
     );
   } finally {
     mac.close();

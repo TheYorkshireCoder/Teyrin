@@ -2273,9 +2273,25 @@ export class DocumentAuthoring {
                   ? item["label"].trim()
                   : `Line item ${iIdx + 1}`,
               ...(negativeLineKind ? { negativeLineKind } : {}),
+              ...(typeof item["sourceDocument"] === "string" &&
+              item["sourceDocument"].trim()
+                ? { sourceDocument: item["sourceDocument"].trim() }
+                : {}),
+              ...(typeof item["sourcePage"] === "string" ||
+              typeof item["sourcePage"] === "number"
+                ? { sourcePage: item["sourcePage"] }
+                : {}),
               ...(typeof item["sourceRef"] === "string" &&
               item["sourceRef"].trim()
                 ? { sourceRef: item["sourceRef"].trim() }
+                : {}),
+              ...(typeof item["sourceRevision"] === "string" &&
+              item["sourceRevision"].trim()
+                ? { sourceRevision: item["sourceRevision"].trim() }
+                : {}),
+              ...(typeof item["sourceRow"] === "string" ||
+              typeof item["sourceRow"] === "number"
+                ? { sourceRow: item["sourceRow"] }
                 : {}),
               status,
               ...(typeof item["unit"] === "string" && item["unit"].trim()
@@ -2302,6 +2318,10 @@ export class DocumentAuthoring {
           id,
           items,
           name,
+          ...(typeof entry["sourceDocument"] === "string" &&
+          entry["sourceDocument"].trim()
+            ? { sourceDocument: entry["sourceDocument"].trim() }
+            : {}),
           vatBasis,
         };
       });
@@ -2334,7 +2354,7 @@ export class DocumentAuthoring {
     );
     locators.push(...keptWorkbook.artifactLocators);
     made.push(
-      `Live-formula 4-tab Excel comparison workbook (artifactId: ${keptWorkbook.artifactId})`,
+      `Live-formula 4-tab Excel comparison workbook (revision ${result.revisionId}, artifactId: ${keptWorkbook.artifactId})`,
     );
 
     const briefDoc = await writer.buildOfficeFile(
@@ -2354,7 +2374,9 @@ export class DocumentAuthoring {
       classification,
     );
     locators.push(...keptBrief.artifactLocators);
-    made.push(`Word decision brief (artifactId: ${keptBrief.artifactId})`);
+    made.push(
+      `Word decision brief (snapshot of ${result.revisionId}, artifactId: ${keptBrief.artifactId})`,
+    );
 
     const questionsText = writer.buildDraftClarificationQuestions(result);
     const leaderNames = result.leaderIds

@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 
 interface OfflineQuoteExampleCardProps {
   readonly onConnectAi?: () => void;
+  readonly onDismiss?: () => void;
   readonly onUseOwnFiles?: () => void;
 }
 
@@ -96,6 +97,7 @@ export function formatGbpPence(
 
 export function OfflineQuoteExampleCard({
   onConnectAi,
+  onDismiss,
   onUseOwnFiles,
 }: OfflineQuoteExampleCardProps) {
   const headingId = useId();
@@ -411,6 +413,16 @@ export function OfflineQuoteExampleCard({
               type="button"
             >
               Connect an AI
+            </button>
+          )}
+          {onDismiss && (
+            <button
+              className="text-button"
+              data-testid="offline-example-close"
+              onClick={onDismiss}
+              type="button"
+            >
+              Close example
             </button>
           )}
         </div>

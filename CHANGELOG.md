@@ -4,6 +4,18 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.20 (27 December 2026)
+
+### Fixed
+
+- **Exported spreadsheet edit safety & file-level quote evidence (`packages/office-writer`, `document-authoring.ts`, `chat-tools.ts`):**
+  - Replaced fixed end-row totals with expanding scan ranges and per-row `Row Check` / `Row Action` formulas on `Source Index`. Appending a valid priced row recalculates totals and flips the leader cleanly; appending a row without a source reference or with an unrecognised supplier pauses ranking and identifies the exact row; pasting one line over another flags both rows as duplicates and pauses ranking; and clearing a source reference flags the missing source and pauses ranking.
+  - Added a shared revision ID (`REV-XXXXXXXX`) linking each exported comparison workbook and Word decision brief, making clear the brief is a snapshot of that workbook revision.
+  - Tied cross-supplier evidence checks to the specific supplier document, revision, page and row so genuinely separate quotes sharing a generic `"Page 2"` citation and identical amount no longer false-pause, while replayed quotes always pause.
+- **Explicit manual vs automatic backup tracking (`packages/cloud-sync`, `services/sync`, `cloud-sync-runtime.ts`, `CloudSyncCard.tsx`):** Persisted `kind: "manual" | "automatic"` independently of backup labels across the sync service and desktop app. Manual backups named with an `"Automatic daily backup"` prefix stay marked as `Manual`, retain their Delete control, never block automatic daily backups, and are never removed by automatic rotation; older ambiguous legacy backups are preserved safely.
+- **Clearer plan cards, sync checklist, instant sample & mobile homepage (`PlanCard.tsx`, `CloudSyncCard.tsx`, `ChatView.tsx`, `OfflineQuoteExampleCard.tsx`, `site/`):** Led plan cards with plain-English headlines (`Use your own AI`, `AI included`, `More AI & 1-year history`), removed repeated limit text and `E2EE` shorthand, added a clear Cloud Sync included/excluded scope checklist and 30-day post-cancellation notice, wired clicking **Compare three quotes** with no files attached to open the dismissible built-in sample, and tightened the mobile homepage hero so the product preview appears clearly above the fold.
+- **Renderer entry maintainability (`apps/desktop/src/renderer/main.tsx`, `useMainShellChrome.ts`):** Extracted shell preferences and listeners into a dedicated tested hook, bringing `main.tsx` below the 1,000-line complexity threshold with zero open core-evaluation gaps.
+
 ## 0.10.19 (27 December 2026)
 
 ### Added

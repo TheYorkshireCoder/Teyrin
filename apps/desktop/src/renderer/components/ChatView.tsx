@@ -1703,6 +1703,12 @@ export function ChatView({
                                 onCreateChatProject?.();
                               }
                             } else {
+                              if (
+                                starter.id === "compare-quotes" &&
+                                attachedFiles.length === 0
+                              ) {
+                                setShowOfflineExample(true);
+                              }
                               onComposerChange(starter.prompt);
                             }
                           }}
@@ -1732,6 +1738,7 @@ export function ChatView({
                           },
                         }
                       : {})}
+                    onDismiss={() => setShowOfflineExample(false)}
                     onUseOwnFiles={() => {
                       setShowOfflineExample(false);
                       onPickFile();

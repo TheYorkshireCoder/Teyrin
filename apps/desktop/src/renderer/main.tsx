@@ -33,6 +33,7 @@ import { QuickCaptureRoot } from "./components/QuickCaptureRoot";
 import { Sidebar } from "./components/Sidebar";
 import { useAgentsSidebarSync } from "./hooks/useAgentsSidebarSync";
 import { useChatSessionController } from "./hooks/useChatSessionController";
+import { useMainShellChrome } from "./hooks/useMainShellChrome";
 import {
   computeDraftKey,
   EMPTY_DRAFT_KEY,
@@ -83,32 +84,6 @@ function App() {
   // Counts the times it was asked for, so it works again after "Show fewer".
   const [projectPageAllChats, setProjectPageAllChats] = useState(0);
   const [openOfflineExampleToken, setOpenOfflineExampleToken] = useState(0);
-  const [focusScheduleId, setFocusScheduleId] = useState<string | null>(null);
-  const [focusConnectionRequest, setFocusConnectionRequest] = useState<{
-    readonly connectionId: string;
-    readonly nonce: number;
-  } | null>(null);
-  useEffect(
-    () =>
-      window.teyrin?.schedule?.onOpen?.(({ scheduleId }) => {
-        setFocusScheduleId(scheduleId);
-        setDestination("automations");
-      }),
-    [],
-  );
-  useEffect(
-    () =>
-      window.teyrin?.connectors?.onOpen?.(({ connectionId }) => {
-        setFocusConnectionRequest((prev) => ({
-          connectionId,
-          nonce: (prev?.nonce ?? 0) + 1,
-        }));
-        setSettingsTab("connections");
-        setDestination("settings");
-      }),
-    [],
-  );
-
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>("models");
   const updateReady = useUpdateReady();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -125,22 +100,22 @@ function App() {
   const [localClis, setLocalClis] = useState<readonly LocalCliDetectionView[]>(
     [],
   );
-  const [selectedModelValue, setSelectedModelValueState] = useState(() => {
-    try {
-      const saved = window.localStorage.getItem("teyrin:selectedModel");
-      return saved && saved.trim() ? saved : "auto";
-    } catch {
-      return "auto";
-    }
+  const {
+    cycleTheme,
+    defaultRoutingPreset,
+    focusConnectionRequest,
+    focusScheduleId,
+    isCompactViewport,
+    selectedModelValue,
+    setSelectedModelValue,
+    setTheme,
+  } = useMainShellChrome({
+    providerState,
+    setDestination,
+    setSettingsTab,
+    setThemePreference,
+    themePreference,
   });
-  const setSelectedModelValue = useCallback((next: string) => {
-    setSelectedModelValueState(next);
-    try {
-      window.localStorage.setItem("teyrin:selectedModel", next);
-    } catch {
-      // Ignore storage errors in sandboxed/private contexts.
-    }
-  }, []);
 
   const [sensitivity, setSensitivity] = useState<InputSensitivity>("auto");
   const [chatMode, setChatMode] = useState<ChatModePreference>("auto");
@@ -148,9 +123,6 @@ function App() {
   const [onboardingState, setOnboardingState] =
     useState<OnboardingStateView | null>(null);
   const [skills, setSkills] = useState<readonly SkillStudioRecordView[]>([]);
-  const [defaultRoutingPreset, setDefaultRoutingPreset] = useState<
-    string | undefined
-  >(undefined);
   const [proactiveUnreadCount, setProactiveUnreadCount] = useState(0);
   const [workforcePolicy, setWorkforcePolicy] =
     useState<WorkforcePolicyView | null>(null);
@@ -171,21 +143,9 @@ function App() {
   const [excludedFileIds, setExcludedFileIds] = useState<readonly string[]>([]);
   const [excludeMemory, setExcludeMemory] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [isCompactViewport, setIsCompactViewport] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth <= 1040 : false,
-  );
   const autoCollapsedForDrawerRef = useRef(false);
   const sidebarCollapsedRef = useRef(false);
   sidebarCollapsedRef.current = sidebarCollapsed;
-
-  useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const mql = window.matchMedia("(max-width: 1040px)");
-    const sync = () => setIsCompactViewport(mql.matches);
-    sync();
-    mql.addEventListener("change", sync);
-    return () => mql.removeEventListener("change", sync);
-  }, []);
 
   const handleChatModeChange = useCallback((nextMode: ChatModePreference) => {
     setChatMode(nextMode);
@@ -289,30 +249,6 @@ function App() {
       ),
     [allPendingApprovals, activeConversationId],
   );
-
-  useEffect(() => {
-    let active = true;
-    const loadRoutes = window.teyrin?.routes?.get;
-    if (!loadRoutes) return;
-    void loadRoutes()
-      .then((routes) => {
-        if (!active || !routes) return;
-        const preset =
-          routes.routingPreset ??
-          (routes.autoRoutingMode === "lowest_cost"
-            ? "economy"
-            : routes.autoRoutingMode === "best_quality"
-              ? "maximum_quality"
-              : "balanced");
-        setDefaultRoutingPreset(preset);
-      })
-      .catch(() => {
-        // Keep balanced fallback if routes cannot be loaded yet.
-      });
-    return () => {
-      active = false;
-    };
-  }, [providerState]);
 
   const modelOptions = useMemo(
     () => buildModelOptions(providerState, localClis, defaultRoutingPreset),
@@ -612,22 +548,6 @@ function App() {
     setPastedImages,
     setStatusMessage,
   });
-
-  const cycleTheme = useCallback(() => {
-    const next: AppearancePreference =
-      themePreference === "system"
-        ? "light"
-        : themePreference === "light"
-          ? "dark"
-          : "system";
-    setThemePreference(next);
-    void window.teyrin?.appearance?.set(next).catch(() => undefined);
-  }, [themePreference]);
-
-  const setTheme = useCallback((next: AppearancePreference) => {
-    setThemePreference(next);
-    void window.teyrin?.appearance?.set(next).catch(() => undefined);
-  }, []);
 
   const activeConversationTitle = useMemo(() => {
     if (privacyMode === "incognito") return "Incognito chat";

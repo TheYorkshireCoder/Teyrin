@@ -80,7 +80,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Cloud Sync",
     summary:
-      "End-to-end encrypted multi-computer sync, 30-day automatic daily backups (30 daily + 5 manual) and multi-PC phone link on up to three computers, plus the included free model (up to 40 calls or $0.05/UTC day).",
+      "Encrypted multi-computer sync, 30-day automatic daily backups (plus 5 manual snapshots) and multi-computer phone link on up to three computers, plus the included free model (40 calls or $0.05/UTC day).",
   },
   {
     computersPerSeat: 3,
@@ -90,7 +90,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Plus",
     summary:
-      "Monthly zero-retention AI allowance plus encrypted Cloud Sync, 30-day automatic daily backups (30 daily + 5 manual) and free overflow (up to 40 calls or $0.05/UTC day). For one person, on up to three computers.",
+      "Monthly zero-retention AI allowance plus encrypted sync, 30-day automatic daily backups (plus 5 manual) and daily free overflow (40 calls or $0.05/UTC day). For one person, on up to three computers.",
   },
   {
     computersPerSeat: 5,
@@ -100,7 +100,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Pro",
     summary:
-      "More than three times the monthly Plus AI allowance plus encrypted Cloud Sync, 365-day backups (30 daily + 12 monthly + 10 manual) and free overflow (up to 40 calls or $0.05/UTC day), on up to five computers.",
+      "More than three times the monthly Plus AI allowance plus encrypted sync, 365-day backups (30 daily + 12 monthly + 10 manual) and daily free overflow (40 calls or $0.05/UTC day), on up to five computers.",
   },
 ];
 
@@ -504,12 +504,19 @@ export function PlanCard({
                       : isPro
                         ? "£30 / month"
                         : "Per seat";
-                  const allowanceDetail = isSync
-                    ? "E2EE multi-PC sync, 30-day daily backups (30 daily + 5 manual) & multi-PC phone link + free model (40 calls / $0.05 UTC day)"
+                  const tagline = isSync
+                    ? "Use your own AI"
                     : isPlus
-                      ? "$6.50 monthly wholesale AI ($1.625 / 5h · $3.90 / week fixed UTC) + E2EE sync & 30-day daily backups + free overflow (40 calls / $0.05 UTC day)"
+                      ? "AI included"
                       : isPro
-                        ? "$20 monthly wholesale AI ($5 / 5h · $12 / week fixed UTC) + E2EE sync & 365-day backups (30 daily + 12 monthly + 10 manual) + free overflow (40 calls / $0.05 UTC day)"
+                        ? "More AI & 1-year history"
+                        : "Team seats";
+                  const allowanceDetail = isSync
+                    ? "Encrypted sync across computers, 30-day backups (30 daily + 5 manual), phone link, and the daily free model (up to 40 calls or $0.05/UTC day)."
+                    : isPlus
+                      ? "$6.50 monthly wholesale AI ($1.625 / 5h · $3.90 / week fixed UTC), encrypted sync & 30-day backups (30 daily + 5 manual), plus daily free overflow."
+                      : isPro
+                        ? "$20 monthly wholesale AI ($5 / 5h · $12 / week fixed UTC), encrypted sync & 365-day backups (30 daily + 12 monthly + 10 manual), plus daily free overflow."
                         : entry.summary;
                   const ctaLabel = isSync
                     ? "Get Cloud Sync — £7/mo"
@@ -563,24 +570,18 @@ export function PlanCard({
                             inc. VAT
                           </span>
                         </div>
+                        <div style={{ fontSize: "0.88rem", fontWeight: 600 }}>
+                          {tagline}
+                        </div>
                         <p
                           className="muted"
-                          style={{ fontSize: "0.86rem", margin: 0 }}
+                          style={{ fontSize: "0.84rem", margin: 0 }}
                         >
                           {allowanceDetail}
                         </p>
-                        {(isPlus || isPro) && (
-                          <p
-                            className="muted"
-                            style={{ fontSize: "0.8rem", margin: 0 }}
-                          >
-                            After the main limit, the free model stops at 40
-                            calls or $0.05 per UTC day, whichever comes first.
-                          </p>
-                        )}
                         <p
                           className="muted"
-                          style={{ fontSize: "0.82rem", margin: 0 }}
+                          style={{ fontSize: "0.8rem", margin: 0 }}
                         >
                           {isSync
                             ? "Bring your own API keys, subscriptions or local models · Cancel any time."
@@ -647,6 +648,17 @@ export function PlanCard({
                   );
                 })}
               </div>
+              <p
+                className="muted"
+                style={{ fontSize: "0.8rem", margin: "0.15rem 0 0.35rem" }}
+              >
+                After the main limit, the free model stops at 40 calls or $0.05
+                per UTC day, whichever comes first. Encrypted sync covers
+                ordinary chats, projects and custom skills—not local files,
+                memories, automations or Local-only chats. If a plan ends,
+                online synced data is deleted automatically after 30 days (or
+                immediately from Settings → Backup &amp; Data).
+              </p>
             </>
           )}
           <SettingRow

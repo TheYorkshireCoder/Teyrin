@@ -56,10 +56,19 @@ interface CloudSyncRunResult {
 interface CloudSyncSnapshot {
   readonly createdAt: string;
   readonly expiresAt: string;
+  readonly kind?: "automatic" | "manual";
   readonly label: string;
   readonly recordCount: number;
   readonly skipped?: readonly CloudSyncSkippedItem[];
   readonly snapshotId: string;
+}
+
+const LEGACY_EXACT_AUTO_LABEL = /^Automatic daily backup \d{4}-\d{2}-\d{2}$/u;
+
+function isAutomaticBackupSnapshot(snap: CloudSyncSnapshot): boolean {
+  if (snap.kind === "automatic") return true;
+  if (snap.kind === "manual") return false;
+  return LEGACY_EXACT_AUTO_LABEL.test(snap.label);
 }
 
 interface CloudSyncDevice {
@@ -576,6 +585,35 @@ export function CloudSyncCard({
             existing recovery key to connect this computer to a vault you
             already set up.
           </p>
+          <div
+            data-testid="cloud-sync-scope-checklist"
+            style={{
+              border: "1px solid var(--teyrin-border)",
+              borderRadius: "8px",
+              display: "grid",
+              fontSize: "0.84rem",
+              gap: "0.3rem",
+              padding: "0.6rem 0.75rem",
+            }}
+          >
+            <div>
+              <strong>Included in sync &amp; backups:</strong> ordinary chats,
+              projects and custom skills (encrypted on this computer before
+              upload).
+            </div>
+            <div className="muted">
+              <strong>Stays on this computer only:</strong> local files and
+              folders, memories, automations, API keys, passwords, folder
+              permissions, and Local-only, Incognito or Private Vault chats.
+            </div>
+            <div className="muted">
+              <strong>Retention &amp; leaving a plan:</strong> active plans keep
+              cloud backups for 30 days (Cloud Sync/Plus) or up to 365 days
+              (Pro). If a paid plan ends, online synced data is removed
+              automatically 30 days after the paid period finishes—or straight
+              away using Delete all synced cloud data.
+            </div>
+          </div>
           {localOnlyCount > 0 && (
             <p className="muted" style={{ fontSize: "0.82rem", margin: 0 }}>
               {localOnlyCount} Local-only{" "}
@@ -815,8 +853,8 @@ export function CloudSyncCard({
             <SettingRow
               detail={
                 status.planId === "pro" || status.planId === "business"
-                  ? "Automatic encrypted backups kept for up to 365 days (30 daily + 12 monthly restore points) plus up to 10 separate manual snapshots for chats, projects and custom skills. Manual snapshots have their own slots and never displace automatic history. Does not include local files, memories, automations or Local-only chats."
-                  : "Automatic encrypted daily backups kept for 30 days (30 daily restore points) plus up to 5 separate manual snapshots for chats, projects and custom skills. Manual snapshots have their own slots and never displace automatic history. Does not include local files, memories, automations or Local-only chats."
+                  ? "Automatic encrypted backups kept for up to 365 days while subscribed (30 daily + 12 monthly restore points) plus up to 10 separate manual snapshots for chats, projects and custom skills. Backup labels are visible metadata, so choose neutral names such as Before travel. Does not include local files, memories, automations or Local-only chats; if a plan ends, online data is removed 30 days after the paid period finishes."
+                  : "Automatic encrypted daily backups kept for 30 days while subscribed (30 daily restore points) plus up to 5 separate manual snapshots for chats, projects and custom skills. Backup labels are visible metadata, so choose neutral names such as Before travel. Does not include local files, memories, automations or Local-only chats; if a plan ends, online data is removed 30 days after the paid period finishes."
               }
               title="Encrypted cloud backups"
             />
@@ -873,47 +911,60 @@ export function CloudSyncCard({
                   gap: "0.45rem",
                 }}
               >
-                {backups.map((snap) => (
-                  <div
-                    key={snap.snapshotId}
-                    style={{
-                      alignItems: "center",
-                      border: "1px solid var(--teyrin-border)",
-                      borderRadius: "8px",
-                      display: "flex",
-                      gap: "0.75rem",
-                      justifyContent: "space-between",
-                      padding: "0.55rem 0.75rem",
-                    }}
-                  >
+                {backups.map((snap) => {
+                  const isAuto = isAutomaticBackupSnapshot(snap);
+                  return (
                     <div
+                      key={snap.snapshotId}
                       style={{
+                        alignItems: "center",
+                        border: "1px solid var(--teyrin-border)",
+                        borderRadius: "8px",
                         display: "flex",
-                        flexDirection: "column",
-                        gap: "0.15rem",
+                        gap: "0.75rem",
+                        justifyContent: "space-between",
+                        padding: "0.55rem 0.75rem",
                       }}
                     >
-                      <strong>{snap.label}</strong>
-                      <span className="muted" style={{ fontSize: "0.82rem" }}>
-                        {formatDateTime(snap.createdAt)} · {snap.recordCount}{" "}
-                        {snap.recordCount === 1 ? "item" : "items"} · expires{" "}
-                        {new Date(snap.expiresAt).toLocaleDateString(
-                          DATE_LOCALE,
-                        )}
-                      </span>
-                    </div>
-                    <div style={{ display: "flex", gap: "0.45rem" }}>
-                      <button
-                        className="secondary-button"
-                        data-testid="cloud-sync-restore-backup"
-                        disabled={busy}
-                        onClick={() => void handleRestoreBackup(snap)}
-                        type="button"
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "0.15rem",
+                        }}
                       >
-                        Restore
-                      </button>
-                      {bridge?.deleteBackup &&
-                        !snap.label.startsWith("Automatic daily backup") && (
+                        <div
+                          style={{
+                            alignItems: "center",
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: "0.4rem",
+                          }}
+                        >
+                          <strong>{snap.label}</strong>
+                          <span className="pill">
+                            {isAuto ? "Automatic" : "Manual"}
+                          </span>
+                        </div>
+                        <span className="muted" style={{ fontSize: "0.82rem" }}>
+                          {formatDateTime(snap.createdAt)} · {snap.recordCount}{" "}
+                          {snap.recordCount === 1 ? "item" : "items"} · expires{" "}
+                          {new Date(snap.expiresAt).toLocaleDateString(
+                            DATE_LOCALE,
+                          )}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", gap: "0.45rem" }}>
+                        <button
+                          className="secondary-button"
+                          data-testid="cloud-sync-restore-backup"
+                          disabled={busy}
+                          onClick={() => void handleRestoreBackup(snap)}
+                          type="button"
+                        >
+                          Restore
+                        </button>
+                        {bridge?.deleteBackup && !isAuto && (
                           <button
                             className="text-button"
                             data-testid="cloud-sync-delete-backup"
@@ -924,9 +975,10 @@ export function CloudSyncCard({
                             Delete
                           </button>
                         )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

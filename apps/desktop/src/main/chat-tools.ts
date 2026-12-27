@@ -1295,7 +1295,7 @@ const PRICED_TOOL = {
 
 const COMPARE_QUOTES_TOOL = {
   description:
-    "Compare two or more supplier quotations with exact arithmetic. Produces a live-formula 4-tab Excel workbook (Comparison, Assumptions, Source Index, Exceptions & Questions), a Word decision brief, and draft-only clarification questions. Missing scope, empty quotes, VAT mismatches and unit mismatches automatically pause ranking rather than assuming zero.",
+    "Compare two or more supplier quotations with exact arithmetic. Produces a live-formula 4-tab Excel workbook (Comparison, Assumptions, Source Index, Exceptions & Questions), a Word decision brief tied to the workbook revision, and draft-only clarification questions. Missing scope, empty quotes, duplicate lines or replayed bids, VAT mismatches and unit mismatches automatically pause ranking rather than assuming zero.",
   inputSchema: {
     additionalProperties: false,
     properties: {
@@ -1328,6 +1328,16 @@ const COMPARE_QUOTES_TOOL = {
         {
           additionalProperties: false,
           properties: {
+            bidDuplicateReason: TEXT(300),
+            bidDuplicateResolution: {
+              enum: ["confirmed_separate_bid", "discarded"],
+              type: "string",
+            },
+            currency: {
+              description: "Optional per-supplier 3-letter ISO currency code.",
+              maxLength: 8,
+              type: "string",
+            },
             id: TEXT(80),
             items: LIST(
               {
@@ -1339,6 +1349,11 @@ const COMPARE_QUOTES_TOOL = {
                     type: ["number", "null"],
                   },
                   assumptionNote: TEXT(300),
+                  duplicateReason: TEXT(300),
+                  duplicateResolution: {
+                    enum: ["confirmed_distinct", "discarded"],
+                    type: "string",
+                  },
                   id: TEXT(80),
                   label: TEXT(200),
                   negativeLineKind: {
@@ -1347,7 +1362,24 @@ const COMPARE_QUOTES_TOOL = {
                     enum: ["discount", "scope_omission", "uncertain"],
                     type: "string",
                   },
+                  sourceDocument: {
+                    description:
+                      "Optional source file name or document ID for this line (overrides supplier sourceDocument).",
+                    maxLength: 200,
+                    type: "string",
+                  },
+                  sourcePage: {
+                    description:
+                      "Optional page number or label in the source document.",
+                    type: ["number", "string"],
+                  },
                   sourceRef: TEXT(200),
+                  sourceRevision: TEXT(80),
+                  sourceRow: {
+                    description:
+                      "Optional row or line reference in the source document.",
+                    type: ["number", "string"],
+                  },
                   status: {
                     enum: [
                       "confirmed",
@@ -1364,6 +1396,12 @@ const COMPARE_QUOTES_TOOL = {
               200,
             ),
             name: TEXT(200),
+            sourceDocument: {
+              description:
+                "Source quotation filename or document identifier for this supplier (ties evidence to the exact original file).",
+              maxLength: 200,
+              type: "string",
+            },
             vatBasis: {
               enum: ["ex_vat", "inc_vat", "unspecified", "vat_exempt"],
               type: "string",

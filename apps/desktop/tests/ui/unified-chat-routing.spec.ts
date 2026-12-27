@@ -137,6 +137,10 @@ test("Unified Calm Home, starter actions, Context & Privacy Anchor Strip, and Ma
   }
 
   const input = page.getByLabel("Message Teyrin");
+  await page.getByRole("button", { name: "Compare three quotes" }).click();
+  await expect(page.getByTestId("offline-quote-example")).toBeVisible();
+  await page.getByTestId("offline-example-close").click();
+  await expect(page.getByTestId("offline-quote-example")).toHaveCount(0);
   await page.getByRole("button", { name: "Research a topic" }).click();
   await expect(input).toHaveValue(
     "Research this topic thoroughly and compare the best options",

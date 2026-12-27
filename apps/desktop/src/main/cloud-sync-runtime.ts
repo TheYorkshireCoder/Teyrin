@@ -69,14 +69,46 @@ export function cloudSyncBackupPolicyForPlan(
   };
 }
 
+const LEGACY_EXACT_AUTO_BACKUP_LABEL =
+  /^Automatic daily backup \d{4}-\d{2}-\d{2}$/u;
+
 export function isAutomaticBackupLabel(label: string): boolean {
-  return label.startsWith(AUTO_BACKUP_LABEL_PREFIX);
+  return LEGACY_EXACT_AUTO_BACKUP_LABEL.test(label);
+}
+
+/**
+ * Classifies a backup snapshot independently of user-chosen labels:
+ * - Versioned `kind === "automatic"` or `kind === "manual"` is always authoritative.
+ * - Legacy snapshots without `kind` are treated as automatic ONLY when their label
+ *   matches the exact system-generated dated format (`Automatic daily backup YYYY-MM-DD`);
+ *   any ambiguous legacy label (such as `"Automatic daily backup before travel"`) is
+ *   preserved safely until the owner deletes it explicitly.
+ */
+export function classifyBackupSnapshotKind(snapshot: {
+  readonly kind?: CloudSyncModule.SyncSnapshotKindV1;
+  readonly label: string;
+}): "automatic" | "legacy_ambiguous" | "manual" {
+  if (snapshot.kind === "automatic") return "automatic";
+  if (snapshot.kind === "manual") return "manual";
+  if (LEGACY_EXACT_AUTO_BACKUP_LABEL.test(snapshot.label)) return "automatic";
+  if (snapshot.label.startsWith(AUTO_BACKUP_LABEL_PREFIX)) {
+    return "legacy_ambiguous";
+  }
+  return "manual";
+}
+
+export function isAutomaticBackupSnapshot(snapshot: {
+  readonly kind?: CloudSyncModule.SyncSnapshotKindV1;
+  readonly label: string;
+}): boolean {
+  return classifyBackupSnapshotKind(snapshot) === "automatic";
 }
 
 /**
  * Grandfather-Father-Son retention planner for automatic encrypted backups.
  *
- * - Manual snapshots are NEVER pruned here (they have their own separate limit).
+ * - Manual and legacy-ambiguous snapshots are NEVER pruned here (manual copies
+ *   have their own separate limit and editable labels).
  * - Keeps the newest `dailyAutoLimit` automatic daily backups (30).
  * - On Pro (`monthlyAutoLimit = 12`), also keeps the earliest automatic backup
  *   in every calendar month within the `retentionDays` (365-day) window so Day 1
@@ -93,7 +125,7 @@ export function planAutomaticBackupPruning(
   readonly pruneIds: readonly string[];
 } {
   const autoSnaps = snapshots
-    .filter((s) => isAutomaticBackupLabel(s.label))
+    .filter((s) => isAutomaticBackupSnapshot(s))
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
   const keepIds = new Set<string>();
@@ -622,7 +654,7 @@ export class CloudSyncRuntime {
       const policy = cloudSyncBackupPolicyForPlan(paid.planId);
       const existingSnaps = await client.listSnapshots();
       const manualSnaps = existingSnaps.filter(
-        (s) => !isAutomaticBackupLabel(s.label),
+        (s) => classifyBackupSnapshotKind(s) === "manual",
       );
       if (manualSnaps.length >= policy.manualLimit) {
         throw new Error(
@@ -636,7 +668,9 @@ export class CloudSyncRuntime {
       const cleanLabel =
         label?.trim().slice(0, 100) ||
         `Backup ${new Date(this.#now()).toISOString().slice(0, 16).replace("T", " ")} UTC`;
-      const created = await client.createSnapshot(cleanLabel, records);
+      const created = await client.createSnapshot(cleanLabel, records, {
+        kind: "manual",
+      });
       const allSnaps = [...existingSnaps, created];
       const oldest = oldestSnapshotCreatedAt(allSnaps);
       await this.#save({
@@ -934,7 +968,7 @@ export class CloudSyncRuntime {
             const recentAuto = existingSnaps
               .filter(
                 (s) =>
-                  isAutomaticBackupLabel(s.label) &&
+                  isAutomaticBackupSnapshot(s) &&
                   Number.isFinite(Date.parse(s.createdAt)) &&
                   nowMs - Date.parse(s.createdAt) < AUTO_BACKUP_INTERVAL_MS,
               )
@@ -953,6 +987,7 @@ export class CloudSyncRuntime {
               const created = await client.createSnapshot(
                 `${AUTO_BACKUP_LABEL_PREFIX} ${dateStamp}`,
                 backupCollection.records,
+                { kind: "automatic" },
               );
               // 2. Verify the new snapshot is stored & visible before pruning anything.
               const afterSnaps = await client.listSnapshots();

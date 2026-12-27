@@ -33,9 +33,12 @@ export interface SyncDeviceSummaryV1 {
   readonly revoked: boolean;
 }
 
+export type SyncSnapshotKindV1 = "automatic" | "manual";
+
 export interface SyncSnapshotSummaryV1 {
   readonly createdAt: string;
   readonly expiresAt: string;
+  readonly kind?: SyncSnapshotKindV1;
   readonly label: string;
   readonly recordCount: number;
   readonly skipped?: readonly SyncSkippedRecordV1[];
@@ -405,10 +408,17 @@ export class SyncClientV1 {
   async createSnapshot(
     label: string,
     records: readonly SyncPlaintextRecordV1[],
+    options?: { readonly kind?: SyncSnapshotKindV1 },
   ): Promise<SyncSnapshotSummaryV1> {
+    const kind: SyncSnapshotKindV1 = options?.kind ?? "manual";
     const { envelopes, skipped } = this.#encryptForSync(records);
     const totalPayloadBytes = Buffer.byteLength(
-      JSON.stringify({ envelopes, label, namespaceId: this.#keys.namespaceId }),
+      JSON.stringify({
+        envelopes,
+        kind,
+        label,
+        namespaceId: this.#keys.namespaceId,
+      }),
       "utf8",
     );
 
@@ -419,6 +429,7 @@ export class SyncClientV1 {
         `${this.#baseUrl}/v1/sync/snapshots/start`,
         {
           body: JSON.stringify({
+            kind,
             label,
             namespaceId: this.#keys.namespaceId,
           }),
@@ -493,6 +504,7 @@ export class SyncClientV1 {
     const res = await this.#fetcher(`${this.#baseUrl}/v1/sync/snapshots`, {
       body: JSON.stringify({
         envelopes,
+        kind,
         label,
         namespaceId: this.#keys.namespaceId,
         recordCount: records.length - skipped.length,

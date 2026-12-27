@@ -9,6 +9,7 @@ function mockCloudSyncTeyrin(initialHasPaidPlan: boolean) {
   let backups: {
     createdAt: string;
     expiresAt: string;
+    kind?: "automatic" | "manual";
     label: string;
     recordCount: number;
     snapshotId: string;
@@ -100,12 +101,17 @@ function mockCloudSyncTeyrin(initialHasPaidPlan: boolean) {
           const snap = {
             createdAt: "2026-12-27T09:05:00.000Z",
             expiresAt: "2027-01-26T09:05:00.000Z",
+            kind: "manual" as const,
             label: input?.label || "Manual backup",
             recordCount: 8,
             snapshotId: `snap_${backups.length + 1}`,
           };
           backups = [snap, ...backups];
           return snap;
+        },
+        deleteBackup: async (input: { snapshotId: string }) => {
+          backups = backups.filter((b) => b.snapshotId !== input.snapshotId);
+          return { deleted: true, snapshotId: input.snapshotId };
         },
         deleteCloudData: async () => {
           enabled = false;
@@ -265,6 +271,16 @@ test("Cloud Sync Settings UI: free user is guided to Plans & Usage showing Cloud
   await expect(page.locator('[data-plan-card="cloud_sync"]')).toContainText(
     "£7 / month",
   );
+  await expect(page.locator('[data-plan-card="cloud_sync"]')).toContainText(
+    "Use your own AI",
+  );
+  await expect(page.locator('[data-plan-card="professional"]')).toContainText(
+    "AI included",
+  );
+  await expect(page.locator('[data-plan-card="pro"]')).toContainText(
+    "More AI & 1-year history",
+  );
+  await expect(page.getByTestId("plan-tiers-grid")).not.toContainText("E2EE");
 });
 
 test("Cloud Sync Settings UI: paid user sets up vault, views recovery key, syncs, backs up, restores, revokes device, and deletes cloud data", async ({
@@ -276,6 +292,12 @@ test("Cloud Sync Settings UI: paid user sets up vault, views recovery key, syncs
   await page.getByRole("tab", { name: "Backup & Data" }).click();
 
   await expect(page.getByTestId("cloud-sync-status-pill")).toHaveText("Off");
+  await expect(page.getByTestId("cloud-sync-scope-checklist")).toContainText(
+    "Included in sync & backups",
+  );
+  await expect(page.getByTestId("cloud-sync-scope-checklist")).toContainText(
+    "Stays on this computer only",
+  );
 
   // 1. Create new sync vault -> recovery key box appears & status turns On!
   await page.getByTestId("cloud-sync-setup-new").click();
@@ -294,7 +316,24 @@ test("Cloud Sync Settings UI: paid user sets up vault, views recovery key, syncs
     "Sync complete — uploaded 2, pulled 1",
   );
 
-  // 3. Create encrypted cloud backup & restore it
+  // 3. Create encrypted cloud backups — including one named with the automatic
+  // prefix (Review 0.10.19 P1: must stay Manual with its Delete button!).
+  await page
+    .getByLabel("Cloud backup label")
+    .fill("Automatic daily backup before travel");
+  await page.getByTestId("cloud-sync-create-backup").click();
+  await expect(page.getByTestId("cloud-sync-backups")).toContainText(
+    "Automatic daily backup before travel",
+  );
+  await expect(page.getByTestId("cloud-sync-backups")).toContainText("Manual");
+  await expect(
+    page.getByTestId("cloud-sync-delete-backup").first(),
+  ).toBeVisible();
+  await page.getByTestId("cloud-sync-delete-backup").first().click();
+  await expect(page.getByTestId("cloud-sync-card")).toContainText(
+    'Deleted cloud backup "Automatic daily backup before travel"',
+  );
+
   await page.getByLabel("Cloud backup label").fill("Before travel");
   await page.getByTestId("cloud-sync-create-backup").click();
   await expect(page.getByTestId("cloud-sync-backups")).toContainText(

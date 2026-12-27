@@ -1677,3 +1677,505 @@ test("Product review P0 #2: repeated lines (same or distinct IDs) and overlappin
   assert.deepEqual(discardedBid.leaderIds, ["a"]);
   assert.equal(discardedBid.resolvedDuplicates[0]?.kind, "discarded_bid");
 });
+
+function editWorkbookCells(
+  bytes: Uint8Array,
+  edits: readonly {
+    readonly cellRef: string;
+    readonly value: string | number | null;
+  }[],
+  sheetFile = "xl/worksheets/sheet3.xml",
+): Uint8Array {
+  const files = unzipSync(bytes);
+  const doc = new DOMParser().parseFromString(
+    strFromU8(files[sheetFile]!),
+    "application/xml",
+  );
+  const sheetData = doc.getElementsByTagName("sheetData")[0]!;
+  const colRank = (ref: string): number => {
+    const letters = /^[A-Z]+/u.exec(ref)?.[0] ?? "A";
+    let n = 0;
+    for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+    return n;
+  };
+  for (const edit of edits) {
+    const rowNum = Number(/\d+$/u.exec(edit.cellRef)?.[0] ?? "1");
+    const rows = sheetData.getElementsByTagName("row");
+    let rowEl: XmlElement | undefined;
+    for (let i = 0; i < rows.length; i += 1) {
+      if (Number(rows[i]!.getAttribute("r")) === rowNum) {
+        rowEl = rows[i]!;
+        break;
+      }
+    }
+    if (!rowEl) {
+      rowEl = doc.createElement("row");
+      rowEl.setAttribute("r", String(rowNum));
+      sheetData.appendChild(rowEl);
+    }
+    const rowCells = rowEl.getElementsByTagName("c");
+    let target: XmlElement | undefined;
+    for (let i = 0; i < rowCells.length; i += 1) {
+      if (rowCells[i]!.getAttribute("r") === edit.cellRef) {
+        target = rowCells[i]!;
+        break;
+      }
+    }
+    if (!target) {
+      target = doc.createElement("c");
+      target.setAttribute("r", edit.cellRef);
+      const targetCol = colRank(edit.cellRef);
+      let inserted = false;
+      for (let i = 0; i < rowCells.length; i += 1) {
+        if (colRank(rowCells[i]!.getAttribute("r") ?? "A1") > targetCol) {
+          rowEl.insertBefore(target, rowCells[i]!);
+          inserted = true;
+          break;
+        }
+      }
+      if (!inserted) rowEl.appendChild(target);
+    }
+    while (target.firstChild) target.removeChild(target.firstChild);
+    if (edit.value === null) {
+      target.removeAttribute("t");
+    } else if (typeof edit.value === "number") {
+      target.removeAttribute("t");
+      const v = doc.createElement("v");
+      v.appendChild(doc.createTextNode(String(edit.value)));
+      target.appendChild(v);
+    } else {
+      target.setAttribute("t", "inlineStr");
+      const isEl = doc.createElement("is");
+      const tEl = doc.createElement("t");
+      tEl.setAttribute("xml:space", "preserve");
+      tEl.appendChild(doc.createTextNode(edit.value));
+      isEl.appendChild(tEl);
+      target.appendChild(isEl);
+    }
+  }
+  files[sheetFile] = strToU8(new XMLSerializer().serializeToString(doc));
+  return zipSync(files, { level: 6, mtime: new Date("2026-01-01T00:00:00Z") });
+}
+
+test("0.10.20 P0: all 6 Source Index post-export workbook edits (amount, clear, append row 8, pasted duplicate, removed source, unmapped row) recalculate or pause safely", () => {
+  const result = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Six-Scenario Workbook Check",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 100_000n,
+            id: "line_1",
+            label: "Primary works",
+            sourceDocument: "QuoteA.pdf",
+            sourcePage: 1,
+            sourceRef: "QuoteA.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "line_2",
+            label: "Finishing",
+            sourceDocument: "QuoteA.pdf",
+            sourcePage: 2,
+            sourceRef: "QuoteA.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 110_000n,
+            id: "line_1",
+            label: "Primary works",
+            sourceDocument: "QuoteB.pdf",
+            sourcePage: 1,
+            sourceRef: "QuoteB.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "line_2",
+            label: "Finishing",
+            sourceDocument: "QuoteB.pdf",
+            sourcePage: 2,
+            sourceRef: "QuoteB.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "c",
+        items: [
+          {
+            amountMinor: 120_000n,
+            id: "line_1",
+            label: "Primary works",
+            sourceDocument: "QuoteC.pdf",
+            sourcePage: 1,
+            sourceRef: "QuoteC.pdf#p1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "line_2",
+            label: "Finishing",
+            sourceDocument: "QuoteC.pdf",
+            sourcePage: 2,
+            sourceRef: "QuoteC.pdf#p2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier C",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+
+  assert.equal(result.rankingBlocked, false);
+  assert.match(result.revisionId, /^REV-[A-F0-9]{8}$/u);
+
+  const baseBytes = buildQuoteComparisonWorkbook(result);
+  assert.deepEqual(verifyWorkbookFormulas(baseBytes).mismatches, []);
+
+  // Verify shared revisionId appears in both Exceptions & Questions tab and Word brief.
+  const brief = buildQuoteComparisonBriefPlan(result);
+  assert.equal(brief.kind, "document");
+  if (brief.kind === "document") {
+    assert.ok(brief.subtitle?.includes(result.revisionId));
+  }
+
+  const verdict = (bytes: Uint8Array) => {
+    const parsed = parseWorkbookDataV1(bytes);
+    return {
+      comp: parsed.sheets[0]!,
+      exceptions: parsed.sheets[3]!,
+      source: parsed.sheets[2]!,
+      verdict: String(parsed.sheets[0]!.rows[4]![7]!.computed ?? ""),
+    };
+  };
+
+  // 1. Original £1,200 / £1,300 / £1,400 -> A leads by £100.00
+  const s1 = verdict(baseBytes);
+  assert.equal(s1.verdict, "Lowest adjusted: Supplier A (leads by 100.00)");
+  assert.ok(
+    s1.exceptions.rows.some((r) =>
+      String(r[2]?.raw ?? "").includes(result.revisionId),
+    ),
+  );
+
+  // 2. Set A's £1,000 price (Source Index!D2) to £1,500 -> B leads by £100.00
+  const s2 = verdict(
+    editWorkbookCells(baseBytes, [{ cellRef: "D2", value: 1500 }]),
+  );
+  assert.equal(s2.comp.rows[1]![2]!.computed, 1700);
+  assert.equal(s2.verdict, "Lowest adjusted: Supplier B (leads by 100.00)");
+
+  // 3. Clear A's price (Source Index!D2 -> null) -> Paused
+  const s3 = verdict(
+    editWorkbookCells(baseBytes, [{ cellRef: "D2", value: null }]),
+  );
+  assert.equal(s3.comp.rows[1]![4]!.computed, "Unresolved");
+  assert.equal(s3.source.rows[1]![6]!.computed, "Missing amount");
+  assert.match(s3.verdict, /Ranking paused/u);
+
+  // 4a. Append £500 for A in row 8 with valid source ref -> A rises to £1,700 -> B leads by £100.00
+  const s4 = verdict(
+    editWorkbookCells(baseBytes, [
+      { cellRef: "A8", value: "a" },
+      { cellRef: "B8", value: "Supplier A" },
+      { cellRef: "C8", value: "Additional item" },
+      { cellRef: "D8", value: 500 },
+      { cellRef: "E8", value: "QuoteA.pdf#p3" },
+    ]),
+  );
+  assert.equal(s4.comp.rows[1]![2]!.computed, 1700);
+  assert.equal(s4.source.rows[7]![6]!.computed, "OK");
+  assert.equal(s4.verdict, "Lowest adjusted: Supplier B (leads by 100.00)");
+
+  // 4b. Append £500 for A in row 8 WITHOUT a source ref -> Paused with missing source!
+  const s4NoSrc = verdict(
+    editWorkbookCells(baseBytes, [
+      { cellRef: "A8", value: "a" },
+      { cellRef: "B8", value: "Supplier A" },
+      { cellRef: "C8", value: "Additional item" },
+      { cellRef: "D8", value: 500 },
+    ]),
+  );
+  assert.equal(s4NoSrc.source.rows[7]![6]!.computed, "Missing source");
+  assert.match(String(s4NoSrc.source.rows[7]![7]!.computed ?? ""), /row 8/u);
+  assert.match(s4NoSrc.verdict, /Ranking paused — missing source/u);
+
+  // 4c. Append £500 in row 8 with an unknown supplier ID -> Paused (never ignored silently)!
+  const s4Unknown = verdict(
+    editWorkbookCells(baseBytes, [
+      { cellRef: "A8", value: "unknown_sup" },
+      { cellRef: "B8", value: "Supplier A" },
+      { cellRef: "C8", value: "Additional item" },
+      { cellRef: "D8", value: 500 },
+      { cellRef: "E8", value: "QuoteA.pdf#p3" },
+    ]),
+  );
+  assert.equal(s4Unknown.source.rows[7]![6]!.computed, "Unknown supplier");
+  assert.match(s4Unknown.verdict, /Ranking paused — unmapped row/u);
+
+  // 5. Copy A's first line (row 2) over its second line (row 3) -> Flag duplicate & pause (NOT B leads!)
+  const s5 = verdict(
+    editWorkbookCells(baseBytes, [
+      { cellRef: "A3", value: "a" },
+      { cellRef: "B3", value: "Supplier A" },
+      { cellRef: "C3", value: "Primary works" },
+      { cellRef: "D3", value: 1000 },
+      { cellRef: "E3", value: "QuoteA.pdf#p1" },
+    ]),
+  );
+  assert.equal(s5.source.rows[1]![6]!.computed, "Duplicate line");
+  assert.equal(s5.source.rows[2]![6]!.computed, "Duplicate line");
+  assert.match(String(s5.source.rows[2]![7]!.computed ?? ""), /row 3/u);
+  assert.equal(s5.comp.rows[1]![4]!.computed, "Unresolved");
+  assert.match(s5.verdict, /Ranking paused — duplicate line/u);
+
+  // 6. Remove A's source reference (Source Index!E2 -> null) -> Flag missing source & pause (NOT A leads!)
+  const s6 = verdict(
+    editWorkbookCells(baseBytes, [{ cellRef: "E2", value: null }]),
+  );
+  assert.equal(s6.source.rows[1]![6]!.computed, "Missing source");
+  assert.match(String(s6.source.rows[1]![7]!.computed ?? ""), /row 2/u);
+  assert.equal(s6.comp.rows[1]![4]!.computed, "Unresolved");
+  assert.match(s6.verdict, /Ranking paused — missing source/u);
+});
+
+test("0.10.20 P0 #01: file-level evidence distinguishes genuinely separate originals citing Page 2 £200 while still pausing true replays", () => {
+  // 1. Two genuinely different supplier files both citing generic "Page 2" for a £200 item -> MUST NOT false-pause.
+  const separateFiles = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Separate Originals Generic Page 2",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 100_000n,
+            id: "core",
+            label: "Core delivery",
+            sourcePage: 1,
+            sourceRef: "Page 1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Site allowance",
+            sourcePage: 2,
+            sourceRef: "Page 2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        sourceDocument: "Supplier_A_Rev1.pdf",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 110_000n,
+            id: "core",
+            label: "Core delivery",
+            sourcePage: 1,
+            sourceRef: "Page 1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Site allowance",
+            sourcePage: 2,
+            sourceRef: "Page 2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        sourceDocument: "Supplier_B_Rev1.pdf",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(separateFiles.rankingBlocked, false);
+  assert.deepEqual(separateFiles.leaderIds, ["a"]);
+  assert.equal(separateFiles.winningGapMinor, 10_000n);
+
+  // 2. Even without explicit sourceDocument, two different bids sharing ONE generic "Page 2" £200 line while differing elsewhere -> NO false pause.
+  const genericSingleMatch = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "Generic Single Line Coincidence",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 100_000n,
+            id: "core",
+            label: "Core delivery",
+            sourceRef: "Page 1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Site allowance",
+            sourceRef: "Page 2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "b",
+        items: [
+          {
+            amountMinor: 115_000n,
+            id: "core",
+            label: "Core delivery",
+            sourceRef: "Page 1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Site allowance",
+            sourceRef: "Page 2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier B",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(genericSingleMatch.rankingBlocked, false);
+  assert.deepEqual(genericSingleMatch.leaderIds, ["a"]);
+
+  // 3. True replay of Supplier A's file under Supplier A2 -> MUST pause with overlapping_supplier_bid.
+  const trueFileReplay = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "True Replay Same File",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 100_000n,
+            id: "core",
+            label: "Core delivery",
+            sourceRef: "Page 1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Site allowance",
+            sourceRef: "Page 2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        sourceDocument: "Supplier_A_Rev1.pdf",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "a2",
+        items: [
+          {
+            amountMinor: 100_000n,
+            id: "core",
+            label: "Core delivery",
+            sourceRef: "Page 1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Site allowance",
+            sourceRef: "Page 2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A Duplicate",
+        sourceDocument: "Supplier_A_Rev1.pdf",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(trueFileReplay.rankingBlocked, true);
+  assert.ok(
+    trueFileReplay.exceptions.some(
+      (e) => e.kind === "overlapping_supplier_bid",
+    ),
+  );
+
+  // 4. True replay EVEN WITHOUT filenames (every line matches identically) -> MUST pause!
+  const trueGenericReplay = evaluateQuoteComparison({
+    currency: "GBP",
+    projectTitle: "True Replay Generic Refs",
+    suppliers: [
+      {
+        id: "a",
+        items: [
+          {
+            amountMinor: 100_000n,
+            id: "core",
+            label: "Core delivery",
+            sourceRef: "Page 1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Site allowance",
+            sourceRef: "Page 2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A",
+        vatBasis: "ex_vat",
+      },
+      {
+        id: "a2",
+        items: [
+          {
+            amountMinor: 100_000n,
+            id: "core",
+            label: "Core delivery",
+            sourceRef: "Page 1",
+            status: "confirmed",
+          },
+          {
+            amountMinor: 20_000n,
+            id: "extras",
+            label: "Site allowance",
+            sourceRef: "Page 2",
+            status: "confirmed",
+          },
+        ],
+        name: "Supplier A Duplicate",
+        vatBasis: "ex_vat",
+      },
+    ],
+  });
+  assert.equal(trueGenericReplay.rankingBlocked, true);
+  assert.ok(
+    trueGenericReplay.exceptions.some(
+      (e) => e.kind === "overlapping_supplier_bid",
+    ),
+  );
+});

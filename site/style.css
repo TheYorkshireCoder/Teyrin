@@ -1694,8 +1694,40 @@ figcaption {
     width: calc(100% - 28px);
   }
 
+  .hero {
+    padding-block: 18px 16px;
+  }
+
+  .eyebrow {
+    font-size: 0.78rem;
+    padding: 4px 11px;
+  }
+
+  .hero h1 {
+    margin-top: 12px;
+    font-size: clamp(1.78rem, 7.6vw, 2.2rem);
+    line-height: 1.08;
+  }
+
+  .lead {
+    margin-top: 10px;
+    font-size: 0.95rem;
+    line-height: 1.45;
+  }
+
+  .hero-actions {
+    margin-top: 16px;
+    gap: 8px;
+  }
+
+  .hero-note {
+    margin-top: 10px;
+    font-size: 0.8rem;
+  }
+
   .jobs {
     border-radius: 18px;
+    margin-bottom: 12px;
     padding: 4px;
   }
 
