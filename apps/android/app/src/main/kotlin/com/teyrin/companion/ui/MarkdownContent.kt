@@ -109,18 +109,20 @@ private fun AnnotatedString.Builder.appendInline(text: String, nesting: Int, sty
             val end = text.indexOf("]]", i + 7)
             if (end > i + 7) {
                 val idx = style.citations.indexOfFirst { it.id == text.substring(i + 7, end).trim() }
-                val chip = SpanStyle(
-                    color = style.primary,
-                    background = style.citeBg,
-                    fontSize = 0.75.em,
-                    fontWeight = FontWeight.Medium,
-                )
-                val url = style.citations.getOrNull(idx)?.locator.orEmpty()
-                val label = if (idx >= 0) " [${idx + 1}] " else " [source] "
-                if (isWebUrl(url)) {
-                    withLink(style.link(url)) { withStyle(chip) { append(label) } }
-                } else {
-                    withStyle(chip) { append(label) }
+                if (idx >= 0) {
+                    val chip = SpanStyle(
+                        color = style.primary,
+                        background = style.citeBg,
+                        fontSize = 0.75.em,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    val url = style.citations[idx].locator
+                    val label = " [${idx + 1}] "
+                    if (isWebUrl(url)) {
+                        withLink(style.link(url)) { withStyle(chip) { append(label) } }
+                    } else {
+                        withStyle(chip) { append(label) }
+                    }
                 }
                 i = end + 2
                 continue

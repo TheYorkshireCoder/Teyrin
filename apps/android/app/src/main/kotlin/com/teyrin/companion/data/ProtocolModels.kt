@@ -791,6 +791,8 @@ data class CompanionUiState(
     val activeConversationId: String? = null,
     val activeConversationTitle: String = "New chat",
     val activeMessages: List<ChatMessageDto> = emptyList(),
+    val activeMessageOrigins: Map<String, TranscriptOrigin> = emptyMap(),
+    val activeTranscriptReconnectPrompt: String? = null,
     val activeRunId: String? = null,
     val projects: List<ProjectSummaryDto> = emptyList(),
     val activeProjectId: String = "workspace_root",
@@ -859,6 +861,13 @@ data class CompanionUiState(
     val pendingKeySyncConsentFromImport: Boolean = false,
     val approximateLocationPreview: String? = null,
 )
+
+sealed interface TranscriptOrigin {
+    data object Empty : TranscriptOrigin
+    data object Demo : TranscriptOrigin
+    data class Computer(val hostId: String) : TranscriptOrigin
+    data class Cloud(val accountId: String, val vaultNamespaceId: String?) : TranscriptOrigin
+}
 
 data class PendingRouteSwitchPrompt(
     val prompt: String,

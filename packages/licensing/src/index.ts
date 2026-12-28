@@ -83,7 +83,7 @@ export const PAID_PLAN_MODELS: readonly PaidPlanModelIdV1[] = [
 ];
 
 /**
- * Always-on zero-retention free models for opt-in starter users and paid
+ * Daily-capped zero-retention free models for opt-in starter users and paid
  * subscribers whose monthly or pacing allowance has been used.
  */
 export const FREE_PLAN_MODELS: readonly FreePlanModelIdV1[] = [

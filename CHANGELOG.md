@@ -4,6 +4,29 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.22 (28 December 2026)
+
+### Changed
+
+- **Faster everyday general chat on signed-in subscriptions (`apps/desktop`, `packages/model-fabric`):**
+  - Casual everyday chat prompts on signed-in subscription CLIs now automatically route to each provider's fast-tier model (`gemini-4-hydrogen-low`, `haiku`, `gpt-6-luna`, `gemini-3.8-flash`) with `--effort low` and `--resume` session reuse across tool rounds.
+  - Full flagship models and full reasoning depth remain unchanged for coding, research, thorough/plan/max-quality turns, explicit model picks, saved custom CLI defaults, pooled interactive sessions, and short follow-ups inside complex conversations or conversations that previously used a stronger model.
+  - Reuses turn-scoped local CLI adapter instances across tool rounds so session caching and binary discovery persist throughout a reply.
+- **Faster, cleaner web search (`packages/research-fabric`, `apps/desktop`):**
+  - Added immediate process-wide cooldowns when search backends rate-limit (Exa MCP soft rate limits and DuckDuckGo HTML HTTP 202), removed wasted retry sleeps, and tightened everyday chat search budgets without unnecessary page-fetch fan-out — eliminating `"temporary error"` and `"search reached its limit"` messages in everyday replies.
+
+### Fixed
+
+- **Strict quote-comparison tool schema (`apps/desktop`):**
+  - Replaced the remaining JSON Schema type-array fields in `documents.compare_quotes` with single-type fields (optional numeric `amount`, string `sourcePage` and `sourceRow`), preserving numeric reference normalisation and unresolved unpriced rows (`null`, never `£0.00`).
+- **Per-message shared-transcript isolation & Cloud Chat citation hygiene (`apps/android` 1.5.8, `apps/ios` 1.0.0 Build 3):**
+  - Stored message provenance per message alongside message content so a streamed paired-computer reply arriving on a shared chat can never promote earlier cloud-vault messages to computer origin across sign-out, manual vault switch, mid-reply switch, pairing handoff, or cold restart.
+  - Replaced blank/unmatched `[source]` pills on Android, stripped internal `[[cite:...]]` markers from direct Cloud Chat history and replies on both platforms, and added an offline reconnect prompt when a shared chat has no confirmed computer history cached.
+- **Test reliability & documentation housekeeping (`apps/desktop`, `packages/licensing`, `docs/reboot`):**
+  - Serialised Electron test binary warmup before parallel test workers to avoid fresh-clone extraction races.
+  - Anchored packaged smoke test paths to the test module directory so they run cleanly from the repository root, and checked `canReportReplies` against the packaged phone-link configuration.
+  - Updated the stale licensing tier doc comment from `"Always-on"` to `"Daily-capped"` and removed trailing whitespace in the multi-PC roadmap document.
+
 ## 0.10.21 (27 December 2026)
 
 ### Added

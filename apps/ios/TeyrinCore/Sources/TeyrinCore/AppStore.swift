@@ -1,6 +1,14 @@
 import Foundation
 import Observation
 
+/// Provenance of the transcript currently displayed in `OpenChat`.
+public enum TranscriptOrigin: Equatable, Sendable {
+    case empty
+    case demo
+    case computer(hostId: String)
+    case cloud(accountId: String, vaultNamespaceId: String?)
+}
+
 /// The chat on screen.
 public struct OpenChat: Equatable, Sendable {
     /// Changes whenever another chat is opened, so a late answer to the last
@@ -9,6 +17,9 @@ public struct OpenChat: Equatable, Sendable {
     public internal(set) var id: String?
     public internal(set) var title = "New chat"
     public internal(set) var messages: [ChatMessage] = []
+    public internal(set) var messageOrigins: [String: TranscriptOrigin] = [:]
+    public internal(set) var transcriptOrigin: TranscriptOrigin = .empty
+    public internal(set) var reconnectPrompt: String?
     public internal(set) var activeRunId: String?
     public internal(set) var isSending = false
     public internal(set) var isStopping = false
@@ -151,6 +162,12 @@ public final class AppStore {
     private var cloudAccountGeneration: UInt64 = 0
     private var keySyncConsentGeneration: UInt64 = 0
     private var activeSyncToken: UUID?
+    private var activeComputerScopeId: String? { vault.load()?.deviceId }
+
+    nonisolated private static func stripCitationMarkers(_ text: String) -> String {
+        text.replacing(/\[\[cite:[^\]]*\]\]/, with: "")
+    }
+
     private var activeCloudSyncTask: Task<Void, Never>?
 
     /// Count of other sync vaults that still have isolated offline edits awaiting recovery.
@@ -232,7 +249,7 @@ public final class AppStore {
         }
         let cloudCacheMatchesActiveAccount = cloud.hasAnyDirectAi &&
             (cached.cloudAccountId == nil || cached.cloudAccountId == cloud.deviceId) &&
-            (activeNs == nil || cached.cloudVaultNamespaceId == nil || cached.cloudVaultNamespaceId == activeNs)
+            (cached.cloudVaultNamespaceId == nil || cached.cloudVaultNamespaceId == activeNs)
         if cloudCacheMatchesActiveAccount {
             cloudConversations = cached.conversations
             cloudProjects = cached.projects
@@ -476,20 +493,84 @@ public final class AppStore {
 
     // MARK: Chats
 
+    private func recomputeTranscriptOrigin() {
+        let liveIds = Set(chat.messages.map(\.id))
+        chat.messageOrigins = chat.messageOrigins.filter { liveIds.contains($0.key) }
+        guard let first = chat.messages.first,
+              let firstOrigin = chat.messageOrigins[first.id],
+              firstOrigin != .empty
+        else {
+            chat.transcriptOrigin = .empty
+            return
+        }
+        let allSame = chat.messages.allSatisfy { chat.messageOrigins[$0.id] == firstOrigin }
+        chat.transcriptOrigin = allSame ? firstOrigin : .empty
+    }
+
+    private func setOpenMessages(_ messages: [ChatMessage], origin: TranscriptOrigin) {
+        chat.messages = messages
+        if origin == .empty || messages.isEmpty {
+            chat.messageOrigins = [:]
+            chat.transcriptOrigin = .empty
+        } else {
+            chat.messageOrigins = Dictionary(
+                messages.map { ($0.id, origin) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            chat.transcriptOrigin = origin
+        }
+    }
+
+    private func appendOpenMessage(_ message: ChatMessage, origin: TranscriptOrigin) {
+        chat.messages.append(message)
+        if origin != .empty {
+            chat.messageOrigins[message.id] = origin
+        } else {
+            chat.messageOrigins.removeValue(forKey: message.id)
+        }
+        recomputeTranscriptOrigin()
+    }
+
     public func open(_ conversation: ConversationSummary) {
         leaveChat()
         chat.id = conversation.id
         chat.title = conversation.title
         chat.draft = drafts[conversation.id] ?? ""
         if phase == .demo {
-            chat.messages = DemoData.messages[conversation.id] ?? []
-        } else if phase == .standalone || (phase == .paired && connection != .connected) {
-            chat.messages = computerMessagesById[conversation.id] ?? localCloudMessages[conversation.id] ?? []
-        } else if phase == .paired, !computerConversations.contains(where: { $0.id == conversation.id }),
+            setOpenMessages(DemoData.messages[conversation.id] ?? [], origin: .demo)
+            chat.reconnectPrompt = nil
+        } else if phase == .paired, let hostId = activeComputerScopeId, let compMsgs = computerMessagesById[conversation.id] {
+            setOpenMessages(compMsgs, origin: .computer(hostId: hostId))
+            chat.reconnectPrompt = nil
+            if connection == .connected {
+                chat.isLoading = true
+                Task { await loadMessages(conversation.id) }
+            }
+        } else if (phase == .standalone || (phase == .paired && connection != .connected) || !computerConversations.contains(where: { $0.id == conversation.id })),
                   let cloudMsgs = localCloudMessages[conversation.id]
         {
-            chat.messages = cloudMsgs
+            let account = vault.loadCloudAccount()
+            if account.hasAnyDirectAi || account.syncEnabled {
+                setOpenMessages(
+                    cloudMsgs,
+                    origin: .cloud(
+                        accountId: account.deviceId,
+                        vaultNamespaceId: Self.vaultNamespaceId(for: account.recoveryKey)
+                    )
+                )
+                chat.reconnectPrompt = nil
+            } else {
+                setOpenMessages([], origin: .empty)
+                chat.reconnectPrompt = phase == .paired && computerConversations.contains(where: { $0.id == conversation.id })
+                    ? "Reconnect to \(hostName.isEmpty ? "your computer" : hostName) to load messages."
+                    : nil
+            }
+        } else if phase == .paired && connection != .connected && computerConversations.contains(where: { $0.id == conversation.id }) {
+            setOpenMessages([], origin: .empty)
+            chat.reconnectPrompt = "Reconnect to \(hostName.isEmpty ? "your computer" : hostName) to load messages."
         } else {
+            setOpenMessages([], origin: .empty)
+            chat.reconnectPrompt = nil
             chat.isLoading = true
             Task { await loadMessages(conversation.id) }
         }
@@ -519,7 +600,8 @@ public final class AppStore {
             let detail = try await computer.conversation(id)
             guard chat.token == token, chat.id == id else { return }
             chat.title = detail.title
-            chat.messages = detail.messages
+            setOpenMessages(detail.messages, origin: activeComputerScopeId.map { .computer(hostId: $0) } ?? .empty)
+            chat.reconnectPrompt = nil
             chat.activeRunId = detail.activeRunId.flatMap { finishedRuns.contains($0) ? nil : $0 }
             computerMessagesById[id] = detail.messages
             persistCloudCache()
@@ -596,9 +678,12 @@ public final class AppStore {
         )
         let isRepeat = uncertain?.fingerprint == fingerprint
         let messageId = isRepeat ? uncertain!.id : "out_\(UUID().uuidString.lowercased())"
-        chat.messages.append(ChatMessage(
-            id: messageId, role: "user", content: prompt, attachedNames: attachments.map(\.fileName)
-        ))
+        appendOpenMessage(
+            ChatMessage(
+                id: messageId, role: "user", content: prompt, attachedNames: attachments.map(\.fileName)
+            ),
+            origin: activeComputerScopeId.map { .computer(hostId: $0) } ?? .empty
+        )
         chat.draft = ""
         chat.attachments = []
         chat.isSending = true
@@ -626,6 +711,8 @@ public final class AppStore {
             guard chat.token == before.token else { return }
             chat.isSending = false
             chat.messages.removeAll { $0.id == messageId }
+            chat.messageOrigins.removeValue(forKey: messageId)
+            recomputeTranscriptOrigin()
             if chat.draft.isEmpty { chat.draft = text }
             if chat.attachments.isEmpty { chat.attachments = attachments }
         }
@@ -812,7 +899,10 @@ public final class AppStore {
             approvals.removeAll { $0.id == approval.id }
             let answer = decision == .deny ? "You said no, so nothing was sent." : "You approved it. In demo mode nothing is really sent."
             if chat.id == approval.conversationId {
-                chat.messages.append(ChatMessage(id: UUID().uuidString, role: "assistant", content: answer, modelLabel: "Demo"))
+                appendOpenMessage(
+                    ChatMessage(id: UUID().uuidString, role: "assistant", content: answer, modelLabel: "Demo"),
+                    origin: .demo
+                )
             } else {
                 notice = answer
             }
@@ -956,10 +1046,32 @@ public final class AppStore {
             chat.isStopping = false
             return
         }
+        let previousOrigins = chat.messageOrigins
+        let previousIds = Set(chat.messages.map(\.id))
+        let wasDemo = chat.transcriptOrigin == .demo
         guard let id = chat.id, let runId = payload["runId"]?.string,
               let messages = ChatStream.apply(payload, to: chat.messages, conversationId: id)
         else { return }
+        var nextOrigins: [String: TranscriptOrigin] = [:]
+        let hostOrigin: TranscriptOrigin = {
+            if wasDemo { return .demo }
+            if phase == .paired, let hostId = activeComputerScopeId { return .computer(hostId: hostId) }
+            return .empty
+        }()
+        for msg in messages {
+            if let existingOrigin = previousOrigins[msg.id] {
+                // Never promote an earlier cloud-only or unknown message to computer origin.
+                nextOrigins[msg.id] = existingOrigin
+            } else if !previousIds.contains(msg.id), hostOrigin != .empty {
+                nextOrigins[msg.id] = hostOrigin
+            }
+        }
         chat.messages = messages
+        chat.messageOrigins = nextOrigins
+        recomputeTranscriptOrigin()
+        if !chat.messages.isEmpty {
+            chat.reconnectPrompt = nil
+        }
         let isOver = payload["chatEvent"]?["type"]?.string == "chat.completed" || finishedRuns.contains(runId)
         chat.activeRunId = isOver ? nil : runId
     }
@@ -1218,9 +1330,7 @@ public final class AppStore {
             cloudConversations = []
             cloudProjects = []
             localCloudMessages = [:]
-            if let openId = chat.id, !computerConversations.contains(where: { $0.id == openId }) {
-                newChat()
-            }
+            sanitizeOpenChatAfterCloudChange()
             if phase == .standalone {
                 drafts = [:]
             }
@@ -1386,12 +1496,54 @@ public final class AppStore {
             applyCloudAccountState(fresh)
         } else {
             // Paired computer history stays intact; cloud-only titles and details vanish immediately.
-            if let openId = chat.id, !computerConversations.contains(where: { $0.id == openId }) {
-                newChat()
-            }
+            sanitizeOpenChatAfterCloudChange()
             rebuildVisibleHistory()
             persistCloudCache()
             applyCloudAccountState(fresh)
+        }
+    }
+
+    private func sanitizeOpenChatAfterCloudChange() {
+        pendingRouteSwitchPrompt = nil
+        pendingOfflineCodePrompt = nil
+        directTask?.cancel()
+        directTask = nil
+        guard let openId = chat.id else { return }
+        guard let compSummary = computerConversations.first(where: { $0.id == openId }) else {
+            newChat()
+            return
+        }
+        let activeHostId = activeComputerScopeId
+        let allConfirmedForActiveComputer: Bool = {
+            guard let activeHostId, !chat.messages.isEmpty else { return false }
+            let expected = TranscriptOrigin.computer(hostId: activeHostId)
+            return chat.messages.allSatisfy { chat.messageOrigins[$0.id] == expected }
+        }()
+        if allConfirmedForActiveComputer {
+            recomputeTranscriptOrigin()
+            return
+        }
+        let compMsgs = activeHostId != nil ? (computerMessagesById[openId] ?? []) : []
+        let keptComputer: [ChatMessage] = activeHostId.map { hostId in
+            let expected = TranscriptOrigin.computer(hostId: hostId)
+            return chat.messages.filter { chat.messageOrigins[$0.id] == expected }
+        } ?? []
+        if let activeHostId, !compMsgs.isEmpty {
+            let knownIds = Set(compMsgs.map(\.id))
+            let merged = compMsgs + keptComputer.filter { !knownIds.contains($0.id) }
+            chat.title = compSummary.title
+            setOpenMessages(merged, origin: .computer(hostId: activeHostId))
+            chat.reconnectPrompt = nil
+        } else if let activeHostId, !keptComputer.isEmpty {
+            chat.title = compSummary.title
+            setOpenMessages(keptComputer, origin: .computer(hostId: activeHostId))
+            chat.reconnectPrompt = nil
+        } else {
+            chat.activeRunId = nil
+            chat.isSending = false
+            chat.title = compSummary.title
+            setOpenMessages([], origin: .empty)
+            chat.reconnectPrompt = "Reconnect to \(hostName.isEmpty ? "your computer" : hostName) to load messages."
         }
     }
 
@@ -1562,8 +1714,8 @@ public final class AppStore {
                         if isDeleted {
                             self.cloudConversations.removeAll { $0.id == rec.id }
                             self.localCloudMessages.removeValue(forKey: rec.id)
-                            if self.chat.id == rec.id, !self.computerConversations.contains(where: { $0.id == rec.id }) {
-                                self.newChat()
+                            if self.chat.id == rec.id {
+                                self.sanitizeOpenChatAfterCloudChange()
                             }
                         } else if let rawMsgs = rec.payload["messages"]?.array {
                             let msgs: [ChatMessage] = rawMsgs.enumerated().compactMap { idx, item in
@@ -1592,9 +1744,12 @@ public final class AppStore {
                                 )
                                 self.cloudConversations.removeAll { $0.id == rec.id }
                                 self.cloudConversations.insert(summary, at: 0)
-                                if self.chat.id == rec.id {
+                                if self.chat.id == rec.id, case .computer = self.chat.transcriptOrigin {
+                                    // Preserve active computer-confirmed transcript on screen.
+                                } else if self.chat.id == rec.id {
                                     self.chat.title = title
-                                    self.chat.messages = msgs
+                                    self.setOpenMessages(msgs, origin: .cloud(accountId: live.deviceId, vaultNamespaceId: keys.namespaceId))
+                                    self.chat.reconnectPrompt = nil
                                 }
                                 pulledConvCount += 1
                             }
@@ -1783,6 +1938,25 @@ public final class AppStore {
         return account.providerApiKeys[providerId]?.apiKey
     }
 
+    private func verifiedDirectSendMessages(for account: CloudAccountVault) -> [ChatMessage] {
+        let currentNs = Self.vaultNamespaceId(for: account.recoveryKey)
+        let activeHostId = activeComputerScopeId
+        let kept = chat.messages.filter { msg in
+            guard let origin = chat.messageOrigins[msg.id] else { return false }
+            switch origin {
+            case .empty, .demo:
+                return false
+            case .computer(let hostId):
+                return activeHostId != nil && hostId == activeHostId
+            case .cloud(let accountId, let vaultNamespaceId):
+                return accountId == account.deviceId && vaultNamespaceId == currentNs
+            }
+        }
+        chat.messages = kept
+        recomputeTranscriptOrigin()
+        return kept
+    }
+
     private func sendDirectCloudChat(prompt: String, account: CloudAccountVault) async {
         guard let route = pickDirectRoute(account) else {
             // P1: Never silently switch away from a manually chosen model/provider.
@@ -1814,15 +1988,22 @@ public final class AppStore {
         let runId = "direct_\(UUID().uuidString.lowercased())"
         let assistantId = "stream-\(runId)"
         let nextTitle = (chat.id == nil || chat.title == "New chat") ? String(prompt.prefix(48)) : chat.title
-        let history = chat.messages
+        let currentNs = Self.vaultNamespaceId(for: account.recoveryKey)
+        let confirmedMessages = verifiedDirectSendMessages(for: account)
+        let history = confirmedMessages
             .filter { ($0.role == "user" || $0.role == "assistant") && !$0.content.isEmpty }
-            .map { DirectChatTurn(role: $0.role, content: $0.content) } + [DirectChatTurn(role: "user", content: prompt)]
+            .map { DirectChatTurn(role: $0.role, content: Self.stripCitationMarkers($0.content)) } + [DirectChatTurn(role: "user", content: prompt)]
 
+        let cloudOrigin = TranscriptOrigin.cloud(accountId: account.deviceId, vaultNamespaceId: currentNs)
+        let userMsg = ChatMessage(id: "u_\(UUID().uuidString.lowercased())", role: "user", content: prompt)
+        let assistantMsg = ChatMessage(id: assistantId, role: "assistant", content: "", modelLabel: route.modelId)
         chat.id = convId
         chat.title = nextTitle
         chat.draft = ""
-        chat.messages.append(ChatMessage(id: "u_\(UUID().uuidString.lowercased())", role: "user", content: prompt))
-        chat.messages.append(ChatMessage(id: assistantId, role: "assistant", content: "", modelLabel: route.modelId))
+        chat.messages = confirmedMessages
+        appendOpenMessage(userMsg, origin: cloudOrigin)
+        appendOpenMessage(assistantMsg, origin: cloudOrigin)
+        chat.reconnectPrompt = nil
         chat.activeRunId = runId
         chat.isSending = true
 
@@ -1833,7 +2014,9 @@ public final class AppStore {
         let task = Task { [weak self] in
             guard let self else { return }
             do {
-                var systemLines = ["You are Teyrin running in direct mobile Cloud Chat. Answer clearly and concisely."]
+                var systemLines = [
+                    "You are Teyrin running in direct mobile Cloud Chat (no live web search or local file tools in this mode). Answer clearly and concisely, do not claim to have searched the web, and never emit [[cite:...]] or [source] markers."
+                ]
                 if wantLocation, let approx = await self.locationProvider?() {
                     if self.cloudAccountGeneration == startedGen {
                         self.approximateLocationPreview = approx.displaySummary
@@ -1848,23 +2031,25 @@ public final class AppStore {
                     billingUrl: account.billingUrl,
                     authToken: route.token,
                     onDelta: { [weak self] delta in
+                        let cleanDelta = Self.stripCitationMarkers(delta)
                         await MainActor.run {
                             guard let self,
                                   self.chat.token == token,
                                   self.cloudAccountGeneration == startedGen
                             else { return }
                             if let idx = self.chat.messages.firstIndex(where: { $0.id == assistantId }) {
-                                self.chat.messages[idx].content += delta
+                                self.chat.messages[idx].content += cleanDelta
                             }
                         }
                     }
                 )
+                let cleanReply = Self.stripCitationMarkers(finalReply)
                 guard self.chat.token == token,
                       self.cloudAccountGeneration == startedGen,
                       self.vault.loadCloudAccount().deviceId == startedDeviceId
                 else { return }
                 if let idx = self.chat.messages.firstIndex(where: { $0.id == assistantId }) {
-                    self.chat.messages[idx].content = finalReply
+                    self.chat.messages[idx].content = cleanReply
                 }
                 self.chat.isSending = false
                 self.chat.activeRunId = nil
@@ -1879,7 +2064,7 @@ public final class AppStore {
                     pinned: existing?.pinned ?? false,
                     archived: existing?.archived ?? false,
                     projectId: existing?.projectId ?? (self.activeProjectId == "workspace_root" ? nil : self.activeProjectId),
-                    preview: String(finalReply.prefix(120))
+                    preview: String(cleanReply.prefix(120))
                 )
                 self.cloudConversations.removeAll { $0.id == convId }
                 self.cloudConversations.insert(summary, at: 0)
@@ -1888,13 +2073,20 @@ public final class AppStore {
                 if self.notificationsEnabled, let notify = self.onCloudReplyReady {
                     await notify(convId)
                 }
-                await self.pushSingleCloudConversation(convId: convId, title: nextTitle, messages: self.chat.messages)
+                await self.pushSingleCloudConversation(
+                    convId: convId,
+                    title: nextTitle,
+                    messages: self.chat.messages,
+                    expectedAccountId: startedDeviceId,
+                    expectedVaultNamespaceId: currentNs
+                )
             } catch is CancellationError {
                 if self.cloudAccountGeneration == startedGen {
                     self.chat.isSending = false
                     self.chat.activeRunId = nil
                     self.directTask = nil
                     self.chat.messages.removeAll { $0.id == assistantId && $0.content.isEmpty }
+                    self.recomputeTranscriptOrigin()
                 }
             } catch {
                 if self.cloudAccountGeneration == startedGen {
@@ -1902,6 +2094,7 @@ public final class AppStore {
                     self.chat.activeRunId = nil
                     self.directTask = nil
                     self.chat.messages.removeAll { $0.id == assistantId && $0.content.isEmpty }
+                    self.recomputeTranscriptOrigin()
                     self.notice = error.localizedDescription
                 }
             }
@@ -2096,7 +2289,13 @@ public final class AppStore {
         return live
     }
 
-    private func pushSingleCloudConversation(convId: String, title: String, messages: [ChatMessage]) async {
+    private func pushSingleCloudConversation(
+        convId: String,
+        title: String,
+        messages: [ChatMessage],
+        expectedAccountId: String? = nil,
+        expectedVaultNamespaceId: String? = nil
+    ) async {
         let startedGen = cloudAccountGeneration
         let startedKeyConsentGen = keySyncConsentGeneration
         let account = vault.loadCloudAccount()
@@ -2104,6 +2303,8 @@ public final class AppStore {
               let key = account.recoveryKey, !key.isEmpty,
               let token = account.licenceToken, !token.isEmpty
         else { return }
+        if let expectedAccountId, account.deviceId != expectedAccountId { return }
+        if let expectedVaultNamespaceId, Self.vaultNamespaceId(for: key) != expectedVaultNamespaceId { return }
         let recKey = "conversation_delta:\(convId)"
         let nextRev = (account.knownRecordRevisions[recKey] ?? 0) + 1
         let existing = cloudConversations.first { $0.id == convId }
@@ -2199,12 +2400,15 @@ public final class AppStore {
             chat.id = "demo-\(UUID().uuidString)"
             chat.title = String(prompt.prefix(60))
         }
-        chat.messages.append(ChatMessage(
-            id: UUID().uuidString, role: "user", content: prompt, attachedNames: attachments.map(\.fileName)
-        ))
+        appendOpenMessage(
+            ChatMessage(
+                id: UUID().uuidString, role: "user", content: prompt, attachedNames: attachments.map(\.fileName)
+            ),
+            origin: .demo
+        )
         chat.draft = ""
         chat.attachments = []
-        chat.messages.append(DemoData.reply(to: prompt))
+        appendOpenMessage(DemoData.reply(to: prompt), origin: .demo)
     }
 }
 

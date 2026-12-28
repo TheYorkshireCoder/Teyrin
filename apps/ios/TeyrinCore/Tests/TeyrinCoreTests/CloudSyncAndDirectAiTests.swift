@@ -1289,4 +1289,611 @@ struct CloudSyncAndDirectAiTests {
         #expect(coldAfterLogout.conversations.contains(where: { $0.id == "conv_comp_only" }))
         #expect(coldAfterLogout.conversations.contains(where: { $0.id == "conv_shared" }))
     }
+
+    @Test("Round 4 P0 shared chat clears Vault A transcript on sign-out, vault switch (manual & handoff), cold restart, and excludes Vault A text & fake cites from sends/uploads")
+    @MainActor
+    func round4SharedTranscriptIsolationAndCiteStripping() async throws {
+        final class MemVault: CredentialStore, @unchecked Sendable {
+            var creds: Credentials?
+            var cloud: CloudAccountVault
+            init(creds: Credentials?, cloud: CloudAccountVault) {
+                self.creds = creds
+                self.cloud = cloud
+            }
+            func load() -> Credentials? { creds }
+            func save(_ credentials: Credentials) throws { creds = credentials }
+            func clear() { creds = nil }
+            func loadCloudAccount() -> CloudAccountVault { cloud }
+            func saveCloudAccount(_ account: CloudAccountVault) throws { cloud = account }
+            func clearCloudAccount() { cloud = CloudAccountVault() }
+        }
+        final class OfflineComputer: Computer, @unchecked Sendable {
+            let bootstrapResponse: Bootstrap
+            var nextHandoff: CloudSyncHandoffResponse
+            var failConversation = false
+            private var cont: AsyncStream<LiveUpdate>.Continuation?
+            init(bootstrap: Bootstrap, handoff: CloudSyncHandoffResponse) {
+                self.bootstrapResponse = bootstrap
+                self.nextHandoff = handoff
+            }
+            func goOffline() {
+                failConversation = true
+                cont?.yield(.waiting)
+            }
+            func bootstrap() async throws -> Bootstrap { bootstrapResponse }
+            func conversation(_ id: String) async throws -> ConversationDetail {
+                if failConversation { throw PlainError("Computer offline") }
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "id": id,
+                    "title": "Shared Work Chat",
+                    "updatedAt": "2026-12-27T10:30:00Z",
+                    "messages": [["id": "cm_ok", "role": "user", "content": "CONFIRMED_MAC_ONLY_MESSAGE"]],
+                ])
+                return try JSONDecoder().decode(ConversationDetail.self, from: data)
+            }
+            func startChat(_ request: ChatStart) async throws -> ChatStarted { throw PlainError("unused") }
+            func cancelChat(runId: String) async throws {}
+            func clearIncognito(_ conversationId: String) async throws {}
+            func upload(_ file: AttachmentUpload, incognito: Bool) async throws -> AttachmentUploaded { throw PlainError("unused") }
+            func rename(_ conversationId: String, title: String) async throws {}
+            func pin(_ conversationId: String, _ pinned: Bool) async throws {}
+            func delete(_ conversationId: String) async throws {}
+            func selectProject(_ id: String) async throws -> ProjectsResponse { throw PlainError("unused") }
+            func decide(_ approval: Approval, _ decision: ApprovalDecision) async throws {}
+            func setBypassPermissions(_ enabled: Bool) async throws -> BypassPermissions { throw PlainError("unused") }
+            func setAutomation(_ id: String, enabled: Bool) async throws -> AutomationsResponse { throw PlainError("unused") }
+            func download(_ artifact: ArtifactRef, into destination: URL) async throws -> URL { throw PlainError("unused") }
+            func renewToken() async throws -> TokenRenewal { throw PlainError("unused") }
+            func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse { nextHandoff }
+            func updates(lastSequence: @escaping @Sendable () async -> Int) -> AsyncStream<LiveUpdate> {
+                AsyncStream { c in
+                    self.cont = c
+                    c.yield(.connected)
+                }
+            }
+            func stop() {}
+        }
+        final class RecordingDirectAi: DirectAiGateway, @unchecked Sendable {
+            let lock = NSLock()
+            var recordedMessages: [[DirectChatTurn]] = []
+            var recordedSystemPrompts: [String] = []
+            var replyText = "Clean answer[[cite:web_fake1]] with no dead chips."
+            func requestFreePass(billingUrl: String, deviceId: String) async throws -> String {
+                ["teyrinf1", "starter", "sig"].joined(separator: ".")
+            }
+            func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String {
+                let raw = #"{"subscriptionId":"sub_b","deviceId":"\#(deviceId)","plan":"professional","paidThrough":2000000000000,"expiresAt":2000000000000}"#
+                let enc = Data(raw.utf8).base64EncodedString()
+                    .replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "=", with: "")
+                return ["teyrin1", enc, "sig"].joined(separator: ".")
+            }
+            func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
+            func streamReply(
+                providerId: String,
+                modelId: String,
+                messages: [DirectChatTurn],
+                systemPrompt: String?,
+                billingUrl: String,
+                authToken: String,
+                onDelta: @escaping @Sendable (String) async -> Void
+            ) async throws -> String {
+                lock.withLock {
+                    recordedMessages.append(messages)
+                    recordedSystemPrompts.append(systemPrompt ?? "")
+                }
+                await onDelta(replyText)
+                return replyText
+            }
+        }
+        final class MultiVaultSyncServer: CloudSyncNetworkAPI, @unchecked Sendable {
+            let lock = NSLock()
+            var offlineNamespaces: Set<String> = []
+            var pullByNamespace: [String: [SyncPlaintextRecord]] = [:]
+            var pushedByNamespace: [String: [SyncPlaintextRecord]] = [:]
+            func pull(baseUrl: String, licenceToken: String, deviceName: String, keys: DerivedSyncKeys, sinceCursor: Int64) async throws -> SyncPullResult {
+                let (isOffline, records) = lock.withLock { (offlineNamespaces.contains(keys.namespaceId), pullByNamespace[keys.namespaceId] ?? []) }
+                if isOffline { throw PlainError("offline") }
+                return SyncPullResult(nextCursor: sinceCursor + 1, records: sinceCursor == 0 ? records : [])
+            }
+            func push(baseUrl: String, licenceToken: String, deviceName: String, keys: DerivedSyncKeys, records: [SyncPlaintextRecord]) async throws -> SyncPushResult {
+                let isOffline = lock.withLock { offlineNamespaces.contains(keys.namespaceId) }
+                if isOffline { throw PlainError("offline") }
+                lock.withLock {
+                    var list = pushedByNamespace[keys.namespaceId] ?? []
+                    list.append(contentsOf: records)
+                    pushedByNamespace[keys.namespaceId] = list
+                }
+                return SyncPushResult(accepted: records.count, cursor: 10, skippedIds: [])
+            }
+        }
+
+        let keyA = CloudSyncCrypto.generateRecoveryKey()
+        let keyB = CloudSyncCrypto.generateRecoveryKey()
+        let nsA = try CloudSyncCrypto.deriveSyncKeys(recoveryKey: keyA).namespaceId
+        let nsB = try CloudSyncCrypto.deriveSyncKeys(recoveryKey: keyB).namespaceId
+        let vaultAMarker = "VAULT_A_ONLY_MARKER_42"
+
+        func makeLic(_ dev: String) -> String {
+            let raw = #"{"subscriptionId":"sub_s","deviceId":"\#(dev)","plan":"professional","paidThrough":2000000000000,"expiresAt":2000000000000}"#
+            let enc = Data(raw.utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            return ["teyrin1", enc, "sig"].joined(separator: ".")
+        }
+        func makeHandoff(_ recoveryKey: String) throws -> CloudSyncHandoffResponse {
+            let d = try JSONSerialization.data(withJSONObject: [
+                "activationCode": "HANDOFF-B",
+                "billingUrl": "https://billing.teyrin.app",
+                "planId": "professional",
+                "planName": "Plus",
+                "recoveryKey": recoveryKey,
+                "syncEnabled": true,
+                "syncProviderKeys": false,
+                "syncServiceUrl": "https://sync.teyrin.app",
+            ])
+            return try JSONDecoder().decode(CloudSyncHandoffResponse.self, from: d)
+        }
+        let bootstrapData = try JSONSerialization.data(withJSONObject: [
+            "hostName": "Office Mac",
+            "latestSeq": 5,
+            "models": [],
+            "conversations": [
+                ["id": "conv_comp_only", "title": "Computer Only Chat", "updatedAt": "2026-12-27T10:00:00Z"],
+                ["id": "conv_shared", "title": "Shared Work Chat", "updatedAt": "2026-12-27T10:30:00Z"],
+            ],
+            "projects": [],
+            "codeWorkspaces": [],
+            "pendingApprovals": [],
+            "automations": [],
+            "bypassPermissions": false,
+        ])
+        let bootstrap = try JSONDecoder().decode(Bootstrap.self, from: bootstrapData)
+        let creds = Credentials(serverUrl: "https://mac.local:8443", accessToken: "tok", deviceId: "mac-s", hostName: "Office Mac", fingerprint: "fp")
+        let server = MultiVaultSyncServer()
+        server.pullByNamespace[nsA] = [
+            SyncPlaintextRecord(
+                id: "conv_shared",
+                kind: "conversation_delta",
+                payload: [
+                    "title": .string("Shared Work Chat"),
+                    "messages": .array([
+                        .object(["role": .string("user"), "content": .string("Vault A prompt \(vaultAMarker) [[cite:web_old]]")]),
+                    ]),
+                ],
+                revision: 1,
+                updatedAt: "2026-12-27T11:00:00Z"
+            ),
+            SyncPlaintextRecord(
+                id: "conv_a_only",
+                kind: "conversation_delta",
+                payload: [
+                    "title": .string("Vault A Private"),
+                    "messages": .array([.object(["role": .string("user"), "content": .string(vaultAMarker)])]),
+                ],
+                revision: 1,
+                updatedAt: "2026-12-27T11:05:00Z"
+            ),
+        ]
+        server.pullByNamespace[nsB] = []
+
+        // Case 1: Sign-out clears Vault A transcript on shared chat (computer detail unavailable).
+        let disk1 = FileManager.default.temporaryDirectory.appending(path: "teyrin-r4s1-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: disk1) }
+        let cache1 = DiskCloudCacheStore(fileURL: disk1)
+        let vault1 = MemVault(creds: creds, cloud: CloudAccountVault(deviceId: "dev_s1", licenceToken: makeLic("dev_s1"), planId: "professional", planName: "Plus", recoveryKey: keyA, syncEnabled: true))
+        let comp1 = OfflineComputer(bootstrap: bootstrap, handoff: try makeHandoff(keyB))
+        let direct1 = RecordingDirectAi()
+        let defaults1 = UserDefaults(suiteName: "teyrin-r4s1-\(UUID().uuidString)")!
+        defaults1.set(true, forKey: "hasRun")
+        let app1 = AppStore(vault: vault1, defaults: defaults1, appVersion: "1.1.0", connect: { _ in comp1 }, directAi: direct1, cloudSyncApi: server, cloudCache: cache1)
+        app1.activate()
+        try await Task.sleep(for: .milliseconds(250))
+        comp1.goOffline()
+        try await Task.sleep(for: .milliseconds(100))
+        await app1.syncCloudVaultNow(silent: false)
+        app1.open(app1.conversations.first(where: { $0.id == "conv_shared" })!)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(app1.chat.messages.contains(where: { $0.content.contains(vaultAMarker) }))
+        app1.signOutCloudAccount()
+        #expect(app1.chat.id == "conv_shared")
+        #expect(app1.chat.messages.isEmpty, "Shared chat must clear Vault A text on sign-out when computer detail is unavailable")
+        #expect(app1.chat.reconnectPrompt != nil)
+        #expect(app1.conversations.contains(where: { $0.id == "conv_comp_only" }))
+
+        // Case 1b: When computer-confirmed detail IS cached, sign-out restores ONLY computer message.
+        let disk1b = FileManager.default.temporaryDirectory.appending(path: "teyrin-r4s1b-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: disk1b) }
+        let cache1b = DiskCloudCacheStore(fileURL: disk1b)
+        let vault1b = MemVault(creds: creds, cloud: CloudAccountVault(deviceId: "dev_s1b", licenceToken: makeLic("dev_s1b"), planId: "professional", planName: "Plus", recoveryKey: keyA, syncEnabled: true))
+        let comp1b = OfflineComputer(bootstrap: bootstrap, handoff: try makeHandoff(keyB))
+        comp1b.failConversation = false
+        let defaults1b = UserDefaults(suiteName: "teyrin-r4s1b-\(UUID().uuidString)")!
+        defaults1b.set(true, forKey: "hasRun")
+        let app1b = AppStore(vault: vault1b, defaults: defaults1b, appVersion: "1.1.0", connect: { _ in comp1b }, directAi: direct1, cloudSyncApi: server, cloudCache: cache1b)
+        app1b.activate()
+        try await Task.sleep(for: .milliseconds(250))
+        await app1b.syncCloudVaultNow(silent: false)
+        app1b.open(app1b.conversations.first(where: { $0.id == "conv_shared" })!)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(app1b.chat.messages.contains(where: { $0.content.contains("CONFIRMED_MAC_ONLY_MESSAGE") }))
+        app1b.signOutCloudAccount()
+        #expect(app1b.chat.messages.allSatisfy { !$0.content.contains(vaultAMarker) })
+        #expect(app1b.chat.messages.contains(where: { $0.content.contains("CONFIRMED_MAC_ONLY_MESSAGE") }))
+
+        // Case 2 + 3 + 4: Manual switch A -> B clears Vault A text; next prompt & Vault B upload exclude Vault A text & fake cite markers; cold restart stays clean; offline A edit recovers once!
+        let disk2 = FileManager.default.temporaryDirectory.appending(path: "teyrin-r4s2-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: disk2) }
+        let cache2 = DiskCloudCacheStore(fileURL: disk2)
+        let vault2 = MemVault(creds: creds, cloud: CloudAccountVault(deviceId: "dev_s2", licenceToken: makeLic("dev_s2"), planId: "professional", planName: "Plus", recoveryKey: keyA, syncEnabled: true))
+        let comp2 = OfflineComputer(bootstrap: bootstrap, handoff: try makeHandoff(keyB))
+        let direct2 = RecordingDirectAi()
+        let defaults2 = UserDefaults(suiteName: "teyrin-r4s2-\(UUID().uuidString)")!
+        defaults2.set(true, forKey: "hasRun")
+        let app2 = AppStore(vault: vault2, defaults: defaults2, appVersion: "1.1.0", connect: { _ in comp2 }, directAi: direct2, cloudSyncApi: server, cloudCache: cache2)
+        app2.activate()
+        try await Task.sleep(for: .milliseconds(250))
+        comp2.goOffline()
+        try await Task.sleep(for: .milliseconds(100))
+        await app2.syncCloudVaultNow(silent: false)
+        app2.open(app2.conversations.first(where: { $0.id == "conv_shared" })!)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(app2.chat.messages.contains(where: { $0.content.contains(vaultAMarker) }))
+
+        // Queue offline edit in Vault A before switching to Vault B.
+        server.offlineNamespaces.insert(nsA)
+        await app2.rename("conv_a_only", to: "Vault A Pending Edit")
+        // Manual switch to Vault B.
+        await app2.connectCloudSyncVault(keyB)
+        #expect(app2.chat.id == "conv_shared")
+        #expect(app2.chat.messages.isEmpty, "Manual switch A -> B must clear Vault A text on shared chat")
+        #expect(app2.chat.reconnectPrompt != nil)
+
+        app2.setPreferCloudChat(true)
+        app2.chat.draft = "New question in Vault B"
+        await app2.send()
+        try await Task.sleep(for: .milliseconds(200))
+
+        let sent1 = direct2.recordedMessages.last ?? []
+        #expect(!sent1.contains(where: { $0.content.contains(vaultAMarker) }), "Vault A text must never reach model after switch to Vault B")
+        #expect(!sent1.contains(where: { $0.content.contains("[[cite:") }), "Outgoing history must strip cite markers")
+        #expect(app2.chat.messages.allSatisfy { !$0.content.contains("[[cite:") && !$0.content.contains(vaultAMarker) })
+        #expect(direct2.recordedSystemPrompts.last?.contains("never emit [[cite:...]]") == true)
+        let pushedB = server.pushedByNamespace[nsB] ?? []
+        #expect(pushedB.allSatisfy { !$0.payload.description.contains(vaultAMarker) }, "Vault B upload must exclude Vault A text")
+
+        // Also verify paired handoff switch clears Vault A text when reopening Vault A then handoff to Vault B.
+        server.offlineNamespaces.remove(nsA)
+        await app2.connectCloudSyncVault(keyA)
+        try await Task.sleep(for: .milliseconds(150))
+        let recoveredA = (server.pushedByNamespace[nsA] ?? []).filter { $0.id == "conv_a_only" }
+        #expect(recoveredA.count == 1, "Queued Vault A edit must recover exactly once")
+        app2.open(app2.conversations.first(where: { $0.id == "conv_shared" })!)
+        try await Task.sleep(for: .milliseconds(100))
+        await app2.importCloudFromPairedComputer()
+        #expect(app2.chat.messages.isEmpty, "Handoff switch A -> B must clear Vault A text on shared chat")
+
+        // Cold restart on Vault B: reopen conv_shared & send follow-up -> still zero Vault A text!
+        let coldB = AppStore(vault: vault2, defaults: defaults2, appVersion: "1.1.0", connect: { _ in comp2 }, directAi: direct2, cloudSyncApi: server, cloudCache: cache2)
+        coldB.open(coldB.conversations.first(where: { $0.id == "conv_shared" })!)
+        coldB.setPreferCloudChat(true)
+        coldB.chat.draft = "Post-restart Vault B follow-up"
+        await coldB.send()
+        try await Task.sleep(for: .milliseconds(200))
+        let sentCold = direct2.recordedMessages.last ?? []
+        #expect(!sentCold.contains(where: { $0.content.contains(vaultAMarker) }), "Post-restart Vault B send must exclude Vault A text")
+        #expect((server.pushedByNamespace[nsB] ?? []).allSatisfy { !$0.payload.description.contains(vaultAMarker) })
+    }
+
+    @Test("Round 5 P0 streamed computer reply never promotes earlier Vault A messages on sign-out, manual switch, mid-reply switch, handoff, or restart")
+    @MainActor
+    func round5PerMessageProvenanceAfterStreamedReply() async throws {
+        final class MemVault: CredentialStore, @unchecked Sendable {
+            var creds: Credentials?
+            var cloud: CloudAccountVault
+            init(creds: Credentials?, cloud: CloudAccountVault) {
+                self.creds = creds
+                self.cloud = cloud
+            }
+            func load() -> Credentials? { creds }
+            func save(_ credentials: Credentials) throws { creds = credentials }
+            func clear() { creds = nil }
+            func loadCloudAccount() -> CloudAccountVault { cloud }
+            func saveCloudAccount(_ account: CloudAccountVault) throws { cloud = account }
+            func clearCloudAccount() { cloud = CloudAccountVault() }
+        }
+        final class StreamingComputer: Computer, @unchecked Sendable {
+            let bootstrapResponse: Bootstrap
+            var nextHandoff: CloudSyncHandoffResponse
+            var failConversation = true
+            var seq = 10
+            private var cont: AsyncStream<LiveUpdate>.Continuation?
+            init(bootstrap: Bootstrap, handoff: CloudSyncHandoffResponse) {
+                self.bootstrapResponse = bootstrap
+                self.nextHandoff = handoff
+            }
+            func goOffline() {
+                failConversation = true
+                cont?.yield(.waiting)
+            }
+            func emitEvent(type: String, payload: [String: Any]) throws {
+                seq += 1
+                let raw = try JSONSerialization.data(withJSONObject: [
+                    "seq": seq,
+                    "type": type,
+                    "payload": payload,
+                ])
+                let event = try JSONDecoder().decode(LiveEvent.self, from: raw)
+                cont?.yield(.event(event))
+            }
+            func emitStreamedReply(convId: String, runId: String, text: String, finish: Bool = true) throws {
+                try emitEvent(type: "chat.run_started", payload: ["conversationId": convId, "runId": runId])
+                try emitEvent(type: "chat.event", payload: [
+                    "conversationId": convId,
+                    "runId": runId,
+                    "chatEvent": ["type": "chat.delta", "content": text],
+                ])
+                if finish {
+                    try emitEvent(type: "chat.event", payload: [
+                        "conversationId": convId,
+                        "runId": runId,
+                        "chatEvent": ["type": "chat.completed"],
+                    ])
+                    try emitEvent(type: "chat.run_finished", payload: ["conversationId": convId, "runId": runId])
+                }
+            }
+            func emitFinish(convId: String, runId: String) throws {
+                try emitEvent(type: "chat.event", payload: [
+                    "conversationId": convId,
+                    "runId": runId,
+                    "chatEvent": ["type": "chat.completed"],
+                ])
+                try emitEvent(type: "chat.run_finished", payload: ["conversationId": convId, "runId": runId])
+            }
+            func bootstrap() async throws -> Bootstrap { bootstrapResponse }
+            func conversation(_ id: String) async throws -> ConversationDetail {
+                if failConversation { throw PlainError("Computer history unavailable") }
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "id": id,
+                    "title": "Shared Work Chat",
+                    "updatedAt": "2026-12-28T08:00:00Z",
+                    "messages": [["id": "cm_verified", "role": "user", "content": "VERIFIED_COMPUTER_HISTORY_99"]],
+                ])
+                return try JSONDecoder().decode(ConversationDetail.self, from: data)
+            }
+            func startChat(_ request: ChatStart) async throws -> ChatStarted { throw PlainError("unused") }
+            func cancelChat(runId: String) async throws {}
+            func clearIncognito(_ conversationId: String) async throws {}
+            func upload(_ file: AttachmentUpload, incognito: Bool) async throws -> AttachmentUploaded { throw PlainError("unused") }
+            func rename(_ conversationId: String, title: String) async throws {}
+            func pin(_ conversationId: String, _ pinned: Bool) async throws {}
+            func delete(_ conversationId: String) async throws {}
+            func selectProject(_ id: String) async throws -> ProjectsResponse { throw PlainError("unused") }
+            func decide(_ approval: Approval, _ decision: ApprovalDecision) async throws {}
+            func setBypassPermissions(_ enabled: Bool) async throws -> BypassPermissions { throw PlainError("unused") }
+            func setAutomation(_ id: String, enabled: Bool) async throws -> AutomationsResponse { throw PlainError("unused") }
+            func download(_ artifact: ArtifactRef, into destination: URL) async throws -> URL { throw PlainError("unused") }
+            func renewToken() async throws -> TokenRenewal { throw PlainError("unused") }
+            func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse { nextHandoff }
+            func updates(lastSequence: @escaping @Sendable () async -> Int) -> AsyncStream<LiveUpdate> {
+                AsyncStream { c in
+                    self.cont = c
+                    c.yield(.connected)
+                }
+            }
+            func stop() {}
+        }
+        final class RecordingDirectAi: DirectAiGateway, @unchecked Sendable {
+            let lock = NSLock()
+            var recordedMessages: [[DirectChatTurn]] = []
+            func requestFreePass(billingUrl: String, deviceId: String) async throws -> String {
+                ["teyrinf1", "starter", "sig"].joined(separator: ".")
+            }
+            func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String {
+                let raw = #"{"subscriptionId":"sub_r5","deviceId":"\#(deviceId)","plan":"professional","paidThrough":2000000000000,"expiresAt":2000000000000}"#
+                let enc = Data(raw.utf8).base64EncodedString()
+                    .replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "=", with: "")
+                return ["teyrin1", enc, "sig"].joined(separator: ".")
+            }
+            func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
+            func streamReply(
+                providerId: String,
+                modelId: String,
+                messages: [DirectChatTurn],
+                systemPrompt: String?,
+                billingUrl: String,
+                authToken: String,
+                onDelta: @escaping @Sendable (String) async -> Void
+            ) async throws -> String {
+                lock.withLock { recordedMessages.append(messages) }
+                let reply = "Fresh Vault B reply"
+                await onDelta(reply)
+                return reply
+            }
+        }
+        final class MultiVaultSyncServer: CloudSyncNetworkAPI, @unchecked Sendable {
+            let lock = NSLock()
+            var pullByNamespace: [String: [SyncPlaintextRecord]] = [:]
+            var pushedByNamespace: [String: [SyncPlaintextRecord]] = [:]
+            func pull(baseUrl: String, licenceToken: String, deviceName: String, keys: DerivedSyncKeys, sinceCursor: Int64) async throws -> SyncPullResult {
+                let records = lock.withLock { pullByNamespace[keys.namespaceId] ?? [] }
+                return SyncPullResult(nextCursor: sinceCursor + 1, records: sinceCursor == 0 ? records : [])
+            }
+            func push(baseUrl: String, licenceToken: String, deviceName: String, keys: DerivedSyncKeys, records: [SyncPlaintextRecord]) async throws -> SyncPushResult {
+                lock.withLock {
+                    var list = pushedByNamespace[keys.namespaceId] ?? []
+                    list.append(contentsOf: records)
+                    pushedByNamespace[keys.namespaceId] = list
+                }
+                return SyncPushResult(accepted: records.count, cursor: 10, skippedIds: [])
+            }
+        }
+
+        let keyA = CloudSyncCrypto.generateRecoveryKey()
+        let keyB = CloudSyncCrypto.generateRecoveryKey()
+        let nsA = try CloudSyncCrypto.deriveSyncKeys(recoveryKey: keyA).namespaceId
+        let nsB = try CloudSyncCrypto.deriveSyncKeys(recoveryKey: keyB).namespaceId
+        let vaultAStreamMarker = "VAULT_A_STREAM_MARKER_77"
+        func makeLic(_ dev: String) -> String {
+            let raw = #"{"subscriptionId":"sub_r5","deviceId":"\#(dev)","plan":"professional","paidThrough":2000000000000,"expiresAt":2000000000000}"#
+            let enc = Data(raw.utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            return ["teyrin1", enc, "sig"].joined(separator: ".")
+        }
+        func makeHandoff(_ recoveryKey: String) throws -> CloudSyncHandoffResponse {
+            let d = try JSONSerialization.data(withJSONObject: [
+                "activationCode": "HANDOFF-R5-B",
+                "billingUrl": "https://billing.teyrin.app",
+                "planId": "professional",
+                "planName": "Plus",
+                "recoveryKey": recoveryKey,
+                "syncEnabled": true,
+                "syncProviderKeys": false,
+                "syncServiceUrl": "https://sync.teyrin.app",
+            ])
+            return try JSONDecoder().decode(CloudSyncHandoffResponse.self, from: d)
+        }
+        let bootstrapData = try JSONSerialization.data(withJSONObject: [
+            "hostName": "Office Mac",
+            "latestSeq": 5,
+            "models": [],
+            "conversations": [["id": "conv_shared", "title": "Shared Work Chat", "updatedAt": "2026-12-28T08:00:00Z"]],
+            "projects": [],
+            "codeWorkspaces": [],
+            "pendingApprovals": [],
+            "automations": [],
+            "bypassPermissions": false,
+        ])
+        let bootstrap = try JSONDecoder().decode(Bootstrap.self, from: bootstrapData)
+        let creds = Credentials(serverUrl: "https://mac.local:8443", accessToken: "tok", deviceId: "mac-r5", hostName: "Office Mac", fingerprint: "fp")
+        let server = MultiVaultSyncServer()
+        server.pullByNamespace[nsA] = [
+            SyncPlaintextRecord(
+                id: "conv_shared",
+                kind: "conversation_delta",
+                payload: [
+                    "title": .string("Shared Work Chat"),
+                    "messages": .array([.object(["role": .string("user"), "content": .string("Vault A history \(vaultAStreamMarker)")])]),
+                ],
+                revision: 1,
+                updatedAt: "2026-12-28T08:05:00Z"
+            ),
+        ]
+        server.pullByNamespace[nsB] = []
+
+        func makeStore(devId: String, comp: StreamingComputer, direct: RecordingDirectAi, cache: DiskCloudCacheStore, vault: MemVault, defaults: UserDefaults) -> AppStore {
+            vault.cloud = CloudAccountVault(deviceId: devId, licenceToken: makeLic(devId), planId: "professional", planName: "Plus", recoveryKey: keyA, syncEnabled: true, preferCloudChat: true)
+            return AppStore(vault: vault, defaults: defaults, appVersion: "1.1.0", connect: { _ in comp }, directAi: direct, cloudSyncApi: server, cloudCache: cache)
+        }
+
+        // Case 1: Sign-out after streamed computer reply removes Vault A marker while keeping computer reply clean.
+        let disk1 = FileManager.default.temporaryDirectory.appending(path: "teyrin-r5s1-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: disk1) }
+        let comp1 = StreamingComputer(bootstrap: bootstrap, handoff: try makeHandoff(keyB))
+        let direct1 = RecordingDirectAi()
+        let app1 = makeStore(devId: "dev_r5_1", comp: comp1, direct: direct1, cache: DiskCloudCacheStore(fileURL: disk1), vault: MemVault(creds: creds, cloud: CloudAccountVault()), defaults: { let d = UserDefaults(suiteName: "teyrin-r5s1-\(UUID().uuidString)")!; d.set(true, forKey: "hasRun"); return d }())
+        app1.activate()
+        try await Task.sleep(for: .milliseconds(200))
+        comp1.goOffline()
+        try await Task.sleep(for: .milliseconds(80))
+        await app1.syncCloudVaultNow(silent: false)
+        app1.open(app1.conversations.first(where: { $0.id == "conv_shared" })!)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(app1.chat.messages.contains(where: { $0.content.contains(vaultAStreamMarker) }))
+        try comp1.emitStreamedReply(convId: "conv_shared", runId: "run_r5_1", text: "Computer reply 1")
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(app1.chat.messages.contains(where: { $0.content.contains("Computer reply 1") }))
+        #expect(app1.chat.transcriptOrigin == .empty, "Mixed cloud + computer transcript must fail closed")
+        app1.signOutCloudAccount()
+        #expect(app1.chat.messages.allSatisfy { !$0.content.contains(vaultAStreamMarker) }, "Vault A text must disappear on sign-out after streamed reply")
+        #expect(app1.chat.messages.contains(where: { $0.content.contains("Computer reply 1") }))
+
+        // Case 2: Manual vault switch A -> B after reply AND mid-reply switch, then send -> zero Vault A marker in AI request or upload.
+        let disk2 = FileManager.default.temporaryDirectory.appending(path: "teyrin-r5s2-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: disk2) }
+        let comp2 = StreamingComputer(bootstrap: bootstrap, handoff: try makeHandoff(keyB))
+        let direct2 = RecordingDirectAi()
+        let app2 = makeStore(devId: "dev_r5_2", comp: comp2, direct: direct2, cache: DiskCloudCacheStore(fileURL: disk2), vault: MemVault(creds: creds, cloud: CloudAccountVault()), defaults: { let d = UserDefaults(suiteName: "teyrin-r5s2-\(UUID().uuidString)")!; d.set(true, forKey: "hasRun"); return d }())
+        app2.activate()
+        try await Task.sleep(for: .milliseconds(200))
+        comp2.goOffline()
+        try await Task.sleep(for: .milliseconds(80))
+        await app2.syncCloudVaultNow(silent: false)
+        app2.open(app2.conversations.first(where: { $0.id == "conv_shared" })!)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(app2.chat.messages.contains(where: { $0.content.contains(vaultAStreamMarker) }))
+        try comp2.emitStreamedReply(convId: "conv_shared", runId: "run_r5_2", text: "Computer partial reply", finish: false)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(app2.chat.messages.contains(where: { $0.content.contains("Computer partial reply") }))
+        await app2.connectCloudSyncVault(keyB)
+        #expect(app2.chat.messages.allSatisfy { !$0.content.contains(vaultAStreamMarker) }, "Mid-reply switch A -> B must remove Vault A text")
+        try comp2.emitFinish(convId: "conv_shared", runId: "run_r5_2")
+        try await Task.sleep(for: .milliseconds(80))
+        app2.setPreferCloudChat(true)
+        app2.chat.draft = "New Vault B question after mid-reply switch"
+        await app2.send()
+        try await Task.sleep(for: .milliseconds(150))
+        let sends2 = direct2.lock.withLock { direct2.recordedMessages }
+        let pushesB2 = server.lock.withLock { server.pushedByNamespace[nsB] ?? [] }
+        #expect(sends2.count == 1, "Fresh Vault B AI request must proceed")
+        #expect(pushesB2.count == 1, "Fresh Vault B upload must proceed")
+        #expect(sends2.last!.allSatisfy { !$0.content.contains(vaultAStreamMarker) })
+        #expect(pushesB2.allSatisfy { !$0.payload.description.contains(vaultAStreamMarker) })
+
+        // Case 3: Pairing handoff A -> B after streamed reply + cold restart -> still zero Vault A marker.
+        let disk3 = FileManager.default.temporaryDirectory.appending(path: "teyrin-r5s3-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: disk3) }
+        let cache3 = DiskCloudCacheStore(fileURL: disk3)
+        let vault3 = MemVault(creds: creds, cloud: CloudAccountVault())
+        let defaults3 = UserDefaults(suiteName: "teyrin-r5s3-\(UUID().uuidString)")!
+        defaults3.set(true, forKey: "hasRun")
+        let comp3 = StreamingComputer(bootstrap: bootstrap, handoff: try makeHandoff(keyB))
+        let direct3 = RecordingDirectAi()
+        let app3 = makeStore(devId: "dev_r5_3", comp: comp3, direct: direct3, cache: cache3, vault: vault3, defaults: defaults3)
+        app3.activate()
+        try await Task.sleep(for: .milliseconds(200))
+        comp3.goOffline()
+        try await Task.sleep(for: .milliseconds(80))
+        await app3.syncCloudVaultNow(silent: false)
+        app3.open(app3.conversations.first(where: { $0.id == "conv_shared" })!)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(app3.chat.messages.contains(where: { $0.content.contains(vaultAStreamMarker) }))
+        try comp3.emitStreamedReply(convId: "conv_shared", runId: "run_r5_3", text: "Computer reply 3")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(app3.chat.messages.contains(where: { $0.content.contains("Computer reply 3") }))
+        await app3.importCloudFromPairedComputer()
+        #expect(app3.chat.messages.allSatisfy { !$0.content.contains(vaultAStreamMarker) })
+        let cold3 = AppStore(vault: vault3, defaults: defaults3, appVersion: "1.1.0", connect: { _ in comp3 }, directAi: direct3, cloudSyncApi: server, cloudCache: cache3)
+        cold3.open(cold3.conversations.first(where: { $0.id == "conv_shared" })!)
+        cold3.setPreferCloudChat(true)
+        cold3.chat.draft = "Post-restart Vault B check"
+        await cold3.send()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(direct3.lock.withLock { direct3.recordedMessages.last ?? [] }.allSatisfy { !$0.content.contains(vaultAStreamMarker) })
+        #expect(server.lock.withLock { server.pushedByNamespace[nsB] ?? [] }.allSatisfy { !$0.payload.description.contains(vaultAStreamMarker) })
+
+        // Case 4: Positive control — verified computer history remains available across sign-out and switch.
+        let disk4 = FileManager.default.temporaryDirectory.appending(path: "teyrin-r5s4-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: disk4) }
+        let comp4 = StreamingComputer(bootstrap: bootstrap, handoff: try makeHandoff(keyB))
+        comp4.failConversation = false
+        let direct4 = RecordingDirectAi()
+        let app4 = makeStore(devId: "dev_r5_4", comp: comp4, direct: direct4, cache: DiskCloudCacheStore(fileURL: disk4), vault: MemVault(creds: creds, cloud: CloudAccountVault()), defaults: { let d = UserDefaults(suiteName: "teyrin-r5s4-\(UUID().uuidString)")!; d.set(true, forKey: "hasRun"); return d }())
+        app4.activate()
+        try await Task.sleep(for: .milliseconds(200))
+        await app4.syncCloudVaultNow(silent: false)
+        app4.open(app4.conversations.first(where: { $0.id == "conv_shared" })!)
+        try await Task.sleep(for: .milliseconds(120))
+        try comp4.emitStreamedReply(convId: "conv_shared", runId: "run_r5_4", text: "Verified computer reply 4")
+        try await Task.sleep(for: .milliseconds(120))
+        app4.signOutCloudAccount()
+        #expect(app4.chat.messages.contains(where: { $0.content.contains("VERIFIED_COMPUTER_HISTORY_99") }))
+        #expect(app4.chat.messages.allSatisfy { !$0.content.contains(vaultAStreamMarker) })
+    }
 }

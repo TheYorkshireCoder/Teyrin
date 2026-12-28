@@ -2158,6 +2158,7 @@ function buildStaticCliArgs(
   options?: {
     readonly imagePaths?: readonly string[];
     readonly persistSession?: boolean;
+    readonly reasoningEffort?: ModelRequest["reasoningEffort"];
     readonly resumeSessionId?: string;
     readonly streamJsonInput?: boolean;
   },
@@ -2179,6 +2180,10 @@ function buildStaticCliArgs(
         : undefined;
     const persistSession =
       options?.persistSession === true || Boolean(resumeId);
+    const effort =
+      options?.reasoningEffort === "low" || options?.reasoningEffort === "high"
+        ? options.reasoningEffort
+        : undefined;
     // Keep `--strict-mcp-config` / `--disable-slash-commands` / trailing flags
     // after `--tools ""` so the final argument never ends in a quote when
     // wrapped by Windows `cmd.exe /d /s /c`.
@@ -2196,6 +2201,7 @@ function buildStaticCliArgs(
       "--strict-mcp-config",
       "--disable-slash-commands",
       ...(explicitModel ? ["--model", explicitModel] : []),
+      ...(effort ? ["--effort", effort] : []),
       ...(resumeId
         ? ["--resume", resumeId]
         : persistSession
@@ -2237,6 +2243,20 @@ function buildStaticCliArgs(
   }
 
   if (providerId === "antigravity-cli") {
+    const resumeId =
+      options?.resumeSessionId &&
+      SAFE_CLI_SESSION_ID_PATTERN.test(options.resumeSessionId)
+        ? options.resumeSessionId
+        : undefined;
+    const effort =
+      (options?.reasoningEffort === "low" ||
+        options?.reasoningEffort === "high") &&
+      !(
+        explicitModel &&
+        /-(?:none|low|medium|high|xhigh|max)$/u.test(explicitModel)
+      )
+        ? options.reasoningEffort
+        : undefined;
     return [
       "--input-format",
       "stream-json",
@@ -2244,6 +2264,8 @@ function buildStaticCliArgs(
       "stream-json",
       "--disable-slash-commands",
       ...(explicitModel ? ["--model", explicitModel] : []),
+      ...(effort ? ["--effort", effort] : []),
+      ...(resumeId ? ["--resume", resumeId] : []),
     ];
   }
 
@@ -2732,12 +2754,19 @@ function parseAntigravityLine(
   payload: Record<string, unknown>,
   state: CliStreamState,
 ): ParsedCliLine {
+  const captureConversationId = (raw: unknown): void => {
+    if (typeof raw === "string" && SAFE_CLI_SESSION_ID_PATTERN.test(raw)) {
+      state.sessionId = raw;
+    }
+  };
+  captureConversationId(payload["conversation_id"]);
   const event = payload["event"];
   if (event === "init") {
     return {};
   }
   if (event === "step_update" && isPlainRecord(payload["step_update"])) {
     const step = payload["step_update"];
+    captureConversationId(step["conversation_id"]);
     mergeUsageFromObject(state.usage, step["usage"]);
     const stepType = step["step_type"];
     if (
@@ -2764,6 +2793,7 @@ function parseAntigravityLine(
   }
   if (event === "result" && isPlainRecord(payload["result"])) {
     const res = payload["result"];
+    captureConversationId(res["conversation_id"]);
     mergeUsageFromObject(state.usage, res["usage"]);
     if (typeof res["status"] === "string" && res["status"] !== "SUCCESS") {
       const detail = extractCliErrorDetail(res) || res["status"];
@@ -3469,7 +3499,7 @@ export function createLocalCliAdapter(
           Boolean(request.tools && request.tools.length > 0) &&
           request.toolChoice !== "none";
         const persistSession =
-          providerId === "claude-cli" &&
+          (providerId === "claude-cli" || providerId === "antigravity-cli") &&
           toolsEnabled &&
           request.requirements.zeroRetention !== true;
         const sessionCacheKey = persistSession
@@ -3521,6 +3551,9 @@ export function createLocalCliAdapter(
             : [];
           const cliArgs = buildStaticCliArgs(providerId, request.model, {
             persistSession,
+            ...(request.reasoningEffort !== undefined
+              ? { reasoningEffort: request.reasoningEffort }
+              : {}),
             ...(useResume
               ? { resumeSessionId: resumableSession.sessionId }
               : {}),

@@ -107,6 +107,11 @@ struct ChatView: View {
                 "Incognito chat", systemImage: "eye.slash",
                 description: Text("Not saved to your history or Teyrin's memory. It is cleared when you leave.")
             )
+        } else if let reconnect = store.chat.reconnectPrompt {
+            ContentUnavailableView(
+                store.chat.title, systemImage: "desktopcomputer",
+                description: Text(reconnect)
+            )
         } else {
             VStack(spacing: 18) {
                 Image(.mark).resizable().frame(width: 64, height: 64).accessibilityHidden(true)

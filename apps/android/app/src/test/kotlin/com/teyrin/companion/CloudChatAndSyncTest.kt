@@ -1623,6 +1623,563 @@ class CloudChatAndSyncTest {
         assertTrue(offlineRepo.uiState.value.conversations.any { it.id == "conv_shared" })
     }
 
+    @Test
+    fun `Round 4 P0 shared chat clears Vault A text on sign-out, manual and handoff switch to Vault B, cold restart, and strips fake cite markers`() = runTest {
+        val appScope = TestScope(StandardTestDispatcher(testScheduler))
+        val keyA = CloudSyncCrypto.generateRecoveryKey()
+        val keyB = CloudSyncCrypto.generateRecoveryKey()
+        val nsA = CloudSyncCrypto.deriveSyncKeys(keyA).namespaceId
+        val nsB = CloudSyncCrypto.deriveSyncKeys(keyB).namespaceId
+        val vaultAMarker = "VAULT_A_ONLY_MARKER_42"
+
+        val creds = CompanionCredentials(
+            serverUrl = "https://mac.local:8443",
+            accessToken = "tok-r4s",
+            deviceId = "mac-r4s",
+            hostName = "Office Mac",
+            fingerprint = "fp-mac",
+        )
+        val store = InMemoryCloudCredentialStore(
+            CloudAccountVaultV1(
+                deviceId = "dev_and_r4s",
+                licenceToken = fakeLicenceToken("professional", "dev_and_r4s"),
+                planId = "professional",
+                planName = "Plus",
+                recoveryKey = keyA,
+                syncEnabled = true,
+                preferCloudChat = true,
+            ),
+        )
+        store.saveCredentials(creds)
+        val cache = InMemoryCloudCacheStore()
+        var failComputerConversation = true
+        var handoffRecoveryKey = keyB
+
+        val pairedApi = object : NoOpCompanionApi() {
+            override suspend fun bootstrap(creds: CompanionCredentials): BootstrapResponseDto = BootstrapResponseDto(
+                protocolVersion = "1",
+                hostName = "Office Mac",
+                latestSeq = 5L,
+                conversations = listOf(
+                    ConversationSummaryDto(id = "conv_comp_only", title = "Computer Only Chat", updatedAt = "2026-12-27T10:00:00Z"),
+                    ConversationSummaryDto(id = "conv_shared", title = "Shared Work Chat", updatedAt = "2026-12-27T10:30:00Z"),
+                ),
+            )
+            override suspend fun getConversation(creds: CompanionCredentials, conversationId: String): ConversationDetailDto {
+                if (failComputerConversation) throw java.io.IOException("Computer offline")
+                return ConversationDetailDto(
+                    id = conversationId,
+                    title = "Shared Work Chat",
+                    updatedAt = "2026-12-27T10:30:00Z",
+                    messages = listOf(ChatMessageDto(id = "m_mac", role = "user", content = "CONFIRMED_MAC_ONLY_MESSAGE", createdAt = "2026-12-27T10:30:00Z")),
+                )
+            }
+            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials): CloudSyncHandoffResponseDto =
+                CloudSyncHandoffResponseDto(
+                    activationCode = "HANDOFF-B",
+                    billingUrl = "https://billing.teyrin.app",
+                    planId = "professional",
+                    planName = "Plus",
+                    recoveryKey = handoffRecoveryKey,
+                    syncEnabled = true,
+                    syncProviderKeys = false,
+                    syncServiceUrl = "https://sync.teyrin.app",
+                )
+        }
+        val recordedMessages = mutableListOf<List<DirectChatTurn>>()
+        val recordedSystemPrompts = mutableListOf<String>()
+        val fakeDirect = object : DirectAiGateway {
+            override suspend fun requestFreePass(billingUrl: String, deviceId: String): String =
+                listOf("teyrinf1", "starter", "sig").joinToString(".")
+            override suspend fun activatePlan(billingUrl: String, code: String, deviceId: String): String =
+                fakeLicenceToken("professional", deviceId)
+            override suspend fun renewPlan(billingUrl: String, licence: String): String = licence
+            override suspend fun streamReply(
+                providerId: String,
+                modelId: String,
+                messages: List<DirectChatTurn>,
+                systemPrompt: String?,
+                billingUrl: String,
+                authToken: String,
+                onCallCreated: (Call) -> Unit,
+                onDelta: (String) -> Unit,
+            ): String {
+                recordedMessages.add(messages)
+                recordedSystemPrompts.add(systemPrompt.orEmpty())
+                val reply = "Clean answer[[cite:web_fake1]] with no dead chips."
+                onDelta(reply)
+                return reply
+            }
+        }
+        val offlineNamespaces = mutableSetOf<String>()
+        val pushedByNs = mutableMapOf<String, MutableList<SyncPlaintextRecordDto>>()
+        val pullByNs = mapOf(
+            nsA to listOf(
+                SyncPlaintextRecordDto(
+                    id = "conv_shared",
+                    kind = "conversation_delta",
+                    payload = buildJsonObject {
+                        put("title", "Shared Work Chat")
+                        put("messages", buildJsonArray {
+                            add(buildJsonObject {
+                                put("role", "user")
+                                put("content", "Vault A prompt $vaultAMarker [[cite:web_old]]")
+                            })
+                        })
+                    },
+                    revision = 1,
+                    updatedAt = "2026-12-27T11:00:00Z",
+                ),
+                SyncPlaintextRecordDto(
+                    id = "conv_a_only",
+                    kind = "conversation_delta",
+                    payload = buildJsonObject {
+                        put("title", "Vault A Private")
+                        put("messages", buildJsonArray {
+                            add(buildJsonObject { put("role", "user"); put("content", vaultAMarker) })
+                        })
+                    },
+                    revision = 1,
+                    updatedAt = "2026-12-27T11:05:00Z",
+                ),
+            ),
+            nsB to emptyList(),
+        )
+        val syncApi = object : CloudSyncNetworkApi {
+            override suspend fun pull(baseUrl: String, licenceToken: String, deviceName: String, keys: DerivedSyncKeys, sinceCursor: Long): SyncPullResult {
+                if (keys.namespaceId in offlineNamespaces) throw java.io.IOException("Vault offline")
+                return SyncPullResult(nextCursor = sinceCursor + 1, records = if (sinceCursor == 0L) pullByNs[keys.namespaceId].orEmpty() else emptyList())
+            }
+            override suspend fun push(baseUrl: String, licenceToken: String, deviceName: String, keys: DerivedSyncKeys, records: List<SyncPlaintextRecordDto>): SyncPushResult {
+                if (keys.namespaceId in offlineNamespaces) throw java.io.IOException("Vault offline")
+                pushedByNs.getOrPut(keys.namespaceId) { mutableListOf() }.addAll(records)
+                return SyncPushResult(accepted = records.size, cursor = 10L, skippedIds = emptyList())
+            }
+        }
+
+        val repo = CompanionRepository(
+            scope = appScope,
+            credentialStore = store,
+            cacheStore = cache,
+            api = pairedApi,
+            socket = NoOpCompanionSocket(),
+            cacheDir = File(System.getProperty("java.io.tmpdir")),
+            directAi = fakeDirect,
+            cloudSyncApi = syncApi,
+        )
+        repo.start()
+        appScope.advanceUntilIdle()
+        repo.syncCloudVaultNow()
+        appScope.advanceUntilIdle()
+
+        // Case 1a: Open shared chat (computer offline -> shows Vault A text), then sign out -> cleared + reconnect prompt!
+        repo.openConversation("conv_shared")
+        appScope.advanceUntilIdle()
+        assertTrue(repo.uiState.value.activeMessages.any { it.content.contains(vaultAMarker) })
+        repo.signOutCloudAccount()
+        appScope.advanceUntilIdle()
+        assertEquals("conv_shared", repo.uiState.value.activeConversationId)
+        assertTrue("Shared chat must clear Vault A text on sign-out", repo.uiState.value.activeMessages.isEmpty())
+        assertTrue(!repo.uiState.value.activeTranscriptReconnectPrompt.isNullOrBlank())
+        assertTrue(repo.uiState.value.conversations.any { it.id == "conv_comp_only" })
+
+        // Case 1b: When computer-confirmed detail IS available, sign-out restores ONLY computer-confirmed message.
+        failComputerConversation = false
+        repo.openConversation("conv_shared")
+        appScope.advanceUntilIdle()
+        assertTrue(repo.uiState.value.activeMessages.any { it.content.contains("CONFIRMED_MAC_ONLY_MESSAGE") })
+        store.saveCloudAccount(
+            CloudAccountVaultV1(
+                deviceId = "dev_and_r4s2",
+                licenceToken = fakeLicenceToken("professional", "dev_and_r4s2"),
+                planId = "professional",
+                planName = "Plus",
+                recoveryKey = keyA,
+                syncEnabled = true,
+                preferCloudChat = true,
+            ),
+        )
+        repo.signOutCloudAccount()
+        appScope.advanceUntilIdle()
+        assertTrue(repo.uiState.value.activeMessages.any { it.content.contains("CONFIRMED_MAC_ONLY_MESSAGE") })
+        assertTrue(repo.uiState.value.activeMessages.none { it.content.contains(vaultAMarker) })
+
+        // Case 2 + 3 + 4: Manual switch A -> B clears Vault A text; next send & Vault B upload exclude Vault A text & cite markers!
+        failComputerConversation = true
+        val cache2 = InMemoryCloudCacheStore()
+        val store2 = InMemoryCloudCredentialStore(
+            CloudAccountVaultV1(
+                deviceId = "dev_and_r4s3",
+                licenceToken = fakeLicenceToken("professional", "dev_and_r4s3"),
+                planId = "professional",
+                planName = "Plus",
+                recoveryKey = keyA,
+                syncEnabled = true,
+                preferCloudChat = true,
+            ),
+        )
+        store2.saveCredentials(creds)
+        val repo2 = CompanionRepository(
+            scope = appScope,
+            credentialStore = store2,
+            cacheStore = cache2,
+            api = pairedApi,
+            socket = NoOpCompanionSocket(),
+            cacheDir = File(System.getProperty("java.io.tmpdir")),
+            directAi = fakeDirect,
+            cloudSyncApi = syncApi,
+        )
+        repo2.start()
+        appScope.advanceUntilIdle()
+        repo2.syncCloudVaultNow()
+        appScope.advanceUntilIdle()
+        repo2.openConversation("conv_shared")
+        appScope.advanceUntilIdle()
+        assertTrue(repo2.uiState.value.activeMessages.any { it.content.contains(vaultAMarker) })
+
+        // Queue offline edit in Vault A.
+        offlineNamespaces.add(nsA)
+        repo2.renameConversation("conv_a_only", "Vault A Offline Edit")
+        appScope.advanceUntilIdle()
+
+        // Manual switch to Vault B clears open shared transcript!
+        repo2.connectCloudSyncVault(keyB)
+        appScope.advanceUntilIdle()
+        assertEquals("conv_shared", repo2.uiState.value.activeConversationId)
+        assertTrue("Manual switch A -> B must clear Vault A text", repo2.uiState.value.activeMessages.isEmpty())
+        assertTrue(!repo2.uiState.value.activeTranscriptReconnectPrompt.isNullOrBlank())
+
+        repo2.sendMessage("New question in Vault B")
+        appScope.advanceUntilIdle()
+        val sent1 = recordedMessages.last()
+        assertTrue("Vault A text must never reach model", sent1.none { it.content.contains(vaultAMarker) })
+        assertTrue("History must strip cite markers", sent1.none { it.content.contains("[[cite:") })
+        assertTrue(repo2.uiState.value.activeMessages.none { it.content.contains("[[cite:") || it.content.contains(vaultAMarker) })
+        assertTrue(recordedSystemPrompts.last().contains("never emit [[cite:...]]"))
+        assertTrue(
+            "Vault B upload must exclude Vault A text",
+            pushedByNs[nsB].orEmpty().none { it.payload.toString().contains(vaultAMarker) },
+        )
+
+        // Return to Vault A -> queued offline edit recovers exactly once; paired handoff switch to Vault B clears shared chat!
+        offlineNamespaces.remove(nsA)
+        repo2.connectCloudSyncVault(keyA)
+        appScope.advanceUntilIdle()
+        val recoveredA = pushedByNs[nsA].orEmpty().filter { it.id == "conv_a_only" }
+        assertEquals("Queued Vault A edit must recover exactly once", 1, recoveredA.size)
+        repo2.openConversation("conv_shared")
+        appScope.advanceUntilIdle()
+        handoffRecoveryKey = keyB
+        repo2.importCloudFromPairedComputer()
+        appScope.advanceUntilIdle()
+        assertTrue("Handoff switch A -> B must clear Vault A text", repo2.uiState.value.activeMessages.isEmpty())
+
+        // Cold restart in Vault B -> reopen conv_shared & send follow-up -> still zero Vault A text!
+        val coldRepo = CompanionRepository(
+            scope = appScope,
+            credentialStore = store2,
+            cacheStore = cache2,
+            api = pairedApi,
+            socket = NoOpCompanionSocket(),
+            cacheDir = File(System.getProperty("java.io.tmpdir")),
+            directAi = fakeDirect,
+            cloudSyncApi = syncApi,
+        )
+        coldRepo.openConversation("conv_shared")
+        appScope.advanceUntilIdle()
+        coldRepo.sendMessage("Post-restart Vault B follow-up")
+        appScope.advanceUntilIdle()
+        assertTrue(recordedMessages.last().none { it.content.contains(vaultAMarker) })
+        assertTrue(pushedByNs[nsB].orEmpty().none { it.payload.toString().contains(vaultAMarker) })
+    }
+
+    @Test
+    fun `Round 5 P0 streamed computer reply never promotes earlier Vault A messages on sign-out, manual switch, mid-reply switch, handoff, or restart`() = runTest {
+        val appScope = TestScope(StandardTestDispatcher(testScheduler))
+        val keyA = CloudSyncCrypto.generateRecoveryKey()
+        val keyB = CloudSyncCrypto.generateRecoveryKey()
+        val nsA = CloudSyncCrypto.deriveSyncKeys(keyA).namespaceId
+        val nsB = CloudSyncCrypto.deriveSyncKeys(keyB).namespaceId
+        val vaultAStreamMarker = "VAULT_A_STREAM_MARKER_77"
+        val creds = CompanionCredentials(
+            serverUrl = "https://mac.local:8443",
+            accessToken = "tok-r5",
+            deviceId = "mac-r5",
+            hostName = "Office Mac",
+            fingerprint = "fp-mac",
+        )
+
+        class EmitterSocket : CompanionSocket {
+            private var listener: ((com.teyrin.companion.data.WsEnvelopeDto) -> Unit)? = null
+            private var seq = 10L
+            override fun connect(
+                credentials: CompanionCredentials,
+                lastSeqProvider: () -> Long,
+                onStateChanged: (com.teyrin.companion.data.ConnectionState) -> Unit,
+                onEvent: (com.teyrin.companion.data.WsEnvelopeDto) -> Unit,
+            ) {
+                listener = onEvent
+                onStateChanged(com.teyrin.companion.data.ConnectionState.CONNECTED)
+            }
+            override fun disconnect() { listener = null }
+            fun emitReply(convId: String, runId: String, text: String, finish: Boolean = true) {
+                val cb = listener ?: return
+                cb(
+                    com.teyrin.companion.data.WsEnvelopeDto(
+                        seq = ++seq,
+                        type = "chat.run_started",
+                        payload = buildJsonObject {
+                            put("conversationId", convId)
+                            put("runId", runId)
+                        },
+                    ),
+                )
+                cb(
+                    com.teyrin.companion.data.WsEnvelopeDto(
+                        seq = ++seq,
+                        type = "chat.event",
+                        payload = buildJsonObject {
+                            put("conversationId", convId)
+                            put("runId", runId)
+                            put("chatEvent", buildJsonObject {
+                                put("type", "chat.delta")
+                                put("content", text)
+                            })
+                        },
+                    ),
+                )
+                if (finish) emitFinish(convId, runId)
+            }
+            fun emitFinish(convId: String, runId: String) {
+                val cb = listener ?: return
+                cb(
+                    com.teyrin.companion.data.WsEnvelopeDto(
+                        seq = ++seq,
+                        type = "chat.event",
+                        payload = buildJsonObject {
+                            put("conversationId", convId)
+                            put("runId", runId)
+                            put("chatEvent", buildJsonObject { put("type", "chat.completed") })
+                        },
+                    ),
+                )
+                cb(
+                    com.teyrin.companion.data.WsEnvelopeDto(
+                        seq = ++seq,
+                        type = "chat.run_finished",
+                        payload = buildJsonObject {
+                            put("conversationId", convId)
+                            put("runId", runId)
+                        },
+                    ),
+                )
+            }
+        }
+
+        var failConversation = true
+        val pairedApi = object : NoOpCompanionApi() {
+            override suspend fun bootstrap(creds: CompanionCredentials): BootstrapResponseDto = BootstrapResponseDto(
+                protocolVersion = "1",
+                hostName = "Office Mac",
+                latestSeq = 5L,
+                conversations = listOf(
+                    ConversationSummaryDto(id = "conv_shared", title = "Shared Work Chat", updatedAt = "2026-12-28T08:00:00Z"),
+                ),
+            )
+            override suspend fun getConversation(creds: CompanionCredentials, conversationId: String): ConversationDetailDto {
+                if (failConversation) throw java.io.IOException("Computer history unavailable")
+                return ConversationDetailDto(
+                    id = conversationId,
+                    title = "Shared Work Chat",
+                    updatedAt = "2026-12-28T08:00:00Z",
+                    messages = listOf(
+                        ChatMessageDto(id = "cm_verified", role = "user", content = "VERIFIED_COMPUTER_HISTORY_99", createdAt = "2026-12-28T08:00:00Z"),
+                    ),
+                )
+            }
+            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials): CloudSyncHandoffResponseDto =
+                CloudSyncHandoffResponseDto(
+                    activationCode = "HANDOFF-R5-B",
+                    billingUrl = "https://billing.teyrin.app",
+                    planId = "professional",
+                    planName = "Plus",
+                    recoveryKey = keyB,
+                    syncEnabled = true,
+                    syncProviderKeys = false,
+                    syncServiceUrl = "https://sync.teyrin.app",
+                )
+        }
+        val recordedMessages = mutableListOf<List<DirectChatTurn>>()
+        val fakeDirect = object : DirectAiGateway {
+            override suspend fun requestFreePass(billingUrl: String, deviceId: String): String =
+                listOf("teyrinf1", "starter", "sig").joinToString(".")
+            override suspend fun activatePlan(billingUrl: String, code: String, deviceId: String): String =
+                fakeLicenceToken("professional", deviceId)
+            override suspend fun renewPlan(billingUrl: String, licence: String): String = licence
+            override suspend fun streamReply(
+                providerId: String,
+                modelId: String,
+                messages: List<DirectChatTurn>,
+                systemPrompt: String?,
+                billingUrl: String,
+                authToken: String,
+                onCallCreated: (Call) -> Unit,
+                onDelta: (String) -> Unit,
+            ): String {
+                recordedMessages.add(messages)
+                val reply = "Fresh Vault B reply"
+                onDelta(reply)
+                return reply
+            }
+        }
+        val pushedByNs = mutableMapOf<String, MutableList<SyncPlaintextRecordDto>>()
+        val pullByNs = mapOf(
+            nsA to listOf(
+                SyncPlaintextRecordDto(
+                    id = "conv_shared",
+                    kind = "conversation_delta",
+                    payload = buildJsonObject {
+                        put("title", "Shared Work Chat")
+                        put("messages", buildJsonArray {
+                            add(buildJsonObject {
+                                put("role", "user")
+                                put("content", "Vault A history $vaultAStreamMarker")
+                            })
+                        })
+                    },
+                    revision = 1,
+                    updatedAt = "2026-12-28T08:05:00Z",
+                ),
+            ),
+            nsB to emptyList(),
+        )
+        val syncApi = object : CloudSyncNetworkApi {
+            override suspend fun pull(baseUrl: String, licenceToken: String, deviceName: String, keys: DerivedSyncKeys, sinceCursor: Long): SyncPullResult =
+                SyncPullResult(nextCursor = sinceCursor + 1, records = if (sinceCursor == 0L) pullByNs[keys.namespaceId].orEmpty() else emptyList())
+            override suspend fun push(baseUrl: String, licenceToken: String, deviceName: String, keys: DerivedSyncKeys, records: List<SyncPlaintextRecordDto>): SyncPushResult {
+                pushedByNs.getOrPut(keys.namespaceId) { mutableListOf() }.addAll(records)
+                return SyncPushResult(accepted = records.size, cursor = 10L, skippedIds = emptyList())
+            }
+        }
+
+        fun makeRepo(devId: String, socket: EmitterSocket, cache: InMemoryCloudCacheStore, store: InMemoryCloudCredentialStore): CompanionRepository {
+            store.saveCredentials(creds)
+            store.saveCloudAccount(
+                CloudAccountVaultV1(
+                    deviceId = devId,
+                    licenceToken = fakeLicenceToken("professional", devId),
+                    planId = "professional",
+                    planName = "Plus",
+                    recoveryKey = keyA,
+                    syncEnabled = true,
+                    preferCloudChat = true,
+                ),
+            )
+            return CompanionRepository(
+                scope = appScope,
+                credentialStore = store,
+                cacheStore = cache,
+                api = pairedApi,
+                socket = socket,
+                cacheDir = File(System.getProperty("java.io.tmpdir")),
+                directAi = fakeDirect,
+                cloudSyncApi = syncApi,
+            )
+        }
+
+        // Case 1: Sign-out after streamed computer reply clears Vault A text while keeping computer reply clean.
+        val sock1 = EmitterSocket()
+        val repo1 = makeRepo("dev_r5_and_1", sock1, InMemoryCloudCacheStore(), InMemoryCloudCredentialStore())
+        repo1.start()
+        appScope.advanceUntilIdle()
+        repo1.syncCloudVaultNow()
+        appScope.advanceUntilIdle()
+        repo1.openConversation("conv_shared")
+        appScope.advanceUntilIdle()
+        assertTrue(repo1.uiState.value.activeMessages.any { it.content.contains(vaultAStreamMarker) })
+        sock1.emitReply("conv_shared", "run_r5_1", "Computer reply 1")
+        appScope.advanceUntilIdle()
+        assertTrue(repo1.uiState.value.activeMessages.any { it.content.contains("Computer reply 1") })
+        repo1.signOutCloudAccount()
+        appScope.advanceUntilIdle()
+        assertTrue("Vault A text must disappear on sign-out after streamed reply", repo1.uiState.value.activeMessages.none { it.content.contains(vaultAStreamMarker) })
+        assertTrue(repo1.uiState.value.activeMessages.any { it.content.contains("Computer reply 1") })
+
+        // Case 2: Mid-reply manual switch A -> B removes Vault A text; fresh send & Vault B upload contain zero Vault A text.
+        val sock2 = EmitterSocket()
+        val repo2 = makeRepo("dev_r5_and_2", sock2, InMemoryCloudCacheStore(), InMemoryCloudCredentialStore())
+        repo2.start()
+        appScope.advanceUntilIdle()
+        repo2.syncCloudVaultNow()
+        appScope.advanceUntilIdle()
+        repo2.openConversation("conv_shared")
+        appScope.advanceUntilIdle()
+        sock2.emitReply("conv_shared", "run_r5_2", "Computer partial reply", finish = false)
+        appScope.advanceUntilIdle()
+        repo2.connectCloudSyncVault(keyB)
+        appScope.advanceUntilIdle()
+        assertTrue("Mid-reply switch A -> B must remove Vault A text", repo2.uiState.value.activeMessages.none { it.content.contains(vaultAStreamMarker) })
+        sock2.emitFinish("conv_shared", "run_r5_2")
+        appScope.advanceUntilIdle()
+        repo2.sendMessage("New Vault B question after mid-reply switch")
+        appScope.advanceUntilIdle()
+        assertEquals("Fresh Vault B AI request must proceed", 1, recordedMessages.size)
+        assertEquals("Fresh Vault B upload must proceed", 1, pushedByNs[nsB].orEmpty().size)
+        assertTrue(recordedMessages.last().none { it.content.contains(vaultAStreamMarker) })
+        assertTrue(pushedByNs[nsB].orEmpty().none { it.payload.toString().contains(vaultAStreamMarker) })
+
+        // Case 3: Pairing handoff A -> B after streamed reply + cold restart -> zero Vault A text.
+        val sock3 = EmitterSocket()
+        val cache3 = InMemoryCloudCacheStore()
+        val store3 = InMemoryCloudCredentialStore()
+        val repo3 = makeRepo("dev_r5_and_3", sock3, cache3, store3)
+        repo3.start()
+        appScope.advanceUntilIdle()
+        repo3.syncCloudVaultNow()
+        appScope.advanceUntilIdle()
+        repo3.openConversation("conv_shared")
+        appScope.advanceUntilIdle()
+        sock3.emitReply("conv_shared", "run_r5_3", "Computer reply 3")
+        appScope.advanceUntilIdle()
+        repo3.importCloudFromPairedComputer()
+        appScope.advanceUntilIdle()
+        assertTrue(repo3.uiState.value.activeMessages.none { it.content.contains(vaultAStreamMarker) })
+        val cold3 = CompanionRepository(
+            scope = appScope,
+            credentialStore = store3,
+            cacheStore = cache3,
+            api = pairedApi,
+            socket = EmitterSocket(),
+            cacheDir = File(System.getProperty("java.io.tmpdir")),
+            directAi = fakeDirect,
+            cloudSyncApi = syncApi,
+        )
+        cold3.openConversation("conv_shared")
+        appScope.advanceUntilIdle()
+        cold3.sendMessage("Post-restart Vault B check")
+        appScope.advanceUntilIdle()
+        assertTrue(recordedMessages.last().none { it.content.contains(vaultAStreamMarker) })
+        assertTrue(pushedByNs[nsB].orEmpty().none { it.payload.toString().contains(vaultAStreamMarker) })
+
+        // Case 4: Positive control — verified computer-backed history remains available across sign-out.
+        failConversation = false
+        val sock4 = EmitterSocket()
+        val repo4 = makeRepo("dev_r5_and_4", sock4, InMemoryCloudCacheStore(), InMemoryCloudCredentialStore())
+        repo4.start()
+        appScope.advanceUntilIdle()
+        repo4.syncCloudVaultNow()
+        appScope.advanceUntilIdle()
+        repo4.openConversation("conv_shared")
+        appScope.advanceUntilIdle()
+        sock4.emitReply("conv_shared", "run_r5_4", "Verified computer reply 4")
+        appScope.advanceUntilIdle()
+        repo4.signOutCloudAccount()
+        appScope.advanceUntilIdle()
+        assertTrue(repo4.uiState.value.activeMessages.any { it.content.contains("VERIFIED_COMPUTER_HISTORY_99") })
+        assertTrue(repo4.uiState.value.activeMessages.none { it.content.contains(vaultAStreamMarker) })
+    }
+
+
     private class InMemoryCloudCredentialStore(
         private var cloudAccount: CloudAccountVaultV1 = CloudAccountVaultV1(),
     ) : CompanionCredentialStore {

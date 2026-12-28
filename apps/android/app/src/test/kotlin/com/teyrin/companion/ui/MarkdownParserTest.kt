@@ -71,8 +71,9 @@ class MarkdownParserTest {
         val rendered = annotated.text
         assertFalse(rendered.contains("[[cite:"))
         assertFalse(rendered.contains("web_abc123"))
+        assertFalse(rendered.contains("web_unknown99"))
         assertTrue(rendered.contains("[1]"))
-        assertTrue(rendered.contains("[source]"))
+        assertFalse(rendered.contains("[source]"))
         assertEquals(listOf("https://example.com/market"), linksIn(annotated))
     }
 

@@ -417,10 +417,67 @@ export function createOpenRouterResearchAdapter(
  */
 export interface BuiltInSearchOptions {
   /**
+   * Enable process-wide cooldowns after rate limits or bot challenges.
+   * Defaults to true when using the real global `fetch`, and false for
+   * injected mock `fetch` implementations so unit tests stay isolated.
+   */
+  readonly enableCooldown?: boolean;
+  /**
    * Search Wikipedia when Exa and DuckDuckGo both fail (default). Turned off
    * when a stronger backup (OpenRouter's web search) runs next instead.
    */
   readonly wikipediaBackup?: boolean;
+}
+
+type BuiltInSearchEngineId = "duckduckgo_html" | "exa";
+
+const EXA_RATE_LIMIT_COOLDOWN_MS = 10 * 60_000;
+const DUCKDUCKGO_BOT_COOLDOWN_MS = 5 * 60_000;
+const EXA_COOLDOWN_ERROR_RE = /\b429\b|rate limit/iu;
+const DUCKDUCKGO_COOLDOWN_ERROR_RE =
+  /\b202\b|\b429\b|bot-challenge|bot challenge|captcha/iu;
+
+const builtInEngineCooldownUntil = new Map<BuiltInSearchEngineId, number>();
+
+/** Clears built-in search cooldown state for deterministic tests. */
+export function resetBuiltInSearchCooldownsForTests(): void {
+  builtInEngineCooldownUntil.clear();
+}
+
+function withBuiltInCooldown(
+  engine: BuiltInSearchEngineId,
+  cooldownMs: number,
+  errorPattern: RegExp,
+  adapter: ResearchProviderAdapter,
+  enabled: boolean,
+): ResearchProviderAdapter {
+  if (!enabled) return adapter;
+  return {
+    id: adapter.id,
+    kind: adapter.kind,
+    async *execute(request, credentials, options) {
+      const until = builtInEngineCooldownUntil.get(engine) ?? 0;
+      if (Date.now() < until) {
+        const label = engine === "exa" ? "Exa free search" : "DuckDuckGo";
+        throw new ResearchProviderError(
+          `${label} is temporarily in cooldown after rate limiting.`,
+          "provider",
+        );
+      }
+      try {
+        yield* adapter.execute(request, credentials, options);
+      } catch (error) {
+        if (
+          error instanceof ResearchProviderError &&
+          error.code === "provider" &&
+          errorPattern.test(error.message)
+        ) {
+          builtInEngineCooldownUntil.set(engine, Date.now() + cooldownMs);
+        }
+        throw error;
+      }
+    },
+  };
 }
 
 /**
@@ -433,9 +490,23 @@ export function createDuckDuckGoAdapter(
   options: BuiltInSearchOptions = {},
 ): ResearchProviderAdapter {
   assertResearchLimits(limits);
+  const enableCooldown =
+    options.enableCooldown ?? fetchImplementation === fetch;
   const search = withSearchBackup(
-    createExaHostedSearchAdapter(fetchImplementation, limits),
-    createDuckDuckGoHtmlAdapter(fetchImplementation, limits),
+    withBuiltInCooldown(
+      "exa",
+      EXA_RATE_LIMIT_COOLDOWN_MS,
+      EXA_COOLDOWN_ERROR_RE,
+      createExaHostedSearchAdapter(fetchImplementation, limits),
+      enableCooldown,
+    ),
+    withBuiltInCooldown(
+      "duckduckgo_html",
+      DUCKDUCKGO_BOT_COOLDOWN_MS,
+      DUCKDUCKGO_COOLDOWN_ERROR_RE,
+      createDuckDuckGoHtmlAdapter(fetchImplementation, limits),
+      enableCooldown,
+    ),
   );
   return options.wikipediaBackup === false
     ? search
@@ -547,6 +618,13 @@ function exaToolText(body: string): string {
     );
   }
   const result = asRecord(message.result);
+  const meta = asRecord(result._meta);
+  if (meta["ai.exa/rateLimited"] === true) {
+    throw new ResearchProviderError(
+      "Exa free search rate limit reached.",
+      "provider",
+    );
+  }
   if (message.error !== undefined || result.isError === true) {
     throw new ResearchProviderError(
       "Exa could not complete the search.",
@@ -554,11 +632,21 @@ function exaToolText(body: string): string {
     );
   }
   const content = Array.isArray(result.content) ? result.content : [];
-  return content
+  const text = content
     .map((part) => asRecord(part))
     .filter((part) => part.type === "text" && typeof part.text === "string")
     .map((part) => String(part.text))
     .join("\n\n---\n\n");
+  if (
+    !/^URL:\s*\S+/mu.test(text) &&
+    /hit exa(?:'s)? free mcp rate limit|rate limit(?:ed)?/iu.test(text)
+  ) {
+    throw new ResearchProviderError(
+      "Exa free search rate limit reached.",
+      "provider",
+    );
+  }
+  return text;
 }
 
 /** Exa's text results: blocks of `Title:`, `URL:` and `Highlights:` lines. */
@@ -1207,12 +1295,11 @@ const MAX_TRANSIENT_RESEARCH_RETRIES = 1;
 const MIN_REMAINING_MS_FOR_RETRY = 250;
 
 function isTransientResearchStatus(
-  kind: ResearchProviderKind,
+  _kind: ResearchProviderKind,
   status: number,
 ): boolean {
   if (status === 429) return true;
   if (status >= 500 && status <= 599) return true;
-  if (kind === "duckduckgo" && status === 202) return true;
   return false;
 }
 

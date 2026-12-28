@@ -13,18 +13,38 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import test from "node:test";
+import { URL } from "node:url";
 
 import { _electron as electron } from "@playwright/test";
 
-const built = existsSync(resolve("dist/main/main.js"));
-const { version } = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
+const DESKTOP_DIR = resolve(import.meta.dirname, "..");
+const built = existsSync(join(DESKTOP_DIR, "dist/main/main.js"));
+const { version } = JSON.parse(
+  readFileSync(join(DESKTOP_DIR, "package.json"), "utf8"),
+);
 // A release build has a feedback address; an ordinary build has none.
 const canSendFeedback =
   built &&
   Boolean(
-    JSON.parse(readFileSync(resolve("dist/main/build-info.json"), "utf8"))
-      .feedbackUrl,
+    JSON.parse(
+      readFileSync(join(DESKTOP_DIR, "dist/main/build-info.json"), "utf8"),
+    ).feedbackUrl,
   );
+// Replies can be reported only when the built app ships a valid HTTPS phone-link relay.
+const canReportReplies = (() => {
+  if (!built) return false;
+  try {
+    const value = JSON.parse(
+      readFileSync(join(DESKTOP_DIR, "dist/main/phone-link.json"), "utf8"),
+    );
+    if (value?.schemaVersion !== 1 || typeof value?.relayUrl !== "string") {
+      return false;
+    }
+    return new URL(value.relayUrl).protocol === "https:";
+  } catch {
+    return false;
+  }
+})();
 
 test(
   "a fresh app starts, and survives a crashed window",
@@ -34,7 +54,7 @@ test(
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     const app = await electron.launch({
-      args: [resolve("."), `--user-data-dir=${profile}`, "--use-mock-keychain"],
+      args: [DESKTOP_DIR, `--user-data-dir=${profile}`, "--use-mock-keychain"],
       env,
     });
     try {
@@ -48,6 +68,7 @@ test(
       );
       const about = () => page.evaluate(() => globalThis.teyrin.about.get());
       assert.deepEqual(await about(), {
+        canReportReplies,
         canSendFeedback,
         crashes: 0,
         version,

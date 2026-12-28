@@ -4,6 +4,7 @@
 // false timeouts.
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { join } from "node:path";
 
@@ -86,6 +87,30 @@ function run(args) {
   return result.status ?? 1;
 }
 
+/**
+ * Ensure Electron's binary is fully extracted once serially before parallel
+ * workers spawn; otherwise concurrent `require("electron")` calls on a fresh
+ * checkout race unpacking `Electron.app` (`os error 17: File exists`).
+ */
+function warmElectronBinary() {
+  try {
+    const require = createRequire(import.meta.url);
+    const electronPath = require("electron");
+    if (typeof electronPath === "string" && electronPath.length > 0) {
+      spawnSync(electronPath, ["--version"], {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        stdio: "ignore",
+        timeout: 15_000,
+      });
+    }
+  } catch {
+    // Electron is optional in unit tests that never launch it.
+  }
+}
+
+if (parallel.length > 0) {
+  warmElectronBinary();
+}
 let status = parallel.length > 0 ? run(parallel) : 0;
 if (serial.length > 0) {
   status = run(["--test-concurrency=1", ...serial]) || status;

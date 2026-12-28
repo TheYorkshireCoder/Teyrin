@@ -15,6 +15,7 @@ import {
   createPerplexityAdapter,
   createTavilyAdapter,
   expandResearchQueriesV1,
+  resetBuiltInSearchCooldownsForTests,
   runParallelWebResearchV1,
   shouldUseParallelWebResearchV1,
   type PublicResearchHttpResponseV1,
@@ -980,28 +981,36 @@ test("research adapters retry once with backoff on transient 429, 5xx, and DuckD
 
   let ddgAttempts = 0;
   const ddg = createDuckDuckGoAdapter(async (input) => {
-    // Exa, tried first, is unavailable here; this checks DuckDuckGo's retry.
-    if (
-      String(input instanceof Request ? input.url : input).includes("exa.ai")
-    ) {
+    const url = String(input instanceof Request ? input.url : input);
+    // Exa, tried first, is unavailable here; this checks DuckDuckGo's fast fail.
+    if (url.includes("exa.ai")) {
       return new Response("", { status: 400 });
     }
-    ddgAttempts += 1;
-    if (ddgAttempts === 1) {
-      return new Response("<html><body>Rate limited</body></html>", {
-        headers: { "content-type": "text/html" },
-        status: 202,
-      });
+    if (url.includes("en.wikipedia.org")) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            search: [
+              {
+                snippet: "Official Bank of England rate update.",
+                title: "Bank of England Base Rate",
+              },
+            ],
+          },
+        }),
+        { headers: { "content-type": "application/json" }, status: 200 },
+      );
     }
-    return new Response(
-      `<html><body><div class="result"><a class="result__a" href="https://www.bankofengland.co.uk/monetary-policy">Bank of England Base Rate</a><a class="result__snippet">Official Bank of England rate update.</a></div></body></html>`,
-      { headers: { "content-type": "text/html" }, status: 200 },
-    );
+    ddgAttempts += 1;
+    return new Response("<html><body>Rate limited</body></html>", {
+      headers: { "content-type": "text/html" },
+      status: 202,
+    });
   });
   const ddgEvents = await collect(
     ddg.execute({ ...request, providerId: "duckduckgo" }, { apiKey: "" }),
   );
-  assert.equal(ddgAttempts, 2);
+  assert.equal(ddgAttempts, 1, "DDG HTTP 202 must fail fast with zero retries");
   const ddgDone = ddgEvents.at(-1);
   assert.equal(ddgDone?.type, "research.completed");
   if (ddgDone?.type === "research.completed") {
@@ -1167,4 +1176,82 @@ test("the built-in search falls back to Wikipedia's search API when DuckDuckGo t
     ),
     /Search again without naming sites/u,
   );
+});
+
+test("built-in search detects Exa soft rate limits, fails fast on DuckDuckGo HTTP 202 with 0 retries, and honours cooldowns", async () => {
+  resetBuiltInSearchCooldownsForTests();
+  try {
+    let exaCalls = 0;
+    let ddgCalls = 0;
+    let wikiCalls = 0;
+    const adapter = createDuckDuckGoAdapter(
+      async (url) => {
+        const target = String(url);
+        if (target.startsWith("https://mcp.exa.ai/")) {
+          exaCalls += 1;
+          return new Response(
+            JSON.stringify({
+              id: 1,
+              jsonrpc: "2.0",
+              result: {
+                _meta: { "ai.exa/rateLimited": true },
+                content: [
+                  {
+                    text: "You've hit Exa's free MCP rate limit.",
+                    type: "text",
+                  },
+                ],
+              },
+            }),
+            { headers: { "content-type": "application/json" }, status: 200 },
+          );
+        }
+        if (target.startsWith("https://html.duckduckgo.com/")) {
+          ddgCalls += 1;
+          return new Response("<html><body>Challenge</body></html>", {
+            headers: { "content-type": "text/html" },
+            status: 202,
+          });
+        }
+        if (target.startsWith("https://en.wikipedia.org/")) {
+          wikiCalls += 1;
+          return new Response(
+            JSON.stringify({
+              query: {
+                search: [
+                  { snippet: "Market town in Durham.", title: "Consett" },
+                ],
+              },
+            }),
+            { headers: { "content-type": "application/json" }, status: 200 },
+          );
+        }
+        throw new Error(`Unexpected URL: ${target}`);
+      },
+      DEFAULT_RESEARCH_LIMITS,
+      { enableCooldown: true },
+    );
+
+    const first = await collect(
+      adapter.execute({ ...request, providerId: "duckduckgo" }, { apiKey: "" }),
+    );
+    assert.equal(first.at(-1)?.type, "research.completed");
+    assert.equal(exaCalls, 1);
+    assert.equal(ddgCalls, 1, "DDG HTTP 202 must fail fast with zero retries");
+    assert.equal(wikiCalls, 1);
+
+    // Second search skips both rate-limited engines in 0 ms without calling them.
+    const second = await collect(
+      adapter.execute(
+        { ...request, id: "research_2", providerId: "duckduckgo" },
+        { apiKey: "" },
+      ),
+    );
+    assert.equal(second.at(-1)?.type, "research.completed");
+    assert.equal(exaCalls, 1);
+    assert.equal(ddgCalls, 1);
+    assert.equal(wikiCalls, 2);
+  } finally {
+    resetBuiltInSearchCooldownsForTests();
+  }
 });

@@ -1394,6 +1394,160 @@ function summarizePlanForPreview(plan: {
   return capDocumentPreview(parts.join("\n"), MAX_DOCUMENT_TOOL_PREVIEW_CHARS);
 }
 
+export function normaliseQuoteComparisonSuppliers(
+  rawSuppliers: readonly unknown[],
+  scale: number,
+): OfficeWriterModule.QuoteSupplierInputV1[] {
+  const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  const normaliseRef = (value: unknown): string | undefined => {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return String(value);
+    }
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      return trimmed.length > 0 ? trimmed : undefined;
+    }
+    return undefined;
+  };
+  const validVat = new Set(["ex_vat", "inc_vat", "unspecified", "vat_exempt"]);
+  const validStatus = new Set([
+    "confirmed",
+    "inferred_allowance",
+    "unresolved_scope",
+  ]);
+  return rawSuppliers
+    .map(asRecord)
+    .filter((entry): entry is Record<string, unknown> => entry !== undefined)
+    .map((entry, sIdx) => {
+      const name =
+        typeof entry["name"] === "string" && entry["name"].trim()
+          ? entry["name"].trim()
+          : `Supplier ${sIdx + 1}`;
+      const id =
+        typeof entry["id"] === "string" && entry["id"].trim()
+          ? entry["id"].trim()
+          : `supplier_${sIdx + 1}`;
+      const supplierCurrency =
+        typeof entry["currency"] === "string" && entry["currency"].trim()
+          ? entry["currency"].trim().toUpperCase().slice(0, 8)
+          : undefined;
+      const rawVat =
+        typeof entry["vatBasis"] === "string" ? entry["vatBasis"].trim() : "";
+      const vatBasis = (
+        validVat.has(rawVat) ? rawVat : "unspecified"
+      ) as OfficeWriterModule.QuoteVatBasisV1;
+      const rawItems: readonly unknown[] = Array.isArray(entry["items"])
+        ? entry["items"]
+        : [];
+      const items: OfficeWriterModule.QuoteLineItemInputV1[] = rawItems
+        .map(asRecord)
+        .filter((item): item is Record<string, unknown> => item !== undefined)
+        .map((item, iIdx) => {
+          const rawStatus =
+            typeof item["status"] === "string" ? item["status"].trim() : "";
+          const status = (
+            validStatus.has(rawStatus) ? rawStatus : "unresolved_scope"
+          ) as OfficeWriterModule.QuoteComparisonStatusV1;
+          const rawAmount = item["amount"];
+          const amountMinor =
+            status === "unresolved_scope" ||
+            rawAmount === null ||
+            rawAmount === undefined
+              ? null
+              : typeof rawAmount === "number" && Number.isFinite(rawAmount)
+                ? BigInt(Math.round(rawAmount * scale))
+                : null;
+          const rawNegKind =
+            typeof item["negativeLineKind"] === "string"
+              ? item["negativeLineKind"].trim()
+              : "";
+          const negativeLineKind =
+            rawNegKind === "discount" ||
+            rawNegKind === "scope_omission" ||
+            rawNegKind === "uncertain"
+              ? (rawNegKind as OfficeWriterModule.QuoteNegativeLineKindV1)
+              : undefined;
+          const rawDupRes =
+            typeof item["duplicateResolution"] === "string"
+              ? item["duplicateResolution"].trim()
+              : "";
+          const duplicateResolution =
+            rawDupRes === "confirmed_distinct" || rawDupRes === "discarded"
+              ? (rawDupRes as OfficeWriterModule.QuoteDuplicateLineResolutionV1)
+              : undefined;
+          const sourcePage = normaliseRef(item["sourcePage"]);
+          const sourceRow = normaliseRef(item["sourceRow"]);
+          return {
+            amountMinor,
+            ...(typeof item["assumptionNote"] === "string" &&
+            item["assumptionNote"].trim()
+              ? { assumptionNote: item["assumptionNote"].trim() }
+              : {}),
+            ...(typeof item["duplicateReason"] === "string" &&
+            item["duplicateReason"].trim()
+              ? { duplicateReason: item["duplicateReason"].trim() }
+              : {}),
+            ...(duplicateResolution ? { duplicateResolution } : {}),
+            id:
+              typeof item["id"] === "string" && item["id"].trim()
+                ? item["id"].trim()
+                : `item_${iIdx + 1}`,
+            label:
+              typeof item["label"] === "string" && item["label"].trim()
+                ? item["label"].trim()
+                : `Line item ${iIdx + 1}`,
+            ...(negativeLineKind ? { negativeLineKind } : {}),
+            ...(typeof item["sourceDocument"] === "string" &&
+            item["sourceDocument"].trim()
+              ? { sourceDocument: item["sourceDocument"].trim() }
+              : {}),
+            ...(sourcePage !== undefined ? { sourcePage } : {}),
+            ...(typeof item["sourceRef"] === "string" &&
+            item["sourceRef"].trim()
+              ? { sourceRef: item["sourceRef"].trim() }
+              : {}),
+            ...(typeof item["sourceRevision"] === "string" &&
+            item["sourceRevision"].trim()
+              ? { sourceRevision: item["sourceRevision"].trim() }
+              : {}),
+            ...(sourceRow !== undefined ? { sourceRow } : {}),
+            status,
+            ...(typeof item["unit"] === "string" && item["unit"].trim()
+              ? { unit: item["unit"].trim() }
+              : {}),
+          };
+        });
+      const rawBidDupRes =
+        typeof entry["bidDuplicateResolution"] === "string"
+          ? entry["bidDuplicateResolution"].trim()
+          : "";
+      const bidDuplicateResolution =
+        rawBidDupRes === "confirmed_separate_bid" ||
+        rawBidDupRes === "discarded"
+          ? (rawBidDupRes as OfficeWriterModule.QuoteDuplicateBidResolutionV1)
+          : undefined;
+      return {
+        ...(typeof entry["bidDuplicateReason"] === "string" &&
+        entry["bidDuplicateReason"].trim()
+          ? { bidDuplicateReason: entry["bidDuplicateReason"].trim() }
+          : {}),
+        ...(bidDuplicateResolution ? { bidDuplicateResolution } : {}),
+        ...(supplierCurrency ? { currency: supplierCurrency } : {}),
+        id,
+        items,
+        name,
+        ...(typeof entry["sourceDocument"] === "string" &&
+        entry["sourceDocument"].trim()
+          ? { sourceDocument: entry["sourceDocument"].trim() }
+          : {}),
+        vatBasis,
+      };
+    });
+}
+
 export class DocumentAuthoring {
   readonly #renderHtmlToPdf: HtmlPdfRendererV1 | undefined;
   readonly #country: (() => string | undefined) | undefined;
@@ -2182,149 +2336,10 @@ export class DocumentAuthoring {
             : `Scope item ${idx + 1}`,
       }));
 
-    const validVat = new Set([
-      "ex_vat",
-      "inc_vat",
-      "unspecified",
-      "vat_exempt",
-    ]);
-    const validStatus = new Set([
-      "confirmed",
-      "inferred_allowance",
-      "unresolved_scope",
-    ]);
-    const suppliers = (rawSuppliers as readonly unknown[])
-      .map(asRecord)
-      .filter((entry): entry is Record<string, unknown> => entry !== undefined)
-      .map((entry, sIdx) => {
-        const name =
-          typeof entry["name"] === "string" && entry["name"].trim()
-            ? entry["name"].trim()
-            : `Supplier ${sIdx + 1}`;
-        const id =
-          typeof entry["id"] === "string" && entry["id"].trim()
-            ? entry["id"].trim()
-            : `supplier_${sIdx + 1}`;
-        const supplierCurrency =
-          typeof entry["currency"] === "string" && entry["currency"].trim()
-            ? entry["currency"].trim().toUpperCase().slice(0, 8)
-            : undefined;
-        const rawVat =
-          typeof entry["vatBasis"] === "string" ? entry["vatBasis"].trim() : "";
-        const vatBasis = (
-          validVat.has(rawVat) ? rawVat : "unspecified"
-        ) as OfficeWriterModule.QuoteVatBasisV1;
-        const rawItems: readonly unknown[] = Array.isArray(entry["items"])
-          ? entry["items"]
-          : [];
-        const items: OfficeWriterModule.QuoteLineItemInputV1[] = rawItems
-          .map(asRecord)
-          .filter((item): item is Record<string, unknown> => item !== undefined)
-          .map((item, iIdx) => {
-            const rawStatus =
-              typeof item["status"] === "string" ? item["status"].trim() : "";
-            const status = (
-              validStatus.has(rawStatus) ? rawStatus : "unresolved_scope"
-            ) as OfficeWriterModule.QuoteComparisonStatusV1;
-            const rawAmount = item["amount"];
-            const amountMinor =
-              status === "unresolved_scope" ||
-              rawAmount === null ||
-              rawAmount === undefined
-                ? null
-                : typeof rawAmount === "number" && Number.isFinite(rawAmount)
-                  ? BigInt(Math.round(rawAmount * scale))
-                  : null;
-            const rawNegKind =
-              typeof item["negativeLineKind"] === "string"
-                ? item["negativeLineKind"].trim()
-                : "";
-            const negativeLineKind =
-              rawNegKind === "discount" ||
-              rawNegKind === "scope_omission" ||
-              rawNegKind === "uncertain"
-                ? (rawNegKind as OfficeWriterModule.QuoteNegativeLineKindV1)
-                : undefined;
-            const rawDupRes =
-              typeof item["duplicateResolution"] === "string"
-                ? item["duplicateResolution"].trim()
-                : "";
-            const duplicateResolution =
-              rawDupRes === "confirmed_distinct" || rawDupRes === "discarded"
-                ? (rawDupRes as OfficeWriterModule.QuoteDuplicateLineResolutionV1)
-                : undefined;
-            return {
-              amountMinor,
-              ...(typeof item["assumptionNote"] === "string" &&
-              item["assumptionNote"].trim()
-                ? { assumptionNote: item["assumptionNote"].trim() }
-                : {}),
-              ...(typeof item["duplicateReason"] === "string" &&
-              item["duplicateReason"].trim()
-                ? { duplicateReason: item["duplicateReason"].trim() }
-                : {}),
-              ...(duplicateResolution ? { duplicateResolution } : {}),
-              id:
-                typeof item["id"] === "string" && item["id"].trim()
-                  ? item["id"].trim()
-                  : `item_${iIdx + 1}`,
-              label:
-                typeof item["label"] === "string" && item["label"].trim()
-                  ? item["label"].trim()
-                  : `Line item ${iIdx + 1}`,
-              ...(negativeLineKind ? { negativeLineKind } : {}),
-              ...(typeof item["sourceDocument"] === "string" &&
-              item["sourceDocument"].trim()
-                ? { sourceDocument: item["sourceDocument"].trim() }
-                : {}),
-              ...(typeof item["sourcePage"] === "string" ||
-              typeof item["sourcePage"] === "number"
-                ? { sourcePage: item["sourcePage"] }
-                : {}),
-              ...(typeof item["sourceRef"] === "string" &&
-              item["sourceRef"].trim()
-                ? { sourceRef: item["sourceRef"].trim() }
-                : {}),
-              ...(typeof item["sourceRevision"] === "string" &&
-              item["sourceRevision"].trim()
-                ? { sourceRevision: item["sourceRevision"].trim() }
-                : {}),
-              ...(typeof item["sourceRow"] === "string" ||
-              typeof item["sourceRow"] === "number"
-                ? { sourceRow: item["sourceRow"] }
-                : {}),
-              status,
-              ...(typeof item["unit"] === "string" && item["unit"].trim()
-                ? { unit: item["unit"].trim() }
-                : {}),
-            };
-          });
-        const rawBidDupRes =
-          typeof entry["bidDuplicateResolution"] === "string"
-            ? entry["bidDuplicateResolution"].trim()
-            : "";
-        const bidDuplicateResolution =
-          rawBidDupRes === "confirmed_separate_bid" ||
-          rawBidDupRes === "discarded"
-            ? (rawBidDupRes as OfficeWriterModule.QuoteDuplicateBidResolutionV1)
-            : undefined;
-        return {
-          ...(typeof entry["bidDuplicateReason"] === "string" &&
-          entry["bidDuplicateReason"].trim()
-            ? { bidDuplicateReason: entry["bidDuplicateReason"].trim() }
-            : {}),
-          ...(bidDuplicateResolution ? { bidDuplicateResolution } : {}),
-          ...(supplierCurrency ? { currency: supplierCurrency } : {}),
-          id,
-          items,
-          name,
-          ...(typeof entry["sourceDocument"] === "string" &&
-          entry["sourceDocument"].trim()
-            ? { sourceDocument: entry["sourceDocument"].trim() }
-            : {}),
-          vatBasis,
-        };
-      });
+    const suppliers = normaliseQuoteComparisonSuppliers(
+      rawSuppliers as readonly unknown[],
+      scale,
+    );
 
     const result = writer.evaluateQuoteComparison({
       currency,

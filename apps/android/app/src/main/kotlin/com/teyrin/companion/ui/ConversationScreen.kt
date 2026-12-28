@@ -447,6 +447,7 @@ fun ConversationScreen(
                                 contextLabel = contextLabel,
                                 onOpenOptions = { showOptions = true },
                                 onSelectStarter = { draft = it },
+                                reconnectPrompt = state.activeTranscriptReconnectPrompt,
                                 modifier = Modifier.fillParentMaxHeight(0.92f),
                             )
                         }

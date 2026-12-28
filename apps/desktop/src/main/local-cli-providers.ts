@@ -345,6 +345,24 @@ export function localCliDefaultModelFor(id: LocalCliProviderId): string {
   return LOCAL_CLI_META[id].defaultModel;
 }
 
+/**
+ * Returns the fastest curated model for a subscription-backed CLI provider,
+ * strictly driven by metadata (`tier === "fast"`) with zero brand preference.
+ * Never alters `opencode-cli` or non-subscription engines.
+ */
+export function localCliFastModelFor(
+  id: LocalCliProviderId,
+  permittedModels?: readonly string[],
+): string | undefined {
+  if (!isSubscriptionBackedCliProvider(id)) return undefined;
+  const candidate = LOCAL_CLI_META[id].models.find(
+    (entry) =>
+      entry.tier === "fast" &&
+      (!permittedModels || permittedModels.includes(entry.id)),
+  );
+  return candidate?.id;
+}
+
 export function localCliModelsFor(
   id: LocalCliProviderId,
   configuredDefaultModel?: string,

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -54,6 +55,7 @@ internal fun ConversationEmptyState(
     onOpenOptions: () -> Unit,
     onSelectStarter: (String) -> Unit,
     modifier: Modifier = Modifier,
+    reconnectPrompt: String? = null,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(
@@ -61,6 +63,23 @@ internal fun ConversationEmptyState(
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        if (!reconnectPrompt.isNullOrBlank()) {
+            Icon(Icons.Outlined.CloudOff, contentDescription = null, tint = muted, modifier = Modifier.size(44.dp))
+            Text(
+                text = "Messages unavailable offline",
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 10.dp).semantics { heading() },
+            )
+            Text(
+                text = reconnectPrompt,
+                style = MaterialTheme.typography.bodyMedium,
+                color = muted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            )
+            return@Column
+        }
         if (isIncognito) {
             Icon(Icons.Outlined.VisibilityOff, contentDescription = null, tint = muted, modifier = Modifier.size(44.dp))
         } else {

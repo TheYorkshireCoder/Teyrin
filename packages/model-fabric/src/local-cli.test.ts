@@ -2906,3 +2906,180 @@ test("0.10.14 Finding 2: a slow Antigravity probe that times out reports 'unknow
     rmSync(dir, { force: true, recursive: true });
   }
 });
+
+test("antigravity-cli and claude-cli forward --effort flags and antigravity-cli resumes conversation_id across tool rounds", async () => {
+  const capturedCalls: Array<{
+    readonly args: readonly string[];
+    readonly provider: string;
+  }> = [];
+  const fakeTool = {
+    description: "Search public sources.",
+    inputSchema: {
+      additionalProperties: false,
+      properties: { query: { type: "string" } },
+      required: ["query"],
+      type: "object",
+    },
+    name: "web.search",
+  };
+
+  const makeAdapterFor = (providerId: "antigravity-cli" | "claude-cli") =>
+    createLocalCliAdapter({
+      env: { PATH: "/usr/bin" },
+      fileExists: () => true,
+      platform: "darwin",
+      policy: makePolicy(
+        providerId,
+        providerId === "antigravity-cli"
+          ? "https://antigravity.google"
+          : "https://claude.ai",
+        providerId === "antigravity-cli"
+          ? ["antigravity-cli-default", "gemini-4-hydrogen-low"]
+          : ["claude-cli-default"],
+      ),
+      providerId,
+      spawnImplementation: (command, args) => {
+        const child = new MockChildProcess();
+        if (command === "which") {
+          queueMicrotask(() => {
+            child.stdout.end(`/usr/bin/${args[0] ?? "agy"}\n`);
+            child.emit("close", 0, null);
+          });
+          return child;
+        }
+        capturedCalls.push({ args, provider: providerId });
+        child.stdin.on("finish", () => {
+          if (providerId === "antigravity-cli") {
+            const isResume = args.includes("--resume");
+            child.stdout.write(
+              JSON.stringify({
+                conversation_id: "conv_agy_resume_99",
+                event: "init",
+              }) + "\n",
+            );
+            child.stdout.write(
+              JSON.stringify({
+                event: "step_update",
+                step_update: {
+                  conversation_id: "conv_agy_resume_99",
+                  step_type: "agent_response",
+                  text_delta: isResume ? "Resumed reply." : "First reply.",
+                },
+              }) + "\n",
+            );
+            child.stdout.write(
+              JSON.stringify({
+                event: "result",
+                result: {
+                  conversation_id: "conv_agy_resume_99",
+                  response: isResume ? "Resumed reply." : "First reply.",
+                  status: "SUCCESS",
+                },
+              }) + "\n",
+            );
+          } else {
+            child.stdout.write(
+              JSON.stringify({
+                result: "Claude reply.",
+                session_id: "sess_claude_effort_1",
+                type: "result",
+              }) + "\n",
+            );
+          }
+          child.stdout.end();
+          child.emit("close", 0, null);
+        });
+        return child;
+      },
+    });
+
+  const agyAdapter = makeAdapterFor("antigravity-cli");
+  const baseReq = makeRequest(
+    "antigravity-cli-default",
+    "Find Consett attractions",
+  );
+  const req1 = {
+    ...baseReq,
+    parallelToolCalls: true,
+    reasoningEffort: "low" as const,
+    requirements: { ...baseReq.requirements, toolCalling: true },
+    toolChoice: "auto" as const,
+    tools: [fakeTool],
+  };
+  for await (const event of agyAdapter.stream(req1, { apiKey: "" })) {
+    void event;
+  }
+  const req2 = {
+    ...req1,
+    id: "req_agy_round_2",
+    messages: [
+      ...req1.messages,
+      {
+        content: [{ text: "First reply.", type: "text" as const }],
+        id: "msg_agy_assistant_1",
+        role: "assistant" as const,
+        sourceTrust: "external" as const,
+      },
+      {
+        content: [
+          { text: "We are doing Beamish tomorrow", type: "text" as const },
+        ],
+        id: "msg_agy_user_2",
+        role: "user" as const,
+        sourceTrust: "user" as const,
+      },
+    ],
+  };
+  for await (const event of agyAdapter.stream(req2, { apiKey: "" })) {
+    void event;
+  }
+  // Explicit effort-suffixed model omits --effort so CLI slugs never conflict.
+  const reqSuffixed = {
+    ...makeRequest("gemini-4-hydrogen-low", "Quick check"),
+    reasoningEffort: "low" as const,
+  };
+  for await (const event of agyAdapter.stream(reqSuffixed, { apiKey: "" })) {
+    void event;
+  }
+
+  const claudeAdapter = makeAdapterFor("claude-cli");
+  for await (const event of claudeAdapter.stream(
+    {
+      ...makeRequest("claude-cli-default", "Quick summary"),
+      reasoningEffort: "high" as const,
+    },
+    { apiKey: "" },
+  )) {
+    void event;
+  }
+
+  assert.equal(capturedCalls.length, 4);
+  const agyRound1 = capturedCalls[0]!.args;
+  const agyRound2 = capturedCalls[1]!.args;
+  const agySuffixed = capturedCalls[2]!.args;
+  const claudeCall = capturedCalls[3]!.args;
+
+  assert.deepEqual(
+    agyRound1.slice(
+      agyRound1.indexOf("--effort"),
+      agyRound1.indexOf("--effort") + 2,
+    ),
+    ["--effort", "low"],
+  );
+  assert.equal(agyRound1.includes("--resume"), false);
+  assert.deepEqual(
+    agyRound2.slice(
+      agyRound2.indexOf("--resume"),
+      agyRound2.indexOf("--resume") + 2,
+    ),
+    ["--resume", "conv_agy_resume_99"],
+  );
+  assert.equal(agySuffixed.includes("--effort"), false);
+  assert.deepEqual(
+    claudeCall.slice(
+      claudeCall.indexOf("--effort"),
+      claudeCall.indexOf("--effort") + 2,
+    ),
+    ["--effort", "high"],
+  );
+});

@@ -1345,8 +1345,8 @@ const COMPARE_QUOTES_TOOL = {
                 properties: {
                   amount: {
                     description:
-                      "Exact price in major currency units (e.g. 18400 or 1849.99). Omit or set null when unresolved_scope.",
-                    type: ["number", "null"],
+                      "Exact price in major currency units (e.g. 18400 or 1849.99). Omit when status is unresolved_scope — never pass 0 for unresolved items.",
+                    type: "number",
                   },
                   assumptionNote: TEXT(300),
                   duplicateReason: TEXT(300),
@@ -1370,15 +1370,17 @@ const COMPARE_QUOTES_TOOL = {
                   },
                   sourcePage: {
                     description:
-                      "Optional page number or label in the source document.",
-                    type: ["number", "string"],
+                      "Optional page number or label in the source document (as a string, e.g. '2' or 'Page 2').",
+                    maxLength: 60,
+                    type: "string",
                   },
                   sourceRef: TEXT(200),
                   sourceRevision: TEXT(80),
                   sourceRow: {
                     description:
-                      "Optional row or line reference in the source document.",
-                    type: ["number", "string"],
+                      "Optional row or line reference in the source document (as a string, e.g. '14' or 'Row 14').",
+                    maxLength: 60,
+                    type: "string",
                   },
                   status: {
                     enum: [

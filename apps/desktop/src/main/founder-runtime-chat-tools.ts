@@ -238,6 +238,7 @@ export interface AssembleChatTurnToolsInput {
   readonly onStepDetail?: (toolCallId: string, detail: string) => void;
   readonly onWriteDeclined: (request: ToolWriteRequestV1) => void;
   readonly options: FounderStreamChatOptions | undefined;
+  readonly priorTurnUsedStrongerModel?: boolean;
   readonly privacyMode: FounderChatPrivacyModeV1;
   readonly projectDecisionsContext:
     ChatRuntimeModule.BoundedChatLoopContextMessageV1 | undefined;
@@ -896,6 +897,58 @@ export function filterActiveCodingSessionTools<
   });
 }
 
+const DEEP_GENERAL_PROMPT_RE =
+  /\b(?:deep(?:ly)?|in[- ]depth|comprehensive|architecture|architectural|legal|contract|audit|security review|mathematical proof|prove that|step[- ]by[- ]step proof|whitepaper|specification)\b/iu;
+
+export function hasComplexPriorUserTurnV1(
+  priorTurns: readonly { readonly role: string; readonly content: string }[],
+): boolean {
+  return priorTurns.some((turn) => {
+    if (turn.role !== "user") return false;
+    const trimmed = turn.content.trim();
+    return (
+      trimmed.length > 400 ||
+      trimmed.includes("```") ||
+      DEEP_GENERAL_PROMPT_RE.test(trimmed)
+    );
+  });
+}
+
+export function isAutoQuickGeneralChatV1(input: {
+  readonly activeRoutingPreset?: string;
+  readonly attachedImagesCount: number;
+  readonly codingSessionActive: boolean;
+  readonly conversationFilesCount: number;
+  readonly effectiveChatMode: string;
+  readonly heavyWorkflow: boolean;
+  readonly intent?: string;
+  readonly pace?: "quick" | "thorough";
+  readonly priorTurns?: readonly {
+    readonly role: string;
+    readonly content: string;
+  }[];
+  readonly priorTurnUsedStrongerModel?: boolean;
+  readonly prompt: string;
+  readonly reviewOnly: boolean;
+}): boolean {
+  return (
+    (input.pace === undefined || input.pace === "quick") &&
+    input.intent !== "research" &&
+    !input.codingSessionActive &&
+    !input.heavyWorkflow &&
+    !input.reviewOnly &&
+    input.effectiveChatMode !== "plan" &&
+    input.activeRoutingPreset !== "maximum_quality" &&
+    input.conversationFilesCount === 0 &&
+    input.attachedImagesCount === 0 &&
+    input.priorTurnUsedStrongerModel !== true &&
+    !(input.priorTurns && hasComplexPriorUserTurnV1(input.priorTurns)) &&
+    input.prompt.trim().length <= 400 &&
+    !input.prompt.includes("```") &&
+    !DEEP_GENERAL_PROMPT_RE.test(input.prompt)
+  );
+}
+
 /** The files this chat made, or the latest ones when no id is given. */
 function documentsMadeInChat(
   ctx: FounderRuntimeContext,
@@ -942,6 +995,7 @@ export async function assembleChatTurnToolsAndContext(
     onStepDetail,
     onWriteDeclined,
     options,
+    priorTurnUsedStrongerModel,
     privacyMode,
     projectDecisionsContext,
     projectInstructions,
@@ -2999,6 +3053,27 @@ export async function assembleChatTurnToolsAndContext(
     !reviewOnly &&
     effectiveChatMode !== "ask" &&
     effectiveChatMode !== "plan";
+  const activeRoutingPreset = ctx.state.founderState?.loadRoutingPreset?.();
+  const autoQuickGeneralChat = isAutoQuickGeneralChatV1({
+    ...(activeRoutingPreset ? { activeRoutingPreset } : {}),
+    attachedImagesCount: attachedImages.length,
+    codingSessionActive,
+    conversationFilesCount: conversationFiles.length,
+    effectiveChatMode,
+    heavyWorkflow,
+    ...(chat.intent ? { intent: chat.intent } : {}),
+    ...(chat.pace ? { pace: chat.pace } : {}),
+    ...(precomputedRecentTurnMessages
+      ? { priorTurns: precomputedRecentTurnMessages }
+      : {}),
+    ...(priorTurnUsedStrongerModel !== undefined
+      ? { priorTurnUsedStrongerModel }
+      : {}),
+    prompt: chat.prompt,
+    reviewOnly,
+  });
+  const effectivePace =
+    chat.pace ?? (autoQuickGeneralChat ? "quick" : undefined);
   const chatLoopPolicy = {
     // Every tool on offer is read-only or a local create, so a model may
     // batch calls; execution preserves plan order and audits each result.
@@ -3009,7 +3084,7 @@ export async function assembleChatTurnToolsAndContext(
     registry: composeChatToolRegistry(tools),
     runStore: loopRunStore,
     ...(codingTurn ? { systemPolicy: CODING_SYSTEM_POLICY } : {}),
-    ...(chat.pace ? { pace: chat.pace } : {}),
+    ...(effectivePace ? { pace: effectivePace } : {}),
   };
   // Without tools a long file cannot be read on demand, so its
   // beginning is included instead.

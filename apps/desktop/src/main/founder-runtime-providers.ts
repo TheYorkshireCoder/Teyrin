@@ -1255,7 +1255,7 @@ function safePlainEnglishSearchError(error: unknown): string {
       case "phase_closed":
         return "The web search window for this turn has closed. Answer using the sources already gathered.";
       case "limit_exceeded":
-        return "The per-turn web search limit was reached. Answer using the sources already gathered.";
+        return "The per-turn web search limit was reached. Give a complete, helpful answer using the sources already gathered, and briefly note any specific detail (such as holiday opening hours) the user should check directly.";
       case "replay_denied":
         return "That exact search query was already run in this turn. Reuse the results already provided above.";
       case "source_invalid":
@@ -1401,7 +1401,7 @@ export function attachWebSearchSessionGuardV1(
       return {
         classification: "public",
         content: JSON.stringify({
-          note: `Web search cap reached for this turn (max ${MAX_WEB_SEARCHES_PER_ROUND} distinct searches per round). Use the results returned by the other web.search calls in this round to answer, or run one refined query next round if a specific gap remains.`,
+          note: `Web search cap reached for this round (max ${MAX_WEB_SEARCHES_PER_ROUND} distinct searches per round). Answer now using the results already returned in this round. Do not run another web.search round unless a core fact is completely missing.`,
           results: [],
           status: "capped",
         }),
@@ -1504,6 +1504,8 @@ export function rtWebResearchSession(
   ) {
     return undefined;
   }
+  const isGeneralEverydayChat =
+    chat.intent !== "research" && !confidentialPublicOk;
   let reservedMilliUsd = 0;
   const session = new WebResearchSessionV1({
     allowConfidentialPublicQueries: confidentialPublicOk,
@@ -1516,6 +1518,7 @@ export function rtWebResearchSession(
       maxBytes: plan.limits.maxBytes,
       maxContentCharacters: 24_000,
       maxCostMilliUsd: plan.limits.maxCostMilliUsd,
+      ...(isGeneralEverydayChat ? { maxFetches: 3, maxSearches: 4 } : {}),
       // The model may reach for the web several rounds in.
       maxWallClockMs: WEB_SESSION_MAX_MS,
     },
@@ -1543,6 +1546,7 @@ export function rtWebResearchSession(
           {
             allowMultiQueryFanOut:
               allowParallelQueryFanOut && !concurrentInBurst,
+            ...(isGeneralEverydayChat ? { fastGeneralChat: true } : {}),
             ...(chat.intent ? { intent: chat.intent } : {}),
           },
         )
@@ -2930,6 +2934,7 @@ export async function rtSearchResearch(
   allowBuiltInFallback = false,
   executionContext?: {
     readonly allowMultiQueryFanOut?: boolean;
+    readonly fastGeneralChat?: boolean;
     readonly intent?: string;
   },
 ): Promise<readonly FounderChatEvidenceSource[]> {
@@ -2981,8 +2986,10 @@ export async function rtSearchResearch(
   const researchFabric = await import("@teyrin/research-fabric");
   const allowMultiQueryFanOut =
     executionContext?.allowMultiQueryFanOut !== false;
+  const fastGeneralChat = executionContext?.fastGeneralChat === true;
   const shouldParallel =
     effectiveTimeoutMs >= 1_500 &&
+    !fastGeneralChat &&
     researchFabric.shouldUseParallelWebResearchV1(query, {
       ...(executionContext?.intent ? { intent: executionContext.intent } : {}),
       ...(searchOptions.recencyDays !== undefined
@@ -3103,7 +3110,9 @@ export async function rtSearchResearch(
           : rawAdapter;
 
       let evidence: FounderChatEvidenceSource[] = [];
-      if (shouldParallel) {
+      const useParallelForProvider =
+        shouldParallel && !(fastGeneralChat && providerId === "openrouter");
+      if (useParallelForProvider) {
         try {
           const parallelResult = await researchFabric.runParallelWebResearchV1({
             adapter,
@@ -3116,10 +3125,10 @@ export async function rtSearchResearch(
             limits,
             maxPageContentCharacters: 2_000,
             maxPageFetchConcurrency: 2,
-            maxPageFetches: allowMultiQueryFanOut ? 2 : 1,
-            maxQueries: allowMultiQueryFanOut ? 3 : 1,
+            maxPageFetches: fastGeneralChat ? 0 : allowMultiQueryFanOut ? 2 : 1,
+            maxQueries: fastGeneralChat ? 1 : allowMultiQueryFanOut ? 3 : 1,
             maxSearchConcurrency: providerId === "duckduckgo" ? 2 : 3,
-            minQueries: allowMultiQueryFanOut ? 2 : 1,
+            minQueries: fastGeneralChat ? 1 : allowMultiQueryFanOut ? 2 : 1,
             mode: "grounded",
             overallTimeoutMs: effectiveTimeoutMs,
             perFetchTimeoutMs: Math.max(
@@ -3148,7 +3157,16 @@ export async function rtSearchResearch(
             }));
         } catch (parallelError) {
           if (signal?.aborted) throw parallelError;
-          // Graceful fallback to single-query search if parallel fan-out fails.
+          // Do not double-hit an adapter that just failed when we can advance
+          // straight to the next fallback provider (or single-query already ran).
+          const isAdapterFailure =
+            parallelError instanceof researchFabric.ResearchProviderError ||
+            parallelError instanceof RollingSpendCapExceededError;
+          if (hasNextFallback || !allowMultiQueryFanOut || isAdapterFailure) {
+            throw parallelError;
+          }
+          // Graceful fallback to single-query search only for unexpected
+          // fan-out errors when there is no backup provider.
           const fallbackItems = await executeSingleResearchQuery(
             adapter,
             request,

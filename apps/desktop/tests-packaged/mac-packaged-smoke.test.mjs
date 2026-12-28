@@ -26,7 +26,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-const app = resolve(process.env.TEYRIN_APP ?? "release/mac-arm64/Teyrin.app");
+const DESKTOP_DIR = resolve(import.meta.dirname, "..");
+const REPO_ROOT = resolve(DESKTOP_DIR, "..", "..");
+const app = resolve(
+  process.env.TEYRIN_APP ?? join(DESKTOP_DIR, "release/mac-arm64/Teyrin.app"),
+);
 const electron = join(app, "Contents", "MacOS", "Teyrin");
 const asar = join(app, "Contents", "Resources", "app.asar");
 const skip =
@@ -56,7 +60,11 @@ function asarModule() {
   const require = createRequire(import.meta.url);
   return require(
     require.resolve("@electron/asar", {
-      paths: [process.cwd(), resolve("../../node_modules/.pnpm/node_modules")],
+      paths: [
+        DESKTOP_DIR,
+        process.cwd(),
+        join(REPO_ROOT, "node_modules/.pnpm/node_modules"),
+      ],
     }),
   );
 }
@@ -169,7 +177,7 @@ test(
 test("the packaged browser pane opens, works and hands back", { skip }, () => {
   const result = spawnSync(
     process.execPath,
-    ["--test", resolve("tests-packaged/browser-pane.test.mjs")],
+    ["--test", join(DESKTOP_DIR, "tests-packaged/browser-pane.test.mjs")],
     {
       encoding: "utf8",
       env: {

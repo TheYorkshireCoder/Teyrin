@@ -61,6 +61,7 @@ private val VALID_MISSION_CONTROL_STEP_ACTIONS = setOf("pause", "resume", "cance
 private const val TOKEN_RENEW_LEAD_SECONDS = 24L * 60L * 60L
 private const val SYNC_PENDING_STATUS = "Sync pending — will retry when connected."
 private const val LEGACY_STANDALONE_CLOUD_CACHE_ID = "teyrin_standalone_cloud_v1"
+private val CITE_MARKER_REGEX = Regex("\\[\\[cite:[^\\]]*\\]\\]")
 
 class CompanionRepository(
     private val scope: CoroutineScope,
@@ -101,6 +102,38 @@ class CompanionRepository(
     private var cloudProjects: List<ProjectSummaryDto> = emptyList()
     @Volatile
     private var started = false
+
+    private fun stampedOrigins(
+        messages: List<ChatMessageDto>,
+        origin: TranscriptOrigin,
+    ): Map<String, TranscriptOrigin> =
+        if (origin == TranscriptOrigin.Empty || messages.isEmpty()) {
+            emptyMap()
+        } else {
+            messages.associate { it.id to origin }
+        }
+
+    private fun pruneOrigins(
+        messages: List<ChatMessageDto>,
+        origins: Map<String, TranscriptOrigin>,
+    ): Map<String, TranscriptOrigin> {
+        if (messages.isEmpty() || origins.isEmpty()) return emptyMap()
+        val liveIds = messages.mapTo(mutableSetOf()) { it.id }
+        return origins.filterKeys { it in liveIds }
+    }
+
+    private fun transcriptOriginSummary(
+        messages: List<ChatMessageDto>,
+        origins: Map<String, TranscriptOrigin>,
+    ): TranscriptOrigin {
+        if (messages.isEmpty()) return TranscriptOrigin.Empty
+        val first = origins[messages.first().id] ?: return TranscriptOrigin.Empty
+        if (first == TranscriptOrigin.Empty) return TranscriptOrigin.Empty
+        return if (messages.all { origins[it.id] == first }) first else TranscriptOrigin.Empty
+    }
+
+    private fun stripCitationMarkers(text: String): String =
+        text.replace(CITE_MARKER_REGEX, "")
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<CompanionUiState> = _uiState.asStateFlow()
 
@@ -1025,6 +1058,7 @@ class CompanionRepository(
                 activeConversationId = null,
                 activeConversationTitle = prompt.lineSequence().firstOrNull().orEmpty().take(140).ifBlank { "New job" },
                 activeMessages = listOf(optimisticMsg),
+                activeMessageOrigins = mapOf(optimisticMsg.id to TranscriptOrigin.Computer(creds.deviceId)),
                 activeRunId = null,
                 errorMessage = null,
                 statusMessage = "Starting the job…",
@@ -1300,6 +1334,8 @@ class CompanionRepository(
                         activeConversationId = null,
                         activeConversationTitle = "New demo chat",
                         activeMessages = emptyList(),
+                        activeMessageOrigins = emptyMap(),
+                        activeTranscriptReconnectPrompt = null,
                         activeRunId = null,
                         isIncognito = false,
                         incognitoLocalOnly = false,
@@ -1315,6 +1351,8 @@ class CompanionRepository(
                     activeConversationId = conversationId,
                     activeConversationTitle = summaryTitle,
                     activeMessages = msgs,
+                    activeMessageOrigins = stampedOrigins(msgs, TranscriptOrigin.Demo),
+                    activeTranscriptReconnectPrompt = null,
                     activeRunId = null,
                     isIncognito = false,
                     incognitoLocalOnly = false,
@@ -1334,6 +1372,8 @@ class CompanionRepository(
                     activeConversationId = null,
                     activeConversationTitle = "New chat",
                     activeMessages = emptyList(),
+                    activeMessageOrigins = emptyMap(),
+                    activeTranscriptReconnectPrompt = null,
                     activeRunId = null,
                     isIncognito = false,
                     incognitoLocalOnly = false,
@@ -1343,15 +1383,34 @@ class CompanionRepository(
             return
         }
         val cloudNow = runCatching { credentialStore.loadCloudAccount() }.getOrDefault(CloudAccountVaultV1())
-        val cached = if (creds != null) {
-            cacheStore.loadConversationForComputer(creds.deviceId, conversationId)
-                ?: if (cloudNow.hasAnyDirectAi() || cloudNow.syncEnabled) {
-                    cacheStore.loadConversationForComputer(cloudScopeIdFor(cloudNow), conversationId)
-                } else {
-                    null
-                }
-        } else {
+        val compCached = creds?.let { cacheStore.loadConversationForComputer(it.deviceId, conversationId) }
+        val cloudCached = if (compCached == null && (cloudNow.hasAnyDirectAi() || cloudNow.syncEnabled)) {
             cacheStore.loadConversationForComputer(cloudScopeIdFor(cloudNow), conversationId)
+        } else {
+            null
+        }
+        val cached = compCached ?: cloudCached
+        val baseOrigin = when {
+            compCached != null && creds != null -> TranscriptOrigin.Computer(creds.deviceId)
+            cloudCached != null -> TranscriptOrigin.Cloud(
+                accountId = cloudNow.deviceId,
+                vaultNamespaceId = vaultNamespaceIdFor(cloudNow.recoveryKey),
+            )
+            else -> TranscriptOrigin.Empty
+        }
+        val hasComputerSummary = synchronized(cloudStateLock) {
+            computerConversations.any { it.id == conversationId }
+        }
+        val reconnectPrompt = if (
+            compCached == null &&
+            cloudCached == null &&
+            creds != null &&
+            _uiState.value.connectionState != ConnectionState.CONNECTED &&
+            hasComputerSummary
+        ) {
+            "Reconnect to ${creds.hostName.ifBlank { "your computer" }} to load messages."
+        } else {
+            null
         }
         val summaryTitle = _uiState.value.conversations.find { it.id == conversationId }?.title
         _uiState.update { state ->
@@ -1360,10 +1419,18 @@ class CompanionRepository(
             val queuedForThis = state.outbox
                 .filter { !it.rejected && it.conversationId == conversationId && it.id !in cachedIds }
                 .map { outboxToMessage(it) }
+            val nextOrigins = buildMap<String, TranscriptOrigin> {
+                putAll(stampedOrigins(cachedMessages, baseOrigin))
+                if (creds != null && queuedForThis.isNotEmpty()) {
+                    putAll(stampedOrigins(queuedForThis, TranscriptOrigin.Computer(creds.deviceId)))
+                }
+            }
             state.copy(
                 activeConversationId = conversationId,
                 activeConversationTitle = cached?.title ?: summaryTitle ?: "Chat",
                 activeMessages = cachedMessages + queuedForThis,
+                activeMessageOrigins = nextOrigins,
+                activeTranscriptReconnectPrompt = reconnectPrompt,
                 activeRunId = cached?.activeRunId,
                 isIncognito = false,
                 incognitoLocalOnly = false,
@@ -1392,6 +1459,7 @@ class CompanionRepository(
                 activeConversationId = null,
                 activeConversationTitle = "Incognito chat",
                 activeMessages = emptyList(),
+                activeMessageOrigins = emptyMap(),
                 activeRunId = null,
                 pendingAttachments = emptyList(),
                 ephemeralIncognitoAttachments = emptyList(),
@@ -1431,6 +1499,7 @@ class CompanionRepository(
                 activeConversationId = null,
                 activeConversationTitle = "New chat",
                 activeMessages = emptyList(),
+                activeMessageOrigins = emptyMap(),
                 activeRunId = null,
                 pendingAttachments = emptyList(),
                 ephemeralIncognitoAttachments = emptyList(),
@@ -1469,9 +1538,12 @@ class CompanionRepository(
                     val queuedForThis = state.outbox
                         .filter { !it.rejected && it.conversationId == conversationId && it.id !in known }
                         .map { outboxToMessage(it) }
+                    val allMessages = detail.messages + queuedForThis
                     state.copy(
                         activeConversationTitle = detail.title,
-                        activeMessages = detail.messages + queuedForThis,
+                        activeMessages = allMessages,
+                        activeMessageOrigins = stampedOrigins(allMessages, TranscriptOrigin.Computer(creds.deviceId)),
+                        activeTranscriptReconnectPrompt = null,
                         activeRunId = runId,
                         // The queue decides from the list whether a chat is busy, so keep the two in step.
                         conversations = state.conversations.map {
@@ -1587,8 +1659,10 @@ class CompanionRepository(
             // S01: Wipe volatile in-memory incognito attachments immediately on send;
             // NEVER write them to OutboxItem or SQLite!
             _uiState.update { state ->
+                val nextMessages = state.activeMessages + optimisticMsg
                 state.copy(
-                    activeMessages = state.activeMessages + optimisticMsg,
+                    activeMessages = nextMessages,
+                    activeMessageOrigins = state.activeMessageOrigins + (optimisticMsg.id to TranscriptOrigin.Computer(creds.deviceId)),
                     ephemeralIncognitoAttachments = emptyList(),
                     errorMessage = null,
                 )
@@ -1649,8 +1723,10 @@ class CompanionRepository(
                 } catch (err: Exception) {
                     if (credentialStore.loadCredentials() != creds) return@launch
                     _uiState.update { state ->
+                        val cleaned = state.activeMessages.filterNot { it.id == msgId }
                         state.copy(
-                            activeMessages = state.activeMessages.filterNot { it.id == msgId },
+                            activeMessages = cleaned,
+                            activeMessageOrigins = pruneOrigins(cleaned, state.activeMessageOrigins),
                             errorMessage = err.message ?: "Could not send incognito message.",
                         )
                     }
@@ -1685,8 +1761,10 @@ class CompanionRepository(
         )
 
         _uiState.update { state ->
+            val nextMessages = state.activeMessages + optimisticMsg
             state.copy(
-                activeMessages = state.activeMessages + optimisticMsg,
+                activeMessages = nextMessages,
+                activeMessageOrigins = state.activeMessageOrigins + (optimisticMsg.id to TranscriptOrigin.Computer(creds.deviceId)),
                 pendingAttachments = emptyList(),
                 errorMessage = null,
             )
@@ -1728,9 +1806,11 @@ class CompanionRepository(
             items.forEach { cacheStore.removeOutbox(it.id) }
             val ids = items.mapTo(mutableSetOf()) { it.id }
             _uiState.update { state ->
+                val cleaned = state.activeMessages.filterNot { it.id in ids }
                 state.copy(
                     outbox = outboxForComputer(creds.deviceId),
-                    activeMessages = state.activeMessages.filterNot { it.id in ids },
+                    activeMessages = cleaned,
+                    activeMessageOrigins = pruneOrigins(cleaned, state.activeMessageOrigins),
                     pendingAttachments = state.pendingAttachments + items.flatMap { it.attachments },
                     restorableDraft = (listOfNotNull(state.restorableDraft) + items.map { it.prompt }).joinToString("\n\n"),
                 )
@@ -1863,8 +1943,10 @@ class CompanionRepository(
                 state.restorableDraft?.takeIf { it.isNotBlank() },
                 item.prompt.takeIf { it.isNotBlank() },
             ).joinToString("\n\n").ifBlank { null }
+            val cleaned = state.activeMessages.filterNot { it.id == item.id }
             state.copy(
-                activeMessages = state.activeMessages.filterNot { it.id == item.id },
+                activeMessages = cleaned,
+                activeMessageOrigins = pruneOrigins(cleaned, state.activeMessageOrigins),
                 pendingAttachments = state.pendingAttachments + item.attachments,
                 restorableDraft = mergedDraft,
                 errorMessage = message,
@@ -1934,6 +2016,7 @@ class CompanionRepository(
                 activeConversationId = convId,
                 activeConversationTitle = convTitle,
                 activeMessages = updatedMessages,
+                activeMessageOrigins = stampedOrigins(updatedMessages, TranscriptOrigin.Demo),
                 conversations = updatedConvs,
                 pendingApprovals = nextApprovals,
                 pendingAttachments = emptyList(),
@@ -2188,9 +2271,11 @@ class CompanionRepository(
                             ),
                         )
                         _uiState.update { state ->
+                            val cleaned = state.activeMessages.filterNot { it.id == item.id }
                             state.copy(
                                 outbox = outboxForComputer(creds.deviceId),
-                                activeMessages = state.activeMessages.filterNot { it.id == item.id },
+                                activeMessages = cleaned,
+                                activeMessageOrigins = pruneOrigins(cleaned, state.activeMessageOrigins),
                                 errorMessage = message,
                             )
                         }
@@ -2226,6 +2311,7 @@ class CompanionRepository(
                 }
                 state.copy(
                     activeMessages = cleaned,
+                    activeMessageOrigins = pruneOrigins(cleaned, state.activeMessageOrigins),
                     activeRunId = null,
                     stopPendingRunId = null,
                     statusMessage = "Stopped.",
@@ -2330,6 +2416,11 @@ class CompanionRepository(
                     state.copy(
                         pendingApprovals = state.pendingApprovals.filterNot { it.approvalId == approvalId },
                         activeMessages = updatedMsgs,
+                        activeMessageOrigins = if (convId != null && state.activeConversationId == convId) {
+                            stampedOrigins(updatedMsgs, TranscriptOrigin.Demo)
+                        } else {
+                            state.activeMessageOrigins
+                        },
                         statusMessage = if (decision == "deny") "Demo action denied." else "Demo action approved (preview only).",
                     )
                 }
@@ -2377,6 +2468,7 @@ class CompanionRepository(
                     activeCodeWorkspaceId = matchingWorkspace,
                     activeConversationId = null,
                     activeMessages = emptyList(),
+                    activeMessageOrigins = emptyMap(),
                     statusMessage = "Switched to $label (demo).",
                 )
             }
@@ -2406,6 +2498,7 @@ class CompanionRepository(
                         activeCodeWorkspaceId = nextActiveWorkspace,
                         activeConversationId = null,
                         activeMessages = emptyList(),
+                        activeMessageOrigins = emptyMap(),
                         errorMessage = null,
                     )
                 }
@@ -2740,6 +2833,7 @@ class CompanionRepository(
                     conversations = remaining,
                     activeConversationId = if (clearedActive) null else state.activeConversationId,
                     activeMessages = if (clearedActive) emptyList() else state.activeMessages,
+                    activeMessageOrigins = if (clearedActive) emptyMap() else state.activeMessageOrigins,
                     statusMessage = "Deleted ${idSet.size} chat(s) (demo).",
                 )
             }
@@ -2759,6 +2853,7 @@ class CompanionRepository(
                         activeConversationId = if (clearedActive) null else state.activeConversationId,
                         activeConversationTitle = if (clearedActive) "New chat" else state.activeConversationTitle,
                         activeMessages = if (clearedActive) emptyList() else state.activeMessages,
+                        activeMessageOrigins = if (clearedActive) emptyMap() else state.activeMessageOrigins,
                         statusMessage = if (deleteEverywhere) {
                             "Deleted ${idSet.size} chat(s) everywhere."
                         } else {
@@ -2807,6 +2902,7 @@ class CompanionRepository(
                     conversations = remaining,
                     activeConversationId = if (clearedActive) null else state.activeConversationId,
                     activeMessages = if (clearedActive) emptyList() else state.activeMessages,
+                    activeMessageOrigins = if (clearedActive) emptyMap() else state.activeMessageOrigins,
                     statusMessage = if (failed) "Some chats could not be deleted." else "Deleted ${deleted.size} chat(s).",
                 )
             }
@@ -3057,6 +3153,7 @@ class CompanionRepository(
                     pendingApprovals = state.pendingApprovals.filterNot { it.conversationId == conversationId },
                     activeConversationId = if (wasActive) null else state.activeConversationId,
                     activeMessages = if (wasActive) emptyList() else state.activeMessages,
+                    activeMessageOrigins = if (wasActive) emptyMap() else state.activeMessageOrigins,
                 )
             }
             return
@@ -3077,6 +3174,7 @@ class CompanionRepository(
                         activeConversationId = if (wasActive) null else state.activeConversationId,
                         activeConversationTitle = if (wasActive) "New chat" else state.activeConversationTitle,
                         activeMessages = if (wasActive) emptyList() else state.activeMessages,
+                        activeMessageOrigins = if (wasActive) emptyMap() else state.activeMessageOrigins,
                         statusMessage = if (deleteEverywhere) {
                             "Chat deleted everywhere."
                         } else {
@@ -3113,6 +3211,7 @@ class CompanionRepository(
                                 conversations = merged,
                                 activeConversationId = if (wasActive) null else state.activeConversationId,
                                 activeMessages = if (wasActive) emptyList() else state.activeMessages,
+                                activeMessageOrigins = if (wasActive) emptyMap() else state.activeMessageOrigins,
                             )
                         }
                     }
@@ -3852,8 +3951,10 @@ class CompanionRepository(
         )
         cacheStore.enqueueOutbox(item)
         _uiState.update { state ->
+            val queuedMsg = outboxToMessage(item)
             state.copy(
-                activeMessages = state.activeMessages + outboxToMessage(item),
+                activeMessages = state.activeMessages + queuedMsg,
+                activeMessageOrigins = state.activeMessageOrigins + (queuedMsg.id to TranscriptOrigin.Computer(creds.deviceId)),
                 pendingAttachments = emptyList(),
                 outbox = outboxForComputer(creds.deviceId),
                 statusMessage = "Queued for ${pending.computerName} — will run when it wakes up.",
@@ -4076,17 +4177,14 @@ class CompanionRepository(
             activeDirectJob = null
             activeDirectRunId = null
             runCatching { cacheStore.clearComputerData(cloudScopeIdFor(current)) }
+            runCatching { cacheStore.clearComputerData(LEGACY_STANDALONE_CLOUD_CACHE_ID) }
             cloudConversations = emptyList()
             cloudProjects = emptyList()
+            sanitizeOpenChatAfterCloudChangeLocked(credentialStore.loadCredentials())
             _uiState.update { state ->
-                val clearActive = state.activeConversationId != null &&
-                    computerConversations.none { it.id == state.activeConversationId }
                 state.copy(
                     conversations = computerConversations,
                     projects = computerProjects,
-                    activeConversationId = if (clearActive) null else state.activeConversationId,
-                    activeConversationTitle = if (clearActive) "New chat" else state.activeConversationTitle,
-                    activeMessages = if (clearActive) emptyList() else state.activeMessages,
                 )
             }
         }
@@ -4381,23 +4479,116 @@ class CompanionRepository(
                 )
             }
         } else {
+            synchronized(cloudStateLock) {
+                sanitizeOpenChatAfterCloudChangeLocked(creds)
+            }
             _uiState.update { state ->
-                val clearActive = state.activeConversationId != null &&
-                    rebuiltConvs.none { it.id == state.activeConversationId }
                 state.copy(
                     conversations = rebuiltConvs,
                     projects = rebuiltProjs,
-                    activeConversationId = if (clearActive) null else state.activeConversationId,
-                    activeConversationTitle = if (clearActive) "New chat" else state.activeConversationTitle,
-                    activeMessages = if (clearActive) emptyList() else state.activeMessages,
                     cloudSyncBusy = false,
                     pendingKeySyncConsentFromImport = false,
-                    pendingRouteSwitchPrompt = null,
-                    pendingOfflineCodePrompt = null,
                 )
             }
             applyCloudAccountToState(fresh, statusMessage = "Cleared Cloud Chat & Sync on this phone.")
         }
+    }
+
+    private fun sanitizeOpenChatAfterCloudChangeLocked(liveCreds: CompanionCredentials?) {
+        val compSummaryById = computerConversations.associateBy { it.id }
+        val activeHostId = liveCreds?.deviceId
+        val hostLabel = liveCreds?.hostName?.ifBlank { "your computer" } ?: "your computer"
+        _uiState.update { state ->
+            val openId = state.activeConversationId
+            if (openId == null) {
+                return@update state.copy(
+                    pendingRouteSwitchPrompt = null,
+                    pendingOfflineCodePrompt = null,
+                )
+            }
+            val compSummary = compSummaryById[openId]
+            if (compSummary == null) {
+                return@update state.copy(
+                    activeConversationId = null,
+                    activeConversationTitle = "New chat",
+                    activeMessages = emptyList(),
+                    activeMessageOrigins = emptyMap(),
+                    activeTranscriptReconnectPrompt = null,
+                    activeRunId = null,
+                    pendingRouteSwitchPrompt = null,
+                    pendingOfflineCodePrompt = null,
+                )
+            }
+            val expectedComputer = activeHostId?.let { TranscriptOrigin.Computer(it) }
+            val allConfirmedForActiveComputer = expectedComputer != null &&
+                state.activeMessages.isNotEmpty() &&
+                state.activeMessages.all { state.activeMessageOrigins[it.id] == expectedComputer }
+            if (allConfirmedForActiveComputer) {
+                return@update state.copy(
+                    pendingRouteSwitchPrompt = null,
+                    pendingOfflineCodePrompt = null,
+                )
+            }
+            val compDetail = liveCreds?.let { cacheStore.loadConversationForComputer(it.deviceId, openId) }
+            val keptComputer = if (expectedComputer != null) {
+                state.activeMessages.filter { state.activeMessageOrigins[it.id] == expectedComputer }
+            } else {
+                emptyList()
+            }
+            when {
+                compDetail != null && expectedComputer != null && compDetail.messages.isNotEmpty() -> {
+                    val knownIds = compDetail.messages.mapTo(mutableSetOf()) { it.id }
+                    val merged = compDetail.messages + keptComputer.filterNot { it.id in knownIds }
+                    state.copy(
+                        activeConversationTitle = compSummary.title,
+                        activeMessages = merged,
+                        activeMessageOrigins = stampedOrigins(merged, expectedComputer),
+                        activeTranscriptReconnectPrompt = null,
+                        activeRunId = null,
+                        pendingRouteSwitchPrompt = null,
+                        pendingOfflineCodePrompt = null,
+                    )
+                }
+                expectedComputer != null && keptComputer.isNotEmpty() -> {
+                    state.copy(
+                        activeConversationTitle = compSummary.title,
+                        activeMessages = keptComputer,
+                        activeMessageOrigins = stampedOrigins(keptComputer, expectedComputer),
+                        activeTranscriptReconnectPrompt = null,
+                        pendingRouteSwitchPrompt = null,
+                        pendingOfflineCodePrompt = null,
+                    )
+                }
+                else -> {
+                    state.copy(
+                        activeConversationTitle = compSummary.title,
+                        activeMessages = emptyList(),
+                        activeMessageOrigins = emptyMap(),
+                        activeTranscriptReconnectPrompt = "Reconnect to $hostLabel to load messages.",
+                        activeRunId = null,
+                        pendingRouteSwitchPrompt = null,
+                        pendingOfflineCodePrompt = null,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun verifiedDirectSendMessagesLocked(
+        stateSnapshot: CompanionUiState,
+        account: CloudAccountVaultV1,
+        creds: CompanionCredentials?,
+    ): Pair<List<ChatMessageDto>, Map<String, TranscriptOrigin>> {
+        val currentNs = vaultNamespaceIdFor(account.recoveryKey)
+        val kept = stateSnapshot.activeMessages.filter { msg ->
+            when (val origin = stateSnapshot.activeMessageOrigins[msg.id]) {
+                null, TranscriptOrigin.Empty, TranscriptOrigin.Demo -> false
+                is TranscriptOrigin.Computer -> creds != null && origin.hostId == creds.deviceId
+                is TranscriptOrigin.Cloud -> origin.accountId == account.deviceId && origin.vaultNamespaceId == currentNs
+            }
+        }
+        val keptOrigins = pruneOrigins(kept, stateSnapshot.activeMessageOrigins)
+        return kept to keptOrigins
     }
 
     private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
@@ -4616,22 +4807,35 @@ class CompanionRepository(
         } else {
             stateSnapshot.activeConversationTitle
         }
-        val historyTurns = stateSnapshot.activeMessages
-            .filter { it.role == "user" || it.role == "assistant" }
-            .filter { it.content.isNotBlank() }
-            .map { DirectChatTurn(role = it.role, content = it.content) } +
-            DirectChatTurn(role = "user", content = effectivePrompt)
-
         val startedAccountGen = cloudAccountGeneration.get()
         val startedDeviceId = account.deviceId
+        val startedVaultNs = vaultNamespaceIdFor(account.recoveryKey)
+        val creds = credentialStore.loadCredentials()
         // Direct Cloud Chat always persists strictly to this cloud identity's scope (never the paired computer's scope).
         val startedCloudScopeId = cloudScopeIdFor(account)
+        val (confirmedBaseMessages, confirmedBaseOrigins) = synchronized(cloudStateLock) {
+            verifiedDirectSendMessagesLocked(stateSnapshot, account, creds)
+        }
+        val historyTurns = confirmedBaseMessages
+            .filter { it.role == "user" || it.role == "assistant" }
+            .filter { it.content.isNotBlank() }
+            .map { DirectChatTurn(role = it.role, content = stripCitationMarkers(it.content)) } +
+            DirectChatTurn(role = "user", content = effectivePrompt)
+
+        val cloudOrigin = TranscriptOrigin.Cloud(startedDeviceId, startedVaultNs)
         activeDirectRunId = runId
         _uiState.update { state ->
+            val nextMessages = confirmedBaseMessages + userMsg + placeholderAssistant
+            val nextOrigins = confirmedBaseOrigins + mapOf(
+                userMsg.id to cloudOrigin,
+                placeholderAssistant.id to cloudOrigin,
+            )
             state.copy(
                 activeConversationId = convId,
                 activeConversationTitle = nextTitle,
-                activeMessages = state.activeMessages + userMsg + placeholderAssistant,
+                activeMessages = nextMessages,
+                activeMessageOrigins = nextOrigins,
+                activeTranscriptReconnectPrompt = null,
                 activeRunId = runId,
                 cloudChatActive = true,
                 errorMessage = null,
@@ -4642,7 +4846,7 @@ class CompanionRepository(
         activeDirectJob = scope.launch {
             try {
                 val systemParts = mutableListOf(
-                    "You are Teyrin running in direct mobile Cloud Chat. Answer clearly and concisely.",
+                    "You are Teyrin running in direct mobile Cloud Chat (no live web search or local file tools in this mode). Answer clearly and concisely, do not claim to have searched the web, and never emit [[cite:...]] or [source] markers.",
                 )
                 if (stateSnapshot.preferences.locationSharingEnabled && !stateSnapshot.isIncognito) {
                     val approx = runCatching { locationSource?.readApproximateLocation() }.getOrNull()
@@ -4651,24 +4855,27 @@ class CompanionRepository(
                         systemParts.add(approx.toPromptContextLine())
                     }
                 }
-                val finalReply = directAi.streamReply(
-                    providerId = providerId,
-                    modelId = modelId,
-                    messages = historyTurns,
-                    systemPrompt = systemParts.joinToString("\n"),
-                    billingUrl = account.billingUrl,
-                    authToken = authToken,
-                    onCallCreated = { call -> activeDirectCall = call },
-                    onDelta = { delta ->
-                        if (cloudAccountGeneration.get() != startedAccountGen) return@streamReply
-                        _uiState.update { state ->
-                            if (state.activeConversationId != convId) return@update state
-                            val updatedMessages = state.activeMessages.map { msg ->
-                                if (msg.id == assistantMsgId) msg.copy(content = msg.content + delta) else msg
+                val finalReply = stripCitationMarkers(
+                    directAi.streamReply(
+                        providerId = providerId,
+                        modelId = modelId,
+                        messages = historyTurns,
+                        systemPrompt = systemParts.joinToString("\n"),
+                        billingUrl = account.billingUrl,
+                        authToken = authToken,
+                        onCallCreated = { call -> activeDirectCall = call },
+                        onDelta = { delta ->
+                            if (cloudAccountGeneration.get() != startedAccountGen) return@streamReply
+                            val cleanDelta = stripCitationMarkers(delta)
+                            _uiState.update { state ->
+                                if (state.activeConversationId != convId) return@update state
+                                val updatedMessages = state.activeMessages.map { msg ->
+                                    if (msg.id == assistantMsgId) msg.copy(content = msg.content + cleanDelta) else msg
+                                }
+                                state.copy(activeMessages = updatedMessages)
                             }
-                            state.copy(activeMessages = updatedMessages)
-                        }
-                    },
+                        },
+                    ),
                 )
                 activeDirectCall = null
                 activeDirectJob = null
@@ -4709,8 +4916,14 @@ class CompanionRepository(
                         preview = finalReply.take(120),
                     )
                     val nextConversations = listOf(summary) + state.conversations.filterNot { it.id == convId }
+                    val nextOrigins = if (state.activeConversationId == convId) {
+                        pruneOrigins(replaced, (state.activeMessageOrigins - assistantMsgId) + (finalAssistantMsg.id to cloudOrigin))
+                    } else {
+                        state.activeMessageOrigins
+                    }
                     state.copy(
                         activeMessages = replaced,
+                        activeMessageOrigins = nextOrigins,
                         activeRunId = null,
                         conversations = nextConversations,
                     )
@@ -4747,7 +4960,14 @@ class CompanionRepository(
                 }
                 // Automatically push the encrypted conversation to Cloud Sync so Mac/Windows receive it.
                 if (latestAccount.syncEnabled && !latestAccount.recoveryKey.isNullOrBlank() && !latestAccount.licenceToken.isNullOrBlank()) {
-                    runCatching { pushSingleCloudConversation(latestAccount, detail) }
+                    runCatching {
+                        pushSingleCloudConversation(
+                            latestAccount,
+                            detail,
+                            expectedAccountId = startedDeviceId,
+                            expectedVaultNamespaceId = startedVaultNs,
+                        )
+                    }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 activeDirectCall = null
@@ -4756,7 +4976,11 @@ class CompanionRepository(
                 if (cloudAccountGeneration.get() == startedAccountGen) {
                     _uiState.update { state ->
                         val cleaned = state.activeMessages.filterNot { it.id == assistantMsgId && it.content.isBlank() }
-                        state.copy(activeMessages = cleaned, activeRunId = null)
+                        state.copy(
+                            activeMessages = cleaned,
+                            activeMessageOrigins = pruneOrigins(cleaned, state.activeMessageOrigins),
+                            activeRunId = null,
+                        )
                     }
                 }
                 throw cancelled
@@ -4769,6 +4993,7 @@ class CompanionRepository(
                         val cleaned = state.activeMessages.filterNot { it.id == assistantMsgId && it.content.isBlank() }
                         state.copy(
                             activeMessages = cleaned,
+                            activeMessageOrigins = pruneOrigins(cleaned, state.activeMessageOrigins),
                             activeRunId = null,
                             errorMessage = err.message ?: "Cloud Chat request failed.",
                         )
@@ -4903,6 +5128,8 @@ class CompanionRepository(
     private suspend fun pushSingleCloudConversation(
         account: CloudAccountVaultV1,
         detail: ConversationDetailDto,
+        expectedAccountId: String? = null,
+        expectedVaultNamespaceId: String? = null,
     ) {
         val setup = synchronized(cloudStateLock) {
             val startedGen = cloudAccountGeneration.get()
@@ -4911,6 +5138,8 @@ class CompanionRepository(
             val key = latest.recoveryKey ?: return
             val token = latest.licenceToken ?: return
             if (!latest.syncEnabled || key.isBlank() || token.isBlank()) return
+            if (expectedAccountId != null && latest.deviceId != expectedAccountId) return
+            if (expectedVaultNamespaceId != null && vaultNamespaceIdFor(key) != expectedVaultNamespaceId) return
             val recordKey = "conversation_delta:${detail.id}"
             val nextRev = (latest.knownRecordRevisions[recordKey] ?: 0) + 1
             val payload = buildJsonObject {
@@ -5269,6 +5498,29 @@ class CompanionRepository(
 
                 val visibleConvs = mergeVisibleConversations(computerConversations, cloudConversations, showCloud = true)
                 val visibleProjs = mergeVisibleProjects(computerProjects, cloudProjects, showCloud = true)
+                val openId = _uiState.value.activeConversationId
+                if (openId != null && openId in deletedConvIds) {
+                    sanitizeOpenChatAfterCloudChangeLocked(credentialStore.loadCredentials())
+                } else if (openId != null) {
+                    val pulledOpen = pulledConversations.firstOrNull { it.id == openId }
+                    if (pulledOpen != null) {
+                        val cloudOrigin = TranscriptOrigin.Cloud(live.deviceId, keys.namespaceId)
+                        _uiState.update { state ->
+                            if (state.activeConversationId != openId ||
+                                transcriptOriginSummary(state.activeMessages, state.activeMessageOrigins) is TranscriptOrigin.Computer
+                            ) {
+                                state
+                            } else {
+                                state.copy(
+                                    activeConversationTitle = pulledOpen.title,
+                                    activeMessages = pulledOpen.messages,
+                                    activeMessageOrigins = stampedOrigins(pulledOpen.messages, cloudOrigin),
+                                    activeTranscriptReconnectPrompt = null,
+                                )
+                            }
+                        }
+                    }
+                }
                 _uiState.update { state ->
                     state.copy(
                         conversations = visibleConvs,
@@ -5832,8 +6084,17 @@ class CompanionRepository(
                 else -> existing
             }
             list[targetIndex] = updated
+            val nextOrigins = state.activeMessageOrigins.toMutableMap()
+            val activeCreds = credentialStore.loadCredentials()
+            // Preserve the recorded origin of every earlier message; only stamp a genuinely new
+            // streamed reply message with the active computer origin.
+            if (idx < 0 && activeCreds != null && !state.isDemoMode) {
+                nextOrigins[updated.id] = TranscriptOrigin.Computer(activeCreds.deviceId)
+            }
             state.copy(
                 activeMessages = list,
+                activeMessageOrigins = pruneOrigins(list, nextOrigins),
+                activeTranscriptReconnectPrompt = null,
                 activeRunId = if (eventType == "chat.completed") null else runId,
             )
         }

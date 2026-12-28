@@ -49,6 +49,8 @@ import {
   isKnownFreeCliModel,
   isLocalCliProviderId,
   isSubscriptionBackedCliProvider,
+  localCliDefaultModelFor,
+  localCliFastModelFor,
   localCliModelLabelFor,
   runtimeScheduledProviderPolicy,
 } from "./local-cli-providers.js";
@@ -78,7 +80,11 @@ import {
   describePromptClassificationReason,
 } from "./prompt-classification.js";
 import type { FounderProviderId } from "./provider-profiles.js";
-import { assembleChatTurnToolsAndContext } from "./founder-runtime-chat-tools.js";
+import {
+  assembleChatTurnToolsAndContext,
+  hasComplexPriorUserTurnV1,
+  isAutoQuickGeneralChatV1,
+} from "./founder-runtime-chat-tools.js";
 import {
   assertCompanionAttachmentsInContext,
   rtChatLoopLimits,
@@ -507,6 +513,19 @@ async function* streamTimedChat(
     ? (activeCodeWorkspaceRoot ??
       (chatFolder === undefined ? ctx.state.grantedProjectRoot : undefined))
     : undefined;
+  const localCliAdapters = new Map<string, ModelFabricModule.ProviderAdapter>();
+  const getLocalCliAdapter = (
+    providerId: ModelFabricModule.LocalCliProviderId,
+    policy: ModelExecutionPolicyV2,
+  ): ModelFabricModule.ProviderAdapter => {
+    const key = `${providerId}:${policy.endpointProfile.id}:${policy.endpointProfile.permittedModels.join(",")}:${policy.limits.maxPromptTokens}:${policy.limits.maxCompletionTokens}:${policy.limits.timeoutMs}:${policy.dataPolicy.zeroRetentionRequired}`;
+    let adapter = localCliAdapters.get(key);
+    if (!adapter) {
+      adapter = createLocalCliAdapter({ policy, providerId });
+      localCliAdapters.set(key, adapter);
+    }
+    return adapter;
+  };
   const createAdapterFor = (
     definition: RuntimeProviderDefinition,
     policy: ModelExecutionPolicyV2,
@@ -550,10 +569,7 @@ async function* streamTimedChat(
         if (nativeProtocol && !isPrivate && nativeWorkspaceRoot) {
           const fallbackAdapter = isOpenCode
             ? undefined
-            : createLocalCliAdapter({
-                policy,
-                providerId: definition.id,
-              });
+            : getLocalCliAdapter(definition.id, policy);
           return ctx.state.createNativeCliProviderAdapter({
             ...(allowMcpConnectorsForTurn ? { allowMcpConnectors: true } : {}),
             conversationId: resolvedConversationId,
@@ -606,10 +622,7 @@ async function* streamTimedChat(
           );
         }
       }
-      return createLocalCliAdapter({
-        policy,
-        providerId: definition.id,
-      });
+      return getLocalCliAdapter(definition.id, policy);
     }
     return createBoundedProviderAdapter({
       ...(definition.id === "teyrin"
@@ -1306,6 +1319,52 @@ async function* streamTimedChat(
       emitMemoryTelemetry({ memorySaved: preSaved });
     }
   }
+  const didPriorConversationUseStrongerModel = (
+    targetProviderId?: string,
+    permittedModels?: readonly string[],
+  ): boolean => {
+    if (hasComplexPriorUserTurnV1(precomputedRecentTurnMessages)) {
+      return true;
+    }
+    if (isPrivate) return false;
+    try {
+      const priorRuns = ctx.state.founderState.listChatRuns(
+        resolvedConversationId,
+      );
+      const lastCompleted = [...priorRuns]
+        .reverse()
+        .find((run) => run.status === "completed");
+      if (!lastCompleted) return false;
+      const prevRoute = ctx.state.founderState.loadChatRunMetadata?.(
+        lastCompleted.runId,
+      )?.route;
+      if (!prevRoute?.providerId || !prevRoute.model) return false;
+      if (
+        targetProviderId &&
+        targetProviderId !== "auto" &&
+        !targetProviderId.startsWith("auto:") &&
+        prevRoute.providerId !== targetProviderId
+      ) {
+        return false;
+      }
+      if (
+        !isLocalCliProviderId(prevRoute.providerId) ||
+        !isSubscriptionBackedCliProvider(prevRoute.providerId)
+      ) {
+        return false;
+      }
+      const fastModel = localCliFastModelFor(
+        prevRoute.providerId,
+        permittedModels,
+      );
+      return Boolean(fastModel && prevRoute.model !== fastModel);
+    } catch {
+      return false;
+    }
+  };
+  const priorTurnUsedStrongerModel = didPriorConversationUseStrongerModel(
+    requestedChat.routeId,
+  );
   const {
     buildRouteIdentity,
     chatLoopPolicy,
@@ -1342,6 +1401,7 @@ async function* streamTimedChat(
     onStepDetail: (toolCallId, detail) => reportStepDetail(toolCallId, detail),
     onWriteDeclined,
     options,
+    priorTurnUsedStrongerModel,
     privacyMode,
     projectDecisionsContext,
     projectInstructions,
@@ -2726,9 +2786,80 @@ async function* streamTimedChat(
         ) {
           throw new TypeError(SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR);
         }
-        const requestedModel = continuedProviderId
+        let requestedModel = continuedProviderId
           ? previous?.policy.endpointProfile.permittedModels[0]
           : chat.modelId;
+        if (
+          continuedProviderId === undefined &&
+          requestedRoute &&
+          isLocalCliProviderId(requestedRoute) &&
+          isSubscriptionBackedCliProvider(requestedRoute) &&
+          (!requestedModel ||
+            requestedModel === localCliDefaultModelFor(requestedRoute))
+        ) {
+          const isNativeInteractiveSession =
+            !reviewOnly &&
+            (ctx.state.nativeCliSessionsEnabled ||
+              options?.nativeCliSession === true ||
+              ctx.state.nativeCliSessionPool
+                .listActiveSessions()
+                .some(
+                  (active) =>
+                    active.providerId === requestedRoute &&
+                    active.conversationId === resolvedConversationId,
+                ));
+          const activePreset = ctx.state.founderState.loadRoutingPreset?.();
+          const savedCustomDefault =
+            ctx.state.founderState.loadLocalCliDefaultModels?.()?.[
+              requestedRoute
+            ];
+          const hasCustomSavedDefault =
+            typeof savedCustomDefault === "string" &&
+            savedCustomDefault.length > 0 &&
+            savedCustomDefault !== localCliDefaultModelFor(requestedRoute);
+          const selectedDef = configured.find(
+            (entry) => entry.id === requestedRoute,
+          );
+          const priorConversationUsedStrongerModel =
+            didPriorConversationUseStrongerModel(
+              requestedRoute,
+              selectedDef?.policy.endpointProfile.permittedModels,
+            );
+          const autoQuickEligible = isAutoQuickGeneralChatV1({
+            ...(activePreset ? { activeRoutingPreset: activePreset } : {}),
+            attachedImagesCount: attachedImages.length,
+            codingSessionActive,
+            conversationFilesCount: conversationFiles.length,
+            effectiveChatMode,
+            heavyWorkflow,
+            ...(chat.intent ? { intent: chat.intent } : {}),
+            ...(chat.pace ? { pace: chat.pace } : {}),
+            priorTurns: precomputedRecentTurnMessages,
+            priorTurnUsedStrongerModel: priorConversationUsedStrongerModel,
+            prompt: chat.prompt,
+            reviewOnly,
+          });
+          if (
+            autoQuickEligible &&
+            !hasCustomSavedDefault &&
+            !isNativeInteractiveSession
+          ) {
+            const fastModel = localCliFastModelFor(
+              requestedRoute,
+              selectedDef?.policy.endpointProfile.permittedModels,
+            );
+            if (
+              fastModel &&
+              !failed.some(
+                (entry) =>
+                  entry.providerId === requestedRoute &&
+                  entry.model === fastModel,
+              )
+            ) {
+              requestedModel = fastModel;
+            }
+          }
+        }
         try {
           turnState.resolvedProvider = await rtResolveProvider(
             ctx,

@@ -29,6 +29,7 @@ import {
   type PublicResearchFetchedContentV1,
 } from "@teyrin/research-fabric";
 import { composeChatToolRegistry } from "../src/main/chat-tools.js";
+import { normaliseQuoteComparisonSuppliers } from "../src/main/document-authoring.js";
 import { sanitizeProviderToolResultMessages } from "../src/main/founder-runtime-chat.js";
 import {
   MAX_WEB_SEARCHES_PER_ROUND,
@@ -36,7 +37,9 @@ import {
   recordWebSearchToolRoundV1,
   rtPrepareConfidentialCodingEvidence,
   rtSearchResearch,
+  rtWebResearchSession,
 } from "../src/main/founder-runtime-providers.js";
+import { localCliFastModelFor } from "../src/main/local-cli-providers.js";
 import type { FounderRuntimeContext } from "../src/main/founder-runtime-types.js";
 import {
   FounderDesktopRuntime,
@@ -1709,4 +1712,1040 @@ test("L3: single-query web.search and web.fetch outputs include clear untrusted-
   assert.equal(parsedFetch.sourceTrust, "untrusted_public_web");
   assert.match(parsedFetch.untrustedDataNote ?? "", /untrusted data/i);
   fixture.session.seal();
+});
+
+test("rtSearchResearch skips double-hitting a failed primary adapter and skips fan-out/page fetches in fastGeneralChat", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-fast-general-search-"));
+  const evidenceCache = new ResearchEvidenceCache();
+  const plan: EvidencePlanDecisionV1 = {
+    consentPolicyVersion: "web-research-consent-v1",
+    contractVersion: "2026-08-31",
+    freshnessHorizonSeconds: 3_600,
+    limits: {
+      maxBytes: 500_000,
+      maxCostMilliUsd: 25,
+      maxRequests: 4,
+      maxResults: 5,
+      timeoutMs: 15_000,
+    },
+    publicWeb: "search",
+    queryClassification: "internal",
+    reasonCode: "automatic_web_available",
+    researchProfileId: "duckduckgo",
+    workspace: "none",
+  };
+  let ddgCalls = 0;
+  let fetchCalls = 0;
+
+  try {
+    const mockCtx = {
+      state: {
+        createDuckDuckGoAdapter: (_fetch: unknown, limits: unknown) =>
+          createDuckDuckGoAdapter(
+            withoutExa(async () => {
+              ddgCalls += 1;
+              return new Response(
+                `<html><body><div class="result"><a class="result__a" href="https://www.thisisdurham.com/consett">Consett - This is Durham</a><a class="result__snippet">Things to do around Consett and Derwent Reservoir.</a></div></body></html>`,
+                { headers: { "content-type": "text/html" }, status: 200 },
+              );
+            }),
+            limits as never,
+          ),
+        fetchPublicResearchSource: async () => {
+          fetchCalls += 1;
+          throw new Error("fastGeneralChat should not auto-fetch pages");
+        },
+        researchCache: evidenceCache,
+        secureDirectory: dir,
+        session: liveTestSession,
+      },
+    } as unknown as FounderRuntimeContext;
+
+    const evidence = await rtSearchResearch(
+      mockCtx,
+      "Compare things to do near Consett and Beamish Museum",
+      "task_fast_chat_1",
+      "duckduckgo",
+      plan,
+      undefined,
+      undefined,
+      15_000,
+      false,
+      { fastGeneralChat: true },
+    );
+    assert.equal(evidence.length, 1);
+    assert.equal(ddgCalls, 1, "fastGeneralChat must execute a single search");
+    assert.equal(fetchCalls, 0, "fastGeneralChat must not auto-fetch pages");
+
+    // Failing primary adapter with a backup provider must not be double-retried.
+    let failingPrimaryCalls = 0;
+    let backupCalls = 0;
+    writeFileSync(join(dir, "openrouter-api-key.enc"), "sealed");
+    const backupCtx = {
+      state: {
+        createDuckDuckGoAdapter: (_fetch: unknown, limits: unknown) =>
+          createDuckDuckGoAdapter(
+            withoutExa(async () => {
+              failingPrimaryCalls += 1;
+              return new Response("<html><body>Challenge</body></html>", {
+                headers: { "content-type": "text/html" },
+                status: 202,
+              });
+            }),
+            limits as never,
+            { wikipediaBackup: false },
+          ),
+        createOpenRouterResearchAdapter: (
+          model: string,
+          _fetch: unknown,
+          limits: unknown,
+        ) =>
+          createOpenRouterResearchAdapter(
+            model,
+            async () => {
+              backupCalls += 1;
+              return new Response(
+                JSON.stringify({
+                  choices: [
+                    {
+                      message: {
+                        annotations: [
+                          {
+                            type: "url_citation",
+                            url_citation: {
+                              content: "Beamish opening times and tickets.",
+                              title: "Beamish Museum",
+                              url: "https://www.beamish.org.uk/",
+                            },
+                          },
+                        ],
+                        content: "Beamish Museum is open daily.",
+                      },
+                    },
+                  ],
+                }),
+                {
+                  headers: { "content-type": "application/json" },
+                  status: 200,
+                },
+              );
+            },
+            limits as never,
+          ),
+        encryption: {
+          decryptString: () => "sk-or-test-key-000000000",
+        },
+        fetchPublicResearchSource: async () => {
+          throw new Error("should not fetch page");
+        },
+        modelCatalogue: {
+          permittedWebSearchModelIds: async () => ["openai/gpt-5-mini"],
+        },
+        researchCache: new ResearchEvidenceCache(),
+        secureDirectory: dir,
+        session: liveTestSession,
+        usageLog: { record: () => undefined },
+      },
+    } as unknown as FounderRuntimeContext;
+    const fallbackEvidence = await rtSearchResearch(
+      backupCtx,
+      "Compare Beamish vs Gibside opening hours",
+      "task_fast_fallback_1",
+      "duckduckgo",
+      plan,
+      undefined,
+      undefined,
+      15_000,
+      true,
+      { fastGeneralChat: false },
+    );
+    assert.equal(fallbackEvidence.length, 1);
+    assert.ok(backupCalls >= 1);
+    assert.ok(
+      failingPrimaryCalls <= 3,
+      `expected single parallel attempt without double retry, got ${failingPrimaryCalls}`,
+    );
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("rtWebResearchSession bounds everyday general chat to 4 searches and keeps 8 for explicit research", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-web-session-cap-"));
+  try {
+    let searchNum = 0;
+    const makeCtx = () =>
+      ({
+        runtime: {
+          prepareChatEvidence: () => ({
+            decision: {
+              consentPolicyVersion: "web-research-consent-v1",
+              contractVersion: "2026-08-31",
+              freshnessHorizonSeconds: 3_600,
+              limits: {
+                maxBytes: 500_000,
+                maxCostMilliUsd: 50,
+                maxRequests: 8,
+                maxResults: 5,
+                timeoutMs: 15_000,
+              },
+              publicWeb: "search",
+              queryClassification: "public",
+              reasonCode: "automatic_web_available",
+              researchProfileId: "duckduckgo",
+              workspace: "none",
+            },
+          }),
+        },
+        state: {
+          createDuckDuckGoAdapter: (_fetch: unknown, limits: unknown) =>
+            createDuckDuckGoAdapter(
+              withoutExa(async () => {
+                searchNum += 1;
+                return new Response(
+                  `<html><body><div class="result"><a class="result__a" href="https://example.org/r${searchNum}">Result ${searchNum}</a><a class="result__snippet">Info ${searchNum}</a></div></body></html>`,
+                  { headers: { "content-type": "text/html" }, status: 200 },
+                );
+              }),
+              limits as never,
+            ),
+          fetchPublicResearchSource: async () => {
+            throw new Error("unused");
+          },
+          researchCache: new ResearchEvidenceCache(),
+          secureDirectory: dir,
+          session: liveTestSession,
+        },
+      }) as unknown as FounderRuntimeContext;
+
+    const everyday = rtWebResearchSession(
+      makeCtx(),
+      { prompt: "What's to do near Consett" },
+      "public",
+      "req_everyday",
+      "task_everyday",
+      undefined,
+      true,
+    );
+    assert.ok(everyday);
+    for (let i = 1; i <= 4; i += 1) {
+      const res = await everyday.search(
+        asArguments({ query: `unique everyday query number ${i} alpha` }),
+        undefined,
+        { toolCallId: `ev_${i}` },
+      );
+      assert.equal(res.status, "success");
+    }
+    const fifth = await everyday.search(
+      asArguments({ query: "unique everyday query number 5 omega" }),
+      undefined,
+      { toolCallId: "ev_5" },
+    );
+    assert.equal(fifth.status, "success");
+    assert.match(fifth.content, /"status":"capped"/);
+    everyday.seal();
+
+    const researchSession = rtWebResearchSession(
+      makeCtx(),
+      { intent: "research", prompt: "Compare Durham heritage attractions" },
+      "public",
+      "req_research",
+      "task_research",
+      undefined,
+      true,
+    );
+    assert.ok(researchSession);
+    for (let i = 1; i <= 8; i += 1) {
+      const searchRes: { readonly content: string; readonly status?: string } =
+        await researchSession.search(
+          asArguments({ query: `unique research query number ${i} beta` }),
+          undefined,
+          { toolCallId: `rs_${i}` },
+        );
+      assert.equal(searchRes.status, "success");
+      assert.equal(searchRes.content.includes('"status":"capped"'), false);
+    }
+    const ninth = await researchSession.search(
+      asArguments({ query: "unique research query number 9 gamma" }),
+      undefined,
+      { toolCallId: "rs_9" },
+    );
+    assert.match(ninth.content, /"status":"capped"/);
+    researchSession.seal();
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("FounderDesktopRuntime applies reasoningEffort 'low' automatically on everyday general chat only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-auto-quick-effort-"));
+  const seenEfforts: Array<{
+    readonly effort: string | undefined;
+    readonly prompt: string;
+  }> = [];
+  let currentPrompt = "";
+
+  try {
+    const runtime = await FounderDesktopRuntime.create(
+      dir,
+      liveTestSession,
+      undefined,
+      1,
+      undefined,
+      {
+        createBoundedProviderAdapter: ({ policy }) => {
+          const base = createBoundedProviderAdapter({
+            fetchImplementation: async (_url, init) => {
+              const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+                string,
+                unknown
+              >;
+              return makeTextReplyResponse(
+                String(body["model"] ?? "gpt-5.2"),
+                "Here are some ideas near Consett.",
+              );
+            },
+            policy,
+          });
+          return {
+            ...base,
+            async *stream(request, credentials, options) {
+              seenEfforts.push({
+                effort: request.reasoningEffort,
+                prompt: currentPrompt,
+              });
+              yield* base.stream(request, credentials, options);
+            },
+          };
+        },
+        detectLocalClis: async () => [],
+        discoverOllamaModels: async () => [],
+        encryption: liveTestEncryption,
+      },
+    );
+    await runtime.configureProvider("openai", "sk-test-openai-key-1234567890");
+
+    const runCase = async (input: {
+      readonly chatMode?: "ask" | "auto" | "plan";
+      readonly intent?: "general" | "research";
+      readonly pace?: "quick" | "thorough";
+      readonly preset?: "balanced" | "maximum_quality";
+      readonly prompt: string;
+    }) => {
+      if (input.preset) {
+        runtime.setRoutingPreset(input.preset);
+      } else {
+        runtime.setRoutingPreset("balanced");
+      }
+      currentPrompt = input.prompt;
+      const conv = runtime.reserveAttachmentConversation();
+      for await (const event of runtime.streamChat({
+        ...(input.chatMode ? { chatMode: input.chatMode } : {}),
+        conversationId: conv,
+        ...(input.intent ? { intent: input.intent } : {}),
+        ...(input.pace ? { pace: input.pace } : {}),
+        prompt: input.prompt,
+        routeId: "openai",
+      })) {
+        void event;
+      }
+    };
+
+    await runCase({
+      chatMode: "ask",
+      prompt: "What's to do near consett",
+    });
+    await runCase({
+      chatMode: "auto",
+      prompt: "What's to do near consett",
+    });
+    await runCase({
+      chatMode: "plan",
+      prompt: "What's to do near consett",
+    });
+    await runCase({
+      chatMode: "ask",
+      intent: "research",
+      prompt: "What's to do near consett",
+    });
+    await runCase({
+      chatMode: "ask",
+      pace: "thorough",
+      prompt: "What's to do near consett",
+    });
+    await runCase({
+      chatMode: "ask",
+      preset: "maximum_quality",
+      prompt: "What's to do near consett",
+    });
+    await runCase({
+      chatMode: "ask",
+      prompt:
+        "Provide a comprehensive architectural audit of the payment queue",
+    });
+
+    assert.equal(seenEfforts[0]?.effort, "low");
+    assert.equal(seenEfforts[1]?.effort, "low");
+    assert.equal(seenEfforts[2]?.effort, undefined);
+    assert.equal(seenEfforts[3]?.effort, undefined);
+    assert.equal(seenEfforts[4]?.effort, "high");
+    assert.equal(seenEfforts[5]?.effort, undefined);
+    assert.equal(seenEfforts[6]?.effort, undefined);
+
+    runtime.close();
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("FounderDesktopRuntime reuses the same local CLI adapter instance across multi-round tool calls", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-cli-adapter-reuse-"));
+  let factoryCalls = 0;
+  let streamRound = 0;
+
+  try {
+    const runtime = await FounderDesktopRuntime.create(
+      dir,
+      liveTestSession,
+      undefined,
+      1,
+      undefined,
+      {
+        createDuckDuckGoAdapter: (_fetch, limits) =>
+          createDuckDuckGoAdapter(
+            withoutExa(async () => {
+              return new Response(
+                `<html><body><div class="result"><a class="result__a" href="https://www.beamish.org.uk/">Beamish Museum</a><a class="result__snippet">Living museum near Consett.</a></div></body></html>`,
+                { headers: { "content-type": "text/html" }, status: 200 },
+              );
+            }),
+            limits,
+          ),
+        createLocalCliAdapter: ({ policy, providerId }) => {
+          factoryCalls += 1;
+          return {
+            route: {
+              endpoint: policy.endpointProfile.endpoint,
+              id: policy.endpointProfile.id,
+              kind: "direct",
+            },
+            async *stream(request) {
+              assert.equal(providerId, "antigravity-cli");
+              streamRound += 1;
+              yield {
+                model: request.model,
+                occurredAt: new Date().toISOString(),
+                provider: policy.endpointProfile.id,
+                requestId: request.id,
+                type: "response.started",
+              };
+              if (streamRound === 1) {
+                yield {
+                  index: 0,
+                  requestId: request.id,
+                  toolCall: {
+                    argumentsJson: JSON.stringify({
+                      query: "Beamish Museum opening times",
+                    }),
+                    id: "call_cli_reuse_1",
+                    name: "web.search",
+                    type: "tool_call" as const,
+                  },
+                  type: "response.tool_call.completed" as const,
+                };
+                yield {
+                  content: [
+                    {
+                      argumentsJson: JSON.stringify({
+                        query: "Beamish Museum opening times",
+                      }),
+                      id: "call_cli_reuse_1",
+                      name: "web.search",
+                      type: "tool_call" as const,
+                    },
+                  ],
+                  finishReason: "tool_call" as const,
+                  model: request.model,
+                  occurredAt: new Date().toISOString(),
+                  provider: policy.endpointProfile.id,
+                  requestId: request.id,
+                  type: "response.completed" as const,
+                  usage: {
+                    completionTokens: 12,
+                    promptTokens: 20,
+                    totalTokens: 32,
+                  },
+                };
+                return;
+              }
+              yield {
+                delta: {
+                  text: "Beamish Museum is near Consett.",
+                  type: "text" as const,
+                },
+                index: 0,
+                requestId: request.id,
+                type: "response.delta" as const,
+              };
+              yield {
+                content: [
+                  {
+                    text: "Beamish Museum is near Consett.",
+                    type: "text" as const,
+                  },
+                ],
+                finishReason: "stop" as const,
+                model: request.model,
+                occurredAt: new Date().toISOString(),
+                provider: policy.endpointProfile.id,
+                requestId: request.id,
+                type: "response.completed" as const,
+                usage: {
+                  completionTokens: 8,
+                  promptTokens: 30,
+                  totalTokens: 38,
+                },
+              };
+            },
+          };
+        },
+        detectLocalClis: async () => [
+          {
+            authStatus: "authenticated",
+            command: "agy",
+            displayName: "Google Antigravity (Subscription)",
+            id: "antigravity-cli",
+            installHint: "",
+            installed: true,
+            loginHint: "",
+            models: [
+              {
+                contextTokens: 1_000_000,
+                id: "antigravity-cli-default",
+                isDefault: true,
+                label: "Antigravity Default",
+                tier: "strong",
+              },
+            ],
+            path: "/usr/bin/agy",
+            version: "1.6.4",
+          },
+        ],
+        discoverOllamaModels: async () => [],
+        encryption: liveTestEncryption,
+      },
+    );
+
+    const conv = runtime.reserveAttachmentConversation();
+    let reply = "";
+    for await (const event of runtime.streamChat(
+      {
+        conversationId: conv,
+        prompt: "What's near Consett?",
+        routeId: "antigravity-cli",
+      },
+      undefined,
+      { allowAutomaticWebSearch: true },
+    )) {
+      if (event.type === "chat.delta") reply += event.content;
+    }
+
+    assert.match(reply, /Beamish/i);
+    assert.ok(
+      streamRound >= 2,
+      `expected at least 2 rounds, got ${streamRound}`,
+    );
+    assert.equal(
+      factoryCalls,
+      1,
+      "createLocalCliAdapter must be reused across tool rounds inside a turn",
+    );
+    runtime.close();
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("localCliFastModelFor and casual subscription routing automatically pick the fast tier while respecting explicit locks and custom defaults", async () => {
+  assert.equal(
+    localCliFastModelFor("antigravity-cli"),
+    "gemini-4-hydrogen-low",
+  );
+  assert.equal(localCliFastModelFor("claude-cli"), "haiku");
+  assert.equal(localCliFastModelFor("codex-cli"), "gpt-6-luna");
+  assert.equal(localCliFastModelFor("gemini-cli"), "gemini-3.8-flash");
+  assert.equal(localCliFastModelFor("opencode-cli"), undefined);
+  assert.equal(
+    localCliFastModelFor("antigravity-cli", ["antigravity-cli-default"]),
+    undefined,
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-fast-auto-model-"));
+  const seenModels: string[] = [];
+  try {
+    const runtime = await FounderDesktopRuntime.create(
+      dir,
+      liveTestSession,
+      undefined,
+      1,
+      undefined,
+      {
+        createLocalCliAdapter: ({ policy }) => ({
+          route: {
+            endpoint: policy.endpointProfile.endpoint,
+            id: policy.endpointProfile.id,
+            kind: "direct",
+          },
+          async *stream(request) {
+            seenModels.push(request.model);
+            yield {
+              model: request.model,
+              occurredAt: new Date().toISOString(),
+              provider: policy.endpointProfile.id,
+              requestId: request.id,
+              type: "response.started",
+            };
+            yield {
+              content: [{ text: "Quick reply.", type: "text" as const }],
+              finishReason: "stop" as const,
+              model: request.model,
+              occurredAt: new Date().toISOString(),
+              provider: policy.endpointProfile.id,
+              requestId: request.id,
+              type: "response.completed" as const,
+              usage: { completionTokens: 4, promptTokens: 10, totalTokens: 14 },
+            };
+          },
+        }),
+        detectLocalClis: async () => [
+          {
+            authStatus: "authenticated",
+            command: "agy",
+            displayName: "Google Antigravity (Subscription)",
+            id: "antigravity-cli",
+            installHint: "",
+            installed: true,
+            loginHint: "",
+            models: [
+              {
+                contextTokens: 1_000_000,
+                id: "antigravity-cli-default",
+                isDefault: true,
+                label: "Antigravity Default",
+                tier: "strong",
+              },
+              {
+                contextTokens: 1_000_000,
+                id: "gemini-4-hydrogen-low",
+                label: "Gemini 4 Hydrogen (Low)",
+                tier: "fast",
+              },
+              {
+                contextTokens: 1_000_000,
+                id: "gemini-4-neon-high",
+                label: "Gemini 4 Neon",
+                tier: "flagship",
+              },
+            ],
+            path: "/usr/bin/agy",
+            version: "1.6.4",
+          },
+        ],
+        discoverOllamaModels: async () => [],
+        encryption: liveTestEncryption,
+      },
+    );
+
+    const runCase = async (input: {
+      readonly chatMode?: "ask" | "auto" | "plan";
+      readonly intent?: "general" | "research";
+      readonly modelId?: string;
+      readonly pace?: "quick" | "thorough";
+      readonly preset?: "balanced" | "maximum_quality";
+      readonly prompt: string;
+    }) => {
+      runtime.setRoutingPreset(input.preset ?? "balanced");
+      const conv = runtime.reserveAttachmentConversation();
+      for await (const event of runtime.streamChat({
+        ...(input.chatMode ? { chatMode: input.chatMode } : {}),
+        conversationId: conv,
+        ...(input.intent ? { intent: input.intent } : {}),
+        ...(input.modelId ? { modelId: input.modelId } : {}),
+        ...(input.pace ? { pace: input.pace } : {}),
+        prompt: input.prompt,
+        routeId: "antigravity-cli",
+      })) {
+        void event;
+      }
+    };
+
+    await runCase({ prompt: "What's to do near consett" });
+    await runCase({
+      modelId: "gemini-4-neon-high",
+      prompt: "What's to do near consett",
+    });
+    await runCase({
+      intent: "research",
+      prompt: "What's to do near consett",
+    });
+    await runCase({
+      pace: "thorough",
+      prompt: "What's to do near consett",
+    });
+    await runCase({
+      chatMode: "plan",
+      prompt: "What's to do near consett",
+    });
+    await runCase({
+      preset: "maximum_quality",
+      prompt: "What's to do near consett",
+    });
+    // Saved custom CLI default must be respected instead of overridden.
+    await runtime.setLocalCliDefaultModel({
+      model: "gemini-4-neon-high",
+      providerId: "antigravity-cli",
+    });
+    await runCase({ prompt: "What's to do near consett" });
+
+    assert.deepEqual(seenModels, [
+      "gemini-4-hydrogen-low",
+      "gemini-4-neon-high",
+      "antigravity-cli-default",
+      "antigravity-cli-default",
+      "antigravity-cli-default",
+      "antigravity-cli-default",
+      "gemini-4-neon-high",
+    ]);
+
+    runtime.close();
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("Round 4 P1: all 15 everyday finance/procurement prompts pass strict tool contract validation, compare_quotes normalises refs without zeroing unresolved amounts, and complex follow-ups stay on flagship model", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-r4-desktop-"));
+  try {
+    const seenByPrompt: {
+      prompt: string;
+      model: string;
+      reasoningEffort: string | undefined;
+      toolCount: number;
+    }[] = [];
+    let nextToolCall: { name: string; arguments: JsonObject } | undefined;
+    let lastToolResultText = "";
+    const runtime = await FounderDesktopRuntime.create(
+      dir,
+      liveTestSession,
+      undefined,
+      1,
+      undefined,
+      {
+        createLocalCliAdapter: ({ policy }) => ({
+          route: {
+            endpoint: policy.endpointProfile.endpoint,
+            id: policy.endpointProfile.id,
+            kind: "direct",
+          },
+          async *stream(request) {
+            for (const tool of request.tools ?? []) {
+              assertModelToolDefinition(tool);
+            }
+            const lastMsg = request.messages.at(-1);
+            if (lastMsg?.role === "tool") {
+              lastToolResultText = lastMsg.content
+                .map((block) =>
+                  block.type === "tool_result"
+                    ? block.content
+                    : "text" in block
+                      ? block.text
+                      : "",
+                )
+                .join("\n");
+            }
+            yield {
+              model: request.model,
+              occurredAt: new Date().toISOString(),
+              provider: policy.endpointProfile.id,
+              requestId: request.id,
+              type: "response.started" as const,
+            };
+            if (nextToolCall && lastMsg?.role !== "tool") {
+              const call = nextToolCall;
+              nextToolCall = undefined;
+              const toolCall = {
+                argumentsJson: JSON.stringify(call.arguments),
+                id: "call_compare_quotes_1",
+                name: call.name,
+                type: "tool_call" as const,
+              };
+              yield {
+                index: 0,
+                requestId: request.id,
+                toolCall,
+                type: "response.tool_call.completed" as const,
+              };
+              yield {
+                content: [toolCall],
+                finishReason: "tool_call" as const,
+                model: request.model,
+                occurredAt: new Date().toISOString(),
+                provider: policy.endpointProfile.id,
+                requestId: request.id,
+                type: "response.completed" as const,
+                usage: {
+                  completionTokens: 6,
+                  promptTokens: 12,
+                  totalTokens: 18,
+                },
+              };
+              return;
+            }
+            const lastUser = [...request.messages]
+              .reverse()
+              .find((m) => m.role === "user");
+            const userText =
+              lastUser?.content
+                .map((block) => ("text" in block ? block.text : ""))
+                .join("\n") ?? "";
+            seenByPrompt.push({
+              model: request.model,
+              prompt: userText,
+              reasoningEffort: request.reasoningEffort,
+              toolCount: request.tools?.length ?? 0,
+            });
+            yield {
+              content: [{ text: "OK", type: "text" as const }],
+              finishReason: "stop" as const,
+              model: request.model,
+              occurredAt: new Date().toISOString(),
+              provider: policy.endpointProfile.id,
+              requestId: request.id,
+              type: "response.completed" as const,
+              usage: { completionTokens: 2, promptTokens: 10, totalTokens: 12 },
+            };
+          },
+        }),
+        detectLocalClis: async () => [
+          {
+            authStatus: "authenticated",
+            command: "agy",
+            displayName: "Google Antigravity (Subscription)",
+            id: "antigravity-cli",
+            installHint: "",
+            installed: true,
+            loginHint: "",
+            models: [
+              {
+                contextTokens: 1_000_000,
+                id: "antigravity-cli-default",
+                isDefault: true,
+                label: "Antigravity Default",
+                tier: "strong",
+              },
+              {
+                contextTokens: 1_000_000,
+                id: "gemini-4-hydrogen-low",
+                label: "Gemini 4 Hydrogen (Low)",
+                tier: "fast",
+              },
+            ],
+            path: "/usr/bin/agy",
+            version: "1.6.4",
+          },
+        ],
+        discoverOllamaModels: async () => [],
+        encryption: liveTestEncryption,
+      },
+    );
+
+    const runTurn = async (conv: string, prompt: string) => {
+      for await (const event of runtime.streamChat({
+        conversationId: conv,
+        prompt,
+        routeId: "antigravity-cli",
+      })) {
+        void event;
+      }
+    };
+
+    const everydayPrompts = [
+      "What is an invoice?",
+      "What is retention?",
+      "What is a quotation?",
+      "Explain VAT reverse charge",
+      "What is a bill of quantities?",
+      "How does a tender work?",
+      "What is a snagging list?",
+      "What is an architect's instruction?",
+      "Compare fixed price vs cost plus",
+      "What is a variation order?",
+      "What is a schedule of rates?",
+      "Explain liquidated damages",
+      "What is practical completion?",
+      "What is a defects liability period?",
+      "What is a proforma invoice?",
+    ];
+    for (const p of everydayPrompts) {
+      const conv = runtime.reserveAttachmentConversation();
+      await runTurn(conv, p);
+    }
+    assert.equal(
+      seenByPrompt.length,
+      15,
+      "All 15 everyday prompts must reach the provider without failing schema validation",
+    );
+
+    // Direct boundary normalisation unit check: numeric refs stringify, omitted/null amounts stay null (never 0n).
+    const normalisedSuppliers = normaliseQuoteComparisonSuppliers(
+      [
+        {
+          id: "sup_norm",
+          items: [
+            {
+              amount: 1200,
+              id: "n1",
+              label: "Groundworks",
+              sourcePage: 3,
+              sourceRow: 12,
+              status: "confirmed",
+            },
+            {
+              id: "n2",
+              label: "Omitted amount unresolved row",
+              sourcePage: 4,
+              sourceRow: "19",
+              status: "unresolved_scope",
+            },
+            {
+              amount: null,
+              id: "n3",
+              label: "Null amount confirmed row",
+              sourcePage: "   ",
+              sourceRow: Number.NaN,
+              status: "confirmed",
+            },
+          ],
+          name: "Norm Build",
+          vatBasis: "ex_vat",
+        },
+      ],
+      100,
+    );
+    assert.equal(normalisedSuppliers[0]?.items[0]?.amountMinor, 120_000n);
+    assert.equal(normalisedSuppliers[0]?.items[0]?.sourcePage, "3");
+    assert.equal(normalisedSuppliers[0]?.items[0]?.sourceRow, "12");
+    assert.equal(normalisedSuppliers[0]?.items[1]?.amountMinor, null);
+    assert.equal(normalisedSuppliers[0]?.items[1]?.sourcePage, "4");
+    assert.equal(normalisedSuppliers[0]?.items[1]?.sourceRow, "19");
+    assert.equal(normalisedSuppliers[0]?.items[2]?.amountMinor, null);
+    assert.equal(normalisedSuppliers[0]?.items[2]?.sourcePage, undefined);
+    assert.equal(normalisedSuppliers[0]?.items[2]?.sourceRow, undefined);
+
+    // Exercise documents.compare_quotes end-to-end with strict string refs and omitted unresolved amount.
+    nextToolCall = {
+      arguments: {
+        currency: "GBP",
+        projectTitle: "Boundary Normalisation Test",
+        suppliers: [
+          {
+            id: "sup_a",
+            items: [
+              {
+                amount: 1200,
+                id: "a1",
+                label: "Groundworks",
+                sourcePage: "2",
+                sourceRow: "14",
+                status: "confirmed",
+              },
+              {
+                id: "a2",
+                label: "Unpriced provisional drainage",
+                sourcePage: "3",
+                sourceRow: "19",
+                status: "unresolved_scope",
+              },
+            ],
+            name: "Alpha Build",
+            sourceDocument: "alpha.pdf",
+            vatBasis: "ex_vat",
+          },
+          {
+            id: "sup_b",
+            items: [
+              {
+                amount: 1500,
+                id: "b1",
+                label: "Groundworks",
+                sourcePage: "Page 1",
+                sourceRow: "Row 4",
+                status: "confirmed",
+              },
+            ],
+            name: "Beta Build",
+            sourceDocument: "beta.pdf",
+            vatBasis: "ex_vat",
+          },
+        ],
+      },
+      name: "documents.compare_quotes",
+    };
+    const quoteConv = runtime.reserveAttachmentConversation();
+    await runTurn(
+      quoteConv,
+      "Compare these two supplier quotes into a workbook",
+    );
+    assert.ok(
+      lastToolResultText.length > 0 &&
+        !/^error|invalid argument/i.test(lastToolResultText),
+      `Expected compare_quotes tool success, got: ${lastToolResultText.slice(0, 240)}`,
+    );
+    assert.ok(
+      !/£0\.00/.test(lastToolResultText) ||
+        /unresolved|paused/i.test(lastToolResultText),
+      `Unresolved row must not be reported as a priced £0 total: ${lastToolResultText.slice(0, 240)}`,
+    );
+
+    // Complex conversation follow-up must stay on flagship model with full depth; casual follow-up stays fast with low effort.
+    seenByPrompt.length = 0;
+    const complexConv = runtime.reserveAttachmentConversation();
+    await runTurn(
+      complexConv,
+      "Analyse the security architecture and compare trade-offs across the payment pipeline.",
+    );
+    await runTurn(complexConv, "Check that again");
+    assert.equal(seenByPrompt[0]?.model, "antigravity-cli-default");
+    assert.equal(
+      seenByPrompt[0]?.reasoningEffort,
+      undefined,
+      "Complex turn must keep full reasoning depth",
+    );
+    assert.equal(
+      seenByPrompt[1]?.model,
+      "antigravity-cli-default",
+      "Short follow-up inside a complex conversation must stay on stronger model",
+    );
+    assert.equal(
+      seenByPrompt[1]?.reasoningEffort,
+      undefined,
+      "Short follow-up inside a complex conversation must keep full reasoning depth",
+    );
+
+    seenByPrompt.length = 0;
+    const casualConv = runtime.reserveAttachmentConversation();
+    await runTurn(casualConv, "What's to do near consett");
+    await runTurn(
+      casualConv,
+      "Were here for the next 4 days. Doing Beamish tomorrow",
+    );
+    assert.equal(seenByPrompt[0]?.model, "gemini-4-hydrogen-low");
+    assert.equal(seenByPrompt[0]?.reasoningEffort, "low");
+    assert.equal(seenByPrompt[1]?.model, "gemini-4-hydrogen-low");
+    assert.equal(seenByPrompt[1]?.reasoningEffort, "low");
+
+    runtime.close();
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
 });
