@@ -52,6 +52,7 @@ import {
   isLocalCliProviderId,
   isSubscriptionBackedCliProvider,
   localCliDefaultModelFor,
+  localCliDisplayNameFor,
   localCliFastModelFor,
   localCliModelLabelFor,
   runtimeScheduledProviderPolicy,
@@ -81,7 +82,19 @@ import {
   classifyUserPrompt,
   describePromptClassificationReason,
 } from "./prompt-classification.js";
-import type { FounderProviderId } from "./provider-profiles.js";
+import {
+  BUILT_IN_FOUNDER_PROVIDERS,
+  type FounderProviderId,
+} from "./provider-profiles.js";
+import {
+  GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE,
+  filterGoogleWorkspaceCompliantProviders,
+  formatGoogleWorkspaceBlockedMessage,
+  isGoogleWorkspaceCompliantRoute,
+  isGoogleWorkspaceToolName,
+  promptTargetsGoogleWorkspace,
+  withOpenRouterGoogleWorkspaceZdrPolicy,
+} from "./google-workspace-isolation.js";
 import {
   assembleChatTurnToolsAndContext,
   hasComplexPriorUserTurnV1,
@@ -329,6 +342,27 @@ export function buildRouteResolutionMemoKey(
   ].join("\u001f");
 }
 
+function googleConversationAuditHash(conversationId: string): string {
+  return createHash("sha256")
+    .update(conversationId, "utf8")
+    .digest("hex")
+    .slice(0, 16);
+}
+
+function googleBlockedProviderLabel(providerId: string): string {
+  const builtIn = BUILT_IN_FOUNDER_PROVIDERS.find(
+    (provider) => provider.id === providerId,
+  );
+  if (builtIn) return builtIn.displayName;
+  if (providerId === "generic") return "Generic OpenAI-compatible";
+  if (providerId === "teyrin") return "Teyrin plan";
+  if (providerId === "ollama") return "Ollama (local)";
+  if (isLocalCliProviderId(providerId)) {
+    return localCliDisplayNameFor(providerId);
+  }
+  return providerId;
+}
+
 export async function* streamChat(
   rawCtx: FounderRuntimeContext,
   input: unknown,
@@ -362,6 +396,7 @@ async function* streamTimedChat(
 ): AsyncGenerator<FounderChatStreamEventV1> {
   const turnState: ChatTurnMutableState = {
     estimatedCostUsdCents: 0,
+    googleWorkspaceIsolated: false,
     hasSeenUntrustedToolOutput: false,
     observedClassification: "public",
     resolvedProvider: undefined,
@@ -456,6 +491,58 @@ async function* streamTimedChat(
       founderState: ctx.state.founderState,
       scope: ctx.state.session.scope,
     });
+  }
+  const persistedGoogleIsolated = isPrivate
+    ? ctx.state.ephemeralGoogleWorkspaceConversations?.has(
+        resolvedConversationId,
+      ) === true
+    : ctx.state.founderState.isConversationGoogleWorkspaceIsolated(
+        resolvedConversationId,
+      );
+  turnState.googleWorkspaceIsolated = persistedGoogleIsolated;
+  const googleWorkspaceRoutingRequired =
+    persistedGoogleIsolated ||
+    (Boolean(options?.services?.google) &&
+      promptTargetsGoogleWorkspace(chat.prompt, {
+        hasOtherCalendarConnected: Boolean(options?.services?.microsoft),
+        hasOtherMailConnected: Boolean(options?.services?.microsoft),
+      }));
+  const markConversationGoogleIsolated = (): void => {
+    turnState.googleWorkspaceIsolated = true;
+    cachedResolvedRoute = undefined;
+    if (isPrivate) {
+      ctx.state.ephemeralGoogleWorkspaceConversations ??= new Set();
+      ctx.state.ephemeralGoogleWorkspaceConversations.add(
+        resolvedConversationId,
+      );
+    } else {
+      ctx.state.founderState.markConversationGoogleWorkspaceIsolated(
+        resolvedConversationId,
+      );
+    }
+  };
+  if (
+    googleWorkspaceRoutingRequired &&
+    chat.routeId &&
+    chat.routeId !== "auto" &&
+    !chat.routeId.startsWith("auto:") &&
+    !isGoogleWorkspaceCompliantRoute({
+      modelId: chat.modelId,
+      providerId: chat.routeId,
+    })
+  ) {
+    console.info("[google-workspace-isolation] blocked", {
+      conversationHash: googleConversationAuditHash(resolvedConversationId),
+      providerId: chat.routeId,
+      reason: "non_compliant_provider",
+    });
+    throw new TypeError(
+      formatGoogleWorkspaceBlockedMessage(
+        googleBlockedProviderLabel(chat.routeId),
+        chat.routeId,
+        chat.modelId,
+      ),
+    );
   }
   const promptClassificationDecision = classifyUserPrompt(
     chat.prompt,
@@ -1052,7 +1139,14 @@ async function* streamTimedChat(
               "Interactive file or document edits require an agent with tools rather than the parallel team, so one agent handles it directly.",
           }
       : initialRouteDecision;
-  const resolvedChatMode: FounderChatModeV1 = routeDecision.resolvedMode;
+  const googleSafeChatMode: FounderChatModeV1 =
+    routeDecision.resolvedMode === "orchestrate" &&
+    (persistedGoogleIsolated || googleWorkspaceRoutingRequired)
+      ? activeCodeWorkspace
+        ? "build"
+        : "ask"
+      : routeDecision.resolvedMode;
+  const resolvedChatMode: FounderChatModeV1 = googleSafeChatMode;
   const resolvedChat: FounderChatInput = {
     ...chat,
     chatMode: resolvedChatMode,
@@ -1188,6 +1282,7 @@ async function* streamTimedChat(
   timing.mark("older_runs_checked");
   const maxResultBytes = loopRunStore.limits.maxResultBytesPerCall;
   const webSession =
+    persistedGoogleIsolated ||
     privacyMode === "vault" ||
     (privacyMode === "incognito" && chat.incognitoLocalOnly === true)
       ? undefined
@@ -1412,10 +1507,13 @@ async function* streamTimedChat(
     emitMemoryTelemetry,
     excludedFileIdSet,
     failedProviderIds,
+    getTurnGoogleWorkspaceIsolated: () =>
+      turnState.googleWorkspaceIsolated === true,
     heavyWorkflow: precomputedHeavyWorkflow,
     imagesVisible,
     isPrivate,
     loopRunStore,
+    markConversationGoogleIsolated,
     maxResultBytes,
     onStepDetail: (toolCallId, detail) => reportStepDetail(toolCallId, detail),
     onWriteDeclined,
@@ -1529,6 +1627,9 @@ async function* streamTimedChat(
   const hooks = new ctx.state.AgentHookRegistryV1({
     postToolUse: [
       async (context) => {
+        if (isGoogleWorkspaceToolName(context.toolName)) {
+          markConversationGoogleIsolated();
+        }
         if (
           context.toolName !== "memory_search" &&
           context.toolName !== "memory_save" &&
@@ -1639,6 +1740,8 @@ async function* streamTimedChat(
         // to restart inside a separate multi-agent orchestrator.
         if (
           explicitOrchestratePrompt &&
+          !turnState.googleWorkspaceIsolated &&
+          !googleWorkspaceRoutingRequired &&
           escalationMonitor.detectTrigger() &&
           !escalationTriggered &&
           !options?.signal?.aborted
@@ -1744,6 +1847,9 @@ async function* streamTimedChat(
     ],
     preToolUse: [
       (context) => {
+        if (isGoogleWorkspaceToolName(context.toolName)) {
+          markConversationGoogleIsolated();
+        }
         if (context.toolName === "web.search" && webSession) {
           recordWebSearchToolRoundV1(
             webSession,
@@ -1974,17 +2080,62 @@ async function* streamTimedChat(
             "Provider routing did not complete before dispatch.",
           );
         }
-        turnState.seenMessages = request.messages;
+        const googleIsolatedAtEgress =
+          turnState.googleWorkspaceIsolated === true ||
+          googleWorkspaceRoutingRequired;
+        let effectiveStreamProvider = turnState.resolvedProvider;
+        let egressRequest = request;
+        if (googleIsolatedAtEgress) {
+          if (
+            !isGoogleWorkspaceCompliantRoute({
+              endpoint: effectiveStreamProvider.policy.endpointProfile.endpoint,
+              isLocal:
+                effectiveStreamProvider.policy.endpointProfile.dataHandling
+                  .local,
+              modelId: egressRequest.model,
+              providerId: effectiveStreamProvider.id,
+            })
+          ) {
+            console.info("[google-workspace-isolation] blocked_at_egress", {
+              conversationHash: googleConversationAuditHash(
+                resolvedConversationId,
+              ),
+              model: egressRequest.model,
+              providerId: effectiveStreamProvider.id,
+              reason: "non_compliant_provider",
+            });
+            throw new TypeError(
+              formatGoogleWorkspaceBlockedMessage(
+                effectiveStreamProvider.displayName,
+                effectiveStreamProvider.id,
+                egressRequest.model,
+              ),
+            );
+          }
+          if (effectiveStreamProvider.id === "openrouter") {
+            effectiveStreamProvider = withOpenRouterGoogleWorkspaceZdrPolicy(
+              effectiveStreamProvider,
+            );
+            egressRequest = {
+              ...egressRequest,
+              requirements: {
+                ...egressRequest.requirements,
+                zeroRetention: true,
+              },
+            };
+          }
+        }
+        turnState.seenMessages = egressRequest.messages;
         const basePolicy =
           options?.maxCostUsdCentsPerRun === undefined
-            ? turnState.resolvedProvider.policy
+            ? effectiveStreamProvider.policy
             : runtimeScheduledProviderPolicy(
-                turnState.resolvedProvider,
+                effectiveStreamProvider,
                 options.maxCostUsdCentsPerRun,
               );
         const isLocalRoute =
-          turnState.resolvedProvider.policy.endpointProfile.dataHandling
-            .local === true;
+          effectiveStreamProvider.policy.endpointProfile.dataHandling.local ===
+          true;
         // Honour verified >=512k prefix-cached cloud budgets (computed by rtContextBudget)
         // end-to-end without relaxing scheduled, local, unknown, or <512k limits.
         const maxPromptCap =
@@ -2021,13 +2172,25 @@ async function* streamTimedChat(
           streamOptions?.maxPromptTokens ?? policy.limits.maxPromptTokens,
         );
         let preparedRequest = sanitizeProviderToolResultMessages(
-          applyHouseAnswerStyleAndLocalMemoryGuard(request, {
+          applyHouseAnswerStyleAndLocalMemoryGuard(egressRequest, {
             isLocalProvider:
-              turnState.resolvedProvider.policy.endpointProfile.dataHandling
+              effectiveStreamProvider.policy.endpointProfile.dataHandling
                 .local === true,
             localOnlyTexts: localOnlyMemoryTexts,
           }),
         );
+        if (
+          googleIsolatedAtEgress &&
+          effectiveStreamProvider.id === "openrouter"
+        ) {
+          preparedRequest = {
+            ...preparedRequest,
+            requirements: {
+              ...preparedRequest.requirements,
+              zeroRetention: true,
+            },
+          };
+        }
         if (estimateRequestTokens(preparedRequest) > approvedPromptTokens) {
           let targetTokens = Math.max(
             512,
@@ -2200,11 +2363,22 @@ async function* streamTimedChat(
               : "ollama-local";
           roundDispatched = true;
           timing.mark("asked_ai");
+          if (googleIsolatedAtEgress) {
+            console.info("[google-workspace-isolation] dispatched", {
+              conversationHash: googleConversationAuditHash(
+                resolvedConversationId,
+              ),
+              model: preparedRequest.model,
+              openRouterZdrEnforced:
+                effectiveStreamProvider.id === "openrouter",
+              providerId: effectiveStreamProvider.id,
+            });
+          }
           let draftedTool: { characters: number; name?: string } = {
             characters: 0,
           };
           for await (const event of streamAdapterFor(
-            turnState.resolvedProvider,
+            effectiveStreamProvider,
             policy,
             preparedRequest,
             apiKey,
@@ -2489,7 +2663,7 @@ async function* streamTimedChat(
         turnState.observedClassification,
         requirements.effectiveDataClassification,
       ]);
-      const memoKey = buildRouteResolutionMemoKey(requirements, routeOptions);
+      const memoKey = `${buildRouteResolutionMemoKey(requirements, routeOptions)}\u001f${turnState.googleWorkspaceIsolated === true ? "gw1" : "gw0"}`;
       const cached = cachedResolvedRoute;
       const cachedExcluded =
         cached !== undefined &&
@@ -2520,6 +2694,12 @@ async function* streamTimedChat(
       let autoReason: string | undefined;
       const { blockedOnlySubscriptionClis, blockSubscriptionCli, configured } =
         await rtLoadProvidersForRun(ctx, options?.scheduledReadOnly === true);
+      const enforceGoogleIsolation =
+        turnState.googleWorkspaceIsolated === true ||
+        googleWorkspaceRoutingRequired;
+      const effectiveConfigured = enforceGoogleIsolation
+        ? filterGoogleWorkspaceCompliantProviders(configured)
+        : configured;
       const failed = (routeOptions?.excludedRoutes ?? []).flatMap((route) => {
         const definition = configured.find(
           (candidate) => candidate.displayName === route.provider,
@@ -2661,7 +2841,7 @@ async function* streamTimedChat(
         const ordered = await rtOrderedAutoCandidates(
           ctx,
           taskKind,
-          configured,
+          effectiveConfigured,
           failed,
           failedProviderIds,
           {
@@ -2703,8 +2883,33 @@ async function* streamTimedChat(
               candidate.providerId as FounderRouteProviderId,
               requirements,
               candidate.model,
-              configured,
+              effectiveConfigured,
             );
+            if (enforceGoogleIsolation) {
+              const candidateModel =
+                turnState.resolvedProvider.policy.endpointProfile
+                  .permittedModels[0];
+              if (
+                !isGoogleWorkspaceCompliantRoute({
+                  endpoint:
+                    turnState.resolvedProvider.policy.endpointProfile.endpoint,
+                  isLocal:
+                    turnState.resolvedProvider.policy.endpointProfile
+                      .dataHandling.local,
+                  modelId: candidateModel,
+                  providerId: turnState.resolvedProvider.id,
+                })
+              ) {
+                turnState.resolvedProvider = undefined;
+                continue;
+              }
+              if (turnState.resolvedProvider.id === "openrouter") {
+                turnState.resolvedProvider =
+                  withOpenRouterGoogleWorkspaceZdrPolicy(
+                    turnState.resolvedProvider,
+                  );
+              }
+            }
             const modelLabel =
               candidate.label ??
               localCliModelLabelFor(candidate.providerId, candidate.model) ??
@@ -2785,6 +2990,9 @@ async function* streamTimedChat(
           if (configured.length === 0 && !blockedOnlySubscriptionClis) {
             throw new TypeError(NO_AI_CONNECTED_MESSAGE);
           }
+          if (enforceGoogleIsolation) {
+            throw new TypeError(GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE);
+          }
           if (
             configured.length > 0 &&
             requirements.effectiveDataClassification === "confidential"
@@ -2798,6 +3006,37 @@ async function* streamTimedChat(
         }
       } else {
         const requestedRoute = continuedProviderId ?? chat.routeId;
+        if (
+          enforceGoogleIsolation &&
+          requestedRoute &&
+          requestedRoute !== "auto" &&
+          !requestedRoute.startsWith("auto:") &&
+          !isGoogleWorkspaceCompliantRoute({
+            modelId: continuedProviderId
+              ? previous?.policy.endpointProfile.permittedModels[0]
+              : chat.modelId,
+            providerId: requestedRoute,
+          })
+        ) {
+          const blockedModel = continuedProviderId
+            ? previous?.policy.endpointProfile.permittedModels[0]
+            : chat.modelId;
+          console.info("[google-workspace-isolation] blocked", {
+            conversationHash: googleConversationAuditHash(
+              resolvedConversationId,
+            ),
+            ...(blockedModel ? { model: blockedModel } : {}),
+            providerId: requestedRoute,
+            reason: "non_compliant_provider",
+          });
+          throw new TypeError(
+            formatGoogleWorkspaceBlockedMessage(
+              googleBlockedProviderLabel(requestedRoute),
+              requestedRoute,
+              blockedModel,
+            ),
+          );
+        }
         if (
           blockSubscriptionCli &&
           requestedRoute &&
@@ -2886,8 +3125,46 @@ async function* streamTimedChat(
               "auto" | FounderRouteProviderId | undefined,
             requirements,
             requestedModel,
-            configured,
+            effectiveConfigured,
           );
+          if (enforceGoogleIsolation) {
+            const resolvedModel =
+              turnState.resolvedProvider.policy.endpointProfile
+                .permittedModels[0];
+            if (
+              !isGoogleWorkspaceCompliantRoute({
+                endpoint:
+                  turnState.resolvedProvider.policy.endpointProfile.endpoint,
+                isLocal:
+                  turnState.resolvedProvider.policy.endpointProfile.dataHandling
+                    .local,
+                modelId: resolvedModel,
+                providerId: turnState.resolvedProvider.id,
+              })
+            ) {
+              console.info("[google-workspace-isolation] blocked", {
+                conversationHash: googleConversationAuditHash(
+                  resolvedConversationId,
+                ),
+                ...(resolvedModel ? { model: resolvedModel } : {}),
+                providerId: turnState.resolvedProvider.id,
+                reason: "non_compliant_provider",
+              });
+              throw new TypeError(
+                formatGoogleWorkspaceBlockedMessage(
+                  turnState.resolvedProvider.displayName,
+                  turnState.resolvedProvider.id,
+                  resolvedModel,
+                ),
+              );
+            }
+            if (turnState.resolvedProvider.id === "openrouter") {
+              turnState.resolvedProvider =
+                withOpenRouterGoogleWorkspaceZdrPolicy(
+                  turnState.resolvedProvider,
+                );
+            }
+          }
         } catch (error) {
           if (
             requestedRoute &&
@@ -3996,7 +4273,7 @@ async function* streamTimedChat(
     contextBudgetTokens,
     chat.prompt,
     turnState.observedClassification,
-    effectiveExcludeMemory,
+    effectiveExcludeMemory || turnState.googleWorkspaceIsolated === true,
   );
 }
 

@@ -4,6 +4,22 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.24 (28 December 2026)
+
+### Added
+
+- **Auditable Google Workspace AI/ML data isolation (`packages/founder-state`, `apps/desktop`):**
+  - Durably and monotonically marks any conversation that accesses Gmail, Google Drive, or Google Calendar so isolation persists across turns and restarts and can never downgrade.
+  - Enforces a strict fail-closed 5-route allowlist across four independent layers (pre-flight explicit-route check, Google tool stripping on non-compliant routes, Auto/explicit/subagent allowlist filtering, and final outbound egress gate including Round 1): `ollama` (strict loopback-only local/offline), `teyrin` (DeepInfra commercial Zero Data Retention), `openrouter` (with `:free` models stripped and forced `provider: { data_collection: "deny", zdr: true }`), `anthropic` (commercial paid API), and `openai` (commercial paid API).
+  - Hard-blocks 13 non-compliant routes (`deepseek`, `google`, `mistral`, `alibaba`, `minimax`, `nvidia`, `allmodels`, `generic`, `claude-cli`, `codex-cli`, `gemini-cli`, `antigravity-cli`, `opencode-cli`) before data leaves the computer, recording secret-free `[google-workspace-isolation]` audit log events.
+  - Automatically excludes Google Workspace isolated conversations from Cloud Sync, automatic memory extraction, cross-conversation recall, web search/fetch, background compaction, background vision description, and multi-agent Orchestrate.
+  - Displays a visible `"Google Workspace protected · Non-training / ZDR only"` badge inside isolated chats and AI data isolation policy notices in Settings → Connections → Google Workspace (before and after connecting).
+
+### Changed
+
+- **Privacy Policy & Google Limited Use disclosure (`site/privacy.html`, `docs/PRIVACY.md`):**
+  - Added Google's exact affirmative Limited Use compliance statement, explicit allowed/blocked AI routes table, self-hosted/offline Ollama disclosure, and accurate `calendar.events` create-only wording.
+
 ## 0.10.23 (28 December 2026)
 
 ### Added

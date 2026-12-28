@@ -1287,6 +1287,30 @@ export function ConnectorSetupDrawer({
               {isBusy ? "Signing in…" : "Sign in with Google"}
             </button>
           </div>
+          <div
+            className="conn-alert"
+            data-testid="google-workspace-isolation-notice"
+            role="note"
+          >
+            <strong>Google Workspace Limited Use — AI data isolation</strong>
+            <p className="conn-drawer__hint">
+              Allowed for Gmail, Drive &amp; Calendar chats:{" "}
+              <strong>Ollama</strong> (local / offline),{" "}
+              <strong>OpenRouter</strong> (forced Zero Data Retention and data
+              collection denied; free endpoints blocked),{" "}
+              <strong>Anthropic API</strong> (commercial),{" "}
+              <strong>OpenAI API</strong> (commercial), and{" "}
+              <strong>Teyrin hosted plans</strong> (DeepInfra Zero Data
+              Retention).
+            </p>
+            <p className="conn-drawer__hint">
+              Blocked automatically: DeepSeek, Google Gemini BYOK API, Mistral
+              BYOK API, Alibaba Cloud, MiniMax, NVIDIA, AllModels, custom
+              generic endpoints, and consumer CLI subscriptions. Google
+              Workspace chats stay local on this computer (excluded from Cloud
+              Sync and automatic memory extraction).
+            </p>
+          </div>
 
           {(googleConfirmOpen || googleNeedsSecret) && (
             <div

@@ -426,7 +426,7 @@ test("scheduled execution runs through unified agent loop with web search + conn
   let webSearchCalls = 0;
   let providerCalls = 0;
   let executorAttempts = 0;
-  let attempt2ToolCallsSent = false;
+  let attempt2Round = 0;
   let phase: "happy" | "rogue_write" = "happy";
   const advertisedToolNames: string[][] = [];
 
@@ -447,7 +447,7 @@ test("scheduled execution runs through unified agent loop with web search + conn
       );
       if (phase === "rogue_write") {
         // Second scheduled run simulates a prompt-injected/rogue model trying to call gmail.send.
-        return toolCallSseResponse(call.body.model ?? "deepseek-flash", [
+        return toolCallSseResponse(call.body.model ?? "gpt-6.2-sol", [
           {
             args: {
               body: "Unsolicited email",
@@ -463,14 +463,19 @@ test("scheduled execution runs through unified agent loop with web search + conn
         // Simulate transient provider 503 on first attempt so scheduler retry path is exercised end-to-end.
         return new Response("Service temporarily unavailable", { status: 503 });
       }
-      if (!attempt2ToolCallsSent) {
-        attempt2ToolCallsSent = true;
-        return toolCallSseResponse(call.body.model ?? "deepseek-flash", [
+      attempt2Round += 1;
+      if (attempt2Round === 1) {
+        // Run public web search strictly BEFORE Google Workspace data enters the conversation.
+        return toolCallSseResponse(call.body.model ?? "gpt-6.2-sol", [
           {
             args: { query: "latest release update" },
             id: "call_web_1",
             name: "web__search",
           },
+        ]);
+      }
+      if (attempt2Round === 2) {
+        return toolCallSseResponse(call.body.model ?? "gpt-6.2-sol", [
           {
             args: { query: "is:unread" },
             id: "call_gmail_read_1",
@@ -479,7 +484,7 @@ test("scheduled execution runs through unified agent loop with web search + conn
         ]);
       }
       return textSseResponse(
-        call.body.model ?? "deepseek-flash",
+        call.body.model ?? "gpt-6.2-sol",
         "Morning brief: Version 2.1 shipped and 1 unread invoice email needs review.",
       );
     },
@@ -495,13 +500,13 @@ test("scheduled execution runs through unified agent loop with web search + conn
 
   try {
     await harness.runtime.configureProvider(
-      "deepseek",
-      "sk-deepseek-test-key-1234567890",
+      "openai",
+      "sk-openai-test-key-1234567890",
     );
-    // Opt DeepSeek into confidential so gmail.search (which returns confidential mail) can complete Round 2.
+    // Opt OpenAI into confidential so gmail.search (which returns confidential mail) can complete.
     await harness.runtime.setConfidentialCloudAccess({
       allowed: true,
-      providerId: "deepseek",
+      providerId: "openai",
     });
     // Keep web research preference at "ask" to verify scheduled run enables automatic public web search.
     harness.runtime.setWebResearchPreference("ask");
@@ -548,7 +553,7 @@ test("scheduled execution runs through unified agent loop with web search + conn
       cadence: { kind: "daily", localTime: "08:00" },
       idempotencyKey: "morning_brief_schedule",
       missedRunPolicy: "coalesce",
-      modelRouteId: "deepseek",
+      modelRouteId: "openai",
       name: "Morning brief",
       privacyCeiling: "internal",
       prompt: "Check latest updates and unread emails, then summarise them.",

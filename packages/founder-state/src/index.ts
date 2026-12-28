@@ -1302,6 +1302,31 @@ export class FounderStateRepository {
     );
   }
 
+  /**
+   * Durable, monotonic taint flag indicating this conversation has accessed
+   * Google Workspace (Gmail, Calendar, or Drive) data and must remain isolated
+   * to verified non-training/ZDR/local models only. Never downgrades.
+   */
+  public isConversationGoogleWorkspaceIsolated(
+    conversationId: string,
+  ): boolean {
+    assertIdentifier(conversationId, "conversationId");
+    return (
+      this.#loadContextMetadata<{ isolated: true; markedAt: string }>(
+        `google-workspace-isolated-${createHash("sha256").update(conversationId).digest("hex")}`,
+      )?.isolated === true
+    );
+  }
+
+  public markConversationGoogleWorkspaceIsolated(conversationId: string): void {
+    assertIdentifier(conversationId, "conversationId");
+    if (this.isConversationGoogleWorkspaceIsolated(conversationId)) return;
+    this.#saveContextMetadata(
+      `google-workspace-isolated-${createHash("sha256").update(conversationId).digest("hex")}`,
+      { isolated: true, markedAt: new Date().toISOString() },
+    );
+  }
+
   #allWorkspaceConversationSummaries(): readonly FounderConversationSummary[] {
     const entries =
       this.#latest<readonly FounderConversationSummary[]>(

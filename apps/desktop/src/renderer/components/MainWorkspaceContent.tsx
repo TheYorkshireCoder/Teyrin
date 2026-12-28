@@ -408,6 +408,15 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
           drawer={drawer}
           excludeMemory={excludeMemory}
           excludedFileIds={excludedFileIds}
+          googleWorkspaceIsolated={
+            activeConversationId
+              ? conversations.some(
+                  (entry) =>
+                    entry.id === activeConversationId &&
+                    entry.googleWorkspaceIsolated === true,
+                )
+              : false
+          }
           isStreaming={Boolean(activeStream)}
           mentionableFiles={files.filter((f) => f.status === "ready")}
           mentionableProjects={activeProjects}

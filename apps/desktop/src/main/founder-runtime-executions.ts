@@ -1483,10 +1483,15 @@ export function getConversationSummaries(
     const codeWorkspaceId = targetCtx.state.founderState.loadConversationFolder(
       summary.conversationId,
     );
+    const googleWorkspaceIsolated =
+      targetCtx.state.founderState.isConversationGoogleWorkspaceIsolated(
+        summary.conversationId,
+      );
     return {
       ...(summary.archived === true ? { archived: true } : {}),
       id: summary.conversationId,
       ...(codeWorkspaceId !== undefined ? { codeWorkspaceId } : {}),
+      ...(googleWorkspaceIsolated ? { googleWorkspaceIsolated: true } : {}),
       messages: [],
       pinned: summary.pinned,
       projectId: summary.projectId ?? null,
@@ -2620,8 +2625,13 @@ export function rtConversationView(
           : {}),
       };
     });
+  const googleWorkspaceIsolated =
+    ctx.state.founderState.isConversationGoogleWorkspaceIsolated(
+      conversationId,
+    );
   return {
     ...(archived === true ? { archived: true } : {}),
+    ...(googleWorkspaceIsolated ? { googleWorkspaceIsolated: true } : {}),
     id: conversationId,
     messages,
     pinned,
@@ -3015,7 +3025,13 @@ export function exportCloudSyncConversations(
             run.request.modelRoute === "local_only" ||
             run.request.modelRoute === "auto:local",
         );
-      if (hasRestrictedMessage || hasLocalOnlyRun) {
+      const isGoogleWorkspaceIsolated =
+        targetCtx.state.founderState.isConversationGoogleWorkspaceIsolated(id);
+      if (
+        hasRestrictedMessage ||
+        hasLocalOnlyRun ||
+        isGoogleWorkspaceIsolated
+      ) {
         skippedLocalOnly.push({ id, title: summary.title });
         continue;
       }

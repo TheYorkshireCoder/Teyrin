@@ -160,6 +160,7 @@ export interface ChatViewProps {
   readonly onOpenMissionControl?: () => void;
   readonly onOpenProjects?: () => void;
   readonly privacyMode?: ChatPrivacyMode;
+  readonly googleWorkspaceIsolated?: boolean;
   readonly incognitoLocalOnly?: boolean;
   readonly hasPreviousRegularDraft?: boolean;
   readonly onBringPreviousRegularDraft?: () => void;
@@ -300,6 +301,7 @@ export function ChatView({
   onOpenMissionControl,
   onOpenProjects,
   privacyMode = "standard",
+  googleWorkspaceIsolated = false,
   incognitoLocalOnly = false,
   hasPreviousRegularDraft = false,
   onBringPreviousRegularDraft,
@@ -784,6 +786,24 @@ export function ChatView({
     () => deriveAgentSidebarSnapshot(messages, isStreaming),
     [messages, isStreaming],
   );
+  const showGoogleWorkspaceIsolationBadge = useMemo(() => {
+    if (googleWorkspaceIsolated) return true;
+    const googleTools = new Set([
+      "gmail.search",
+      "gmail.read",
+      "gmail.create_draft",
+      "gmail.send",
+      "calendar.list_events",
+      "calendar.create_event",
+      "drive.search",
+      "drive.read",
+    ]);
+    return messages.some((msg) =>
+      (msg.toolSteps ?? []).some((step) =>
+        googleTools.has((step.name ?? "").trim().toLowerCase()),
+      ),
+    );
+  }, [googleWorkspaceIsolated, messages]);
 
   const contentSignature = useMemo(() => {
     const last = messages.at(-1);
@@ -951,6 +971,18 @@ export function ChatView({
               <span className="pill pill--accent private-vault-badge">
                 <Icon name="lock" />
                 <span>Private Vault</span>
+              </span>
+            )}
+            {showGoogleWorkspaceIsolationBadge && (
+              <span
+                className="pill pill--accent"
+                data-testid="chat-google-workspace-isolation-badge"
+                title="Google Workspace Limited Use isolation is active for this chat. Only local offline models (Ollama), OpenRouter with forced Zero Data Retention, Anthropic/OpenAI commercial APIs, or Teyrin zero-retention plan models may answer. All other providers are blocked."
+              >
+                <Icon name="lock" />
+                <span>
+                  Google Workspace protected · Non-training / ZDR only
+                </span>
               </span>
             )}
             {activeProjectName &&

@@ -81,7 +81,19 @@ import {
   withRoutineComputerApproval,
 } from "./computer-approval.js";
 import { buildComputerTools, COMPUTER_ACTION_KIND } from "./computer-tools.js";
-import { type ToolWriteRequestV1, connectorTools } from "./connector-tools.js";
+import {
+  type ConnectedServicesV1,
+  type GoogleServiceV1,
+  type ToolWriteRequestV1,
+  connectorTools,
+} from "./connector-tools.js";
+import {
+  GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE,
+  filterGoogleWorkspaceCompliantProviders,
+  formatGoogleWorkspaceBlockedMessage,
+  isGoogleWorkspaceCompliantRoute,
+  withOpenRouterGoogleWorkspaceZdrPolicy,
+} from "./google-workspace-isolation.js";
 import { buildDeployTools } from "./deploy-tools.js";
 import { buildReleaseTools } from "./build-release-tools.js";
 import {
@@ -230,10 +242,12 @@ export interface AssembleChatTurnToolsInput {
   }) => void;
   readonly excludedFileIdSet: ReadonlySet<string>;
   readonly failedProviderIds: ReadonlySet<string>;
+  readonly getTurnGoogleWorkspaceIsolated?: () => boolean;
   readonly heavyWorkflow?: boolean;
   readonly imagesVisible: boolean;
   readonly isPrivate: boolean;
   readonly loopRunStore: ChatRuntimeModule.ChatLoopRunStoreV1;
+  readonly markConversationGoogleIsolated?: () => void;
   readonly maxResultBytes: number;
   readonly onStepDetail?: (toolCallId: string, detail: string) => void;
   readonly onWriteDeclined: (request: ToolWriteRequestV1) => void;
@@ -988,9 +1002,11 @@ export async function assembleChatTurnToolsAndContext(
     emitMemoryTelemetry,
     excludedFileIdSet,
     failedProviderIds,
+    getTurnGoogleWorkspaceIsolated,
     imagesVisible,
     isPrivate,
     loopRunStore,
+    markConversationGoogleIsolated,
     maxResultBytes,
     onStepDetail,
     onWriteDeclined,
@@ -1214,13 +1230,120 @@ export async function assembleChatTurnToolsAndContext(
       ctx.state.documentRuntime.picture(id)
     );
   };
+  const isExplicitNonGoogleCompliantRoute =
+    Boolean(chat.routeId) &&
+    chat.routeId !== "auto" &&
+    !chat.routeId!.startsWith("auto:") &&
+    !isGoogleWorkspaceCompliantRoute({
+      modelId: chat.modelId,
+      providerId: chat.routeId!,
+    });
+  const wrapGoogleServiceForIsolation = (
+    google: GoogleServiceV1,
+  ): GoogleServiceV1 => {
+    const guard = () => {
+      const resolved = turnState.resolvedProvider;
+      if (resolved) {
+        const resolvedModel =
+          resolved.policy.endpointProfile.permittedModels[0];
+        if (
+          !isGoogleWorkspaceCompliantRoute({
+            endpoint: resolved.policy.endpointProfile.endpoint,
+            isLocal: resolved.policy.endpointProfile.dataHandling.local,
+            modelId: resolvedModel,
+            providerId: resolved.id,
+          })
+        ) {
+          console.info("[google-workspace-isolation] blocked_tool_call", {
+            providerId: resolved.id,
+            reason: "non_compliant_provider",
+          });
+          throw new TypeError(
+            formatGoogleWorkspaceBlockedMessage(
+              resolved.displayName,
+              resolved.id,
+              resolvedModel,
+            ),
+          );
+        }
+      }
+      markConversationGoogleIsolated?.();
+    };
+    return {
+      account: google.account,
+      createDraft: async (draft, signal) => {
+        guard();
+        return google.createDraft(draft, signal);
+      },
+      createEvent: async (event, signal) => {
+        guard();
+        return google.createEvent(event, signal);
+      },
+      listEvents: async (input, signal) => {
+        guard();
+        return google.listEvents(input, signal);
+      },
+      readDrive: async (id, signal) => {
+        guard();
+        return google.readDrive(id, signal);
+      },
+      readMail: async (id, signal) => {
+        guard();
+        return google.readMail(id, signal);
+      },
+      searchDrive: async (query, limit, signal) => {
+        guard();
+        return google.searchDrive(query, limit, signal);
+      },
+      searchMail: async (query, limit, signal) => {
+        guard();
+        return google.searchMail(query, limit, signal);
+      },
+      sendMail: async (draft, signal) => {
+        guard();
+        return google.sendMail(draft, signal);
+      },
+    };
+  };
+  const guardedServices: ConnectedServicesV1 | undefined = options?.services
+    ? (() => {
+        if (!options.services.google) return options.services;
+        if (isExplicitNonGoogleCompliantRoute) {
+          const rest: {
+            -readonly [K in keyof ConnectedServicesV1]: ConnectedServicesV1[K];
+          } = { ...options.services };
+          delete rest.google;
+          return rest;
+        }
+        return {
+          ...options.services,
+          google: wrapGoogleServiceForIsolation(options.services.google),
+        };
+      })()
+    : undefined;
+  const wrapWebToolForGoogleIsolation = (
+    tool: ChatRuntimeModule.TrustedChatToolV1,
+  ): ChatRuntimeModule.TrustedChatToolV1 => ({
+    ...tool,
+    execute: async (argumentsValue, signal, metadata) => {
+      if (getTurnGoogleWorkspaceIsolated?.()) {
+        return {
+          classification: "internal" as const,
+          content:
+            "Web search and fetch are disabled in conversations containing Google Workspace data to prevent data leaving this isolation boundary.",
+          status: "error" as const,
+        };
+      }
+      return tool.execute(argumentsValue, signal, metadata);
+    },
+  });
   const baseTools: ChatRuntimeModule.TrustedChatToolV1[] = toolsAvailable
     ? [
         ...(webSession &&
         (!isActiveCodingWorkspaceTurn || ACTIVE_CODING_WEB_RE.test(chat.prompt))
-          ? createWebResearchToolRegistryV1(webSession, maxResultBytes).entries(
-              { classification: "public", round: 1 },
-            )
+          ? createWebResearchToolRegistryV1(webSession, maxResultBytes)
+              .entries({ classification: "public", round: 1 })
+              .map(wrapWebToolForGoogleIsolation)
           : []),
         ...(searchSources &&
         !isPrivate &&
@@ -1752,15 +1875,15 @@ export async function assembleChatTurnToolsAndContext(
               maxResultBytes,
             )
           : []),
-        ...(options?.services && options.scheduledReadOnly
+        ...(guardedServices && options?.scheduledReadOnly
           ? connectorTools(
-              options.services,
+              guardedServices,
               SCHEDULED_DENY_WRITE_GATE,
               maxResultBytes,
             ).filter((tool) => tool.effectClass === "read")
-          : options?.services && options.approveWrite
+          : guardedServices && options?.approveWrite
             ? connectorTools(
-                options.services,
+                guardedServices,
                 rtWriteGate(
                   ctx,
                   taskId,
@@ -2541,7 +2664,13 @@ export async function assembleChatTurnToolsAndContext(
   }) => {
     // A local model can't write a summary in the time allowed, and the reply
     // would wait for it. Older steps are shortened without a model instead.
-    if (signal.aborted || routeHint.isLocalModel) return undefined;
+    if (
+      signal.aborted ||
+      routeHint.isLocalModel ||
+      getTurnGoogleWorkspaceIsolated?.()
+    ) {
+      return undefined;
+    }
     const classification = highestDataClassification([
       turnState.observedClassification,
       "internal",
@@ -2588,7 +2717,7 @@ export async function assembleChatTurnToolsAndContext(
     signal,
     toolName,
   }) => {
-    if (signal.aborted) return undefined;
+    if (signal.aborted || getTurnGoogleWorkspaceIsolated?.()) return undefined;
     const reply = await completeInBackground(ctx, {
       classification: highestDataClassification([
         classification,
@@ -2728,12 +2857,46 @@ export async function assembleChatTurnToolsAndContext(
                 streamOptions?.route?.profileId,
                 request.model,
               );
-              const definition =
+              const baseDefinition =
                 entry?.definition ?? turnState.resolvedProvider;
-              if (!definition) {
+              if (!baseDefinition) {
                 throw new TypeError(
                   "Subagent provider routing did not complete before dispatch.",
                 );
+              }
+              const googleIsolatedSubagent =
+                getTurnGoogleWorkspaceIsolated?.() === true;
+              let definition = baseDefinition;
+              let subagentRequest = request;
+              if (googleIsolatedSubagent) {
+                if (
+                  !isGoogleWorkspaceCompliantRoute({
+                    endpoint: definition.policy.endpointProfile.endpoint,
+                    isLocal:
+                      definition.policy.endpointProfile.dataHandling.local,
+                    modelId: subagentRequest.model,
+                    providerId: definition.id,
+                  })
+                ) {
+                  throw new TypeError(
+                    formatGoogleWorkspaceBlockedMessage(
+                      definition.displayName,
+                      definition.id,
+                      subagentRequest.model,
+                    ),
+                  );
+                }
+                if (definition.id === "openrouter") {
+                  definition =
+                    withOpenRouterGoogleWorkspaceZdrPolicy(definition);
+                  subagentRequest = {
+                    ...subagentRequest,
+                    requirements: {
+                      ...subagentRequest.requirements,
+                      zeroRetention: true,
+                    },
+                  };
+                }
               }
               const policy =
                 options?.maxCostUsdCentsPerRun === undefined
@@ -2754,7 +2917,7 @@ export async function assembleChatTurnToolsAndContext(
                 for await (const event of streamAdapterFor(
                   definition,
                   policy,
-                  request,
+                  subagentRequest,
                   apiKey,
                   streamOptions,
                 )) {
@@ -2809,6 +2972,11 @@ export async function assembleChatTurnToolsAndContext(
               ctx,
               options?.scheduledReadOnly === true,
             );
+            const googleIsolatedSubagent =
+              getTurnGoogleWorkspaceIsolated?.() === true;
+            const effectiveConfigured = googleIsolatedSubagent
+              ? filterGoogleWorkspaceCompliantProviders(configured)
+              : configured;
             const failed = (routeOptions?.excludedRoutes ?? []).flatMap(
               (route) => {
                 const definition = configured.find(
@@ -2827,6 +2995,22 @@ export async function assembleChatTurnToolsAndContext(
               chat.routeId.startsWith("auto:");
             if (!auto) {
               if (
+                googleIsolatedSubagent &&
+                chat.routeId &&
+                !isGoogleWorkspaceCompliantRoute({
+                  modelId: chat.modelId,
+                  providerId: chat.routeId,
+                })
+              ) {
+                throw new TypeError(
+                  formatGoogleWorkspaceBlockedMessage(
+                    chat.routeId,
+                    chat.routeId,
+                    chat.modelId,
+                  ),
+                );
+              }
+              if (
                 blockSubscriptionCli &&
                 chat.routeId &&
                 isSubscriptionBackedCliProvider(chat.routeId)
@@ -2843,7 +3027,7 @@ export async function assembleChatTurnToolsAndContext(
                 chat.routeId as FounderRouteProviderId,
                 requirements,
                 chat.modelId,
-                configured,
+                effectiveConfigured,
               );
               reason =
                 "Explicit route remains eligible for the isolated subagent.";
@@ -2856,7 +3040,7 @@ export async function assembleChatTurnToolsAndContext(
               const ordered = await rtOrderedAutoCandidates(
                 ctx,
                 subTaskKind,
-                configured,
+                effectiveConfigured,
                 failed,
                 failedProviderIds,
               );
@@ -2870,7 +3054,7 @@ export async function assembleChatTurnToolsAndContext(
                     candidate.providerId as FounderRouteProviderId,
                     requirements,
                     candidate.model,
-                    configured,
+                    effectiveConfigured,
                   );
                   const modelLabel =
                     candidate.label ??
@@ -2911,6 +3095,11 @@ export async function assembleChatTurnToolsAndContext(
               }
             }
             if (!definition) {
+              if (googleIsolatedSubagent) {
+                throw new TypeError(
+                  GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE,
+                );
+              }
               if (blockedOnlySubscriptionClis) {
                 throw new TypeError(SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR);
               }
@@ -2919,9 +3108,32 @@ export async function assembleChatTurnToolsAndContext(
                 "auto",
                 requirements,
                 undefined,
-                configured,
+                effectiveConfigured,
               );
               reason = `Subagent selected an eligible route for ${requirements.effectiveDataClassification} data.`;
+            }
+            if (googleIsolatedSubagent) {
+              const subModel =
+                definition.policy.endpointProfile.permittedModels[0];
+              if (
+                !isGoogleWorkspaceCompliantRoute({
+                  endpoint: definition.policy.endpointProfile.endpoint,
+                  isLocal: definition.policy.endpointProfile.dataHandling.local,
+                  modelId: subModel,
+                  providerId: definition.id,
+                })
+              ) {
+                throw new TypeError(
+                  formatGoogleWorkspaceBlockedMessage(
+                    definition.displayName,
+                    definition.id,
+                    subModel,
+                  ),
+                );
+              }
+              if (definition.id === "openrouter") {
+                definition = withOpenRouterGoogleWorkspaceZdrPolicy(definition);
+              }
             }
             const model =
               definition.policy.endpointProfile.permittedModels[0] ??

@@ -3136,6 +3136,7 @@ declare global {
           }[]
         >;
         readonly getConversation: (conversationId: string) => Promise<{
+          readonly googleWorkspaceIsolated?: boolean;
           readonly id: string;
           readonly messages: readonly {
             readonly chatMode?: PersistedChatModeV1;
@@ -3158,6 +3159,7 @@ declare global {
         readonly listConversations: () => Promise<
           readonly {
             readonly codeWorkspaceId?: string | null;
+            readonly googleWorkspaceIsolated?: boolean;
             readonly id: string;
             readonly projectId?: string | null;
             readonly messages: readonly {

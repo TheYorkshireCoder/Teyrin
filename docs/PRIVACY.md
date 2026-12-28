@@ -1,6 +1,6 @@
 # Teyrin privacy policy
 
-Last updated: 27 December 2026.
+Last updated: 28 December 2026.
 
 Teyrin is made by FIELDRADAR LTD, a company registered in England and Wales
 (number 17347198). In this policy, "we" means FIELDRADAR LTD. You can reach us at
@@ -154,18 +154,20 @@ update address.
 
 Connecting Google Workspace (Gmail, Google Drive and Google Calendar) is
 optional. If you connect it, Teyrin requests only the permissions needed for the
-features you use: reading Gmail messages, creating or sending Gmail drafts and
-messages with your approval, reading Google Drive files, and viewing or updating
-Google Calendar events.
+features you use: reading Gmail messages (`gmail.readonly`), creating drafts or
+sending Gmail messages with your approval (`gmail.compose`), searching and
+reading Google Drive files (`drive.readonly`), listing calendars and viewing
+events (`calendar.readonly`), and creating Google Calendar events with your
+approval (`calendar.events`).
 
-Teyrin's use and transfer to any other app of information received from Google
-APIs will adhere to the
+The use of raw or derived user data received from Workspace APIs will adhere to
+the
 [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy),
 including the Limited Use requirements.
 
 - **Only for features you trigger.** Teyrin accesses Google data only to carry
   out the user-facing features you explicitly request inside the app. Sending an
-  e-mail or changing a calendar event asks for your approval first unless you
+  e-mail or creating a calendar event asks for your approval first unless you
   choose otherwise in Settings.
 - **No server and no human reading.** Because Teyrin runs on your computer with
   no Teyrin server holding your data, FIELDRADAR LTD does not receive, store or
@@ -174,13 +176,41 @@ including the Limited Use requirements.
 - **No advertising or data sales.** We never use or transfer Google user data for
   serving advertising (including personalised or interest-based ads) and never
   sell Google user data.
-- **No general AI training.** Teyrin does not use Google user data to train
-  generalised artificial intelligence (AI) or machine learning (ML) models. When
-  you ask Teyrin to work with a Google e-mail, file or calendar event using a
-  cloud AI provider you connected, only the specific content needed for that
-  request is sent directly from your computer to the provider you chose, under
-  your own agreement with that provider. With a local model, that content is not
-  sent to an AI provider.
+- **Auditable AI/ML data isolation (no general training).** Raw, aggregated, or
+  derived Google Workspace user data is never used to train generalised artificial
+  intelligence (AI) or machine learning (ML) models and is never transferred to
+  third-party AI providers or tiers that train on customer data. Any
+  conversation that accesses Gmail, Google Drive, or Google Calendar is durably
+  marked as Google Workspace isolated inside Teyrin's local encrypted database
+  and restricted strictly to five verified routes:
+  - **Ollama (local / offline):** loopback-only local execution on your own
+    computer.
+  - **OpenRouter:** strictly with mandatory per-request Zero Data Retention and
+    no-collection payload flags (`provider.data_collection = "deny"` and
+    `provider.zdr = true`); free (`:free`) endpoints are blocked.
+  - **Anthropic Commercial API** (`api.anthropic.com`, paid commercial API terms
+    — no model training).
+  - **OpenAI Commercial API** (`api.openai.com`, paid API terms — no model
+    training).
+  - **Teyrin hosted plans & free starter** (`billing.teyrin.app` → DeepInfra
+    commercial Zero Data Retention and no-training inference, with zero prompt
+    logging).
+    All other AI providers — DeepSeek, Google Gemini BYOK API, Mistral AI BYOK
+    API, Alibaba Cloud, MiniMax, NVIDIA, AllModels, custom generic endpoints, and
+    consumer CLI subscriptions (Claude, ChatGPT / Codex, Gemini, Antigravity, and
+    OpenCode CLIs) — are technically blocked from Google Workspace tools,
+    conversations, memory, and cross-conversation recall. Isolated Google
+    Workspace conversations also remain local on your computer and are excluded
+    from Cloud Sync, automatic memory extraction, web search, background
+    compaction, and multi-agent Orchestrate.
+- **Self-hosted and offline models (Ollama).** You may optionally run
+  open-weight, self-hosted, or offline AI models locally on your own computer
+  via Ollama (`http://127.0.0.1:11434`, strict loopback-only) — including
+  open-weight model families whose separate commercial or cloud services may
+  train on user data (such as DeepSeek, Qwen, Mistral, Llama, or Gemma weights).
+  In this strictly offline local mode, Google user data is processed solely on
+  your own machine and is never transmitted back to the model creator or any
+  third-party API for training or secondary purposes.
 - **Disconnecting and revoking access.** You can disconnect Google in Teyrin's
   Settings at any time, which removes the saved sign-in tokens from your
   computer. You can also revoke Teyrin's access at any time from your

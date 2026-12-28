@@ -124,6 +124,7 @@ export class ConversationMemoryService {
   readonly #getEmbeddingModelId?: () => string;
   readonly #vectorCache?: ConversationVectorCacheStore;
   readonly #crossProjectEnabled?: () => boolean;
+  readonly #isConversationExcluded?: (conversationId: string) => boolean;
   readonly #deterministicFallback: boolean;
   readonly #forgottenConversations = new Set<string>();
   readonly #indexedConversations = new Set<string>();
@@ -140,6 +141,7 @@ export class ConversationMemoryService {
     readonly embed?: ConversationEmbedder;
     readonly engine: typeof ContextEngineModule;
     readonly getEmbeddingModelId?: () => string;
+    readonly isConversationExcluded?: (conversationId: string) => boolean;
     readonly scope: ContextScope;
     readonly store: ConversationMemoryStore;
     readonly vectorCache?: ConversationVectorCacheStore;
@@ -147,6 +149,9 @@ export class ConversationMemoryService {
     this.#complete = options.complete;
     if (options.crossProjectEnabled) {
       this.#crossProjectEnabled = options.crossProjectEnabled;
+    }
+    if (options.isConversationExcluded) {
+      this.#isConversationExcluded = options.isConversationExcluded;
     }
     this.#deterministicFallback = options.deterministicFallback === true;
     if (options.embed) this.#embed = options.embed;
@@ -246,6 +251,10 @@ export class ConversationMemoryService {
    * reloading or decrypting any other conversation in the project.
    */
   public reindex(conversationId: string): void {
+    if (this.#isConversationExcluded?.(conversationId)) {
+      this.forgetConversation(conversationId);
+      return;
+    }
     const index = this.#getOrCreateIndex();
     this.#forgottenConversations.delete(conversationId);
     index.upsertConversation(
@@ -445,6 +454,11 @@ export class ConversationMemoryService {
       crossProject ? { crossProject: true } : undefined,
     );
     for (const conversationId of ids) {
+      if (this.#isConversationExcluded?.(conversationId)) {
+        this.#index?.removeConversation(conversationId);
+        this.#indexedConversations.delete(conversationId);
+        continue;
+      }
       if (
         this.#indexedConversations.has(conversationId) ||
         this.#forgottenConversations.has(conversationId)

@@ -73,6 +73,7 @@ export type InputSensitivity = "auto" | "confidential" | "restricted";
 export interface ConversationSummary {
   readonly archived?: boolean;
   readonly codeWorkspaceId?: string | null;
+  readonly googleWorkspaceIsolated?: boolean;
   readonly id: string;
   readonly projectId?: string | null;
   readonly messages: readonly {

@@ -750,6 +750,10 @@ export class FounderDesktopRuntime {
           : {}),
         engine: dependencies.contextEngine,
         getEmbeddingModelId: () => ctx.state.localEmbedder.status().modelId,
+        isConversationExcluded: (conversationId) =>
+          targetFounderState.isConversationGoogleWorkspaceIsolated(
+            conversationId,
+          ),
         scope: dependencies.session.scope,
         store: {
           listConversationIds: (opts) =>
