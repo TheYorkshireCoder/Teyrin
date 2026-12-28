@@ -202,6 +202,7 @@ fun ChatsScreen(
                 hostName = state.hostName,
                 isDemoMode = state.isDemoMode,
                 lastUpdatedAt = state.lastUpdatedAt,
+                cloudChatActive = state.cloudChatActive || state.freeStarterEnabled || state.configuredDirectProviders.isNotEmpty(),
             ) {
                 if (filtered.isNotEmpty() || selectMode) {
                     CircleIconButton(

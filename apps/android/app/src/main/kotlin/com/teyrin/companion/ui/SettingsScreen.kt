@@ -380,11 +380,18 @@ fun SettingsScreen(
                 GroupRow(
                     title = when {
                         state.isDemoMode -> "Demo mode"
+                        state.connectionState == ConnectionState.UNPAIRED -> "No computer paired"
                         else -> state.hostName.ifBlank { "Your computer" }
                     },
                     icon = Icons.Outlined.Computer,
                     subtitle = if (state.isDemoMode) {
                         "Sample data only. Pair your computer for real chats."
+                    } else if (state.connectionState == ConnectionState.UNPAIRED) {
+                        if (state.cloudChatActive || state.freeStarterEnabled || state.configuredDirectProviders.isNotEmpty()) {
+                            "Using standalone Cloud Chat · Pair a computer for local files & apps"
+                        } else {
+                            "Pair a computer for local files & apps, or start Cloud Chat below"
+                        }
                     } else {
                         when (state.connectionState) {
                             ConnectionState.CONNECTED -> "Connected"

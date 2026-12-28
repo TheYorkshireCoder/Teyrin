@@ -131,4 +131,26 @@ class ConnectionsUiAndLogosTest {
         assertEquals(listOf("stripe"), filterConnections(sample, "payments", "all").map { it.id })
         assertEquals(listOf("figma"), filterConnections(sample, "figma", "all").map { it.id })
     }
+
+    @Test
+    fun formatConnectionStatusLabelShowsCloudChatActiveWhenUnpaired() {
+        assertEquals(
+            "Cloud chat active",
+            formatConnectionStatusLabel(
+                state = com.teyrin.companion.data.ConnectionState.UNPAIRED,
+                hostName = "",
+                isDemoMode = false,
+                cloudChatActive = true,
+            ),
+        )
+        assertEquals(
+            "Not paired",
+            formatConnectionStatusLabel(
+                state = com.teyrin.companion.data.ConnectionState.UNPAIRED,
+                hostName = "",
+                isDemoMode = false,
+                cloudChatActive = false,
+            ),
+        )
+    }
 }

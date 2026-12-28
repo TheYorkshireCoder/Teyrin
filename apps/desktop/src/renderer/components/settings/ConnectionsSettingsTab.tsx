@@ -2081,7 +2081,11 @@ export function ConnectionsSettingsTab({
                   </span>
                 </div>
                 <p className="conn-claude-cli-card__sub">
-                  Use what you already set up in Claude Code on {THIS_COMPUTER}.
+                  Use what you already set up in Claude Code on {THIS_COMPUTER}{" "}
+                  — available in both Chat and Code modes whenever you use
+                  Claude Code inside Teyrin. Other models (such as Mistral or
+                  Gemini) use Teyrin&apos;s direct connections or open project
+                  folders.
                 </p>
               </div>
               <label

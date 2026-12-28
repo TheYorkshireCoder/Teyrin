@@ -493,6 +493,27 @@ function collectNonWinAnsiTokens(plan: {
           scan(item.reference);
         });
         break;
+      case "key_value":
+        if (block.title) scan(block.title);
+        block.items.forEach((item) => {
+          scan(item.label);
+          scan(item.value);
+        });
+        break;
+      case "callout":
+        if (block.title) scan(block.title);
+        scan(block.text);
+        break;
+      case "diagram":
+        if (block.title) scan(block.title);
+        block.steps.forEach((step) => {
+          scan(step.label);
+          if (step.detail) scan(step.detail);
+        });
+        break;
+      case "appendix":
+        scan(block.title);
+        break;
     }
   }
   return [...tokens];
@@ -987,6 +1008,86 @@ export function buildPdf14FromDocumentPlanWithMeta(plan: {
         y -= 4;
         break;
       }
+      case "key_value": {
+        if (block.title) {
+          drawWrapped(block.title, {
+            font: "F2",
+            lineHeight: 15,
+            size: 11,
+            spaceAfter: 3,
+          });
+        }
+        for (const item of block.items) {
+          drawWrapped(`${item.label}: ${item.value}`, {
+            font: "F1",
+            lineHeight: 13,
+            size: 9.5,
+            spaceAfter: 2,
+          });
+        }
+        y -= 4;
+        break;
+      }
+      case "callout": {
+        if (block.title) {
+          drawWrapped(block.title, {
+            font: "F2",
+            indent: 8,
+            lineHeight: 14,
+            size: 10.2,
+            spaceAfter: 2,
+          });
+        }
+        drawWrapped(block.text, {
+          font: "F1",
+          indent: 8,
+          lineHeight: 13.5,
+          size: 9.5,
+          spaceAfter: 6,
+        });
+        break;
+      }
+      case "diagram": {
+        if (block.title) {
+          drawWrapped(block.title, {
+            font: "F2",
+            lineHeight: 15,
+            size: 10.5,
+            spaceAfter: 3,
+          });
+        }
+        for (const step of block.steps) {
+          drawWrapped(
+            `${step.label}${step.detail ? ` — ${step.detail}` : ""}`,
+            {
+              font: "F1",
+              indent: 12,
+              lineHeight: 13,
+              prefix: "• ",
+              size: 9.2,
+              spaceAfter: 2,
+            },
+          );
+        }
+        y -= 4;
+        break;
+      }
+      case "page_break": {
+        pages.push([]);
+        y = pageHeight - marginTop;
+        break;
+      }
+      case "appendix": {
+        pages.push([]);
+        y = pageHeight - marginTop;
+        drawWrapped(block.title, {
+          font: "F2",
+          lineHeight: 18,
+          size: 14,
+          spaceAfter: 6,
+        });
+        break;
+      }
     }
   }
 
@@ -1388,6 +1489,18 @@ function summarizePlanForPreview(plan: {
       parts.push(
         `${block.title ?? "Sources"}: ${block.items.map((s) => s.label).join(", ")}`,
       );
+    } else if (block.type === "key_value") {
+      parts.push(
+        `${block.title ? `${block.title}: ` : ""}${block.items.map((i) => `${i.label} ${i.value}`).join(" | ")}`,
+      );
+    } else if (block.type === "callout") {
+      parts.push(`${block.title ? `${block.title}: ` : ""}${block.text}`);
+    } else if (block.type === "diagram") {
+      parts.push(
+        `Diagram${block.title ? ` (${block.title})` : ""}: ${block.steps.map((s) => s.label).join(" -> ")}`,
+      );
+    } else if (block.type === "appendix") {
+      parts.push(block.title);
     }
     if (parts.join("\n").length > MAX_DOCUMENT_TOOL_PREVIEW_CHARS * 2) break;
   }
@@ -1778,7 +1891,11 @@ export class DocumentAuthoring {
     const repaired = writer.repairDocumentLayoutV1(parsedPlan, {
       maxPasses: 2,
     });
-    const plan = repaired.valuesPreserved ? repaired.plan : parsedPlan;
+    const basePlan = repaired.valuesPreserved ? repaired.plan : parsedPlan;
+    const plan =
+      basePlan.kind === "document" && this.#renderHtmlToPng
+        ? await this.#attachDiagramImages(writer, basePlan, signal)
+        : basePlan;
     const layoutChecks: string[] = [];
     if (repaired.repairedIssueCodes.length > 0 && repaired.valuesPreserved) {
       layoutChecks.push("layout_repaired");
@@ -1811,6 +1928,69 @@ export class DocumentAuthoring {
       classification,
       layoutChecks,
     );
+  }
+
+  /** Renders SVG org charts, flowcharts and process diagrams to crisp PNGs for Word files. */
+  async #attachDiagramImages(
+    writer: typeof OfficeWriterModule,
+    plan: Extract<
+      OfficeWriterModule.DocumentPlanV1,
+      { readonly kind: "document" }
+    >,
+    signal?: AbortSignal,
+  ): Promise<
+    Extract<OfficeWriterModule.DocumentPlanV1, { readonly kind: "document" }>
+  > {
+    const render = this.#renderHtmlToPng;
+    if (!render) return plan;
+    const palette = writer.resolveDocumentPalette(
+      plan.template,
+      plan.palette,
+      plan.brandProfile,
+    );
+    const rasteriseBlock = async (
+      block: DocumentBlockV1,
+    ): Promise<DocumentBlockV1> => {
+      if (block.type === "appendix") {
+        const inner = await Promise.all(
+          block.blocks.map((b) => rasteriseBlock(b)),
+        );
+        return { ...block, blocks: inner };
+      }
+      if (block.type !== "diagram" || block.renderedImageDataUrl) return block;
+      const svg = writer.renderDiagramSvg(
+        block.diagramType,
+        block.steps,
+        palette,
+        block.title,
+      );
+      if (!svg) return block;
+      try {
+        const png = await render(
+          writer.diagramSvgHtmlWrapper(svg),
+          { height: 520, width: 920 },
+          signal,
+        );
+        if (
+          png &&
+          png.byteLength > 0 &&
+          png.byteLength <= 4 * 1024 * 1024 &&
+          Buffer.from(png.subarray(0, 8)).equals(PNG_MAGIC)
+        ) {
+          return {
+            ...block,
+            renderedImageDataUrl: `data:image/png;base64,${Buffer.from(png).toString("base64")}`,
+          };
+        }
+      } catch {
+        // Fallback to clean structured Word step cards when PNG rasterisation fails.
+      }
+      return block;
+    };
+    const nextBlocks = await Promise.all(
+      plan.blocks.map((b) => rasteriseBlock(b)),
+    );
+    return { ...plan, blocks: nextBlocks };
   }
 
   async edit(
@@ -1920,7 +2100,9 @@ export class DocumentAuthoring {
       {
         bytes: edited.bytes,
         format: source.format,
-        title: request.title ?? `${baseName} (edited)`,
+        title:
+          request.title ??
+          `${baseName.replace(/\s+\(edited\)$/iu, "")} (edited)`,
       },
       taskId,
       requestId,
@@ -3560,7 +3742,9 @@ export class DocumentAuthoring {
     const baseTitle = input.attached
       ? input.attached.displayName.replace(/\.xml$/iu, "")
       : input.artifact!.title;
-    const editedTitle = input.request.title ?? `${baseTitle} (edited)`;
+    const editedTitle =
+      input.request.title ??
+      `${baseTitle.replace(/\s+\(edited\)$/iu, "")} (edited)`;
     const classification = higherClassification(
       source.classification ?? "confidential",
       runClassification,

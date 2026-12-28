@@ -241,13 +241,20 @@ function resolvePath(baseFolder: string, target: string): string {
   return parts.join("/");
 }
 
-/** Paragraph text from runs: `t`, `tab`, `br`, `cr` in document order. */
+/** Paragraph text from runs: `t`, `tab`, `br`, `cr` in document order, skipping mc:Fallback when mc:Choice exists. */
 function runText(element: XmlElement): string {
   let text = "";
   const walk = (node: XmlNode) => {
     for (let child = node.firstChild; child; child = child.nextSibling) {
       if (!isElement(child)) continue;
       const name = localNameOf(child);
+      if (name === "AlternateContent") {
+        const choice = firstChildElement(child, "Choice");
+        if (choice) {
+          walk(choice);
+          continue;
+        }
+      }
       if (name === "t") {
         text += textOf(child);
       } else if (name === "tab") {
@@ -273,6 +280,21 @@ export function extractDocx(container: Unzipped): ExtractedUnit[] {
   const sections: { heading: string; lines: string[] }[] = [
     { heading: "Start", lines: [] },
   ];
+  const tableSummaries: string[] = [];
+  const highlightedNotes: string[] = [];
+  let tableCount = 0;
+
+  const inspectParagraphHighlights = (p: XmlElement): void => {
+    const colors = new Set<string>();
+    for (const hl of descendantElements(p, "highlight")) {
+      const val = getWordVal(hl);
+      if (val && val !== "none") colors.add(val);
+    }
+    if (colors.size === 0) return;
+    const text = runText(p).replace(/\s+/gu, " ").trim();
+    if (!text) return;
+    highlightedNotes.push(`[${[...colors].join(", ")}] ${text.slice(0, 120)}`);
+  };
 
   const handleBlock = (block: XmlElement): void => {
     const name = localNameOf(block);
@@ -284,10 +306,16 @@ export function extractDocx(container: Unzipped): ExtractedUnit[] {
       return;
     }
     if (name === "tbl") {
+      tableCount += 1;
       const rows: string[] = [];
-      for (const row of childElements(block, "tr")) {
-        const cells = childElements(row, "tc").map((cell) => {
+      let maxCols = 0;
+      const trs = childElements(block, "tr");
+      for (const row of trs) {
+        const tcs = childElements(row, "tc");
+        maxCols = Math.max(maxCols, tcs.length);
+        const cells = tcs.map((cell) => {
           const paragraphs = childElements(cell, "p");
+          for (const p of paragraphs) inspectParagraphHighlights(p);
           const raw =
             paragraphs.length > 0
               ? paragraphs.map((p) => runText(p)).join(" ")
@@ -296,10 +324,15 @@ export function extractDocx(container: Unzipped): ExtractedUnit[] {
         });
         if (cells.some(Boolean)) rows.push(cells.join(" | "));
       }
+      const preview = rows[0] ? ` — "${rows[0].slice(0, 80)}"` : "";
+      tableSummaries.push(
+        `Table ${tableCount}: ${trs.length} row${trs.length === 1 ? "" : "s"} x ${maxCols} col${maxCols === 1 ? "" : "s"}${preview}`,
+      );
       if (rows.length) sections.at(-1)!.lines.push(rows.join("\n"));
       return;
     }
     if (name !== "p") return;
+    inspectParagraphHighlights(block);
     const text = runText(block).trim();
     if (!text) return;
     const pPr = firstChildElement(block, "pPr");
@@ -324,7 +357,21 @@ export function extractDocx(container: Unzipped): ExtractedUnit[] {
       label: section.heading === "Start" ? "Opening" : section.heading,
       text: section.lines.join("\n\n"),
     }));
+
+  const structureLines = [
+    ...tableSummaries,
+    ...wordPicturesSummary(doc),
+    ...(highlightedNotes.length
+      ? [
+          `Highlighted paragraphs (${highlightedNotes.length}): ${highlightedNotes.slice(0, 30).join(" | ")}`,
+        ]
+      : []),
+  ];
+
   for (const [label, lines] of [
+    ["Headers & footers", wordHeadersAndFooters(container)],
+    ["Diagrams & SmartArt", wordDiagrams(container)],
+    ["Document structure", structureLines],
     ["Comments", wordComments(container, doc)],
     ["Tracked changes", wordChanges(doc)],
     ["Form fields", wordFormFields(doc)],
@@ -337,6 +384,84 @@ export function extractDocx(container: Unzipped): ExtractedUnit[] {
         text: lines.join("\n"),
       });
   return units;
+}
+
+/** Counts body `<a:blip>` pictures in document order (matching edit.ts picture numbering). */
+function wordPicturesSummary(doc: XmlDocument): string[] {
+  const blips = descendantElements(doc, "blip");
+  if (blips.length === 0) return [];
+  return blips.slice(0, 200).map((blip, index) => {
+    let label = "";
+    let node: XmlNode | null = blip.parentNode;
+    for (let depth = 0; node && depth < 6; depth += 1) {
+      if (isElement(node)) {
+        const docPr =
+          firstChildElement(node, "docPr") ??
+          descendantElements(node, "docPr")[0];
+        if (docPr) {
+          const descr = getAttr(docPr, "descr")?.trim();
+          const name = getAttr(docPr, "name")?.trim();
+          label = descr || name || "";
+          if (label) break;
+        }
+        const cNvPr = descendantElements(node, "cNvPr")[0];
+        if (cNvPr) {
+          const descr = getAttr(cNvPr, "descr")?.trim();
+          const name = getAttr(cNvPr, "name")?.trim();
+          label = descr || name || "";
+          if (label) break;
+        }
+      }
+      node = node.parentNode;
+    }
+    return `Picture ${index + 1}${label ? `: ${label.slice(0, 100)}` : ""}`;
+  });
+}
+
+/** Extracts text and picture counts from Word headers and footers in sorted order. */
+function wordHeadersAndFooters(container: Unzipped): string[] {
+  const partNames = Object.keys(container)
+    .filter((name) => /^word\/(?:header|footer)\d*\.xml$/u.test(name))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const lines: string[] = [];
+  for (const partName of partNames) {
+    const parsed = parseXml(entry(container, partName));
+    if (!parsed?.documentElement) continue;
+    const isHeader = partName.includes("header");
+    const file = partName.slice("word/".length);
+    const texts = descendantElements(parsed, "p")
+      .map((p) => runText(p).replace(/\s+/gu, " ").trim())
+      .filter(Boolean);
+    const picCount = descendantElements(parsed, "blip").length;
+    if (texts.length === 0 && picCount === 0) continue;
+    const picNote =
+      picCount > 0 ? ` [${picCount} picture${picCount === 1 ? "" : "s"}]` : "";
+    lines.push(
+      `${isHeader ? "Header" : "Footer"} (${file}): ${texts.join(" | ")}${picNote}`.trim(),
+    );
+  }
+  return lines;
+}
+
+/** Extracts labels from SmartArt / DrawingML diagram data parts in sorted order. */
+function wordDiagrams(container: Unzipped): string[] {
+  const partNames = Object.keys(container)
+    .filter((name) => /^word\/diagrams\/data\d*\.xml$/u.test(name))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const lines: string[] = [];
+  partNames.forEach((partName, idx) => {
+    const parsed = parseXml(entry(container, partName));
+    if (!parsed?.documentElement) return;
+    const texts: string[] = [];
+    for (const node of descendantElements(parsed, "t")) {
+      const val = textOf(node).replace(/\s+/gu, " ").trim();
+      if (val && !texts.includes(val)) texts.push(val);
+    }
+    if (texts.length > 0) {
+      lines.push(`Diagram ${idx + 1}: ${texts.slice(0, 120).join(" | ")}`);
+    }
+  });
+  return lines;
 }
 
 const MAX_NOTES = 2_000;

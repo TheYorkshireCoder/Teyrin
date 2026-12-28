@@ -4,6 +4,31 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.23 (28 December 2026)
+
+### Added
+
+- **General-purpose Word reading, editing, and branded creation (`packages/file-extraction`, `packages/office-writer`, `apps/desktop`):**
+  - Richer Word extraction with `mc:Choice`/`mc:Fallback` deduplication plus trailing `Headers & footers`, `Diagrams & SmartArt`, and `Document structure` sections (1-based table/picture numbering and highlighted paragraphs).
+  - Upgraded in-place Word editing: 200-operation batches, `append_table_rows`, `insert_table_row` (`rowCells`), `delete_table_row` (refusing the last active row), `highlight_text`, `clear_highlights`, `replace_diagram_text` (SmartArt `data*.xml`/`drawing*.xml` + DrawingML shapes/text boxes), header/footer `replace_image`, inline `==highlight==`, strict OOXML run formatting, and `<w:updateFields w:val="true"/>` so Word refreshes tables of contents automatically on open.
+  - Branded Word creation across all document types: up to 1,500 blocks, running headers with scaled logo and version text, cover pages with company/client logos and control tables, real Word tables of contents, shaded section banners, key-value detail grids, red danger callouts, custom check/arrow/square/dash bullets, page breaks, and a deterministic SVG renderer (`org_chart`, `flowchart`, `process`, `timeline`) rasterised to crisp PNGs with dynamic box heights for multi-line subtitles.
+- **Desktop Phone Link migration banner (`apps/desktop`):** Added a one-click prompt in Settings → Mobile to switch from Tailscale Serve to Teyrin's built-in direct Phone Link when Tailscale is still active.
+
+### Fixed
+
+- **Word document integrity & Round 6 review fixes (`packages/office-writer`, `apps/desktop`):**
+  - Pre-validated row widths atomically before appending or inserting table rows, refused template rows containing merged cells (`w:vMerge`, `w:gridSpan > 1`) or nested tables, and rebuilt cloned cells cleanly from direct run styles only (ignoring hyperlinks) so omitted multi-paragraph cells stay completely blank and never leak prior notes or links (verified via LibreOffice PDF rendering).
+  - Tracked standalone row insertions and deletions (`<w:trPr><w:ins>`/`<w:del>`) and skipped detached nodes during settlement so accepting or rejecting row additions, insertions, and deletions preserves exact row counts, order, and multi-paragraph text with zero empty ghost rows.
+  - Deferred SmartArt XML writes and refused tracked edits (`trackChanges: true`) that touch SmartArt diagrams, DrawingML shapes, or text boxes before mutating or saving, naming every affected part.
+  - Restricted highlight and text-colour formatting on `replace_text`, `replace_paragraph`, and `replace_table_cell` strictly to newly replaced/inserted spans so pre-existing identical text is untouched and rejecting tracked edits restores original unhighlighted text.
+  - Deduplicated repeated trailing `(edited)` filename suffixes when revising an already-edited artifact.
+- **Claude Code CLI connector discovery & Chat-mode reuse (`packages/model-fabric`, `apps/desktop`):**
+  - Stripped wrapped HTTP 502 error JSON noise and ANSI sequences during `claude mcp list` parsing and increased discovery timeout from 12s to 25s.
+  - Fixed Chat mode dropping to `--strict-mcp-config` when no coding folder was open by provisioning an empty read-only sandboxed temporary directory, keeping Claude Code connectors (such as Microsoft 365) accessible in both Chat and Code modes.
+- **macOS sandbox containment & Android polish (`packages/model-fabric`, `apps/android` 1.5.9):**
+  - Hardened the macOS Seatbelt profile to deny reads under `/Volumes` outside the owner-granted workspace folder.
+  - Added horizontal safe-drawing insets on Android (fixing landscape edge/menu clipping), updated standalone Cloud Chat status pills (including open-chat top bars) to display `"Cloud chat active"`, and added clearer unpaired cards in Settings and Connections.
+
 ## 0.10.22 (28 December 2026)
 
 ### Changed

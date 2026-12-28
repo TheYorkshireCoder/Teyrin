@@ -5,6 +5,7 @@ import { buildWorkbook } from "./xlsx.js";
 
 export * from "./cells.js";
 export * from "./charts-svg.js";
+export * from "./diagram-svg.js";
 export * from "./deliverable-bundle.js";
 export * from "./document-normalize.js";
 export {

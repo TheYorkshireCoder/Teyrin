@@ -25,6 +25,7 @@ import {
   parseDocumentPlan,
   registerBundleOutput,
   renderChartSvg,
+  renderDiagramSvg,
   updateDeliverableBundle,
   verifyDeliverableConsistency,
   verifyWorkbookFormulas,
@@ -868,6 +869,7 @@ test("documents print as styled, script-free HTML and Word files carry the house
   assert.equal(plan.kind, "document");
   if (plan.kind !== "document") return;
 
+  assert.equal(plan.kind, "document");
   const html = buildDocumentHtml(plan);
   assert.doesNotMatch(html, /<script/u);
   assert.match(html, /&lt;script&gt;/u);
@@ -1241,6 +1243,7 @@ test("Expanded DocumentPlan blocks (metrics, figure, section_break, sources) bui
   assert.match(fullText, /Hours by workstream/u);
   assert.match(fullText, /Delivery\.xlsx — Hours B2:B4/u);
 
+  assert.equal(plan.kind, "document");
   assert.equal(plan.kind, "document");
   const html = buildDocumentHtml(plan);
   assert.match(html, /class="metric-strip"/u);
@@ -1814,6 +1817,7 @@ test("IR-414-07: Word and PDF templates, cover pages, TOC, callouts, diagrams, i
     false,
   );
 
+  assert.equal(plan.kind, "document");
   const html = buildDocumentHtml(plan);
   assert.match(html, /class="doc-cover"/);
   assert.match(html, /class="doc-toc"/);
@@ -2162,4 +2166,210 @@ test("Wave 2 Step 1: auditDeliverableArtifactV1 catches broken XLSX chart rels, 
   assert.ok(
     badDocxAudit.issues.some((i) => i.code === "docx_missing_citation"),
   );
+});
+
+test("General-purpose Word creation supports cover logos, control table, real TOC, updateFields, banner headings, key_value, highlights, callout danger, custom bullets, and org/flowchart SVGs", async () => {
+  const plan = parseDocumentPlan({
+    blocks: [
+      { banner: true, level: 1, text: "Section 1: Overview", type: "heading" },
+      {
+        bordered: true,
+        items: [
+          { label: "Project Ref", value: "PRJ-044" },
+          { label: "Owner", value: "Operations Team" },
+        ],
+        title: "Key Details",
+        type: "key_value",
+      },
+      {
+        bulletStyle: "check",
+        items: [
+          "Scope agreed with ==updated dates==",
+          "Contacts verified **in full**",
+        ],
+        type: "bullets",
+      },
+      {
+        align: "center",
+        bold: true,
+        text: "STOP AND CHECK BEFORE PROCEEDING",
+        textColor: "#B91C1C",
+        type: "paragraph",
+        underline: true,
+      },
+      {
+        text: "Critical escalation rule applies immediately.",
+        title: "Mandatory Action",
+        tone: "danger",
+        type: "callout",
+      },
+      {
+        bordered: true,
+        columns: ["Revision", "Date", "Notes"],
+        highlightRows: [2],
+        rows: [
+          ["Issue 1", "01/05/2026", "Initial release"],
+          ["Issue 2", "15/05/2026", "Updated emergency contacts"],
+        ],
+        type: "table",
+      },
+      {
+        diagramType: "org_chart",
+        steps: [
+          { id: "dir", label: "Director", tone: "primary" },
+          {
+            detail: "Delivery",
+            id: "pm",
+            label: "Project Manager",
+            parentId: "dir",
+            tone: "accent",
+          },
+          {
+            detail: "Compliance",
+            id: "lead",
+            label: "Safety Lead",
+            parentId: "dir",
+            tone: "warning",
+          },
+        ],
+        title: "Management Structure",
+        type: "diagram",
+      },
+      {
+        diagramType: "flowchart",
+        steps: [
+          { id: "start", label: "Incident Occurs", tone: "danger" },
+          {
+            branchLabel: "Major",
+            id: "esc",
+            label: "Escalate Immediately",
+            parentId: "start",
+            tone: "danger",
+          },
+          {
+            branchLabel: "Minor",
+            id: "log",
+            label: "Log in Register",
+            parentId: "start",
+            tone: "accent",
+          },
+        ],
+        title: "Escalation Flowchart",
+        type: "diagram",
+      },
+      { type: "page_break" },
+      {
+        blocks: [{ text: "Supporting schedule.", type: "paragraph" }],
+        title: "Appendix 1: Schedules",
+        type: "appendix",
+      },
+    ],
+    brandProfile: {
+      accentColor: "#1F6F54",
+      footerText: "Controlled Document",
+      headerText: "Version 2: May 2026",
+      headingStyle: "banner",
+      logoDataUrl: `data:image/png;base64,${TINY_1PX_PNG_BASE64}`,
+      logoPlacement: "header_left",
+      primaryColor: "#14362B",
+      surfaceColor: "#E6F2EC",
+    },
+    coverPage: {
+      addressLines: ["1 High Street", "London EC1A 1AA"],
+      approvedBy: "Approver Name",
+      clientLogoDataUrl: `data:image/png;base64,${TINY_1PX_PNG_BASE64}`,
+      clientName: "Example Client Ltd",
+      date: "15.05.26",
+      documentNumber: "DOC-001",
+      preparedBy: "Author Name",
+      version: "Second Issue",
+    },
+    includeTableOfContents: true,
+    kind: "document",
+    subtitle: "Controlled Operational Plan",
+    template: "executive_report",
+    title: "Master Operations Plan",
+  });
+
+  assert.equal(plan.kind, "document");
+  const html = buildDocumentHtml(plan);
+  assert.match(html, /class="heading-banner"/u);
+  assert.match(html, /class="doc-cover__control"/u);
+  assert.match(html, /class="doc-callout doc-callout--danger"/u);
+  assert.match(html, /<mark>updated dates<\/mark>/u);
+  assert.match(html, /class="diagram-svg"/u);
+  assert.match(html, /Escalation Flowchart/u);
+
+  const built = await buildOfficeFile(plan);
+  const { unzipSync, strFromU8 } = await import("fflate");
+  const files = unzipSync(built.bytes);
+  const settings = files["word/settings.xml"]
+    ? strFromU8(files["word/settings.xml"])
+    : "";
+  assert.match(settings, /updateFields[^>]*w:val="true"/u);
+  const docXml = strFromU8(files["word/document.xml"]!);
+  assert.match(docXml, /TOC .*\\o/u);
+  assert.match(docXml, /w:highlight w:val="yellow"/u);
+  assert.match(docXml, /B91C1C/u);
+  assert.match(docXml, /PRJ-044/u);
+  const headerXml = Object.keys(files)
+    .filter((k) => /^word\/header\d*\.xml$/u.test(k))
+    .map((k) => strFromU8(files[k]!))
+    .join("\n");
+  assert.match(headerXml, /Version 2: May 2026/u);
+  assert.match(headerXml, /a:blip/u);
+});
+
+test("org chart SVG expands node box height for wrapped 3-line subtitles", () => {
+  const palette = {
+    accent: "1F6F54",
+    accentSoft: "E6F2EC",
+    body: "1E293B",
+    bodyFont: "Arial",
+    headingFont: "Arial",
+    muted: "475569",
+    navy: "14362B",
+    rule: "CBD5E1",
+    tableHeader: "14362B",
+    tableStripe: "F8FAFC",
+  };
+  const shortSvg = renderDiagramSvg(
+    "org_chart",
+    [
+      { id: "a", label: "Director", tone: "primary" },
+      {
+        detail: "Short role",
+        id: "b",
+        label: "Lead",
+        parentId: "a",
+        tone: "accent",
+      },
+    ],
+    palette,
+  );
+  const longSvg = renderDiagramSvg(
+    "org_chart",
+    [
+      { id: "a", label: "Rachel Hughes — Director", tone: "primary" },
+      {
+        detail: "Risk controls, permits and first aid coordination across site",
+        id: "b",
+        label: "Tom Walker — Health & Safety Lead",
+        parentId: "a",
+        tone: "accent",
+      },
+    ],
+    palette,
+  );
+  const maxRectH = (svg: string) =>
+    Math.max(
+      ...[...svg.matchAll(/<rect\b[^>]*height="(\d+)"[^>]*stroke="/gu)].map(
+        (m) => Number(m[1]),
+      ),
+    );
+  assert.ok(
+    Number.isFinite(maxRectH(longSvg)) && Number.isFinite(maxRectH(shortSvg)),
+  );
+  assert.ok(maxRectH(longSvg) > maxRectH(shortSvg));
+  assert.ok(maxRectH(longSvg) >= 100);
 });

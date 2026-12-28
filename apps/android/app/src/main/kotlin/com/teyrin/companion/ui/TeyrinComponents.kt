@@ -109,6 +109,7 @@ internal fun ScreenHeader(
     isDemoMode: Boolean,
     lastUpdatedAt: String?,
     modifier: Modifier = Modifier,
+    cloudChatActive: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
@@ -126,7 +127,13 @@ internal fun ScreenHeader(
                 modifier = Modifier.semantics { heading() },
             )
             if (!isDemoMode && connectionState != ConnectionState.CONNECTED) {
-                ConnectionStatusPill(connectionState, hostName, isDemoMode, lastUpdatedAt)
+                ConnectionStatusPill(
+                    state = connectionState,
+                    hostName = hostName,
+                    isDemoMode = isDemoMode,
+                    lastUpdatedAt = lastUpdatedAt,
+                    cloudChatActive = cloudChatActive,
+                )
             }
         }
         actions()

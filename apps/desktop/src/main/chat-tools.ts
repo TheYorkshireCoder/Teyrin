@@ -781,13 +781,60 @@ const IMAGE_ID: JsonObject = {
   minLength: 1,
   type: "string",
 };
-const BLOCK = (withChart: boolean): JsonObject => ({
+const HIGHLIGHT_COLOR_ENUM: JsonObject = {
+  enum: ["yellow", "green", "cyan", "magenta", "red", "lightGray", "none"],
+  type: "string",
+};
+const KEY_VALUE_ITEM: JsonObject = {
   additionalProperties: false,
   properties: {
+    label: TEXT(200),
+    value: TEXT(2_000),
+  },
+  required: ["label", "value"],
+  type: "object",
+};
+const DIAGRAM_STEP: JsonObject = {
+  additionalProperties: false,
+  properties: {
+    branchLabel: TEXT(60),
+    date: TEXT(80),
+    detail: TEXT(600),
+    id: TEXT(64),
+    label: TEXT(180),
+    parentId: TEXT(64),
+    status: TEXT(80),
+    tone: {
+      enum: ["primary", "accent", "warning", "danger"],
+      type: "string",
+    },
+  },
+  required: ["label"],
+  type: "object",
+};
+const INNER_BLOCK = (withChart: boolean): JsonObject => ({
+  additionalProperties: false,
+  properties: {
+    align: { enum: ["left", "center", "right"], type: "string" },
     altText: TEXT(1_000),
+    banner: { type: "boolean" },
+    bold: { type: "boolean" },
+    bordered: { type: "boolean" },
+    bulletStyle: {
+      enum: ["dot", "check", "square", "arrow", "dash"],
+      type: "string",
+    },
     caption: TEXT(1_000),
     ...(withChart ? { chart: CHART } : {}),
+    columnWidthsPct: LIST({ maximum: 100, minimum: 1, type: "number" }, 50),
     columns: LIST(TEXT(300), 50),
+    diagramType: {
+      enum: ["flowchart", "org_chart", "process", "timeline"],
+      type: "string",
+    },
+    fields: LIST(KEY_VALUE_ITEM, 60),
+    highlight: HIGHLIGHT_COLOR_ENUM,
+    highlightRows: LIST({ maximum: 5_000, minimum: 1, type: "integer" }, 200),
     imageId: IMAGE_ID,
     items: LIST(TEXT(8_000), 100),
     label: TEXT(160),
@@ -796,9 +843,15 @@ const BLOCK = (withChart: boolean): JsonObject => ({
     rows: LIST(LIST({ maxLength: 4_000, type: "string" }, 50), 1_000),
     sourceRef: TEXT(300),
     sources: LIST(DOCUMENT_SOURCE_ITEM, 100),
+    steps: LIST(DIAGRAM_STEP, 24),
     summaryText: TEXT(2_000),
     text: TEXT(8_000),
+    textColor: TEXT(7),
     title: TEXT(300),
+    tone: {
+      enum: ["info", "warning", "danger", "success", "key_finding"],
+      type: "string",
+    },
     type: {
       enum: [
         "heading",
@@ -807,18 +860,46 @@ const BLOCK = (withChart: boolean): JsonObject => ({
         "bullets",
         "numbered",
         "table",
+        "key_value",
+        "page_break",
         "metrics",
         "figure",
         "image",
         "section_break",
         "sources",
+        "callout",
+        "diagram",
       ],
       type: "string",
     },
+    underline: { type: "boolean" },
   },
   required: ["type"],
   type: "object",
 });
+const BLOCK = (withChart: boolean, withAppendix = withChart): JsonObject => {
+  const base = INNER_BLOCK(withChart);
+  if (!withAppendix) return base;
+  const appendixInner = INNER_BLOCK(false);
+  return {
+    additionalProperties: false,
+    properties: {
+      ...(base["properties"] as JsonObject),
+      blocks: LIST(appendixInner, 80),
+      type: {
+        enum: [
+          ...(((base["properties"] as JsonObject)["type"] as JsonObject)[
+            "enum"
+          ] as readonly string[]),
+          "appendix",
+        ],
+        type: "string",
+      },
+    },
+    required: ["type"],
+    type: "object",
+  };
+};
 const COMPARISON_COLUMN: JsonObject = {
   additionalProperties: false,
   properties: {
@@ -920,9 +1001,11 @@ const LIST_FIELDS = new Set([
   "operations",
   "payTo",
   "remove",
+  "rowCells",
   "sections",
   "sheets",
   "slides",
+  "steps",
   "tasks",
   "taxes",
   "workingDays",
@@ -1537,11 +1620,47 @@ export function documentTools(
     withSaving({
       definition: {
         description:
-          "Create a Word document, PDF, PowerPoint deck, Excel workbook, or validated structured deliverable (XML, CSV, TSV, JSON, JSONL, Markdown, HTML, SVG). Put a picture in with an image block, or a slide's image, giving its imageId. For XML and structured formats, supply kind plus content (and optional xsd/schemaName/schemaVersion/checkInvoiceBusinessRules). For document or pdf, supply blocks; for presentation, slides; for spreadsheet, sheets. Write it in the person's language, and give language when that isn't English.",
+          "Create a polished, branded Word document, PDF, PowerPoint deck, Excel workbook, or validated structured deliverable (XML, CSV, TSV, JSON, JSONL, Markdown, HTML, SVG). For Word and PDF reports, plans, proposals, specifications, policies, or SOPs, use coverPage (with documentNumber, preparedBy, approvedBy, clientName, clientLogoImageId, addressLines, controlTable), brandProfile (with primaryColor, accentColor, surfaceColor, headingFont, bodyFont, logoImageId, logoPlacement, headerText, footerText, headingStyle='banner'), includeTableOfContents=true, callout (info/warning/danger/success/key_finding), diagram (org_chart/flowchart/process/timeline with parentId branches), key_value grids, page_break, table (bordered, highlightRows), bullets (dot/check/square/arrow/dash), inline **bold**, *italic*, ==yellow highlight==, paragraph styling (align, bold, underline, highlight, textColor), image (imageId), and appendix blocks. When revising an existing Word file the user already has, prefer documents.edit to preserve its original styling, logos, headers, footers and diagrams instead of rebuilding from scratch. Write in the person's language and give language when not English.",
         inputSchema: {
           additionalProperties: false,
           properties: {
-            blocks: LIST(BLOCK(true), 400),
+            blocks: LIST(BLOCK(true), 1_500),
+            brandProfile: {
+              additionalProperties: false,
+              properties: {
+                accentColor: TEXT(7),
+                bodyFont: TEXT(80),
+                brandName: TEXT(120),
+                footerText: TEXT(200),
+                headerText: TEXT(200),
+                headingFont: TEXT(80),
+                headingStyle: { enum: ["classic", "banner"], type: "string" },
+                logoImageId: IMAGE_ID,
+                logoPlacement: {
+                  enum: [
+                    "cover_top_left",
+                    "cover_top_right",
+                    "header_left",
+                    "header_right",
+                    "none",
+                  ],
+                  type: "string",
+                },
+                marginsMm: {
+                  additionalProperties: false,
+                  properties: {
+                    bottom: { maximum: 40, minimum: 10, type: "number" },
+                    left: { maximum: 40, minimum: 10, type: "number" },
+                    right: { maximum: 40, minimum: 10, type: "number" },
+                    top: { maximum: 40, minimum: 10, type: "number" },
+                  },
+                  type: "object",
+                },
+                primaryColor: TEXT(7),
+                surfaceColor: TEXT(7),
+              },
+              type: "object",
+            },
             checkInvoiceBusinessRules: { type: "boolean" },
             content: { maxLength: 4_194_304, type: "string" },
             country: {
@@ -1550,6 +1669,26 @@ export function documentTools(
               maxLength: 10,
               type: "string",
             },
+            coverPage: {
+              additionalProperties: false,
+              properties: {
+                addressLines: LIST(TEXT(200), 12),
+                approvedBy: TEXT(200),
+                author: TEXT(200),
+                badge: TEXT(80),
+                classification: TEXT(120),
+                clientLogoImageId: IMAGE_ID,
+                clientName: TEXT(200),
+                controlTable: LIST(KEY_VALUE_ITEM, 60),
+                date: TEXT(80),
+                documentNumber: TEXT(120),
+                organization: TEXT(200),
+                preparedBy: TEXT(200),
+                version: TEXT(80),
+              },
+              type: "object",
+            },
+            includeTableOfContents: { type: "boolean" },
             kind: {
               enum: [
                 "document",
@@ -1577,6 +1716,10 @@ export function documentTools(
               maxLength: 20,
               type: "string",
             },
+            palette: {
+              enum: ["navy", "slate", "forest", "warm", "charcoal"],
+              type: "string",
+            },
             schemaName: TEXT(120),
             schemaVersion: TEXT(60),
             sheets: LIST(
@@ -1600,7 +1743,18 @@ export function documentTools(
             slides: LIST(SLIDE(true), 60),
             subtitle: TEXT(300),
             template: {
-              enum: ["decision_brief", "research_report", "proposal"],
+              enum: [
+                "decision_brief",
+                "executive_report",
+                "proposal",
+                "research_report",
+                "meeting_minutes",
+                "project_status",
+                "financial_report",
+                "construction_report",
+                "technical_doc",
+                "client_presentation_brief",
+              ],
               type: "string",
             },
             theme: {
@@ -1657,7 +1811,7 @@ export function documentTools(
     withSaving({
       definition: {
         description:
-          "Edit a Word, PowerPoint or Excel file the person attached (fileId from files.list) or one you created (artifactId), or fill in a Word or PDF form, saving the result as a new file; the original is never changed. Read the file first with files.read so cell references, headings and form fields are exact. Operations: Excel set_cells (cells with ref like D2 and value, = for formulas), append_rows, add_sheet, replace_text; Word append_blocks (optionally afterHeading), insert_after (blocks after the paragraph with find), replace_text, replace_paragraph and delete_paragraph (by find or paragraph number), replace_table_cell, replace_image, add_comment (text, on find), reply_comment and resolve_comment (commentId), accept_changes and reject_changes (optionally one author's), fill_fields; PDF fill_fields (name and value; yes or no for a tick box), and place_text for a form with no fields, which prints text just after the printed words in find, or at left and top in percent of page; PowerPoint append_slides, delete_slide (slide number, the first slide is 1), replace_image, replace_text. replace_image swaps picture number `picture` (counted from 1, on `slide` if given) for imageId. For a contract, policy, tender or anything someone else will review, set trackChanges so Word shows each change for them to accept or reject, with small exact edits rather than whole paragraphs, and give the reason in comment on the same operation. Never fill in a signature, declaration or answer the person hasn't given: leave it and say so.",
+          "Edit a Word, PowerPoint or Excel file the person attached (fileId from files.list) or one you created (artifactId), or fill in a Word or PDF form, saving the result as a new copy; the original is never changed. Always read the file first with files.read/documents.read (which also reports Headers & footers, Diagrams & SmartArt, Table N rows x cols, Picture N, and highlighted paragraphs) so indices and wording are exact. When updating a company Word template or controlled document for a new revision, keep its existing logos, headers, footers, banners, and diagrams intact using surgical in-place edits (up to 200 operations per call; edited Word files automatically flag Word to update TOC page numbers on open). Operations: Excel set_cells, append_rows, add_sheet, replace_text; Word append_blocks (optional afterHeading, highlight, textColor), insert_after (blocks after find), replace_text (body, headers, footers, notes, SmartArt/diagrams; optional highlight, textColor), replace_paragraph and delete_paragraph (by find or paragraph number), replace_table_cell, append_table_rows (copies template row style; optional copyStyleFromRow, highlight, textColor), insert_table_row (1-based row, rowCells), delete_table_row (refuses deleting last row), highlight_text (by find, paragraph, or table/row/column; color defaults to yellow; all=true for all matches), clear_highlights (optional color filter), replace_diagram_text (find, replace, optional diagram number), replace_image (picture, imageId, optional location='body'|'header'|'footer'), add_comment, reply_comment, resolve_comment, accept_changes, reject_changes, fill_fields; PDF fill_fields, place_text; PowerPoint append_slides, delete_slide, replace_image, replace_text. For contracts, policies, tenders or reviewed documents, set trackChanges=true and add comment explaining each change. Never fill in a signature, declaration or answer the person hasn't given.",
         inputSchema: {
           additionalProperties: false,
           properties: {
@@ -1675,6 +1829,7 @@ export function documentTools(
                 properties: {
                   afterHeading: TEXT(300),
                   afterTag: TEXT(120),
+                  all: { type: "boolean" },
                   attributes: LIST(
                     {
                       additionalProperties: false,
@@ -1701,6 +1856,8 @@ export function documentTools(
                     },
                     2_000,
                   ),
+                  rowCells: LIST({ maxLength: 4_000, type: "string" }, 50),
+                  color: TEXT(32),
                   column: { maximum: 50, minimum: 1, type: "integer" },
                   comment: TEXT(8_000),
                   commentId: {
@@ -1708,6 +1865,12 @@ export function documentTools(
                     minimum: 0,
                     type: "integer",
                   },
+                  copyStyleFromRow: {
+                    maximum: 5_000,
+                    minimum: 1,
+                    type: "integer",
+                  },
+                  diagram: { maximum: 200, minimum: 1, type: "integer" },
                   fields: LIST(
                     {
                       additionalProperties: false,
@@ -1721,8 +1884,13 @@ export function documentTools(
                     400,
                   ),
                   find: TEXT(2_000),
+                  highlight: HIGHLIGHT_COLOR_ENUM,
                   imageId: IMAGE_ID,
                   left: PERCENT(0),
+                  location: {
+                    enum: ["body", "header", "footer"],
+                    type: "string",
+                  },
                   name: TEXT(120),
                   op: {
                     enum: [
@@ -1730,6 +1898,12 @@ export function documentTools(
                       "append_rows",
                       "add_sheet",
                       "append_blocks",
+                      "append_table_rows",
+                      "insert_table_row",
+                      "delete_table_row",
+                      "highlight_text",
+                      "clear_highlights",
+                      "replace_diagram_text",
                       "insert_after",
                       "delete_paragraph",
                       "add_comment",
@@ -1770,13 +1944,14 @@ export function documentTools(
                   table: { maximum: 200, minimum: 1, type: "integer" },
                   tag: TEXT(120),
                   text: { maxLength: 8_000, type: "string" },
+                  textColor: TEXT(7),
                   top: PERCENT(0),
                   value: { maxLength: 8_000, type: "string" },
                 },
                 required: ["op"],
                 type: "object",
               },
-              50,
+              200,
             ),
             schemaName: TEXT(120),
             schemaVersion: TEXT(60),

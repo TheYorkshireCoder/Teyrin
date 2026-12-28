@@ -18,6 +18,7 @@ import {
   slideImage,
   type CellInputV1,
   type DocumentBlockV1,
+  type HighlightColorV1,
   type SheetPlanV1,
   type SlideImageV1,
   type SlidePlanV1,
@@ -27,6 +28,7 @@ import {
   addRelationship,
   children,
   descendants,
+  ensureUpdateFieldsOnOpen,
   fragment,
   openPackage,
   readXml,
@@ -77,25 +79,74 @@ export type EditOperationV1 = {
   | {
       readonly afterHeading?: string;
       readonly blocks: readonly DocumentBlockV1[];
+      readonly highlight?: HighlightColorV1;
       readonly op: "append_blocks";
+      readonly textColor?: string;
+    }
+  | {
+      readonly copyStyleFromRow?: number;
+      readonly highlight?: HighlightColorV1;
+      readonly op: "append_table_rows";
+      readonly rows: readonly (readonly string[])[];
+      readonly table?: number;
+      readonly textColor?: string;
+    }
+  | {
+      readonly cells: readonly string[];
+      readonly highlight?: HighlightColorV1;
+      readonly op: "insert_table_row";
+      readonly row: number;
+      readonly table?: number;
+      readonly textColor?: string;
+    }
+  | {
+      readonly op: "delete_table_row";
+      readonly row: number;
+      readonly table?: number;
+    }
+  | {
+      readonly all?: boolean;
+      readonly color?: HighlightColorV1;
+      readonly column?: number;
+      readonly find?: string;
+      readonly op: "highlight_text";
+      readonly paragraph?: number;
+      readonly row?: number;
+      readonly table?: number;
+    }
+  | {
+      readonly color?: string;
+      readonly op: "clear_highlights";
+    }
+  | {
+      readonly diagram?: number;
+      readonly find: string;
+      readonly op: "replace_diagram_text";
+      readonly replace: string;
     }
   | {
       readonly find?: string;
+      readonly highlight?: HighlightColorV1;
       readonly op: "replace_paragraph";
       readonly paragraph?: number;
       readonly text: string;
+      readonly textColor?: string;
     }
   | {
       readonly column: number;
+      readonly highlight?: HighlightColorV1;
       readonly op: "replace_table_cell";
       readonly row: number;
       readonly table?: number;
       readonly text: string;
+      readonly textColor?: string;
     }
   | {
       readonly find: string;
+      readonly highlight?: HighlightColorV1;
       readonly op: "replace_text";
       readonly replace: string;
+      readonly textColor?: string;
     }
   | {
       readonly find?: string;
@@ -105,7 +156,9 @@ export type EditOperationV1 = {
   | {
       readonly blocks: readonly DocumentBlockV1[];
       readonly find: string;
+      readonly highlight?: HighlightColorV1;
       readonly op: "insert_after";
+      readonly textColor?: string;
     }
   | {
       /** The words it is about; the whole paragraph when only that is given. */
@@ -135,6 +188,7 @@ export type EditOperationV1 = {
   | { readonly op: "delete_slide"; readonly slide: number }
   | {
       readonly image: SlideImageV1;
+      readonly location?: "body" | "header" | "footer";
       readonly op: "replace_image";
       /** Which picture, counted from 1 in reading order. */
       readonly picture: number;
@@ -166,9 +220,9 @@ export function editOfficeFile(
   if (
     !Array.isArray(operations) ||
     operations.length === 0 ||
-    operations.length > 50
+    operations.length > 200
   )
-    throw new DocumentPlanError("Give between 1 and 50 edit operations.");
+    throw new DocumentPlanError("Give between 1 and 200 edit operations.");
   const parts = openPackage(bytes);
   const changes: string[] = [];
   const checked = operations.map((operation, index) => {
@@ -208,10 +262,16 @@ function parseOperation(
       "accept_changes",
       "add_comment",
       "append_blocks",
+      "append_table_rows",
+      "clear_highlights",
       "delete_paragraph",
+      "delete_table_row",
       "fill_fields",
+      "highlight_text",
       "insert_after",
+      "insert_table_row",
       "reject_changes",
+      "replace_diagram_text",
       "replace_image",
       "replace_paragraph",
       "replace_table_cell",
@@ -286,10 +346,137 @@ function parseOperation(
         kind: "document",
         title: "Edit",
       });
+      const highlight = parseOptionalHighlight(
+        operation["highlight"],
+        `${path}.highlight`,
+      );
+      const textColor = parseOptionalHex(
+        operation["textColor"],
+        `${path}.textColor`,
+      );
       return {
         blocks: plan.kind === "document" ? plan.blocks : [],
         find: words("find", 2_000),
+        ...(highlight ? { highlight } : {}),
         op,
+        ...(textColor ? { textColor } : {}),
+      };
+    }
+    case "append_table_rows": {
+      const rawTable = operation["table"];
+      const table = rawTable === undefined ? undefined : whole("table", 1);
+      const rawCopyFrom = operation["copyStyleFromRow"];
+      const copyStyleFromRow =
+        rawCopyFrom === undefined ? undefined : whole("copyStyleFromRow", 1);
+      const rowsRaw = Array.isArray(operation["rows"]) ? operation["rows"] : [];
+      if (rowsRaw.length === 0 || rowsRaw.length > 500)
+        throw new DocumentPlanError(`${path}.rows needs 1 to 500 rows.`);
+      const rows = rowsRaw.map((row, rIdx) => {
+        if (!Array.isArray(row) || row.length === 0 || row.length > 50)
+          throw new DocumentPlanError(
+            `${path}.rows[${rIdx}] must be a list of 1 to 50 cells.`,
+          );
+        return row.map((cell) => String(cell ?? "").slice(0, 4_000));
+      });
+      const highlight = parseOptionalHighlight(
+        operation["highlight"],
+        `${path}.highlight`,
+      );
+      const textColor = parseOptionalHex(
+        operation["textColor"],
+        `${path}.textColor`,
+      );
+      return {
+        ...(copyStyleFromRow !== undefined ? { copyStyleFromRow } : {}),
+        ...(highlight ? { highlight } : {}),
+        op,
+        rows,
+        ...(table !== undefined ? { table } : {}),
+        ...(textColor ? { textColor } : {}),
+      };
+    }
+    case "insert_table_row": {
+      const rawTable = operation["table"];
+      const table = rawTable === undefined ? undefined : whole("table", 1);
+      const row = whole("row", 1);
+      const rawCells = operation["rowCells"] ?? operation["cells"];
+      const cellsRaw = Array.isArray(rawCells) ? rawCells : [];
+      if (cellsRaw.length === 0 || cellsRaw.length > 50)
+        throw new DocumentPlanError(`${path}.cells needs 1 to 50 cells.`);
+      const highlight = parseOptionalHighlight(
+        operation["highlight"],
+        `${path}.highlight`,
+      );
+      const textColor = parseOptionalHex(
+        operation["textColor"],
+        `${path}.textColor`,
+      );
+      return {
+        cells: cellsRaw.map((cell) => String(cell ?? "").slice(0, 4_000)),
+        ...(highlight ? { highlight } : {}),
+        op,
+        row,
+        ...(table !== undefined ? { table } : {}),
+        ...(textColor ? { textColor } : {}),
+      };
+    }
+    case "delete_table_row": {
+      const rawTable = operation["table"];
+      const table = rawTable === undefined ? undefined : whole("table", 1);
+      const row = whole("row", 1);
+      return {
+        op,
+        row,
+        ...(table !== undefined ? { table } : {}),
+      };
+    }
+    case "highlight_text": {
+      const find = optionalName(operation["find"], `${path}.find`, 2_000);
+      const paragraph =
+        operation["paragraph"] === undefined
+          ? undefined
+          : whole("paragraph", 1);
+      const table =
+        operation["table"] === undefined ? undefined : whole("table", 1);
+      const row = operation["row"] === undefined ? undefined : whole("row", 1);
+      const column =
+        operation["column"] === undefined ? undefined : whole("column", 1);
+      const color =
+        parseOptionalHighlight(operation["color"], `${path}.color`) ?? "yellow";
+      const hasCell = row !== undefined && column !== undefined;
+      if (!find && paragraph === undefined && !hasCell)
+        throw new DocumentPlanError(
+          `${path} needs find, paragraph, or table/row/column.`,
+        );
+      return {
+        ...(operation["all"] === true ? { all: true } : {}),
+        color,
+        ...(column !== undefined ? { column } : {}),
+        ...(find ? { find } : {}),
+        op,
+        ...(paragraph !== undefined ? { paragraph } : {}),
+        ...(row !== undefined ? { row } : {}),
+        ...(table !== undefined ? { table } : {}),
+      };
+    }
+    case "clear_highlights": {
+      const color = optionalName(operation["color"], `${path}.color`, 32);
+      return { ...(color ? { color } : {}), op };
+    }
+    case "replace_diagram_text": {
+      const find = words("find", 2_000);
+      const replace = operation["replace"];
+      if (typeof replace !== "string" || replace.length > 8_000)
+        throw new DocumentPlanError(
+          `${path}.replace must be text up to 8000 characters.`,
+        );
+      const diagram =
+        operation["diagram"] === undefined ? undefined : whole("diagram", 1);
+      return {
+        ...(diagram !== undefined ? { diagram } : {}),
+        find,
+        op,
+        replace,
       };
     }
     case "fill_fields":
@@ -359,10 +546,20 @@ function parseOperation(
         `${path}.afterHeading`,
         300,
       );
+      const highlight = parseOptionalHighlight(
+        operation["highlight"],
+        `${path}.highlight`,
+      );
+      const textColor = parseOptionalHex(
+        operation["textColor"],
+        `${path}.textColor`,
+      );
       return {
         ...(afterHeading ? { afterHeading } : {}),
         blocks: plan.kind === "document" ? plan.blocks : [],
+        ...(highlight ? { highlight } : {}),
         op,
+        ...(textColor ? { textColor } : {}),
       };
     }
     case "replace_paragraph": {
@@ -389,11 +586,21 @@ function parseOperation(
         throw new DocumentPlanError(
           `${path} needs either paragraph (1-based index) or find text.`,
         );
+      const highlight = parseOptionalHighlight(
+        operation["highlight"],
+        `${path}.highlight`,
+      );
+      const textColor = parseOptionalHex(
+        operation["textColor"],
+        `${path}.textColor`,
+      );
       return {
         ...(find ? { find } : {}),
+        ...(highlight ? { highlight } : {}),
         op,
         ...(paragraph !== undefined ? { paragraph } : {}),
         text,
+        ...(textColor ? { textColor } : {}),
       };
     }
     case "replace_table_cell": {
@@ -427,12 +634,22 @@ function parseOperation(
           );
         tableIndex = rawTable;
       }
+      const highlight = parseOptionalHighlight(
+        operation["highlight"],
+        `${path}.highlight`,
+      );
+      const textColor = parseOptionalHex(
+        operation["textColor"],
+        `${path}.textColor`,
+      );
       return {
         column,
+        ...(highlight ? { highlight } : {}),
         op,
         row,
         ...(tableIndex !== undefined ? { table: tableIndex } : {}),
         text,
+        ...(textColor ? { textColor } : {}),
       };
     }
     case "replace_text": {
@@ -448,7 +665,21 @@ function parseOperation(
         throw new DocumentPlanError(
           `${path} needs find (1-2000 characters) and replace text.`,
         );
-      return { find, op, replace };
+      const highlight = parseOptionalHighlight(
+        operation["highlight"],
+        `${path}.highlight`,
+      );
+      const textColor = parseOptionalHex(
+        operation["textColor"],
+        `${path}.textColor`,
+      );
+      return {
+        find,
+        ...(highlight ? { highlight } : {}),
+        op,
+        replace,
+        ...(textColor ? { textColor } : {}),
+      };
     }
     case "append_slides": {
       const plan = parseDocumentPlan({
@@ -479,8 +710,26 @@ function parseOperation(
           );
         return value;
       };
+      const rawLocation = operation["location"];
+      let location: "body" | "header" | "footer" | undefined;
+      if (
+        rawLocation !== undefined &&
+        rawLocation !== null &&
+        rawLocation !== ""
+      ) {
+        if (
+          rawLocation !== "body" &&
+          rawLocation !== "header" &&
+          rawLocation !== "footer"
+        )
+          throw new DocumentPlanError(
+            `${path}.location must be body, header or footer.`,
+          );
+        location = rawLocation;
+      }
       return {
         image: slideImage(operation["image"], `${path}.image`),
+        ...(location ? { location } : {}),
         op,
         picture: count(operation["picture"] ?? 1, "picture"),
         ...(operation["slide"] === undefined
@@ -533,6 +782,42 @@ function planCell(value: unknown, path: string): CellInputV1 {
   if (plan.kind !== "spreadsheet")
     throw new DocumentPlanError(`${path} is invalid.`);
   return plan.sheets[0]!.rows[0]![0] ?? null;
+}
+
+const HIGHLIGHT_OPTIONS: ReadonlySet<HighlightColorV1> = new Set([
+  "yellow",
+  "green",
+  "cyan",
+  "magenta",
+  "red",
+  "lightGray",
+  "none",
+]);
+
+function parseOptionalHighlight(
+  value: unknown,
+  path: string,
+): HighlightColorV1 | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (
+    typeof value !== "string" ||
+    !HIGHLIGHT_OPTIONS.has(value as HighlightColorV1)
+  ) {
+    throw new DocumentPlanError(
+      `${path} must be one of ${[...HIGHLIGHT_OPTIONS].join(", ")}.`,
+    );
+  }
+  return value as HighlightColorV1;
+}
+
+function parseOptionalHex(value: unknown, path: string): string | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string")
+    throw new DocumentPlanError(`${path} must be a 6-digit hex colour.`);
+  const match = /^#?([0-9a-fA-F]{6})$/u.exec(value.trim());
+  if (!match)
+    throw new DocumentPlanError(`${path} must be a 6-digit hex colour.`);
+  return match[1]!.toUpperCase();
 }
 
 function optionalName(
@@ -1233,6 +1518,15 @@ function editWordDocument(
     : undefined;
   /** Headers, footers and notes, read when first needed. */
   const others = new Map<string, XmlDocument>();
+  /** SmartArt diagram XML parts, read when first needed and written only after all ops pass. */
+  const diagramDocs = new Map<string, XmlDocument>();
+  const getDiagramDoc = (part: string): XmlDocument => {
+    const existing = diagramDocs.get(part);
+    if (existing) return existing;
+    const loaded = readXml(parts, part);
+    diagramDocs.set(part, loaded);
+    return loaded;
+  };
   const everywhere = () => {
     for (const part of Object.keys(parts))
       if (
@@ -1243,6 +1537,67 @@ function editWordDocument(
       )
         others.set(part, readXml(parts, part));
     return [document, ...others.values()];
+  };
+  const partLabelFor = (doc: XmlDocument): string => {
+    if (doc === document) return name;
+    for (const [part, loaded] of others) {
+      if (loaded === doc) return part;
+    }
+    return name;
+  };
+  const findMatchingDiagramTargets = (
+    needle: string,
+    diagramFilter?: number,
+    includeShapes = true,
+  ): string[] => {
+    const affected: string[] = [];
+    const diagramParts = Object.keys(parts)
+      .filter((part) =>
+        /^word\/diagrams\/(?:data|drawing)\d*\.xml$/u.test(part),
+      )
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const filteredParts =
+      diagramFilter !== undefined
+        ? diagramParts.filter((part) => {
+            const num = Number(/(\d+)\.xml$/u.exec(part)?.[1] ?? "1");
+            return num === diagramFilter;
+          })
+        : diagramParts;
+    for (const part of filteredParts) {
+      const dDoc = getDiagramDoc(part);
+      const hasMatch = descendants(dDoc, NS.a, "p").some((p) => {
+        const text = descendants(p, NS.a, "t")
+          .map((t) => t.textContent ?? "")
+          .join("");
+        return text.includes(needle);
+      });
+      if (hasMatch) affected.push(part);
+    }
+    if (includeShapes && diagramFilter === undefined) {
+      for (const one of everywhere()) {
+        const hasDrawingMatch = descendants(one, NS.a, "p").some((p) => {
+          const text = descendants(p, NS.a, "t")
+            .map((t) => t.textContent ?? "")
+            .join("");
+          return text.includes(needle);
+        });
+        if (hasDrawingMatch) {
+          affected.push(`drawing shape in ${partLabelFor(one)}`);
+        }
+        const hasTxbxMatch = descendants(one, W, "txbxContent").some((txbx) =>
+          descendants(txbx, W, "p").some((p) => {
+            const text = descendants(p, W, "t")
+              .map((t) => t.textContent ?? "")
+              .join("");
+            return text.includes(needle);
+          }),
+        );
+        if (hasTxbxMatch) {
+          affected.push(`text box in ${partLabelFor(one)}`);
+        }
+      }
+    }
+    return affected;
   };
   const trackers = new Map<XmlDocument, TrackedEditor>();
   const trackerFor = (one: XmlDocument) => {
@@ -1398,10 +1753,282 @@ function editWordDocument(
                 one.firstChild,
               );
         });
+      if (operation.highlight || operation.textColor) {
+        applyFormattingToNodes(document, nodes, {
+          ...(operation.highlight ? { highlight: operation.highlight } : {}),
+          ...(operation.textColor ? { textColor: operation.textColor } : {}),
+        });
+      }
       const next = paragraph.nextSibling;
       for (const node of nodes) paragraph.parentNode!.insertBefore(node, next);
       tracked?.markInserted(nodes);
       changes.push(`Added text after "${operation.find.slice(0, 80)}".`);
+    } else if (operation.op === "append_table_rows") {
+      const tableIndex = operation.table ?? 1;
+      const tbl = locateWordTable(document, tableIndex);
+      const existingRows = children(tbl, "tr");
+      if (existingRows.length === 0)
+        throw new DocumentPlanError(
+          "That table has no rows to copy styles from.",
+        );
+      let templateRow: XmlElement | undefined;
+      if (operation.copyStyleFromRow !== undefined) {
+        templateRow = existingRows[operation.copyStyleFromRow - 1];
+        if (!templateRow)
+          throw new DocumentPlanError(
+            `Table ${tableIndex} has ${existingRows.length} rows; there is no row ${operation.copyStyleFromRow}.`,
+          );
+        if (isTrackedDeletedRow(templateRow))
+          throw new DocumentPlanError(
+            `Row ${operation.copyStyleFromRow} of table ${tableIndex} is marked deleted and cannot be used as a template row.`,
+          );
+      } else {
+        templateRow =
+          [...existingRows]
+            .reverse()
+            .find((r) => !isTrackedDeletedRow(r) && !isHeaderTableRow(r)) ??
+          [...existingRows].reverse().find((r) => !isTrackedDeletedRow(r));
+        if (!templateRow)
+          throw new DocumentPlanError(
+            `Table ${tableIndex} has no active rows to copy styles from.`,
+          );
+      }
+      const templateCols = validateTemplateRowForClone(templateRow, tableIndex);
+      operation.rows.forEach((rowCells, rIdx) => {
+        if (rowCells.length > templateCols)
+          throw new DocumentPlanError(
+            `Table ${tableIndex} row ${rIdx + 1} has ${rowCells.length} cells, which exceeds the template row's ${templateCols} column${templateCols === 1 ? "" : "s"}.`,
+          );
+      });
+      const inserted: XmlElement[] = [];
+      for (const rowCells of operation.rows) {
+        const cloned = cloneTableRowWithCells(
+          document,
+          templateRow,
+          rowCells,
+          operation.highlight,
+          operation.textColor,
+        );
+        tbl.appendChild(cloned);
+        inserted.push(cloned);
+      }
+      tracked?.markInserted(inserted);
+      changes.push(
+        `Appended ${inserted.length} row${inserted.length === 1 ? "" : "s"} to table ${tableIndex}.`,
+      );
+    } else if (operation.op === "insert_table_row") {
+      const tableIndex = operation.table ?? 1;
+      const tbl = locateWordTable(document, tableIndex);
+      const existingRows = children(tbl, "tr");
+      if (operation.row > existingRows.length + 1)
+        throw new DocumentPlanError(
+          `Table ${tableIndex} has ${existingRows.length} rows; cannot insert at row ${operation.row}.`,
+        );
+      const isUsableTemplate = (r: XmlElement | undefined): r is XmlElement =>
+        Boolean(r && !isHeaderTableRow(r) && !isTrackedDeletedRow(r));
+      const templateRow = isUsableTemplate(existingRows[operation.row - 1])
+        ? existingRows[operation.row - 1]!
+        : isUsableTemplate(existingRows[Math.max(0, operation.row - 2)])
+          ? existingRows[Math.max(0, operation.row - 2)]!
+          : (existingRows.find((r) => isUsableTemplate(r)) ??
+            existingRows.find((r) => !isTrackedDeletedRow(r)));
+      if (!templateRow)
+        throw new DocumentPlanError(
+          "That table has no active rows to copy styles from.",
+        );
+      const templateCols = validateTemplateRowForClone(templateRow, tableIndex);
+      if (operation.cells.length > templateCols)
+        throw new DocumentPlanError(
+          `Table ${tableIndex} cannot insert a row with ${operation.cells.length} cells into a template row with ${templateCols} column${templateCols === 1 ? "" : "s"}.`,
+        );
+      const cloned = cloneTableRowWithCells(
+        document,
+        templateRow,
+        operation.cells,
+        operation.highlight,
+        operation.textColor,
+      );
+      const beforeNode = existingRows[operation.row - 1] ?? null;
+      tbl.insertBefore(cloned, beforeNode);
+      tracked?.markInserted([cloned]);
+      changes.push(`Inserted row ${operation.row} in table ${tableIndex}.`);
+    } else if (operation.op === "delete_table_row") {
+      const tableIndex = operation.table ?? 1;
+      const tbl = locateWordTable(document, tableIndex);
+      const existingRows = children(tbl, "tr");
+      const liveRows = existingRows.filter((r) => !isTrackedDeletedRow(r));
+      if (liveRows.length <= 1)
+        throw new DocumentPlanError(
+          `Table ${tableIndex} has only 1 row; refusing to delete its last row.`,
+        );
+      const targetRow = existingRows[operation.row - 1];
+      if (!targetRow)
+        throw new DocumentPlanError(
+          `Table ${tableIndex} has ${existingRows.length} rows; there is no row ${operation.row}.`,
+        );
+      if (isTrackedDeletedRow(targetRow))
+        throw new DocumentPlanError(
+          `Row ${operation.row} of table ${tableIndex} is already marked deleted.`,
+        );
+      if (tracked) {
+        tracked.deleteRow(targetRow);
+      } else {
+        tbl.removeChild(targetRow);
+      }
+      changes.push(`Deleted row ${operation.row} from table ${tableIndex}.`);
+    } else if (operation.op === "highlight_text") {
+      const color = operation.color ?? "yellow";
+      let styledRuns = 0;
+      if (operation.row !== undefined && operation.column !== undefined) {
+        const tc = locateWordTableCell(
+          document,
+          operation.table ?? 1,
+          operation.row,
+          operation.column,
+        );
+        for (const p of children(tc, "p")) {
+          styledRuns += applyHighlightToParagraph(
+            document,
+            p,
+            operation.find,
+            color,
+            operation.all === true,
+          );
+        }
+      } else if (operation.paragraph !== undefined && !operation.find) {
+        const paragraphs = descendants(document, W, "p");
+        const p = paragraphs[operation.paragraph - 1];
+        if (!p)
+          throw new DocumentPlanError(
+            `The document has ${paragraphs.length} paragraphs; there is no paragraph ${operation.paragraph}.`,
+          );
+        styledRuns += applyHighlightToParagraph(
+          document,
+          p,
+          undefined,
+          color,
+          false,
+        );
+      } else {
+        const paragraphs =
+          operation.paragraph !== undefined
+            ? (() => {
+                const allP = descendants(document, W, "p");
+                const p = allP[operation.paragraph - 1];
+                if (!p)
+                  throw new DocumentPlanError(
+                    `The document has ${allP.length} paragraphs; there is no paragraph ${operation.paragraph}.`,
+                  );
+                return [p];
+              })()
+            : descendants(document, W, "p");
+        for (const p of paragraphs) {
+          const hit = applyHighlightToParagraph(
+            document,
+            p,
+            operation.find,
+            color,
+            operation.all === true,
+          );
+          styledRuns += hit;
+          if (hit > 0 && operation.all !== true) break;
+        }
+      }
+      if (styledRuns === 0)
+        throw new DocumentPlanError(
+          operation.find
+            ? `"${operation.find.slice(0, 120)}" was not found to highlight.`
+            : "No text was found to highlight.",
+        );
+      changes.push(
+        `${color === "none" ? "Cleared highlight on" : `Highlighted (${color})`} ${styledRuns} run${styledRuns === 1 ? "" : "s"}.`,
+      );
+    } else if (operation.op === "clear_highlights") {
+      let cleared = 0;
+      const filterColor = operation.color?.trim().toLowerCase();
+      for (const one of everywhere()) {
+        for (const hl of [...descendants(one, W, "highlight")]) {
+          const val = (
+            hl.getAttributeNS(W, "val") ||
+            hl.getAttribute("w:val") ||
+            ""
+          ).toLowerCase();
+          if (filterColor && val !== filterColor) continue;
+          hl.parentNode?.removeChild(hl);
+          cleared += 1;
+        }
+      }
+      changes.push(
+        `Cleared ${cleared} highlight${cleared === 1 ? "" : "s"}${filterColor ? ` (${filterColor})` : ""}.`,
+      );
+    } else if (operation.op === "replace_diagram_text") {
+      const diagramParts = Object.keys(parts)
+        .filter((part) =>
+          /^word\/diagrams\/(?:data|drawing)\d*\.xml$/u.test(part),
+        )
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      const filteredParts =
+        operation.diagram !== undefined
+          ? diagramParts.filter((part) => {
+              const num = Number(/(\d+)\.xml$/u.exec(part)?.[1] ?? "1");
+              return num === operation.diagram;
+            })
+          : diagramParts;
+      if (tracked) {
+        const matchedTargets = findMatchingDiagramTargets(
+          operation.find,
+          operation.diagram,
+          operation.diagram === undefined,
+        );
+        const affected =
+          matchedTargets.length > 0
+            ? matchedTargets
+            : filteredParts.length > 0
+              ? filteredParts
+              : ["diagram/shape"];
+        throw new DocumentPlanError(
+          `Tracked changes cannot reverse edits to SmartArt or diagram XML (${affected.join(", ")}). Run without trackChanges to edit diagram text.`,
+        );
+      }
+      let count = 0;
+      for (const part of filteredParts) {
+        const dDoc = getDiagramDoc(part);
+        const hits = replaceInParagraphs(
+          descendants(dDoc, NS.a, "p"),
+          NS.a,
+          "t",
+          operation.find,
+          operation.replace,
+        );
+        count += hits;
+      }
+      if (operation.diagram === undefined) {
+        const shapeHits = replaceInParagraphs(
+          descendants(document, NS.a, "p"),
+          NS.a,
+          "t",
+          operation.find,
+          operation.replace,
+        );
+        count += shapeHits;
+        for (const txbx of descendants(document, W, "txbxContent")) {
+          const hits = replaceInParagraphs(
+            descendants(txbx, W, "p"),
+            W,
+            "t",
+            operation.find,
+            operation.replace,
+          );
+          count += hits;
+        }
+      }
+      if (count === 0)
+        throw new DocumentPlanError(
+          `"${operation.find.slice(0, 120)}" was not found in any diagram or shape.`,
+        );
+      changes.push(
+        `Replaced "${operation.find}" ${count} time${count === 1 ? "" : "s"} in diagrams.`,
+      );
     } else if (operation.op === "fill_fields") {
       const fields = everywhere().flatMap((one) => wordFields(one));
       const missing: string[] = [];
@@ -1433,19 +2060,54 @@ function editWordDocument(
         throw new DocumentPlanError(
           `There is no heading "${operation.afterHeading}" in the document.`,
         );
+      if (operation.highlight || operation.textColor) {
+        applyFormattingToNodes(document, nodes, {
+          ...(operation.highlight ? { highlight: operation.highlight } : {}),
+          ...(operation.textColor ? { textColor: operation.textColor } : {}),
+        });
+      }
       for (const node of nodes) body.insertBefore(node, anchor ?? null);
       tracked?.markInserted(nodes);
       changes.push(
         `Added ${operation.blocks.length} block${operation.blocks.length === 1 ? "" : "s"}${operation.afterHeading ? ` under "${operation.afterHeading}"` : " at the end"}.`,
       );
     } else if (operation.op === "replace_image") {
-      const pictures = descendants(document, NS.a, "blip");
-      const blip = pictures[operation.picture - 1];
-      if (!blip) throw missingPicture("document", pictures.length, operation);
-      swapPicture(blip, operation.image, (image) =>
-        addImagePart(parts, name, image),
-      );
-      changes.push(`Replaced picture ${operation.picture}.`);
+      const location = operation.location ?? "body";
+      if (location === "header" || location === "footer") {
+        const pattern =
+          location === "header"
+            ? /^word\/header\d*\.xml$/u
+            : /^word\/footer\d*\.xml$/u;
+        const partNames = Object.keys(parts)
+          .filter((p) => pattern.test(p))
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        let seen = 0;
+        let replaced = false;
+        for (const partName of partNames) {
+          const partDoc = others.get(partName) ?? readXml(parts, partName);
+          others.set(partName, partDoc);
+          const pics = descendants(partDoc, NS.a, "blip");
+          const blip = pics[operation.picture - 1 - seen];
+          if (blip) {
+            swapPicture(blip, operation.image, (image) =>
+              addImagePart(parts, partName, image),
+            );
+            replaced = true;
+            break;
+          }
+          seen += pics.length;
+        }
+        if (!replaced) throw missingPicture(location, seen, operation);
+        changes.push(`Replaced ${location} picture ${operation.picture}.`);
+      } else {
+        const pictures = descendants(document, NS.a, "blip");
+        const blip = pictures[operation.picture - 1];
+        if (!blip) throw missingPicture("document", pictures.length, operation);
+        swapPicture(blip, operation.image, (image) =>
+          addImagePart(parts, name, image),
+        );
+        changes.push(`Replaced picture ${operation.picture}.`);
+      }
     } else if (operation.op === "replace_paragraph") {
       const paragraphs = descendants(document, W, "p");
       const target =
@@ -1460,38 +2122,47 @@ function editWordDocument(
             ? `The document has ${paragraphs.length} paragraphs; there is no paragraph ${operation.paragraph}.`
             : `There is no paragraph containing "${operation.find!}".`,
         );
-      if (tracked) tracked.rewrite(target, operation.text);
-      else
+      if (tracked) {
+        if (operation.highlight || operation.textColor) {
+          const insertedRuns = tracked.apply(target, [
+            {
+              end: visibleText(target).length,
+              insert: operation.text,
+              start: 0,
+            },
+          ]);
+          applyFormattingToNodes(document, insertedRuns, {
+            ...(operation.highlight ? { highlight: operation.highlight } : {}),
+            ...(operation.textColor ? { textColor: operation.textColor } : {}),
+          });
+        } else {
+          tracked.rewrite(target, operation.text);
+        }
+      } else {
         rewriteWordParagraphPreservingFormatting(
           document,
           target,
           operation.text,
         );
+        if (operation.highlight || operation.textColor) {
+          applyFormattingToNodes(document, [target], {
+            ...(operation.highlight ? { highlight: operation.highlight } : {}),
+            ...(operation.textColor ? { textColor: operation.textColor } : {}),
+          });
+        }
+      }
       changes.push(
         operation.paragraph !== undefined
           ? `Replaced paragraph ${operation.paragraph}.`
           : `Replaced paragraph matching "${operation.find!}".`,
       );
     } else if (operation.op === "replace_table_cell") {
-      const tables = descendants(document, W, "tbl");
-      const tableIndex = operation.table ?? 1;
-      const tbl = tables[tableIndex - 1];
-      if (!tbl)
-        throw new DocumentPlanError(
-          `The document has ${tables.length} table${tables.length === 1 ? "" : "s"}; there is no table ${tableIndex}.`,
-        );
-      const rows = children(tbl, "tr");
-      const tr = rows[operation.row - 1];
-      if (!tr)
-        throw new DocumentPlanError(
-          `Table ${tableIndex} has ${rows.length} row${rows.length === 1 ? "" : "s"}; there is no row ${operation.row}.`,
-        );
-      const cells = children(tr, "tc");
-      const tc = cells[operation.column - 1];
-      if (!tc)
-        throw new DocumentPlanError(
-          `Row ${operation.row} of table ${tableIndex} has ${cells.length} column${cells.length === 1 ? "" : "s"}; there is no column ${operation.column}.`,
-        );
+      const tc = locateWordTableCell(
+        document,
+        operation.table ?? 1,
+        operation.row,
+        operation.column,
+      );
       const cellParagraphs = children(tc, "p");
       let firstParagraph = cellParagraphs[0];
       if (!firstParagraph) {
@@ -1499,7 +2170,21 @@ function editWordDocument(
         tc.appendChild(firstParagraph);
       }
       if (tracked) {
-        tracked.rewrite(firstParagraph, operation.text);
+        if (operation.highlight || operation.textColor) {
+          const insertedRuns = tracked.apply(firstParagraph, [
+            {
+              end: visibleText(firstParagraph).length,
+              insert: operation.text,
+              start: 0,
+            },
+          ]);
+          applyFormattingToNodes(document, insertedRuns, {
+            ...(operation.highlight ? { highlight: operation.highlight } : {}),
+            ...(operation.textColor ? { textColor: operation.textColor } : {}),
+          });
+        } else {
+          tracked.rewrite(firstParagraph, operation.text);
+        }
         for (const extra of cellParagraphs.slice(1))
           tracked.deleteParagraph(extra);
       } else {
@@ -1509,42 +2194,124 @@ function editWordDocument(
           operation.text,
         );
         for (const extra of cellParagraphs.slice(1)) tc.removeChild(extra);
+        if (operation.highlight || operation.textColor) {
+          applyFormattingToNodes(document, [firstParagraph], {
+            ...(operation.highlight ? { highlight: operation.highlight } : {}),
+            ...(operation.textColor ? { textColor: operation.textColor } : {}),
+          });
+        }
       }
       changes.push(
-        `Updated table ${tableIndex} cell (${operation.row}, ${operation.column}).`,
+        `Updated table ${operation.table ?? 1} cell (${operation.row}, ${operation.column}).`,
       );
     } else if (operation.op === "replace_text") {
+      if (tracked) {
+        const affectedDiagrams = findMatchingDiagramTargets(operation.find);
+        if (affectedDiagrams.length > 0) {
+          throw new DocumentPlanError(
+            `Tracked changes cannot reverse edits to SmartArt or diagram XML (${affectedDiagrams.join(", ")}). Run without trackChanges to edit diagram text, or target body-only text.`,
+          );
+        }
+      }
+      const hasFormat = Boolean(operation.highlight || operation.textColor);
       let count = 0;
       for (const one of everywhere())
         for (const paragraph of descendants(one, W, "p")) {
           const editor = trackerFor(one);
           if (!editor) {
-            count += replaceInParagraphs(
+            const matchStarts =
+              hasFormat && operation.replace
+                ? findTextOffsets(
+                    descendants(paragraph, W, "t")
+                      .map((t) => t.textContent ?? "")
+                      .join(""),
+                    operation.find,
+                  )
+                : [];
+            const hits = replaceInParagraphs(
               [paragraph],
               W,
               "t",
               operation.find,
               operation.replace,
             );
+            count += hits;
+            if (hits > 0 && hasFormat && operation.replace) {
+              const delta = operation.replace.length - operation.find.length;
+              const newSpans = matchStarts.map((origStart, idx) => {
+                const start = origStart + idx * delta;
+                return { end: start + operation.replace.length, start };
+              });
+              applyFormattingToSpans(one, paragraph, newSpans, {
+                ...(operation.highlight
+                  ? { highlight: operation.highlight }
+                  : {}),
+                ...(operation.textColor
+                  ? { textColor: operation.textColor }
+                  : {}),
+              });
+            }
             continue;
           }
           const text = visibleText(paragraph);
           const found = matchesOf(text, operation.find);
           count += found.length;
-          editor.apply(
-            paragraph,
-            found.flatMap((at) =>
-              wordEdits(
-                text.slice(at, at + operation.find.length),
-                operation.replace,
-              ).map((edit) => ({
-                end: at + edit.end,
-                insert: edit.insert,
-                start: at + edit.start,
+          if (found.length === 0) continue;
+          if (hasFormat) {
+            const insertedRuns = editor.apply(
+              paragraph,
+              found.map((at) => ({
+                end: at + operation.find.length,
+                insert: operation.replace,
+                start: at,
               })),
-            ),
+            );
+            applyFormattingToNodes(one, insertedRuns, {
+              ...(operation.highlight
+                ? { highlight: operation.highlight }
+                : {}),
+              ...(operation.textColor
+                ? { textColor: operation.textColor }
+                : {}),
+            });
+          } else {
+            editor.apply(
+              paragraph,
+              found.flatMap((at) =>
+                wordEdits(
+                  text.slice(at, at + operation.find.length),
+                  operation.replace,
+                ).map((edit) => ({
+                  end: at + edit.end,
+                  insert: edit.insert,
+                  start: at + edit.start,
+                })),
+              ),
+            );
+          }
+        }
+      // Also update SmartArt diagrams and DrawingML shapes in non-tracked mode.
+      if (!tracked) {
+        for (const part of Object.keys(parts)) {
+          if (!/^word\/diagrams\/(?:data|drawing)\d*\.xml$/u.test(part))
+            continue;
+          const dDoc = getDiagramDoc(part);
+          count += replaceInParagraphs(
+            descendants(dDoc, NS.a, "p"),
+            NS.a,
+            "t",
+            operation.find,
+            operation.replace,
           );
         }
+        count += replaceInParagraphs(
+          descendants(document, NS.a, "p"),
+          NS.a,
+          "t",
+          operation.find,
+          operation.replace,
+        );
+      }
       if (tracked && count === 0) locate({ find: operation.find });
       changes.push(
         `Replaced "${operation.find}" ${count} time${count === 1 ? "" : "s"}.`,
@@ -1554,6 +2321,420 @@ function editWordDocument(
   }
   writeXml(parts, name, document);
   for (const [part, one] of others) writeXml(parts, part, one);
+  for (const [part, dDoc] of diagramDocs) writeXml(parts, part, dDoc);
+  ensureUpdateFieldsOnOpen(parts);
+}
+
+const RPR_ORDER = [
+  "rStyle",
+  "rFonts",
+  "b",
+  "bCs",
+  "i",
+  "iCs",
+  "caps",
+  "smallCaps",
+  "strike",
+  "dstrike",
+  "outline",
+  "shadow",
+  "emboss",
+  "imprint",
+  "noProof",
+  "snapToGrid",
+  "vanish",
+  "webHidden",
+  "color",
+  "spacing",
+  "w",
+  "kern",
+  "position",
+  "sz",
+  "szCs",
+  "highlight",
+  "u",
+  "effect",
+  "bdr",
+  "shd",
+  "fitText",
+  "vertAlign",
+  "rtl",
+  "cs",
+  "em",
+  "lang",
+  "eastAsianLayout",
+  "specVanish",
+  "oMath",
+  "rPrChange",
+];
+
+function insertRPrChild(
+  document: XmlDocument,
+  rPr: XmlElement,
+  localName: string,
+  attrs: Readonly<Record<string, string>>,
+): void {
+  for (const existing of children(rPr, localName)) {
+    rPr.removeChild(existing);
+  }
+  const el = document.createElementNS(W, `w:${localName}`);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttributeNS(W, `w:${k}`, v);
+  }
+  const targetIdx = RPR_ORDER.indexOf(localName);
+  let before: XmlElement | null = null;
+  if (targetIdx >= 0) {
+    for (const child of Array.from(rPr.childNodes)) {
+      if (child.nodeType !== 1) continue;
+      const childEl = child as XmlElement;
+      const childName = childEl.localName ?? "";
+      const idx = RPR_ORDER.indexOf(childName);
+      if (idx > targetIdx) {
+        before = childEl;
+        break;
+      }
+    }
+  }
+  rPr.insertBefore(el, before);
+}
+
+function applyRunFormatting(
+  document: XmlDocument,
+  run: XmlElement,
+  style: {
+    readonly bold?: boolean;
+    readonly highlight?: HighlightColorV1;
+    readonly italic?: boolean;
+    readonly textColor?: string;
+    readonly underline?: boolean;
+  },
+): void {
+  let rPr = children(run, "rPr")[0];
+  if (!rPr) {
+    rPr = document.createElementNS(W, "w:rPr");
+    run.insertBefore(rPr, run.firstChild);
+  }
+  if (style.bold) insertRPrChild(document, rPr, "b", {});
+  if (style.italic) insertRPrChild(document, rPr, "i", {});
+  if (style.textColor)
+    insertRPrChild(document, rPr, "color", { val: style.textColor });
+  if (style.highlight === "none") {
+    for (const old of children(rPr, "highlight")) rPr.removeChild(old);
+  } else if (style.highlight) {
+    insertRPrChild(document, rPr, "highlight", { val: style.highlight });
+  }
+  if (style.underline) insertRPrChild(document, rPr, "u", { val: "single" });
+}
+
+function applyFormattingToNodes(
+  document: XmlDocument,
+  nodes: readonly XmlElement[],
+  style: { readonly highlight?: HighlightColorV1; readonly textColor?: string },
+): void {
+  for (const node of nodes) {
+    const runs = node.localName === "r" ? [node] : descendants(node, W, "r");
+    for (const run of runs) {
+      applyRunFormatting(document, run, style);
+    }
+  }
+}
+
+function splitWordRunAt(
+  document: XmlDocument,
+  run: XmlElement,
+  offset: number,
+): void {
+  const tNodes = children(run, "t");
+  const full = tNodes.map((n) => n.textContent ?? "").join("");
+  if (offset <= 0 || offset >= full.length) return;
+  const rPr = children(run, "rPr")[0];
+  const rest = document.createElementNS(W, "w:r");
+  if (rPr) rest.appendChild(rPr.cloneNode(true));
+  const afterText = document.createElementNS(W, "w:t");
+  afterText.setAttribute("xml:space", "preserve");
+  afterText.textContent = full.slice(offset);
+  rest.appendChild(afterText);
+  for (const old of tNodes) run.removeChild(old);
+  const beforeText = document.createElementNS(W, "w:t");
+  beforeText.setAttribute("xml:space", "preserve");
+  beforeText.textContent = full.slice(0, offset);
+  run.appendChild(beforeText);
+  run.parentNode!.insertBefore(rest, run.nextSibling);
+}
+
+function isolateRunsForSpan(
+  document: XmlDocument,
+  paragraph: XmlElement,
+  start: number,
+  end: number,
+): XmlElement[] {
+  for (const cut of [start, end]) {
+    let seen = 0;
+    for (const run of descendants(paragraph, W, "r")) {
+      const len = children(run, "t")
+        .map((n) => n.textContent ?? "")
+        .join("").length;
+      if (cut > seen && cut < seen + len) {
+        splitWordRunAt(document, run, cut - seen);
+        break;
+      }
+      seen += len;
+    }
+  }
+  let seen = 0;
+  const selected: XmlElement[] = [];
+  for (const run of descendants(paragraph, W, "r")) {
+    const len = children(run, "t")
+      .map((n) => n.textContent ?? "")
+      .join("").length;
+    const from = seen;
+    seen += len;
+    if (len > 0 && from >= start && seen <= end) {
+      selected.push(run);
+    }
+  }
+  return selected;
+}
+
+function applyHighlightToParagraph(
+  document: XmlDocument,
+  paragraph: XmlElement,
+  find: string | undefined,
+  color: HighlightColorV1,
+  all: boolean,
+): number {
+  if (!find) {
+    const runs = descendants(paragraph, W, "r").filter(
+      (r) => children(r, "t").length > 0,
+    );
+    for (const run of runs)
+      applyRunFormatting(document, run, { highlight: color });
+    return runs.length;
+  }
+  const fullText = descendants(paragraph, W, "r")
+    .map((r) =>
+      children(r, "t")
+        .map((n) => n.textContent ?? "")
+        .join(""),
+    )
+    .join("");
+  const spans: { readonly end: number; readonly start: number }[] = [];
+  let searchFrom = 0;
+  while (searchFrom <= fullText.length) {
+    const at = fullText.indexOf(find, searchFrom);
+    if (at < 0) break;
+    spans.push({ end: at + find.length, start: at });
+    if (!all) break;
+    searchFrom = at + find.length;
+  }
+  let count = 0;
+  for (let i = spans.length - 1; i >= 0; i -= 1) {
+    const span = spans[i]!;
+    const runs = isolateRunsForSpan(document, paragraph, span.start, span.end);
+    for (const run of runs) {
+      applyRunFormatting(document, run, { highlight: color });
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function findTextOffsets(whole: string, needle: string): number[] {
+  if (!needle) return [];
+  const starts: number[] = [];
+  let searchFrom = 0;
+  while (searchFrom <= whole.length) {
+    const at = whole.indexOf(needle, searchFrom);
+    if (at < 0) break;
+    starts.push(at);
+    searchFrom = at + needle.length;
+  }
+  return starts;
+}
+
+function applyFormattingToSpans(
+  document: XmlDocument,
+  paragraph: XmlElement,
+  spans: readonly { readonly end: number; readonly start: number }[],
+  style: { readonly highlight?: HighlightColorV1; readonly textColor?: string },
+): void {
+  for (let i = spans.length - 1; i >= 0; i -= 1) {
+    const span = spans[i]!;
+    const runs = isolateRunsForSpan(document, paragraph, span.start, span.end);
+    for (const run of runs) {
+      applyRunFormatting(document, run, style);
+    }
+  }
+}
+
+function locateWordTable(
+  document: XmlDocument,
+  tableIndex: number,
+): XmlElement {
+  const tables = descendants(document, W, "tbl");
+  const tbl = tables[tableIndex - 1];
+  if (!tbl)
+    throw new DocumentPlanError(
+      `The document has ${tables.length} table${tables.length === 1 ? "" : "s"}; there is no table ${tableIndex}.`,
+    );
+  return tbl;
+}
+
+function locateWordTableCell(
+  document: XmlDocument,
+  tableIndex: number,
+  row: number,
+  column: number,
+): XmlElement {
+  const tbl = locateWordTable(document, tableIndex);
+  const rows = children(tbl, "tr");
+  const tr = rows[row - 1];
+  if (!tr)
+    throw new DocumentPlanError(
+      `Table ${tableIndex} has ${rows.length} row${rows.length === 1 ? "" : "s"}; there is no row ${row}.`,
+    );
+  const cells = children(tr, "tc");
+  const tc = cells[column - 1];
+  if (!tc)
+    throw new DocumentPlanError(
+      `Row ${row} of table ${tableIndex} has ${cells.length} column${cells.length === 1 ? "" : "s"}; there is no column ${column}.`,
+    );
+  return tc;
+}
+
+function isHeaderTableRow(row: XmlElement): boolean {
+  const trPr = children(row, "trPr")[0];
+  return Boolean(trPr && children(trPr, "tblHeader").length > 0);
+}
+
+function isTrackedDeletedRow(row: XmlElement): boolean {
+  const trPr = children(row, "trPr")[0];
+  return Boolean(trPr && children(trPr, "del").length > 0);
+}
+
+function validateTemplateRowForClone(
+  templateRow: XmlElement,
+  tableIndex: number,
+): number {
+  const tcs = children(templateRow, "tc");
+  if (tcs.length === 0) {
+    throw new DocumentPlanError(
+      `Table ${tableIndex} template row has no cells to copy.`,
+    );
+  }
+  for (let idx = 0; idx < tcs.length; idx += 1) {
+    const tc = tcs[idx]!;
+    const tcPr = children(tc, "tcPr")[0];
+    if (tcPr) {
+      if (children(tcPr, "vMerge").length > 0) {
+        throw new DocumentPlanError(
+          `Table ${tableIndex} template row contains vertically merged cells (column ${idx + 1}); inserting or appending rows from merged template rows is not supported.`,
+        );
+      }
+      const gridSpanEl = children(tcPr, "gridSpan")[0];
+      const spanVal = Number(
+        gridSpanEl?.getAttributeNS(W, "val") ??
+          gridSpanEl?.getAttribute("w:val") ??
+          "1",
+      );
+      if (Number.isFinite(spanVal) && spanVal > 1) {
+        throw new DocumentPlanError(
+          `Table ${tableIndex} template row contains horizontally merged cells (column ${idx + 1}, span ${spanVal}); inserting or appending rows from merged template rows is not supported.`,
+        );
+      }
+    }
+    if (descendants(tc, W, "tbl").length > 0) {
+      throw new DocumentPlanError(
+        `Table ${tableIndex} template row contains a nested table (column ${idx + 1}); inserting or appending rows from nested-table template rows is not supported.`,
+      );
+    }
+  }
+  return tcs.length;
+}
+
+function cloneTableRowWithCells(
+  document: XmlDocument,
+  templateRow: XmlElement,
+  cellsText: readonly string[],
+  highlight?: HighlightColorV1,
+  textColor?: string,
+): XmlElement {
+  const clonedRow = document.createElementNS(W, "w:tr");
+  const templateTrPr = children(templateRow, "trPr")[0];
+  if (templateTrPr) {
+    const trPr = templateTrPr.cloneNode(true) as XmlElement;
+    for (const strip of ["tblHeader", "ins", "del", "trPrChange"]) {
+      for (const old of children(trPr, strip)) trPr.removeChild(old);
+    }
+    if (trPr.childNodes.length > 0) clonedRow.appendChild(trPr);
+  }
+  const templateCells = children(templateRow, "tc");
+  for (let idx = 0; idx < templateCells.length; idx += 1) {
+    const templateTc = templateCells[idx]!;
+    const newTc = document.createElementNS(W, "w:tc");
+    const templateTcPr = children(templateTc, "tcPr")[0];
+    if (templateTcPr) {
+      const tcPr = templateTcPr.cloneNode(true) as XmlElement;
+      for (const strip of ["cellDel", "cellIns", "tcPrChange"]) {
+        for (const old of children(tcPr, strip)) tcPr.removeChild(old);
+      }
+      newTc.appendChild(tcPr);
+    }
+    const templateFirstP = children(templateTc, "p")[0];
+    const newP = document.createElementNS(W, "w:p");
+    let templateRPr: XmlElement | undefined;
+    if (templateFirstP) {
+      const templatePPr = children(templateFirstP, "pPr")[0];
+      if (templatePPr) {
+        const pPr = templatePPr.cloneNode(true) as XmlElement;
+        for (const strip of ["sectPr", "pPrChange"]) {
+          for (const old of children(pPr, strip)) pPr.removeChild(old);
+        }
+        const pPrRPr = children(pPr, "rPr")[0];
+        if (pPrRPr) {
+          for (const strip of ["ins", "del", "rPrChange"]) {
+            for (const old of children(pPrRPr, strip)) pPrRPr.removeChild(old);
+          }
+        }
+        newP.appendChild(pPr);
+      }
+      // Deliberately inspect only direct <w:r> children so hyperlink runs never leak style or elements.
+      for (const run of children(templateFirstP, "r")) {
+        const rPr = children(run, "rPr")[0];
+        if (rPr) {
+          const cleanRPr = rPr.cloneNode(true) as XmlElement;
+          for (const old of children(cleanRPr, "rPrChange")) {
+            cleanRPr.removeChild(old);
+          }
+          templateRPr = cleanRPr;
+          break;
+        }
+      }
+    }
+    const value = idx < cellsText.length ? cellsText[idx]! : "";
+    if (value.length > 0) {
+      const lines = value.split("\n");
+      lines.forEach((line, lineIdx) => {
+        const run = document.createElementNS(W, "w:r");
+        if (templateRPr) run.appendChild(templateRPr.cloneNode(true));
+        if (lineIdx > 0) run.appendChild(document.createElementNS(W, "w:br"));
+        const t = document.createElementNS(W, "w:t");
+        t.setAttribute("xml:space", "preserve");
+        t.textContent = line;
+        run.appendChild(t);
+        if (highlight || textColor) {
+          applyRunFormatting(document, run, {
+            ...(highlight ? { highlight } : {}),
+            ...(textColor ? { textColor } : {}),
+          });
+        }
+        newP.appendChild(run);
+      });
+    }
+    newTc.appendChild(newP);
+    clonedRow.appendChild(newTc);
+  }
+  return clonedRow;
 }
 
 function finalSectionProperties(body: XmlElement): XmlElement | null {
@@ -1611,18 +2792,52 @@ function wordBlockXml(
     readonly relationship: string;
   },
 ): string {
-  const runXml = (text: string, bold = false, italic = false) =>
+  const runXml = (
+    text: string,
+    opts: {
+      readonly bold?: boolean;
+      readonly highlight?: HighlightColorV1;
+      readonly italic?: boolean;
+      readonly textColor?: string;
+      readonly underline?: boolean;
+    } = {},
+  ) =>
     text
       .split("\n")
-      .map(
-        (line, index) =>
-          `<w:r>${bold || italic ? `<w:rPr>${bold ? "<w:b/>" : ""}${italic ? "<w:i/>" : ""}</w:rPr>` : ""}${index > 0 ? "<w:br/>" : ""}<w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r>`,
-      )
+      .map((line, index) => {
+        const rPr = [
+          opts.bold ? "<w:b/>" : "",
+          opts.italic ? "<w:i/>" : "",
+          opts.textColor ? `<w:color w:val="${opts.textColor}"/>` : "",
+          opts.highlight && opts.highlight !== "none"
+            ? `<w:highlight w:val="${opts.highlight}"/>`
+            : "",
+          opts.underline ? '<w:u w:val="single"/>' : "",
+        ]
+          .filter(Boolean)
+          .join("");
+        return `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ""}${index > 0 ? "<w:br/>" : ""}<w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r>`;
+      })
       .join("");
-  const marked = (text: string, bold = false, italic = false) =>
+  const marked = (
+    text: string,
+    bold = false,
+    italic = false,
+    extra: {
+      readonly highlight?: HighlightColorV1;
+      readonly textColor?: string;
+      readonly underline?: boolean;
+    } = {},
+  ) =>
     inlinePieces(text)
       .map((piece) =>
-        runXml(piece.text, bold || piece.bold, italic || piece.italic),
+        runXml(piece.text, {
+          bold: bold || piece.bold,
+          highlight: piece.highlight ? "yellow" : extra.highlight,
+          italic: italic || piece.italic,
+          ...(extra.textColor ? { textColor: extra.textColor } : {}),
+          ...(extra.underline ? { underline: true } : {}),
+        }),
       )
       .join("");
   const paragraph = (content: string, style?: string, extra = "") =>
@@ -1630,15 +2845,45 @@ function wordBlockXml(
   switch (block.type) {
     case "heading": {
       const style = `Heading${block.level}`;
+      if (block.level === 1 && block.banner) {
+        const bannerPr =
+          '<w:pBdr><w:top w:val="single" w:sz="8" w:space="6" w:color="1F6F54"/>' +
+          '<w:left w:val="single" w:sz="24" w:space="10" w:color="14362B"/>' +
+          '<w:bottom w:val="single" w:sz="8" w:space="6" w:color="1F6F54"/>' +
+          '<w:right w:val="single" w:sz="8" w:space="8" w:color="1F6F54"/></w:pBdr>' +
+          '<w:shd w:val="clear" w:color="auto" w:fill="E6F2EC"/>';
+        return paragraph(
+          marked(block.text, true),
+          hasStyle(style) ? style : undefined,
+          bannerPr,
+        );
+      }
       return hasStyle(style)
         ? paragraph(marked(block.text), style)
         : paragraph(marked(block.text, true));
     }
-    case "paragraph":
+    case "paragraph": {
+      const jc =
+        block.align === "center"
+          ? '<w:jc w:val="center"/>'
+          : block.align === "right"
+            ? '<w:jc w:val="right"/>'
+            : "";
       return block.text
         .split(/\n{2,}/u)
-        .map((text) => paragraph(marked(text)))
+        .map((text) =>
+          paragraph(
+            marked(text, Boolean(block.bold), false, {
+              ...(block.highlight ? { highlight: block.highlight } : {}),
+              ...(block.textColor ? { textColor: block.textColor } : {}),
+              ...(block.underline ? { underline: true } : {}),
+            }),
+            undefined,
+            jc,
+          ),
+        )
         .join("");
+    }
     case "quote":
       return hasStyle("Quote")
         ? paragraph(marked(block.text), "Quote")
@@ -1647,18 +2892,30 @@ function wordBlockXml(
             undefined,
             '<w:ind w:left="360"/>',
           );
-    case "bullets":
+    case "bullets": {
+      const glyph =
+        block.bulletStyle === "check"
+          ? "✓ "
+          : block.bulletStyle === "square"
+            ? "▪ "
+            : block.bulletStyle === "arrow"
+              ? "➢ "
+              : block.bulletStyle === "dash"
+                ? "– "
+                : "• ";
       return block.items
         .map((item) =>
-          hasStyle("ListBullet")
+          hasStyle("ListBullet") &&
+          (!block.bulletStyle || block.bulletStyle === "dot")
             ? paragraph(marked(item), "ListBullet")
             : paragraph(
-                runXml("• ") + marked(item),
+                runXml(glyph) + marked(item),
                 undefined,
                 '<w:ind w:left="360" w:hanging="360"/>',
               ),
         )
         .join("");
+    }
     case "numbered":
       return block.items
         .map((item, index) =>
@@ -1672,8 +2929,9 @@ function wordBlockXml(
         )
         .join("");
     case "table": {
-      const cell = (text: string, header: boolean) =>
-        `<w:tc><w:tcPr>${header ? '<w:shd w:val="clear" w:color="auto" w:fill="E8EEF4"/>' : ""}</w:tcPr>${paragraph(marked(text, header))}</w:tc>`;
+      const highlighted = new Set(block.highlightRows ?? []);
+      const cell = (text: string, header: boolean, rowHighlighted = false) =>
+        `<w:tc><w:tcPr>${header ? '<w:shd w:val="clear" w:color="auto" w:fill="E8EEF4"/>' : rowHighlighted ? '<w:shd w:val="clear" w:color="auto" w:fill="FEF08A"/>' : ""}</w:tcPr>${paragraph(marked(text, header))}</w:tc>`;
       const border = (side: string) =>
         `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="9AA7B4"/>`;
       return (
@@ -1682,13 +2940,33 @@ function wordBlockXml(
         `<w:tr><w:trPr><w:tblHeader/></w:trPr>${block.columns.map((column) => cell(column, true)).join("")}</w:tr>` +
         block.rows
           .map(
-            (row) =>
-              `<w:tr>${row.map((value) => cell(value, false)).join("")}</w:tr>`,
+            (row, rIdx) =>
+              `<w:tr>${row.map((value) => cell(value, false, highlighted.has(rIdx + 1))).join("")}</w:tr>`,
           )
           .join("") +
         `</w:tbl>${paragraph("")}`
       );
     }
+    case "key_value": {
+      const border = (side: string) =>
+        block.bordered
+          ? `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="9AA7B4"/>`
+          : `<w:${side} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`;
+      return (
+        (block.title ? paragraph(marked(block.title, true)) : "") +
+        `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${["top", "left", "bottom", "right", "insideH", "insideV"].map(border).join("")}</w:tblBorders></w:tblPr>` +
+        `<w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>` +
+        block.items
+          .map(
+            (item) =>
+              `<w:tr><w:tc><w:tcPr>${block.bordered ? '<w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/>' : ""}</w:tcPr>${paragraph(marked(item.label, true))}</w:tc><w:tc>${paragraph(marked(item.value))}</w:tc></w:tr>`,
+          )
+          .join("") +
+        `</w:tbl>${paragraph("")}`
+      );
+    }
+    case "page_break":
+      return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
     case "metrics": {
       const summary = block.items
         .map(
@@ -1758,11 +3036,44 @@ function wordBlockXml(
           ),
         ),
       ].join("");
-    case "callout":
-      return [
-        ...(block.title ? [paragraph(marked(block.title, true))] : []),
-        paragraph(marked(block.text), undefined, '<w:ind w:left="240"/>'),
-      ].join("");
+    case "callout": {
+      const fill =
+        block.tone === "danger"
+          ? "FEF2F2"
+          : block.tone === "warning"
+            ? "FEF3C7"
+            : block.tone === "success"
+              ? "ECFDF5"
+              : "EEF3FC";
+      const edge =
+        block.tone === "danger"
+          ? "B91C1C"
+          : block.tone === "warning"
+            ? "B45309"
+            : block.tone === "success"
+              ? "15803D"
+              : "2B59C3";
+      const titleColor = block.tone === "danger" ? "991B1B" : undefined;
+      const calloutPr =
+        `<w:pBdr><w:top w:val="single" w:sz="4" w:space="6" w:color="${fill}"/>` +
+        `<w:left w:val="single" w:sz="24" w:space="10" w:color="${edge}"/>` +
+        `<w:bottom w:val="single" w:sz="4" w:space="6" w:color="${fill}"/>` +
+        `<w:right w:val="single" w:sz="4" w:space="8" w:color="${fill}"/></w:pBdr>` +
+        `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>` +
+        `<w:ind w:left="200" w:right="160"/>`;
+      return paragraph(
+        (block.title
+          ? marked(
+              `${block.title}\n`,
+              true,
+              false,
+              titleColor ? { textColor: titleColor } : {},
+            )
+          : "") + marked(block.text),
+        undefined,
+        calloutPr,
+      );
+    }
     case "diagram": {
       const parts: string[] = [];
       if (block.title) parts.push(paragraph(marked(block.title, true)));
@@ -1833,9 +3144,16 @@ function wordBlockXml(
 }
 
 function inlinePieces(text: string) {
-  const pieces: { bold: boolean; italic: boolean; text: string }[] = [];
+  const pieces: {
+    bold: boolean;
+    highlight?: boolean;
+    italic: boolean;
+    text: string;
+  }[] = [];
   let last = 0;
-  for (const match of text.matchAll(/\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/gu)) {
+  for (const match of text.matchAll(
+    /\*\*([^*\n]+)\*\*|==([^=\n]+)==|\*([^*\n]+)\*/gu,
+  )) {
     if (match.index > last)
       pieces.push({
         bold: false,
@@ -1845,7 +3163,9 @@ function inlinePieces(text: string) {
     pieces.push(
       match[1] !== undefined
         ? { bold: true, italic: false, text: match[1] }
-        : { bold: false, italic: true, text: match[2]! },
+        : match[2] !== undefined
+          ? { bold: false, highlight: true, italic: false, text: match[2] }
+          : { bold: false, italic: true, text: match[3]! },
     );
     last = match.index + match[0].length;
   }

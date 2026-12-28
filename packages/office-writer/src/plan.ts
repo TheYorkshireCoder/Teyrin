@@ -73,20 +73,41 @@ export type DocumentTemplateV1 =
 export type DocumentPaletteNameV1 =
   "navy" | "slate" | "forest" | "warm" | "charcoal";
 
+export type HighlightColorV1 =
+  "yellow" | "green" | "cyan" | "magenta" | "red" | "lightGray" | "none";
+
+export type BulletStyleV1 = "dot" | "check" | "square" | "arrow" | "dash";
+
+export interface DocumentControlEntryV1 {
+  readonly label: string;
+  readonly value: string;
+}
+
 export interface DocumentCoverPageV1 {
+  readonly addressLines?: readonly string[];
+  readonly approvedBy?: string;
   readonly author?: string;
   readonly badge?: string;
   readonly classification?: string;
+  readonly clientLogoDataUrl?: string;
+  readonly clientName?: string;
+  readonly controlTable?: readonly DocumentControlEntryV1[];
   readonly date?: string;
+  readonly documentNumber?: string;
   readonly organization?: string;
+  readonly preparedBy?: string;
   readonly version?: string;
 }
 
 export interface DocumentDiagramStepV1 {
+  readonly branchLabel?: string;
   readonly date?: string;
   readonly detail?: string;
+  readonly id?: string;
   readonly label: string;
+  readonly parentId?: string;
   readonly status?: string;
+  readonly tone?: "primary" | "accent" | "warning" | "danger";
 }
 
 export interface DocumentMetricItemV1 {
@@ -107,13 +128,40 @@ export interface DocumentSourceItemV1 {
 /** One block of a Word or PDF document. */
 export type DocumentBlockV1 =
   | {
+      readonly banner?: boolean;
       readonly level: 1 | 2 | 3;
       readonly text: string;
       readonly type: "heading";
     }
-  | { readonly text: string; readonly type: "paragraph" | "quote" }
-  | { readonly items: readonly string[]; readonly type: "bullets" | "numbered" }
-  | ({ readonly type: "table" } & TablePlanV1)
+  | {
+      readonly align?: "left" | "center" | "right";
+      readonly bold?: boolean;
+      readonly highlight?: HighlightColorV1;
+      readonly text: string;
+      readonly textColor?: string;
+      readonly type: "paragraph";
+      readonly underline?: boolean;
+    }
+  | { readonly text: string; readonly type: "quote" }
+  | {
+      readonly bulletStyle?: BulletStyleV1;
+      readonly items: readonly string[];
+      readonly type: "bullets";
+    }
+  | { readonly items: readonly string[]; readonly type: "numbered" }
+  | ({
+      readonly bordered?: boolean;
+      readonly columnWidthsPct?: readonly number[];
+      readonly highlightRows?: readonly number[];
+      readonly type: "table";
+    } & TablePlanV1)
+  | {
+      readonly bordered?: boolean;
+      readonly items: readonly DocumentControlEntryV1[];
+      readonly title?: string;
+      readonly type: "key_value";
+    }
+  | { readonly type: "page_break" }
   | {
       readonly items: readonly DocumentMetricItemV1[];
       readonly type: "metrics";
@@ -136,12 +184,13 @@ export type DocumentBlockV1 =
   | {
       readonly text: string;
       readonly title?: string;
-      readonly tone?: "info" | "warning" | "success" | "key_finding";
+      readonly tone?: "info" | "warning" | "danger" | "success" | "key_finding";
       readonly type: "callout";
     }
   | {
       readonly caption?: string;
-      readonly diagramType: "flowchart" | "process" | "timeline";
+      readonly diagramType: "flowchart" | "org_chart" | "process" | "timeline";
+      readonly renderedImageDataUrl?: string;
       readonly sourceRef?: string;
       readonly steps: readonly DocumentDiagramStepV1[];
       readonly title?: string;
@@ -244,10 +293,17 @@ export interface DocumentBrandProfileV1 {
   readonly accentColor?: string;
   readonly bodyFont?: string;
   readonly brandName?: string;
+  readonly footerText?: string;
+  readonly headerText?: string;
   readonly headingFont?: string;
+  readonly headingStyle?: "classic" | "banner";
   readonly logoDataUrl?: string;
   readonly logoPlacement?:
-    "cover_top_left" | "cover_top_right" | "header_right" | "none";
+    | "cover_top_left"
+    | "cover_top_right"
+    | "header_left"
+    | "header_right"
+    | "none";
   readonly marginsMm?: DocumentBrandMarginsMmV1;
   readonly primaryColor?: string;
   readonly surfaceColor?: string;
@@ -325,7 +381,7 @@ export type DocumentPlanV1 =
     };
 
 export const PLAN_LIMITS = {
-  blocks: 400,
+  blocks: 1_500,
   cellText: 4_000,
   chartPoints: 200,
   chartSeries: 8,
@@ -522,7 +578,76 @@ const EDITORIAL_TONES: readonly NonNullable<EditorialBriefV1["tone"]>[] = [
 
 const LOGO_PLACEMENTS: readonly NonNullable<
   DocumentBrandProfileV1["logoPlacement"]
->[] = ["cover_top_left", "cover_top_right", "header_right", "none"];
+>[] = [
+  "cover_top_left",
+  "cover_top_right",
+  "header_left",
+  "header_right",
+  "none",
+];
+
+const HIGHLIGHT_COLORS: readonly HighlightColorV1[] = [
+  "yellow",
+  "green",
+  "cyan",
+  "magenta",
+  "red",
+  "lightGray",
+  "none",
+];
+
+const BULLET_STYLES: readonly BulletStyleV1[] = [
+  "dot",
+  "check",
+  "square",
+  "arrow",
+  "dash",
+];
+
+function optionalHighlightColor(
+  value: unknown,
+  path: string,
+): HighlightColorV1 | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (
+    typeof value !== "string" ||
+    !HIGHLIGHT_COLORS.includes(value as HighlightColorV1)
+  ) {
+    throw new DocumentPlanError(
+      `${path} must be one of ${HIGHLIGHT_COLORS.join(", ")}.`,
+    );
+  }
+  return value as HighlightColorV1;
+}
+
+function optionalBulletStyle(
+  value: unknown,
+  path: string,
+): BulletStyleV1 | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (
+    typeof value !== "string" ||
+    !BULLET_STYLES.includes(value as BulletStyleV1)
+  ) {
+    throw new DocumentPlanError(
+      `${path} must be one of ${BULLET_STYLES.join(", ")}.`,
+    );
+  }
+  return value as BulletStyleV1;
+}
+
+function parseControlEntries(
+  value: unknown,
+  path: string,
+): readonly DocumentControlEntryV1[] {
+  return list(value, path, 60, 1).map((raw, index) => {
+    const entry = record(raw, `${path}[${index}]`);
+    return {
+      label: text(entry["label"], `${path}[${index}].label`, 200),
+      value: text(entry["value"], `${path}[${index}].value`, 2_000),
+    };
+  });
+}
 
 const FONT_NAME_RE = /^[A-Za-z0-9 ,'-]{1,80}$/u;
 const HEX_COLOR_RE = /^#?([0-9a-fA-F]{6})$/u;
@@ -680,11 +805,38 @@ function parseBrandProfile(value: unknown): DocumentBrandProfileV1 {
     rec["surfaceColor"],
     "brandProfile.surfaceColor",
   );
+  const headerText = optionalText(
+    rec["headerText"],
+    "brandProfile.headerText",
+    200,
+  );
+  const footerText = optionalText(
+    rec["footerText"],
+    "brandProfile.footerText",
+    200,
+  );
+  const rawHeadingStyle = rec["headingStyle"];
+  let headingStyle: DocumentBrandProfileV1["headingStyle"];
+  if (
+    rawHeadingStyle !== undefined &&
+    rawHeadingStyle !== null &&
+    rawHeadingStyle !== ""
+  ) {
+    if (rawHeadingStyle !== "classic" && rawHeadingStyle !== "banner") {
+      throw new DocumentPlanError(
+        "brandProfile.headingStyle must be classic or banner.",
+      );
+    }
+    headingStyle = rawHeadingStyle;
+  }
   return {
     ...(accentColor ? { accentColor } : {}),
     ...(bodyFont ? { bodyFont } : {}),
     ...(brandName ? { brandName } : {}),
+    ...(footerText ? { footerText } : {}),
+    ...(headerText ? { headerText } : {}),
     ...(headingFont ? { headingFont } : {}),
+    ...(headingStyle ? { headingStyle } : {}),
     ...(logoDataUrl ? { logoDataUrl } : {}),
     ...(logoPlacement ? { logoPlacement } : {}),
     ...(marginsMm ? { marginsMm } : {}),
@@ -792,6 +944,15 @@ function optionalDocumentPalette(
 
 function documentCoverPage(value: unknown): DocumentCoverPageV1 {
   const cover = record(value, "coverPage");
+  const addressLines =
+    cover["addressLines"] !== undefined
+      ? textList(cover["addressLines"], "coverPage.addressLines", 0, 12, 200)
+      : undefined;
+  const approvedBy = optionalText(
+    cover["approvedBy"],
+    "coverPage.approvedBy",
+    200,
+  );
   const author = optionalText(cover["author"], "coverPage.author", 200);
   const badge = optionalText(cover["badge"], "coverPage.badge", 80);
   const classification = optionalText(
@@ -799,19 +960,49 @@ function documentCoverPage(value: unknown): DocumentCoverPageV1 {
     "coverPage.classification",
     120,
   );
+  const clientLogoDataUrl = parseSafeLogoDataUrl(
+    cover["clientLogoDataUrl"],
+    "coverPage.clientLogoDataUrl",
+  );
+  const clientName = optionalText(
+    cover["clientName"],
+    "coverPage.clientName",
+    200,
+  );
+  const controlTable =
+    cover["controlTable"] !== undefined
+      ? parseControlEntries(cover["controlTable"], "coverPage.controlTable")
+      : undefined;
   const date = optionalText(cover["date"], "coverPage.date", 80);
+  const documentNumber = optionalText(
+    cover["documentNumber"],
+    "coverPage.documentNumber",
+    120,
+  );
   const organization = optionalText(
     cover["organization"],
     "coverPage.organization",
     200,
   );
+  const preparedBy = optionalText(
+    cover["preparedBy"],
+    "coverPage.preparedBy",
+    200,
+  );
   const version = optionalText(cover["version"], "coverPage.version", 80);
   return {
+    ...(addressLines?.length ? { addressLines } : {}),
+    ...(approvedBy ? { approvedBy } : {}),
     ...(author ? { author } : {}),
     ...(badge ? { badge } : {}),
     ...(classification ? { classification } : {}),
+    ...(clientLogoDataUrl ? { clientLogoDataUrl } : {}),
+    ...(clientName ? { clientName } : {}),
+    ...(controlTable ? { controlTable } : {}),
     ...(date ? { date } : {}),
+    ...(documentNumber ? { documentNumber } : {}),
     ...(organization ? { organization } : {}),
+    ...(preparedBy ? { preparedBy } : {}),
     ...(version ? { version } : {}),
   };
 }
@@ -852,26 +1043,121 @@ function documentBlock(value: unknown, path: string): DocumentBlockV1 {
       const level = block["level"] ?? 1;
       if (level !== 1 && level !== 2 && level !== 3)
         throw new DocumentPlanError(`${path}.level must be 1, 2 or 3.`);
+      const banner = block["banner"] === true ? true : undefined;
       return {
+        ...(banner ? { banner } : {}),
         level,
         text: text(block["text"], `${path}.text`, PLAN_LIMITS.title),
         type: "heading",
       };
     }
-    case "paragraph":
+    case "paragraph": {
+      const align = block["align"];
+      if (
+        align !== undefined &&
+        align !== "left" &&
+        align !== "center" &&
+        align !== "right"
+      ) {
+        throw new DocumentPlanError(
+          `${path}.align must be left, center or right.`,
+        );
+      }
+      const bold = block["bold"] === true ? true : undefined;
+      const underline = block["underline"] === true ? true : undefined;
+      const highlight = optionalHighlightColor(
+        block["highlight"],
+        `${path}.highlight`,
+      );
+      const textColor = optionalHexColor(
+        block["textColor"],
+        `${path}.textColor`,
+      );
+      return {
+        ...(align ? { align } : {}),
+        ...(bold ? { bold } : {}),
+        ...(highlight ? { highlight } : {}),
+        text: text(block["text"], `${path}.text`, PLAN_LIMITS.text),
+        ...(textColor ? { textColor } : {}),
+        type: "paragraph",
+        ...(underline ? { underline } : {}),
+      };
+    }
     case "quote":
       return {
         text: text(block["text"], `${path}.text`, PLAN_LIMITS.text),
-        type: block["type"],
+        type: "quote",
       };
-    case "bullets":
+    case "bullets": {
+      const bulletStyle = optionalBulletStyle(
+        block["bulletStyle"],
+        `${path}.bulletStyle`,
+      );
+      return {
+        ...(bulletStyle ? { bulletStyle } : {}),
+        items: textList(block["items"], `${path}.items`),
+        type: "bullets",
+      };
+    }
     case "numbered":
       return {
         items: textList(block["items"], `${path}.items`),
-        type: block["type"],
+        type: "numbered",
       };
-    case "table":
-      return { type: "table", ...table(block, path) };
+    case "table": {
+      const parsedTable = table(block, path);
+      const bordered =
+        typeof block["bordered"] === "boolean" ? block["bordered"] : undefined;
+      const rawWidths = block["columnWidthsPct"];
+      const columnWidthsPct =
+        Array.isArray(rawWidths) &&
+        rawWidths.length === parsedTable.columns.length
+          ? rawWidths.map((w, idx) => {
+              if (
+                typeof w !== "number" ||
+                !Number.isFinite(w) ||
+                w <= 0 ||
+                w > 100
+              ) {
+                throw new DocumentPlanError(
+                  `${path}.columnWidthsPct[${idx}] must be a number between 1 and 100.`,
+                );
+              }
+              return w;
+            })
+          : undefined;
+      const rawHighlightRows = block["highlightRows"];
+      const highlightRows = Array.isArray(rawHighlightRows)
+        ? rawHighlightRows.filter(
+            (r): r is number =>
+              typeof r === "number" && Number.isInteger(r) && r >= 1,
+          )
+        : undefined;
+      return {
+        ...(bordered !== undefined ? { bordered } : {}),
+        ...(columnWidthsPct ? { columnWidthsPct } : {}),
+        ...(highlightRows?.length ? { highlightRows } : {}),
+        type: "table",
+        ...parsedTable,
+      };
+    }
+    case "key_value": {
+      const title = optionalText(block["title"], `${path}.title`, 200);
+      const bordered =
+        typeof block["bordered"] === "boolean" ? block["bordered"] : undefined;
+      const items = parseControlEntries(
+        block["items"] ?? block["fields"],
+        `${path}.items`,
+      );
+      return {
+        ...(bordered !== undefined ? { bordered } : {}),
+        items,
+        ...(title ? { title } : {}),
+        type: "key_value",
+      };
+    }
+    case "page_break":
+      return { type: "page_break" };
     case "metrics": {
       const items = list(
         block["metrics"] ?? block["items"],
@@ -992,11 +1278,12 @@ function documentBlock(value: unknown, path: string): DocumentBlockV1 {
         tone !== undefined &&
         tone !== "info" &&
         tone !== "warning" &&
+        tone !== "danger" &&
         tone !== "success" &&
         tone !== "key_finding"
       ) {
         throw new DocumentPlanError(
-          `${path}.tone must be info, warning, success or key_finding.`,
+          `${path}.tone must be info, warning, danger, success or key_finding.`,
         );
       }
       return {
@@ -1010,11 +1297,12 @@ function documentBlock(value: unknown, path: string): DocumentBlockV1 {
       const diagramType = block["diagramType"];
       if (
         diagramType !== "flowchart" &&
+        diagramType !== "org_chart" &&
         diagramType !== "process" &&
         diagramType !== "timeline"
       ) {
         throw new DocumentPlanError(
-          `${path}.diagramType must be flowchart, process or timeline.`,
+          `${path}.diagramType must be flowchart, org_chart, process or timeline.`,
         );
       }
       const title = optionalText(
@@ -1028,9 +1316,24 @@ function documentBlock(value: unknown, path: string): DocumentBlockV1 {
         `${path}.sourceRef`,
         300,
       );
+      const renderedImageDataUrl = parseSafeLogoDataUrl(
+        block["renderedImageDataUrl"],
+        `${path}.renderedImageDataUrl`,
+      );
       const steps = list(block["steps"], `${path}.steps`, 24, 1).map(
         (raw, index) => {
           const step = record(raw, `${path}.steps[${index}]`);
+          const id = optionalText(step["id"], `${path}.steps[${index}].id`, 64);
+          const parentId = optionalText(
+            step["parentId"],
+            `${path}.steps[${index}].parentId`,
+            64,
+          );
+          const branchLabel = optionalText(
+            step["branchLabel"],
+            `${path}.steps[${index}].branchLabel`,
+            60,
+          );
           const label = text(
             step["label"],
             `${path}.steps[${index}].label`,
@@ -1051,17 +1354,38 @@ function documentBlock(value: unknown, path: string): DocumentBlockV1 {
             `${path}.steps[${index}].status`,
             80,
           );
+          const stepTone = step["tone"];
+          if (
+            stepTone !== undefined &&
+            stepTone !== "primary" &&
+            stepTone !== "accent" &&
+            stepTone !== "warning" &&
+            stepTone !== "danger"
+          ) {
+            throw new DocumentPlanError(
+              `${path}.steps[${index}].tone must be primary, accent, warning or danger.`,
+            );
+          }
           return {
+            ...(branchLabel ? { branchLabel } : {}),
             ...(date ? { date } : {}),
             ...(detail ? { detail } : {}),
+            ...(id ? { id } : {}),
             label,
+            ...(parentId ? { parentId } : {}),
             ...(status ? { status } : {}),
+            ...(stepTone
+              ? {
+                  tone: stepTone as NonNullable<DocumentDiagramStepV1["tone"]>,
+                }
+              : {}),
           };
         },
       );
       return {
         ...(caption ? { caption } : {}),
         diagramType,
+        ...(renderedImageDataUrl ? { renderedImageDataUrl } : {}),
         ...(sourceRef ? { sourceRef } : {}),
         steps,
         ...(title ? { title } : {}),

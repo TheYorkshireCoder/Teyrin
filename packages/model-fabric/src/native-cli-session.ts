@@ -535,6 +535,23 @@ function stripAnsiEscapeSequences(value: string): string {
       }
       continue;
     }
+    if (code === 0x1b && value[i + 1] === "]") {
+      i += 2;
+      while (i < value.length) {
+        const c = value.charCodeAt(i);
+        if (c === 0x07) break;
+        if (c === 0x1b && value[i + 1] === "\\") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (code === 0x1b && value[i + 1] === "(") {
+      i += 2;
+      continue;
+    }
     if (code >= 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) {
       out += value[i]!;
     }
@@ -555,7 +572,29 @@ const IGNORED_MCP_LIST_PREFIXES = new Set<string>([
   "warning",
   "ws",
   "wss",
+  "title",
+  "status",
+  "detail",
+  "instance",
+  "type",
+  "error_code",
+  "error_name",
+  "error_category",
+  "ray_id",
+  "timestamp",
+  "code",
+  "message",
 ]);
+
+function isJsonOrSpinnerFragment(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return true;
+  if (/^[B\s]+$/u.test(trimmed)) return true;
+  if (/^[\]{},"]+/u.test(trimmed)) return true;
+  if (/^"[A-Za-z0-9_.-]+"\s*:/u.test(trimmed)) return true;
+  if (/^(?:—|--|–)\s*HTTP\b/iu.test(trimmed)) return true;
+  return false;
+}
 
 function sanitiseConnectorDisplayName(rawName: string): string | undefined {
   const withoutQuery = rawName.split(/[?#]/u)[0] ?? "";
@@ -564,6 +603,7 @@ function sanitiseConnectorDisplayName(rawName: string): string | undefined {
       /\b(?:bearer|token|api_?key|secret|password|authorization)\b.*$/iu,
       "",
     )
+    .replace(/^["'`]+|["'`]+$/gu, "")
     .replace(/\s+/gu, " ")
     .trim()
     .slice(0, 96);
@@ -571,6 +611,7 @@ function sanitiseConnectorDisplayName(rawName: string): string | undefined {
   const lower = cleaned.toLowerCase();
   if (IGNORED_MCP_LIST_PREFIXES.has(lower)) return undefined;
   if (lower.startsWith("no mcp servers")) return undefined;
+  if (lower.startsWith("checking mcp server")) return undefined;
   return cleaned;
 }
 
@@ -640,19 +681,71 @@ export function parseClaudeMcpListOutput(
   if (typeof stdout !== "string" || stdout.trim().length === 0) {
     return [];
   }
-  const clean = stripAnsiEscapeSequences(stdout);
-  const seen = new Set<string>();
-  const connectors: ClaudeCliMcpConnectorInfoV1[] = [];
-  for (const rawLine of clean.split(/\r?\n/u)) {
-    if (connectors.length >= 64) break;
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (
-      /^checking\s+mcp\s+server/iu.test(line) ||
-      /^no\s+mcp\s+servers\s+configured/iu.test(line)
-    ) {
+  // Normalise CRLF, then resolve carriage-return spinner overwrites per line.
+  const clean = stripAnsiEscapeSequences(stdout)
+    .replace(/\r\n/gu, "\n")
+    .split("\n")
+    .map((line) => {
+      const crParts = line.split("\r").filter((part) => part.trim().length > 0);
+      return crParts.length > 0 ? crParts[crParts.length - 1]! : "";
+    });
+
+  // Join wrapped continuation lines onto their owning connector entry while
+  // ignoring JSON error bodies and spinner artefacts.
+  const logicalLines: string[] = [];
+  let skippingJsonError = false;
+  for (const rawLine of clean) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      skippingJsonError = false;
       continue;
     }
+    if (
+      /^checking\s+mcp\s+server/iu.test(trimmed) ||
+      /^no\s+mcp\s+servers\s+configured/iu.test(trimmed)
+    ) {
+      skippingJsonError = false;
+      continue;
+    }
+    if (skippingJsonError) {
+      if (
+        /^[a-zA-Z0-9._-]+(?:\s+[a-zA-Z0-9._()/-]+)*:/u.test(trimmed) &&
+        !/^"[A-Za-z0-9_.-]+":/u.test(trimmed) &&
+        !/^https?:/iu.test(trimmed)
+      ) {
+        skippingJsonError = false;
+      } else {
+        continue;
+      }
+    }
+    if (isJsonOrSpinnerFragment(trimmed)) {
+      if (trimmed.includes("{") || /^—\s*HTTP\b/iu.test(trimmed)) {
+        skippingJsonError = true;
+      }
+      continue;
+    }
+    const prev = logicalLines.at(-1);
+    const isContinuation =
+      prev !== undefined &&
+      (prev.endsWith(":") ||
+        /^(?:https?:\/\/|\(HTTP\)|\(SSE\)|\(stdio\)|—|–|-|\||!|✘|✗|✔|✓)/iu.test(
+          trimmed,
+        ));
+    if (
+      isContinuation &&
+      !/^claude\.ai\s+/iu.test(trimmed) &&
+      !/^plugin:/iu.test(trimmed)
+    ) {
+      logicalLines[logicalLines.length - 1] = `${prev} ${trimmed}`;
+      continue;
+    }
+    logicalLines.push(trimmed);
+  }
+
+  const seen = new Set<string>();
+  const connectors: ClaudeCliMcpConnectorInfoV1[] = [];
+  for (const line of logicalLines) {
+    if (connectors.length >= 64) break;
     const sepMatch = /^(.+?):\s+(.*)$/u.exec(line);
     const colonIdx = sepMatch ? -1 : line.indexOf(":");
     if (!sepMatch && colonIdx <= 0) continue;
@@ -680,7 +773,7 @@ export function parseClaudeMcpListOutput(
  * bounded timeout and scrubbed environment (never reading `~/.claude` or any
  * credential files) and returns only safe connector metadata.
  */
-const DEFAULT_MCP_LIST_TIMEOUT_MS = 12_000;
+const DEFAULT_MCP_LIST_TIMEOUT_MS = 25_000;
 
 export async function listLocalClaudeCliMcpConnectors(
   options?: ListLocalClaudeCliMcpConnectorsOptionsV1,
@@ -688,7 +781,7 @@ export async function listLocalClaudeCliMcpConnectors(
   const platform = options?.platform ?? process.platform;
   const timeoutMs = Math.min(
     Math.max(100, options?.timeoutMs ?? DEFAULT_MCP_LIST_TIMEOUT_MS),
-    15_000,
+    30_000,
   );
   const safeEnv = buildNativeCliSessionEnv(options?.env, platform);
 
@@ -1794,10 +1887,17 @@ export function nativeCliSeatbeltProfile(input: {
   } catch {
     // The spawner will surface a missing binary; containment still scopes it.
   }
+  let realWorkspace = input.workspaceRoot;
+  try {
+    realWorkspace = realpathSync(input.workspaceRoot);
+  } catch {
+    // Keep configured path if it does not yet exist on disk.
+  }
   const pathList = (path: string) => `(subpath ${literal(path)})`;
   const fileList = (path: string) => `(literal ${literal(path)})`;
   const readWritePaths = [
     input.workspaceRoot,
+    ...(realWorkspace !== input.workspaceRoot ? [realWorkspace] : []),
     ...configDirectories,
     ...cacheDirectories,
     "/private/tmp",
@@ -1813,7 +1913,7 @@ export function nativeCliSeatbeltProfile(input: {
   return [
     "(version 1)",
     "(allow default)",
-    '(deny file-read* (subpath "/Users"))',
+    '(deny file-read* (subpath "/Users") (subpath "/Volumes"))',
     "(deny file-write*)",
     `(allow file-read-metadata (subpath ${literal(home)}))`,
     `(allow file-read* ${[...readWritePaths, ...readOnlyPaths].map(pathList).join(" ")} ${configFiles.map(fileList).join(" ")})`,

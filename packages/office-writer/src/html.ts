@@ -7,6 +7,7 @@ import {
   type PaperV1,
 } from "./locale.js";
 import { renderChartSvg } from "./charts-svg.js";
+import { renderDiagramSvg } from "./diagram-svg.js";
 import {
   normalizeDocumentBlocks,
   resolveDocumentPalette,
@@ -42,9 +43,11 @@ function inline(text: string): string {
   return inlineMarks(text)
     .map((piece) => {
       const safe = escapeHtml(piece.text).replace(/\n/gu, "<br>");
-      if (piece.bold) return `<strong>${safe}</strong>`;
-      if (piece.italic) return `<em>${safe}</em>`;
-      return safe;
+      let html = safe;
+      if (piece.bold) html = `<strong>${html}</strong>`;
+      if (piece.italic) html = `<em>${html}</em>`;
+      if (piece.highlight) html = `<mark>${html}</mark>`;
+      return html;
     })
     .join("");
 }
@@ -53,7 +56,9 @@ function tableHtml(
   columns: readonly string[],
   rows: readonly (readonly string[])[],
   className = "",
+  highlightRows?: readonly number[],
 ): string {
+  const highlighted = new Set(highlightRows ?? []);
   const numeric = columns.map((_, index) => {
     const values = rows
       .map((row) => (row[index] ?? "").trim())
@@ -68,17 +73,22 @@ function tableHtml(
       (column, index) => `<th${cls(index)}>${inline(column)}</th>`,
     ),
     "</tr></thead><tbody>",
-    ...rows.map(
-      (row, rowIndex) =>
-        `<tr${rowIndex === totalAt ? ' class="total"' : ""}>${row.map((cell, index) => `<td${cls(index)}>${inline(cell)}</td>`).join("")}</tr>`,
-    ),
+    ...rows.map((row, rowIndex) => {
+      const classes = [
+        rowIndex === totalAt ? "total" : "",
+        highlighted.has(rowIndex + 1) ? "row-highlight" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return `<tr${classes ? ` class="${classes}"` : ""}>${row.map((cell, index) => `<td${cls(index)}>${inline(cell)}</td>`).join("")}</tr>`;
+    }),
     "</tbody></table>",
   ].join("");
 }
 
 /** Steps as numbered cards. Text wraps, so nothing is ever cut short. */
 function stepCardsHtml(
-  diagramType: "flowchart" | "process" | "timeline",
+  diagramType: "flowchart" | "org_chart" | "process" | "timeline",
   steps: readonly DocumentDiagramStepV1[],
 ): string {
   const columns =
@@ -91,27 +101,78 @@ function stepCardsHtml(
     .join("")}</ol>`;
 }
 
+const BULLET_GLYPHS: Readonly<Record<string, string>> = {
+  arrow: "➢",
+  check: "✓",
+  dash: "–",
+  dot: "•",
+  square: "▪",
+};
+
 function blockHtml(
   block: DocumentBlockV1,
   palette: DocumentPaletteTokensV1,
   language?: string,
+  bannerHeadings = false,
 ): string {
   switch (block.type) {
-    case "heading":
-      return `<h${block.level + 1}>${inline(block.text)}</h${block.level + 1}>`;
-    case "paragraph":
+    case "heading": {
+      const isBanner =
+        block.level === 1 && (block.banner === true || bannerHeadings);
+      return `<h${block.level + 1}${isBanner ? ' class="heading-banner"' : ""}>${inline(block.text)}</h${block.level + 1}>`;
+    }
+    case "paragraph": {
+      const styles = [
+        block.align ? `text-align:${block.align}` : "",
+        block.textColor ? `color:#${block.textColor}` : "",
+        block.bold ? "font-weight:700" : "",
+        block.underline ? "text-decoration:underline" : "",
+        block.highlight && block.highlight !== "none"
+          ? `background:#${block.highlight === "yellow" ? "FEF08A" : block.highlight === "green" ? "BBF7D0" : block.highlight === "cyan" ? "A5F3FC" : block.highlight === "magenta" ? "F5D0FE" : block.highlight === "red" ? "FECACA" : "E5E7EB"};padding:1pt 3pt`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(";");
       return block.text
         .split(/\n{2,}/u)
-        .map((text) => `<p>${inline(text)}</p>`)
+        .map(
+          (text) =>
+            `<p${styles ? ` style="${styles}"` : ""}>${inline(text)}</p>`,
+        )
         .join("");
+    }
     case "quote":
       return `<blockquote>${inline(block.text)}</blockquote>`;
-    case "bullets":
+    case "bullets": {
+      const glyph = block.bulletStyle
+        ? BULLET_GLYPHS[block.bulletStyle]
+        : undefined;
+      if (glyph && block.bulletStyle !== "dot") {
+        return `<ul class="custom-bullets">${block.items.map((item) => `<li><span class="bullet-glyph">${glyph}</span>${inline(item)}</li>`).join("")}</ul>`;
+      }
       return `<ul>${block.items.map((item) => `<li>${inline(item)}</li>`).join("")}</ul>`;
+    }
     case "numbered":
       return `<ol>${block.items.map((item) => `<li>${inline(item)}</li>`).join("")}</ol>`;
     case "table":
-      return tableHtml(block.columns, block.rows);
+      return tableHtml(
+        block.columns,
+        block.rows,
+        block.bordered ? "table-bordered" : "",
+        block.highlightRows,
+      );
+    case "key_value":
+      return [
+        block.title ? `<h4>${inline(block.title)}</h4>` : "",
+        `<table class="key-value${block.bordered ? " table-bordered" : ""}"><tbody>`,
+        ...block.items.map(
+          (item) =>
+            `<tr><th class="kv-label">${inline(item.label)}</th><td class="kv-value">${inline(item.value)}</td></tr>`,
+        ),
+        "</tbody></table>",
+      ].join("");
+    case "page_break":
+      return '<div class="page-break"></div>';
     case "metrics":
       return `<div class="metric-strip">${block.items
         .map(
@@ -173,18 +234,27 @@ function blockHtml(
         .join("")}</ul></section>`;
     case "callout":
       return `<aside class="doc-callout doc-callout--${block.tone ?? "info"}">${block.title ? `<div class="doc-callout__title">${inline(block.title)}</div>` : ""}<p>${inline(block.text)}</p></aside>`;
-    case "diagram":
+    case "diagram": {
+      const svg = renderDiagramSvg(
+        block.diagramType,
+        block.steps,
+        palette,
+        block.title,
+      );
       return [
         '<figure class="doc-figure doc-diagram">',
         block.title
           ? `<figcaption><strong>${inline(block.title)}</strong></figcaption>`
           : "",
-        stepCardsHtml(block.diagramType, block.steps),
+        svg
+          ? `<div class="diagram-svg">${svg}</div>`
+          : stepCardsHtml(block.diagramType, block.steps),
         block.caption || block.sourceRef
           ? `<p class="figure-meta">${escapeHtml([block.caption, block.sourceRef ? `Source: ${block.sourceRef}` : undefined].filter(Boolean).join(" • "))}</p>`
           : "",
         "</figure>",
       ].join("");
+    }
     case "image":
       return [
         '<figure class="doc-figure doc-image">',
@@ -197,7 +267,7 @@ function blockHtml(
         "</figure>",
       ].join("");
     case "appendix":
-      return `<section class="doc-appendix"><h2>${inline(block.title)}</h2>${block.blocks.map((inner) => blockHtml(inner, palette, language)).join("")}</section>`;
+      return `<section class="doc-appendix"><h2>${inline(block.title)}</h2>${block.blocks.map((inner) => blockHtml(inner, palette, language, bannerHeadings)).join("")}</section>`;
   }
 }
 
@@ -268,7 +338,26 @@ blockquote {
 }
 .doc-callout { margin: 10pt 0 12pt; padding: 9pt 12pt; border-left: 3.5pt solid #${t.accent}; border-radius: 0 5pt 5pt 0; background: #${t.accentSoft}; break-inside: avoid; }
 .doc-callout--warning { border-left-color: #B45309; background: #FEF3C7; }
+.doc-callout--danger { border-left-color: #B91C1C; background: #FEF2F2; }
+.doc-callout--danger .doc-callout__title { color: #991B1B; }
 .doc-callout--success { border-left-color: #15803D; background: #ECFDF5; }
+mark { background: #FEF08A; color: inherit; padding: 0 2pt; }
+.heading-banner { padding: 7pt 10pt; background: #${t.accentSoft}; border: 0.75pt solid #${t.accent}; border-left: 4pt solid #${t.navy}; border-radius: 2pt; }
+.custom-bullets { list-style: none; padding-inline-start: 0; }
+.custom-bullets li { display: flex; gap: 6pt; padding-left: 0; }
+.bullet-glyph { color: #${t.accent}; font-weight: 700; min-width: 12pt; }
+.table-bordered th, .table-bordered td { border: 0.75pt solid #${t.rule}; }
+.key-value th.kv-label { width: 32%; background: transparent; color: #${t.navy}; border-radius: 0; font-weight: 700; padding: 4pt 8pt; }
+.key-value td.kv-value { padding: 4pt 8pt; }
+.key-value.table-bordered th.kv-label { background: #${t.tableStripe}; }
+tr.row-highlight td { background: #FEF08A !important; }
+.diagram-svg svg { display: block; max-width: 100%; height: auto; margin: 6pt auto; }
+.page-break { break-before: page; page-break-before: always; }
+.doc-cover__client-logo { max-height: 70pt; max-width: 240pt; object-fit: contain; margin: 20pt auto; display: block; }
+.doc-cover__address { font-size: 9pt; color: #${t.muted}; margin-bottom: 12pt; line-height: 1.4; }
+.doc-cover__control { margin-top: 24pt; width: 100%; border-collapse: collapse; font-size: 9.5pt; }
+.doc-cover__control th, .doc-cover__control td { border: 0.75pt solid #${t.rule}; padding: 5pt 8pt; text-align: start; }
+.doc-cover__control th { width: 34%; background: #${t.tableStripe}; color: #${t.navy}; font-weight: 700; }
 .doc-callout p:last-child { margin-bottom: 0; }
 .doc-callout__title { font-weight: 700; font-size: 10pt; color: #${t.navy}; margin-bottom: 3pt; }
 table { width: 100%; margin: 6pt 0 14pt; border-collapse: collapse; font-size: 9.5pt; }
@@ -353,13 +442,62 @@ function renderCoverHtml(input: {
         : "",
     )
     .join("");
+  const hasExplicitControlFields = Boolean(
+    c.controlTable?.length ||
+    c.documentNumber ||
+    c.preparedBy ||
+    c.approvedBy ||
+    c.clientName,
+  );
+  const controlRows =
+    c.controlTable && c.controlTable.length > 0
+      ? c.controlTable
+      : hasExplicitControlFields
+        ? [
+            c.documentNumber
+              ? { label: "Document Number", value: c.documentNumber }
+              : undefined,
+            c.version ? { label: "Revision", value: c.version } : undefined,
+            c.organization
+              ? { label: "Organisation", value: c.organization }
+              : undefined,
+            c.preparedBy
+              ? { label: "Prepared By", value: c.preparedBy }
+              : c.author
+                ? { label: "Author", value: c.author }
+                : undefined,
+            c.approvedBy
+              ? { label: "Approved By", value: c.approvedBy }
+              : undefined,
+            c.clientName ? { label: "Client", value: c.clientName } : undefined,
+            c.classification
+              ? { label: "Classification", value: c.classification }
+              : undefined,
+            c.date ? { label: "Date", value: c.date } : undefined,
+          ].filter(
+            (e): e is { readonly label: string; readonly value: string } =>
+              Boolean(e),
+          )
+        : [];
+  const addressHtml = c.addressLines?.length
+    ? `<div class="doc-cover__address">${c.addressLines.map((l) => escapeHtml(l)).join("<br>")}</div>`
+    : "";
+  const clientLogoHtml = c.clientLogoDataUrl
+    ? `<img class="doc-cover__client-logo" src="${escapeHtml(c.clientLogoDataUrl)}" alt="${escapeHtml(c.clientName ?? "Client logo")}">`
+    : "";
+  const controlHtml =
+    controlRows.length > 0
+      ? `<table class="doc-cover__control"><tbody>${controlRows.map((row) => `<tr><th>${inline(row.label)}</th><td>${inline(row.value)}</td></tr>`).join("")}</tbody></table>`
+      : "";
   return [
     '<section class="doc-cover">',
     renderBrandBarHtml(input.brandProfile),
+    addressHtml,
     c.badge ? `<span class="doc-cover__badge">${inline(c.badge)}</span>` : "",
     `<h1>${inline(input.title)}</h1>`,
     input.subtitle ? `<p class="subtitle">${inline(input.subtitle)}</p>` : "",
-    meta ? `<div class="doc-cover__meta">${meta}</div>` : "",
+    clientLogoHtml,
+    controlHtml || (meta ? `<div class="doc-cover__meta">${meta}</div>` : ""),
     "</section>",
   ].join("");
 }
@@ -416,6 +554,7 @@ export function buildDocumentHtml(input: {
       ].join("");
 
   let sectionNumber = 0;
+  const bannerHeadings = input.brandProfile?.headingStyle === "banner";
   return [
     "<!DOCTYPE html>",
     `<html lang="${escapeHtml(input.language ?? "en")}" dir="${isRightToLeft(input.language) ? "rtl" : "ltr"}"><head><meta charset="utf-8">`,
@@ -427,9 +566,11 @@ export function buildDocumentHtml(input: {
     tocHtml,
     ...blocks.map((block) => {
       if (block.type !== "heading" || block.level > 2)
-        return blockHtml(block, palette, input.language);
+        return blockHtml(block, palette, input.language, bannerHeadings);
       sectionNumber += 1;
-      return `<h${block.level + 1} id="section-${sectionNumber}">${inline(block.text)}</h${block.level + 1}>`;
+      const isBanner =
+        block.level === 1 && (block.banner === true || bannerHeadings);
+      return `<h${block.level + 1} id="section-${sectionNumber}"${isBanner ? ' class="heading-banner"' : ""}>${inline(block.text)}</h${block.level + 1}>`;
     }),
     "</body></html>",
   ].join("");

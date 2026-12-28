@@ -58,7 +58,7 @@ test("Word sections follow headings and keep tables as rows", async () => {
   const result = await extractFile(bytes, mediaType);
   assert.deepEqual(
     result.units.map((unit) => unit.label),
-    ["Opening", "Budget", "Risks"],
+    ["Opening", "Budget", "Risks", "Document structure"],
   );
   assert.match(result.units[1]!.text, /within plan & on time/);
   assert.match(result.units[1]!.text, /Venue \| 1,200/);
@@ -1275,4 +1275,66 @@ test("a P6 file is read in the alphabet it was written in", async () => {
     const result = await extractFile(read, "application/x-xer");
     assert.equal(result.units[0]!.text, `task_id | task_name\n7 | ${expected}`);
   }
+});
+
+test("Word extraction surfaces headers, footers, SmartArt diagrams, table/picture numbering, and highlights", async () => {
+  const bytes = zipXml({
+    "word/document.xml":
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ` +
+      `xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ` +
+      `xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ` +
+      `xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">` +
+      `<w:body>` +
+      `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Overview</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>Revised clause awaiting sign-off</w:t></w:r></w:p>` +
+      `<w:p><mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:t>Choice text</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>Fallback duplicate</w:t></w:r></mc:Fallback></mc:AlternateContent></w:p>` +
+      `<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Site Plan" descr="Updated layout drawing"/><a:graphic><a:graphicData><a:blip/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>` +
+      `<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Revision</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Date</w:t></w:r></w:p></w:tc></w:tr>` +
+      `<w:tr><w:tc><w:p><w:r><w:t>Rev 1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>01/05/2026</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` +
+      `</w:body></w:document>`,
+    "word/header1.xml":
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">` +
+      `<w:p><w:r><w:t>Document Version 2: January 2026</w:t></w:r><w:r><a:blip/></w:r></w:p></w:hdr>`,
+    "word/footer1.xml":
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
+      `<w:p><w:r><w:t>Confidential Controlled Copy</w:t></w:r></w:p></w:ftr>`,
+    "word/diagrams/data1.xml":
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">` +
+      `<dgm:ptLst><dgm:pt><dgm:t><a:p><a:r><a:t>Director</a:t></a:r></a:p></dgm:t></dgm:pt>` +
+      `<dgm:pt><dgm:t><a:p><a:r><a:t>Operations Lead</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>`,
+  });
+  const result = await extractFile(bytes, DOCX_MIME);
+  assert.equal(result.status, "extracted");
+  const overview = result.units.find((u) => u.label === "Overview");
+  assert.ok(overview);
+  assert.match(overview.text, /Choice text/u);
+  assert.doesNotMatch(overview.text, /Fallback duplicate/u);
+
+  const hf = result.units.find((u) => u.label === "Headers & footers");
+  assert.ok(hf);
+  assert.match(
+    hf.text,
+    /Header \(header1\.xml\): Document Version 2: January 2026 \[1 picture\]/u,
+  );
+  assert.match(
+    hf.text,
+    /Footer \(footer1\.xml\): Confidential Controlled Copy/u,
+  );
+
+  const diagrams = result.units.find((u) => u.label === "Diagrams & SmartArt");
+  assert.ok(diagrams);
+  assert.match(diagrams.text, /Diagram 1: Director \| Operations Lead/u);
+
+  const structure = result.units.find((u) => u.label === "Document structure");
+  assert.ok(structure);
+  assert.match(
+    structure.text,
+    /Table 1: 2 rows x 2 cols — "Revision \| Date"/u,
+  );
+  assert.match(structure.text, /Picture 1: Updated layout drawing/u);
+  assert.match(structure.text, /\[yellow\] Revised clause awaiting sign-off/u);
 });

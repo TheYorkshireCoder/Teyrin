@@ -102,8 +102,12 @@ fun formatConnectionStatusLabel(
     isDemoMode: Boolean = false,
     lastUpdatedAt: String? = null,
     nowMs: Long = System.currentTimeMillis(),
+    cloudChatActive: Boolean = false,
 ): String {
     if (isDemoMode) return "Demo mode · Sample data"
+    if (state == ConnectionState.UNPAIRED && cloudChatActive) {
+        return "Cloud chat active"
+    }
     val updatedSuffix = if (!lastUpdatedAt.isNullOrBlank()) {
         " · ${formatLastUpdatedLabel(lastUpdatedAt, nowMs)}"
     } else {
@@ -125,9 +129,10 @@ fun ConnectionStatusPill(
     hostName: String,
     isDemoMode: Boolean = false,
     lastUpdatedAt: String? = null,
+    cloudChatActive: Boolean = false,
 ) {
     val sem = LocalTeyrinColors.current
-    val dotColor = if (isDemoMode) {
+    val dotColor = if (isDemoMode || (state == ConnectionState.UNPAIRED && cloudChatActive)) {
         MaterialTheme.colorScheme.primary
     } else {
         when (state) {
@@ -144,6 +149,7 @@ fun ConnectionStatusPill(
         hostName = hostName,
         isDemoMode = isDemoMode,
         lastUpdatedAt = lastUpdatedAt,
+        cloudChatActive = cloudChatActive,
     )
     Row(
         verticalAlignment = Alignment.CenterVertically,

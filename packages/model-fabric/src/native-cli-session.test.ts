@@ -2080,6 +2080,35 @@ test("listLocalClaudeCliMcpConnectors runs unmodified claude mcp list with scrub
     { name: "calendar", status: "connected", transport: "http" },
   ]);
 
+  // 3. Multi-line wrapped claude mcp list output with HTTP 502 JSON error blocks and CR spinners
+  const wrappedStdout = [
+    "Checking MCP server health…\r\u001b]0;claude\u0007claude.ai Microsoft 365: https://microsoft365.mcp.claude.com/mcp - ✔ Connected",
+    "claude.ai ProjectBrain:",
+    "https://demo-tunnel.trycloudflare.com/mcp - ✘ Failed to connect",
+    "— HTTP 502: Error POSTing to endpoint:",
+    '{"type":"https://developers.cloudflare.com/5xx","title":"Error 502: Bad',
+    'gateway","status":502,"detail":"origin overloaded",',
+    '"instance":"abc123","error_code":502,"ray_id":"xyz"}',
+    "claude.ai Strava: https://mcp.strava.com/mcp - ! Needs authentication",
+    "plugin:operations:gmail: (HTTP) - - Not configured",
+    "B B",
+  ].join("\n");
+  const wrappedRes = await listLocalClaudeCliMcpConnectors({
+    execFileImplementation: async () => ({ stdout: wrappedStdout }),
+    platform: "darwin",
+    resolveCommand: async () => "/opt/homebrew/bin/claude",
+  });
+  assert.deepEqual(wrappedRes.connectors, [
+    { name: "claude.ai Microsoft 365", status: "connected", transport: "http" },
+    { name: "claude.ai ProjectBrain", status: "failed", transport: "http" },
+    { name: "claude.ai Strava", status: "needs_auth", transport: "http" },
+    {
+      name: "plugin:operations:gmail",
+      status: "not_configured",
+      transport: "http",
+    },
+  ]);
+
   let hungChild: FakeInteractiveChild | undefined;
   const timedOut = await listLocalClaudeCliMcpConnectors({
     platform: "linux",
@@ -2544,7 +2573,24 @@ test("native CLI containment scopes macOS engines to the workspace and config di
     workspaceRoot: "/Users/owner/projects/teyrin/.teyrin-worktrees/orch-test",
   });
   assert.match(profile, /\(allow default\)/u);
-  assert.match(profile, /\(deny file-read\* \(subpath "\/Users"\)\)/u);
+  assert.match(
+    profile,
+    /\(deny file-read\* \(subpath "\/Users"\) \(subpath "\/Volumes"\)\)/u,
+  );
+  const externalProfile = nativeCliSeatbeltProfile({
+    binaryPath: "/usr/local/bin/claude",
+    env: { HOME: "/Users/owner" },
+    providerId: "claude-cli",
+    workspaceRoot: "/Volumes/ExternalSSD/Project",
+  });
+  assert.match(
+    externalProfile,
+    /\(deny file-read\* \(subpath "\/Users"\) \(subpath "\/Volumes"\)\)/u,
+  );
+  assert.match(
+    externalProfile,
+    /\(allow file-read\* \(subpath "\/Volumes\/ExternalSSD\/Project"\)/u,
+  );
   assert.match(
     profile,
     /\/Users\/owner\/projects\/teyrin\/\.teyrin-worktrees\/orch-test/u,

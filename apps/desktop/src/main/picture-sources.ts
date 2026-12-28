@@ -49,17 +49,29 @@ export function placePictures(
   const walk = (value: JsonValue): JsonValue => {
     if (Array.isArray(value)) return value.map((entry) => walk(entry));
     if (!value || typeof value !== "object") return value;
-    const { imageId, ...rest } = value as JsonObject;
+    const { clientLogoImageId, imageId, logoImageId, ...rest } =
+      value as JsonObject;
     const walked = Object.fromEntries(
       Object.entries(rest).map(([key, entry]) => [
         key,
         walk(entry as JsonValue),
       ]),
     ) as JsonObject;
-    if (typeof imageId !== "string") return walked;
+    const extra: JsonObject = {};
+    if (typeof logoImageId === "string") {
+      const loaded = load(logoImageId);
+      extra["logoDataUrl"] = loaded["dataUrl"]!;
+    }
+    if (typeof clientLogoImageId === "string") {
+      const loaded = load(clientLogoImageId);
+      extra["clientLogoDataUrl"] = loaded["dataUrl"]!;
+    }
+    if (typeof imageId !== "string") {
+      return Object.keys(extra).length > 0 ? { ...walked, ...extra } : walked;
+    }
     return walked["op"] === "replace_image"
-      ? { ...walked, image: load(imageId) }
-      : { ...walked, ...load(imageId) };
+      ? { ...walked, ...extra, image: load(imageId) }
+      : { ...walked, ...extra, ...load(imageId) };
   };
   return { request: walk(request) as JsonObject, classifications };
 }

@@ -54,6 +54,7 @@ internal fun ConversationTopBar(
     connectionState: ConnectionState,
     hostName: String,
     isDemoMode: Boolean,
+    cloudChatActive: Boolean = false,
     canStartIncognito: Boolean,
     onBack: () -> Unit,
     onStartIncognito: () -> Unit,
@@ -78,7 +79,11 @@ internal fun ConversationTopBar(
                 modifier = Modifier.semantics { heading() },
             )
             if (!isDemoMode && connectionState != ConnectionState.CONNECTED) {
-                ConnectionStatusPill(connectionState, hostName)
+                ConnectionStatusPill(
+                    state = connectionState,
+                    hostName = hostName,
+                    cloudChatActive = cloudChatActive,
+                )
             }
         }
         if (canStartIncognito) {

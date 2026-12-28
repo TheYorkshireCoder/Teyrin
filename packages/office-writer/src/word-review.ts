@@ -371,7 +371,7 @@ export class TrackedEditor {
     start: number,
     end: number,
     insert: string,
-  ): void {
+  ): XmlElement | undefined {
     const struck = isolate(paragraph, start, end);
     let near = struck.at(-1);
     if (!near) {
@@ -397,12 +397,12 @@ export class TrackedEditor {
     const holder = place.parentNode as XmlElement;
     if (!insert) {
       holder.removeChild(place);
-      return;
+      return undefined;
     }
     const run = this.#newRun(insert, look);
     if (this.#isOwn(holder)) {
       holder.replaceChild(run, place);
-      return;
+      return run;
     }
     if (holder.localName === "ins" || holder.localName === "moveTo") {
       // One person's addition can't sit inside another's, so cut it in two.
@@ -417,22 +417,32 @@ export class TrackedEditor {
       const mark = this.#mark("ins");
       mark.appendChild(run);
       holder.parentNode!.insertBefore(mark, rest.firstChild ? rest : after);
-      return;
+      return run;
     }
     const mark = this.#mark("ins");
     mark.appendChild(run);
     holder.replaceChild(mark, place);
+    return run;
   }
 
   /** Rewrites a paragraph, marking only the words that differ. */
-  rewrite(paragraph: XmlElement, text: string): void {
-    this.apply(paragraph, wordEdits(visibleText(paragraph), text));
+  rewrite(paragraph: XmlElement, text: string): XmlElement[] {
+    return this.apply(paragraph, wordEdits(visibleText(paragraph), text));
   }
 
-  apply(paragraph: XmlElement, edits: readonly TextEditV1[]): void {
+  apply(paragraph: XmlElement, edits: readonly TextEditV1[]): XmlElement[] {
+    const inserted: XmlElement[] = [];
     // From the end, so earlier places stay where they were.
-    for (const edit of [...edits].sort((a, b) => b.start - a.start))
-      this.replaceRange(paragraph, edit.start, edit.end, edit.insert);
+    for (const edit of [...edits].sort((a, b) => b.start - a.start)) {
+      const created = this.replaceRange(
+        paragraph,
+        edit.start,
+        edit.end,
+        edit.insert,
+      );
+      if (created) inserted.push(created);
+    }
+    return inserted.reverse();
   }
 
   #markEnd(paragraph: XmlElement, kind: "del" | "ins"): void {
@@ -457,12 +467,36 @@ export class TrackedEditor {
     this.#markEnd(paragraph, "del");
   }
 
-  /** Marks paragraphs and tables that were just put in as added. */
+  deleteRow(row: XmlElement): void {
+    const existingTrPr = children(row, "trPr")[0];
+    if (
+      existingTrPr &&
+      children(existingTrPr, "ins").some((mark) => this.#isOwn(mark))
+    ) {
+      row.parentNode?.removeChild(row);
+      return;
+    }
+    let own = existingTrPr;
+    if (!own) {
+      own = this.#element("trPr");
+      row.insertBefore(own, row.firstChild);
+    }
+    own.appendChild(this.#mark("del"));
+    for (const paragraph of descendants(row, W, "p")) {
+      this.deleteParagraph(paragraph);
+    }
+  }
+
+  /** Marks paragraphs, rows and tables that were just put in as added. */
   markInserted(nodes: readonly XmlElement[]): void {
     for (const node of nodes) {
-      for (const row of node.localName === "tbl"
-        ? descendants(node, W, "tr")
-        : []) {
+      const rows =
+        node.localName === "tr"
+          ? [node]
+          : node.localName === "tbl"
+            ? descendants(node, W, "tr")
+            : [];
+      for (const row of rows) {
         let own = children(row, "trPr")[0];
         if (!own) {
           own = this.#element("trPr");
@@ -500,7 +534,17 @@ export function settleChanges(
   author?: string,
 ): number {
   let count = 0;
+  const isConnected = (node: XmlNode | null | undefined): boolean => {
+    let cursor = node;
+    while (cursor) {
+      if (cursor === document || cursor === document.documentElement)
+        return true;
+      cursor = cursor.parentNode;
+    }
+    return false;
+  };
   const chosen = (mark: XmlElement) =>
+    isConnected(mark) &&
     Boolean(mark.parentNode) &&
     (!author ||
       wordAttr(mark, "author").toLowerCase() === author.toLowerCase());
@@ -557,7 +601,9 @@ export function settleChanges(
       } else drop(mark);
     }
   // Backwards, so a run of paragraphs folds up into the one that stays.
-  for (const paragraph of ends.reverse()) join(paragraph);
+  for (const paragraph of ends.reverse()) {
+    if (isConnected(paragraph)) join(paragraph);
+  }
   for (const name of FORMER)
     for (const change of descendants(document, W, name)) {
       if (!chosen(change)) continue;

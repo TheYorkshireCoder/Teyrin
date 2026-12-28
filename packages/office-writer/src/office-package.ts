@@ -179,3 +179,55 @@ export function removeOverride(
   }
   writeXml(parts, "[Content_Types].xml", types);
 }
+
+/**
+ * Sets `<w:updateFields w:val="true"/>` in `word/settings.xml` so Microsoft
+ * Word refreshes Tables of Contents and field values automatically on open.
+ */
+export function ensureUpdateFieldsOnOpen(
+  parts: Record<string, Uint8Array>,
+): void {
+  const settingsPart = "word/settings.xml";
+  if (parts[settingsPart]) {
+    const doc = readXml(parts, settingsPart);
+    const root = doc.documentElement;
+    if (!root) return;
+    const existing = children(root, "updateFields")[0];
+    if (existing) {
+      existing.setAttributeNS(NS.wordprocessing, "w:val", "true");
+    } else {
+      const node = doc.createElementNS(NS.wordprocessing, "w:updateFields");
+      node.setAttributeNS(NS.wordprocessing, "w:val", "true");
+      root.appendChild(node);
+    }
+    writeXml(parts, settingsPart, doc);
+    return;
+  }
+  parts[settingsPart] = strToU8(
+    `${XML_HEADER}<w:settings xmlns:w="${NS.wordprocessing}"><w:updateFields w:val="true"/></w:settings>`,
+  );
+  addOverride(
+    parts,
+    "/word/settings.xml",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+  );
+  const relsName = "word/_rels/document.xml.rels";
+  if (parts[relsName]) {
+    const rels = readXml(parts, relsName);
+    const hasSettingsRel = descendants(
+      rels,
+      NS.packageRelationships,
+      "Relationship",
+    ).some((rel) =>
+      (rel.getAttribute("Target") ?? "").endsWith("settings.xml"),
+    );
+    if (!hasSettingsRel) {
+      addRelationship(
+        rels,
+        `${NS.officeRelationships}/settings`,
+        "settings.xml",
+      );
+      writeXml(parts, relsName, rels);
+    }
+  }
+}

@@ -1197,7 +1197,44 @@ test("Opt-in local Claude CLI MCP connectors default OFF, persist safely, route 
       "Refused scheduled/unattended/guest turns must never spawn Claude CLI",
     );
 
-    // 6. Toggling OFF persists false and clears idle claude-cli sessions.
+    // 6. Regular Chat mode with NO coding folder open still enables Claude CLI
+    //    MCP connectors inside an isolated temp sandbox directory when opted in.
+    const spawnsBeforeChatMode = spawnedArgsHistory.length;
+    const convChatNoFolder = runtime.reserveAttachmentConversation();
+    const unsubChat = broker.subscribe((evt) => {
+      for (const pending of evt.pending) {
+        broker.decide({
+          approvalId: pending.approvalId,
+          decision: "allow_once",
+          nonce: pending.nonce,
+        });
+      }
+    });
+    try {
+      const chatRes = await collectStreamText(
+        runtime,
+        {
+          codeWorkspaceId: null,
+          conversationId: convChatNoFolder,
+          intent: "chat",
+          prompt: "Check inbox via Claude M365 connector",
+          routeId: "claude-cli",
+        },
+        approvalOpts,
+      );
+      assert.equal(chatRes.text, "mcp:allow");
+      const chatSpawnArgs = spawnedArgsHistory[spawnsBeforeChatMode];
+      assert.ok(chatSpawnArgs, "Expected Chat-mode Claude CLI spawn");
+      assert.equal(
+        chatSpawnArgs.includes("--strict-mcp-config"),
+        false,
+        "Chat-mode Claude CLI with MCP opt-in must NOT pass --strict-mcp-config",
+      );
+    } finally {
+      unsubChat();
+    }
+
+    // 7. Toggling OFF persists false and clears idle claude-cli sessions.
     const disabledStatus = await rtSetClaudeCliMcpEnabled(
       ctxStub,
       false,

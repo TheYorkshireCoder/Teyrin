@@ -12,13 +12,12 @@ import { fitInside } from "./image-size.js";
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
 import {
   AlignmentType,
-  Bookmark,
   BorderStyle,
   Document,
   Footer,
   Header,
+  HighlightColor,
   ImageRun,
-  InternalHyperlink,
   LevelFormat,
   Packer,
   PageBreak,
@@ -28,8 +27,10 @@ import {
   Table,
   TableCell,
   TableLayoutType,
+  TableOfContents,
   TableRow,
   TextRun,
+  UnderlineType,
   VerticalAlign,
   WidthType,
 } from "docx";
@@ -40,13 +41,17 @@ import {
   resolveDocumentPalette,
   type DocumentPaletteTokensV1,
 } from "./document-normalize.js";
+import { ensureUpdateFieldsOnOpen } from "./office-package.js";
 import type {
+  BulletStyleV1,
   ChartPlanV1,
   DocumentBlockV1,
   DocumentBrandProfileV1,
+  DocumentControlEntryV1,
   DocumentCoverPageV1,
   DocumentPaletteNameV1,
   DocumentTemplateV1,
+  HighlightColorV1,
 } from "./plan.js";
 import {
   buildWorkbook,
@@ -98,8 +103,47 @@ export function chartValueText(
 
 /** The palette, with the width between the margins that tables must fit. */
 interface WordStyle extends DocumentPaletteTokensV1 {
+  readonly bannerHeadings?: boolean;
   readonly language?: string;
   readonly textWidth: number;
+}
+
+const DOCX_HIGHLIGHT_MAP: Readonly<
+  Record<
+    Exclude<HighlightColorV1, "none">,
+    (typeof HighlightColor)[keyof typeof HighlightColor]
+  >
+> = {
+  cyan: HighlightColor.CYAN,
+  green: HighlightColor.GREEN,
+  lightGray: HighlightColor.LIGHT_GRAY,
+  magenta: HighlightColor.MAGENTA,
+  red: HighlightColor.RED,
+  yellow: HighlightColor.YELLOW,
+};
+
+const BULLET_GLYPHS_DOCX: Readonly<Record<BulletStyleV1, string>> = {
+  arrow: "➢",
+  check: "✓",
+  dash: "–",
+  dot: "•",
+  square: "▪",
+};
+
+function decodeDataUrlImage(dataUrl: string):
+  | {
+      readonly data: Buffer;
+      readonly type: "jpg" | "png";
+    }
+  | undefined {
+  const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/u.exec(
+    dataUrl.trim(),
+  );
+  if (!match) return undefined;
+  return {
+    data: Buffer.from(match[2]!, "base64"),
+    type: match[1] === "jpeg" ? "jpg" : "png",
+  };
 }
 
 function marginTwips(mm: number | undefined): number {
@@ -144,6 +188,9 @@ export async function buildWordDocument(input: {
   const words = documentWords(input.language, input.country);
   const [pageWidth, pageHeight] = PAGES[paperOf(input.country)];
   const palette: WordStyle = {
+    ...(input.brandProfile?.headingStyle === "banner"
+      ? { bannerHeadings: true }
+      : {}),
     ...(input.language ? { language: input.language } : {}),
     ...resolveDocumentPalette(
       input.template,
@@ -156,10 +203,53 @@ export async function buildWordDocument(input: {
   const blocks = normalizeDocumentBlocks(input.title, input.blocks);
   const embeddedCharts: ChartPlanV1[] = [];
 
-  const children: (Paragraph | Table)[] = [];
+  const children: (Paragraph | Table | TableOfContents)[] = [];
 
   if (input.coverPage) {
     const cover = input.coverPage;
+    const brandLogo =
+      input.brandProfile?.logoDataUrl &&
+      input.brandProfile.logoPlacement !== "none"
+        ? decodeDataUrlImage(input.brandProfile.logoDataUrl)
+        : undefined;
+    if (brandLogo) {
+      const logoSize = fitInside(brandLogo.data, { height: 52, width: 190 });
+      const alignRight =
+        input.brandProfile?.logoPlacement === "cover_top_right" ||
+        input.brandProfile?.logoPlacement === "header_right";
+      children.push(
+        new Paragraph({
+          alignment: alignRight ? AlignmentType.RIGHT : AlignmentType.LEFT,
+          children: [
+            new ImageRun({
+              data: brandLogo.data,
+              transformation: {
+                height: Math.round(logoSize.height),
+                width: Math.round(logoSize.width),
+              },
+              type: brandLogo.type,
+            }),
+          ],
+          spacing: { after: 200 },
+        }),
+      );
+    }
+    if (cover.addressLines?.length) {
+      children.push(
+        new Paragraph({
+          children: cover.addressLines.flatMap((line, i) => [
+            ...(i > 0 ? [new TextRun({ break: 1, text: "" })] : []),
+            new TextRun({
+              color: palette.muted,
+              font: palette.bodyFont,
+              size: 18,
+              text: line,
+            }),
+          ]),
+          spacing: { after: 360 },
+        }),
+      );
+    }
     if (cover.badge) {
       children.push(
         new Paragraph({
@@ -167,7 +257,10 @@ export async function buildWordDocument(input: {
             bold: true,
             color: palette.accent,
           }),
-          spacing: { after: 160, before: 3_400 },
+          spacing: {
+            after: 160,
+            before: brandLogo || cover.addressLines?.length ? 600 : 2_600,
+          },
         }),
       );
     }
@@ -184,7 +277,10 @@ export async function buildWordDocument(input: {
         children: runs(input.title),
         spacing: {
           after: input.subtitle ? 120 : 320,
-          before: cover.badge ? 0 : 3_400,
+          before:
+            cover.badge || brandLogo || cover.addressLines?.length
+              ? 200
+              : 2_800,
         },
         style: "CoverTitle",
       }),
@@ -193,34 +289,98 @@ export async function buildWordDocument(input: {
       children.push(
         new Paragraph({
           children: runs(input.subtitle),
-          spacing: { after: 560 },
+          spacing: { after: 400 },
           style: "Subtitle",
         }),
       );
     }
-    for (const name of [
-      "organization",
-      "author",
-      "date",
-      "version",
-      "classification",
-    ] as const) {
-      const value = cover[name];
-      if (!value) continue;
+    const clientLogo = cover.clientLogoDataUrl
+      ? decodeDataUrlImage(cover.clientLogoDataUrl)
+      : undefined;
+    if (clientLogo) {
+      const logoSize = fitInside(clientLogo.data, { height: 110, width: 280 });
       children.push(
         new Paragraph({
+          alignment: AlignmentType.CENTER,
           children: [
-            ...(words.cover
-              ? runs(`${words.cover[name]}: `, {
-                  bold: true,
-                  color: palette.navy,
-                })
-              : []),
-            ...runs(value, { color: palette.muted }),
+            new ImageRun({
+              data: clientLogo.data,
+              transformation: {
+                height: Math.round(logoSize.height),
+                width: Math.round(logoSize.width),
+              },
+              type: clientLogo.type,
+            }),
           ],
-          spacing: { after: 80 },
+          spacing: { after: 480, before: 240 },
         }),
       );
+    }
+    const hasExplicitControlFields = Boolean(
+      cover.controlTable?.length ||
+      cover.documentNumber ||
+      cover.preparedBy ||
+      cover.approvedBy ||
+      cover.clientName,
+    );
+    const controlRows: DocumentControlEntryV1[] =
+      cover.controlTable && cover.controlTable.length > 0
+        ? [...cover.controlTable]
+        : hasExplicitControlFields
+          ? [
+              cover.documentNumber
+                ? { label: "Document Number", value: cover.documentNumber }
+                : undefined,
+              cover.version
+                ? { label: "Revision", value: cover.version }
+                : undefined,
+              cover.organization
+                ? { label: "Organisation", value: cover.organization }
+                : undefined,
+              cover.preparedBy
+                ? { label: "Prepared By", value: cover.preparedBy }
+                : cover.author
+                  ? { label: "Author", value: cover.author }
+                  : undefined,
+              cover.approvedBy
+                ? { label: "Approved By", value: cover.approvedBy }
+                : undefined,
+              cover.clientName
+                ? { label: "Client", value: cover.clientName }
+                : undefined,
+              cover.classification
+                ? { label: "Classification", value: cover.classification }
+                : undefined,
+              cover.date ? { label: "Date", value: cover.date } : undefined,
+            ].filter((e): e is DocumentControlEntryV1 => Boolean(e))
+          : [];
+    if (controlRows.length > 0) {
+      children.push(keyValueTable(controlRows, palette, true));
+    } else {
+      for (const name of [
+        "organization",
+        "author",
+        "date",
+        "version",
+        "classification",
+      ] as const) {
+        const value = cover[name];
+        if (!value) continue;
+        children.push(
+          new Paragraph({
+            children: [
+              ...(words.cover
+                ? runs(`${words.cover[name]}: `, {
+                    bold: true,
+                    color: palette.navy,
+                  })
+                : []),
+              ...runs(value, { color: palette.muted }),
+            ],
+            spacing: { after: 80 },
+          }),
+        );
+      }
     }
     children.push(new Paragraph({ children: [new PageBreak()] }));
   } else {
@@ -250,12 +410,11 @@ export async function buildWordDocument(input: {
     );
   }
 
-  let anchored = false;
   let breakBefore = false;
   if (input.includeTableOfContents) {
     const headings = blocks.filter(
       (b): b is Extract<DocumentBlockV1, { readonly type: "heading" }> =>
-        b.type === "heading" && b.level <= 2,
+        b.type === "heading" && b.level <= 3,
     );
     if (headings.length > 0) {
       children.push(
@@ -263,57 +422,26 @@ export async function buildWordDocument(input: {
           children: runs(words.contents),
           style: "Heading1",
         }),
-        ...headings.map(
-          (h, index) =>
-            new Paragraph({
-              border: {
-                bottom: {
-                  color: palette.rule,
-                  size: 4,
-                  space: 5,
-                  style: BorderStyle.SINGLE,
-                },
-              },
-              children: [
-                new InternalHyperlink({
-                  anchor: headingAnchor(index),
-                  children: runs(h.text, {
-                    bold: h.level === 1,
-                    color: h.level === 1 ? palette.navy : palette.body,
-                  }),
-                }),
-              ],
-              indent: { left: (h.level - 1) * 280 },
-              spacing: { after: 110, before: 40 },
-            }),
-        ),
+        new TableOfContents(words.contents, {
+          beginDirty: true,
+          cachedEntries: headings.map((h) => ({
+            level: h.level,
+            page: 0,
+            title: h.text,
+          })),
+          headingStyleRange: "1-3",
+          hyperlink: true,
+        }),
       );
-      anchored = true;
       // After a cover, a long contents list has a page to itself.
       if (input.coverPage && headings.length > 7) breakBefore = true;
     }
   }
 
-  let headingNumber = 0;
   let list = 0;
   if (breakBefore)
     children.push(new Paragraph({ children: [new PageBreak()] }));
   for (const block of blocks) {
-    if (anchored && block.type === "heading" && block.level <= 2) {
-      children.push(
-        new Paragraph({
-          children: [
-            new Bookmark({
-              children: runs(block.text),
-              id: headingAnchor(headingNumber),
-            }),
-          ],
-          style: `Heading${block.level}`,
-        }),
-      );
-      headingNumber += 1;
-      continue;
-    }
     children.push(
       ...blockContent(
         block,
@@ -329,25 +457,133 @@ export async function buildWordDocument(input: {
   }
 
   const small = { color: palette.muted, font: palette.bodyFont, size: 16 };
+  const headerLogo =
+    input.brandProfile?.logoDataUrl &&
+    input.brandProfile.logoPlacement !== "none"
+      ? decodeDataUrlImage(input.brandProfile.logoDataUrl)
+      : undefined;
+  const headerLabel = input.brandProfile?.headerText ?? input.title;
+  const headerNone = { color: "FFFFFF", size: 0, style: BorderStyle.NONE };
+  const headerLogoRight = input.brandProfile?.logoPlacement === "header_right";
+  const headerChildren: (Paragraph | Table)[] = headerLogo
+    ? [
+        new Table({
+          borders: {
+            bottom: headerNone,
+            insideHorizontal: headerNone,
+            insideVertical: headerNone,
+            left: headerNone,
+            right: headerNone,
+            top: headerNone,
+          },
+          columnWidths: [
+            Math.floor(palette.textWidth * 0.45),
+            palette.textWidth - Math.floor(palette.textWidth * 0.45),
+          ],
+          layout: TableLayoutType.FIXED,
+          rows: [
+            new TableRow({
+              children: (() => {
+                const sz = fitInside(headerLogo.data, {
+                  height: 34,
+                  width: 140,
+                });
+                const logoCell = new TableCell({
+                  children: [
+                    new Paragraph({
+                      alignment: headerLogoRight
+                        ? AlignmentType.RIGHT
+                        : AlignmentType.LEFT,
+                      children: [
+                        new ImageRun({
+                          data: headerLogo.data,
+                          transformation: {
+                            height: Math.round(sz.height),
+                            width: Math.round(sz.width),
+                          },
+                          type: headerLogo.type,
+                        }),
+                      ],
+                      spacing: { after: 0 },
+                    }),
+                  ],
+                  verticalAlign: VerticalAlign.CENTER,
+                  width: {
+                    size: Math.floor(palette.textWidth * 0.45),
+                    type: WidthType.DXA,
+                  },
+                });
+                const textCell = new TableCell({
+                  children: [
+                    new Paragraph({
+                      alignment: headerLogoRight
+                        ? AlignmentType.LEFT
+                        : AlignmentType.RIGHT,
+                      children: [new TextRun({ ...small, text: headerLabel })],
+                      spacing: { after: 0 },
+                    }),
+                  ],
+                  verticalAlign: VerticalAlign.CENTER,
+                  width: {
+                    size:
+                      palette.textWidth - Math.floor(palette.textWidth * 0.45),
+                    type: WidthType.DXA,
+                  },
+                });
+                return headerLogoRight
+                  ? [textCell, logoCell]
+                  : [logoCell, textCell];
+              })(),
+            }),
+          ],
+          width: { size: palette.textWidth, type: WidthType.DXA },
+        }),
+      ]
+    : [
+        new Paragraph({
+          alignment: AlignmentType.RIGHT,
+          children: [new TextRun({ ...small, text: headerLabel })],
+        }),
+      ];
+  const footerRuns: TextRun[] = [
+    ...(input.brandProfile?.footerText
+      ? [
+          new TextRun({
+            ...small,
+            text: `${input.brandProfile.footerText}  |  `,
+          }),
+        ]
+      : []),
+    new TextRun({ ...small, text: words.page[0] }),
+    new TextRun({ ...small, children: [PageNumber.CURRENT] }),
+    new TextRun({ ...small, text: words.page[1] }),
+    new TextRun({ ...small, children: [PageNumber.TOTAL_PAGES] }),
+  ];
+
   const document = new Document({
     creator: "Teyrin",
+    features: {
+      updateFields: Boolean(input.includeTableOfContents),
+    },
     numbering: {
       config: [
-        {
-          levels: [
-            {
-              alignment: AlignmentType.START,
-              format: LevelFormat.BULLET,
-              level: 0,
-              style: {
-                paragraph: { indent: { hanging: 280, left: 560 } },
-                run: { color: palette.accent },
+        ...(["dot", "check", "square", "arrow", "dash"] as const).map(
+          (style) => ({
+            levels: [
+              {
+                alignment: AlignmentType.START,
+                format: LevelFormat.BULLET,
+                level: 0,
+                style: {
+                  paragraph: { indent: { hanging: 280, left: 560 } },
+                  run: { color: palette.accent },
+                },
+                text: BULLET_GLYPHS_DOCX[style],
               },
-              text: "•",
-            },
-          ],
-          reference: "bullets",
-        },
+            ],
+            reference: style === "dot" ? "bullets" : `bullets-${style}`,
+          }),
+        ),
         ...Array.from({ length: Math.max(1, list) }, (_, index) => ({
           levels: [
             {
@@ -372,29 +608,18 @@ export async function buildWordDocument(input: {
           default: new Footer({
             children: [
               new Paragraph({
-                alignment: AlignmentType.RIGHT,
+                alignment: input.brandProfile?.footerText
+                  ? AlignmentType.CENTER
+                  : AlignmentType.RIGHT,
                 style: "PageNumber",
-                children: [
-                  new TextRun({ ...small, text: words.page[0] }),
-                  new TextRun({ ...small, children: [PageNumber.CURRENT] }),
-                  new TextRun({ ...small, text: words.page[1] }),
-                  new TextRun({
-                    ...small,
-                    children: [PageNumber.TOTAL_PAGES],
-                  }),
-                ],
+                children: footerRuns,
               }),
             ],
           }),
         },
         headers: {
           default: new Header({
-            children: [
-              new Paragraph({
-                alignment: AlignmentType.RIGHT,
-                children: [new TextRun({ ...small, text: input.title })],
-              }),
-            ],
+            children: headerChildren,
           }),
         },
         properties: {
@@ -499,10 +724,15 @@ export async function buildWordDocument(input: {
     title: input.title,
   });
 
-  const packed = inLanguage(
+  let packed = inLanguage(
     new Uint8Array(await Packer.toBuffer(document)),
     input.language,
   );
+  if (input.includeTableOfContents) {
+    const files = unzipSync(packed);
+    ensureUpdateFieldsOnOpen(files);
+    packed = zipSync(files, { level: 6 });
+  }
   if (embeddedCharts.length === 0) {
     return packed;
   }
@@ -721,7 +951,50 @@ function blockContent(
   registerChart: (chart: ChartPlanV1) => string,
 ): (Paragraph | Table)[] {
   switch (block.type) {
-    case "heading":
+    case "heading": {
+      const isBanner =
+        block.level === 1 && (block.banner === true || palette.bannerHeadings);
+      if (isBanner) {
+        return [
+          new Paragraph({
+            border: {
+              bottom: {
+                color: palette.accent,
+                size: 8,
+                space: 6,
+                style: BorderStyle.SINGLE,
+              },
+              left: {
+                color: palette.navy,
+                size: 24,
+                space: 10,
+                style: BorderStyle.SINGLE,
+              },
+              right: {
+                color: palette.accent,
+                size: 8,
+                space: 8,
+                style: BorderStyle.SINGLE,
+              },
+              top: {
+                color: palette.accent,
+                size: 8,
+                space: 6,
+                style: BorderStyle.SINGLE,
+              },
+            },
+            children: runs(block.text, { bold: true, color: palette.navy }),
+            keepNext: true,
+            shading: {
+              color: "auto",
+              fill: palette.accentSoft,
+              type: ShadingType.CLEAR,
+            },
+            spacing: { after: 160, before: 320 },
+            style: "Heading1",
+          }),
+        ];
+      }
       return [
         new Paragraph({
           children: runs(block.text),
@@ -733,10 +1006,30 @@ function blockContent(
                 : "Heading3",
         }),
       ];
-    case "paragraph":
-      return block.text
-        .split(/\n{2,}/u)
-        .map((text) => new Paragraph({ children: runs(text) }));
+    }
+    case "paragraph": {
+      const alignment =
+        block.align === "center"
+          ? AlignmentType.CENTER
+          : block.align === "right"
+            ? AlignmentType.RIGHT
+            : AlignmentType.LEFT;
+      const base = {
+        ...(block.bold ? { bold: true } : {}),
+        ...(block.textColor ? { color: block.textColor } : {}),
+        ...(block.highlight && block.highlight !== "none"
+          ? { highlight: block.highlight }
+          : {}),
+        ...(block.underline ? { underline: true } : {}),
+      };
+      return block.text.split(/\n{2,}/u).map(
+        (text) =>
+          new Paragraph({
+            alignment,
+            children: runs(text, base),
+          }),
+      );
+    }
     case "quote":
       return [
         new Paragraph({
@@ -744,15 +1037,20 @@ function blockContent(
           children: runs(block.text, { color: palette.navy, italics: true }),
         }),
       ];
-    case "bullets":
+    case "bullets": {
+      const ref =
+        block.bulletStyle && block.bulletStyle !== "dot"
+          ? `bullets-${block.bulletStyle}`
+          : "bullets";
       return block.items.map(
         (item) =>
           new Paragraph({
             children: runs(item),
-            numbering: { level: 0, reference: "bullets" },
+            numbering: { level: 0, reference: ref },
             spacing: { after: 80 },
           }),
       );
+    }
     case "numbered": {
       const reference = `numbered-${nextList()}`;
       return block.items.map(
@@ -765,7 +1063,37 @@ function blockContent(
       );
     }
     case "table":
-      return [tableFor(block.columns, block.rows, palette), spacer()];
+      return [
+        tableFor(block.columns, block.rows, palette, {
+          ...(block.bordered !== undefined ? { bordered: block.bordered } : {}),
+          ...(block.columnWidthsPct
+            ? { columnWidthsPct: block.columnWidthsPct }
+            : {}),
+          ...(block.highlightRows
+            ? { highlightRows: block.highlightRows }
+            : {}),
+        }),
+        spacer(),
+      ];
+    case "key_value":
+      return [
+        ...(block.title
+          ? [
+              new Paragraph({
+                children: runs(block.title, {
+                  bold: true,
+                  color: palette.navy,
+                }),
+                keepNext: true,
+                spacing: { after: 80, before: 200 },
+              }),
+            ]
+          : []),
+        keyValueTable(block.items, palette, block.bordered === true),
+        spacer(),
+      ];
+    case "page_break":
+      return [new Paragraph({ children: [new PageBreak()] })];
     case "metrics":
       return [...metricCards(block.items, palette), spacer()];
     case "figure": {
@@ -869,17 +1197,22 @@ function blockContent(
       ];
     case "callout": {
       const fill =
-        block.tone === "warning"
-          ? "FEF3C7"
-          : block.tone === "success"
-            ? "ECFDF5"
-            : palette.accentSoft;
+        block.tone === "danger"
+          ? "FEF2F2"
+          : block.tone === "warning"
+            ? "FEF3C7"
+            : block.tone === "success"
+              ? "ECFDF5"
+              : palette.accentSoft;
       const borderColor =
-        block.tone === "warning"
-          ? "B45309"
-          : block.tone === "success"
-            ? "15803D"
-            : palette.accent;
+        block.tone === "danger"
+          ? "B91C1C"
+          : block.tone === "warning"
+            ? "B45309"
+            : block.tone === "success"
+              ? "15803D"
+              : palette.accent;
+      const titleColor = block.tone === "danger" ? "991B1B" : palette.navy;
       return [
         new Paragraph({
           ...panel(fill, borderColor),
@@ -888,7 +1221,7 @@ function blockContent(
               ? [
                   ...runs(`${block.title}\n`, {
                     bold: true,
-                    color: palette.navy,
+                    color: titleColor,
                   }),
                 ]
               : []),
@@ -908,7 +1241,36 @@ function blockContent(
           }),
         );
       }
-      out.push(...stepStrips(block.steps, palette));
+      const rendered = block.renderedImageDataUrl
+        ? decodeDataUrlImage(block.renderedImageDataUrl)
+        : undefined;
+      if (rendered) {
+        const size = fitInside(rendered.data, { height: 420, width: 560 });
+        out.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children: [
+              new ImageRun({
+                altText: {
+                  description:
+                    block.caption ?? block.title ?? block.diagramType,
+                  name: "Diagram",
+                  title: block.title ?? "",
+                },
+                data: rendered.data,
+                transformation: {
+                  height: Math.round(size.height),
+                  width: Math.round(size.width),
+                },
+                type: rendered.type,
+              }),
+            ],
+            spacing: { after: 80, before: 80 },
+          }),
+        );
+      } else {
+        out.push(...stepStrips(block.steps, palette));
+      }
       if (block.caption || block.sourceRef) {
         out.push(
           new Paragraph({
@@ -1021,14 +1383,88 @@ function columnWidthsFor(
   return shares.map((share) => Math.floor((share / sum) * width));
 }
 
+function keyValueTable(
+  items: readonly DocumentControlEntryV1[],
+  palette: WordStyle,
+  bordered: boolean,
+): Table {
+  const line = { color: palette.rule, size: 4, style: BorderStyle.SINGLE };
+  const none = { color: "FFFFFF", size: 0, style: BorderStyle.NONE };
+  const leftW = Math.floor(palette.textWidth * 0.34);
+  const rightW = palette.textWidth - leftW;
+  const edge = bordered ? line : none;
+  return new Table({
+    borders: {
+      bottom: edge,
+      insideHorizontal: bordered ? line : none,
+      insideVertical: bordered ? line : none,
+      left: edge,
+      right: edge,
+      top: edge,
+    },
+    columnWidths: [leftW, rightW],
+    layout: TableLayoutType.FIXED,
+    rows: items.map(
+      (item) =>
+        new TableRow({
+          cantSplit: true,
+          children: [
+            new TableCell({
+              children: [
+                new Paragraph({
+                  children: runs(item.label, {
+                    bold: true,
+                    color: palette.navy,
+                    size: 20,
+                  }),
+                  spacing: { after: 0, line: 240 },
+                }),
+              ],
+              margins: { bottom: 70, left: 120, right: 120, top: 70 },
+              ...(bordered
+                ? {
+                    shading: {
+                      color: "auto",
+                      fill: palette.tableStripe,
+                      type: ShadingType.CLEAR,
+                    },
+                  }
+                : {}),
+              verticalAlign: VerticalAlign.CENTER,
+              width: { size: leftW, type: WidthType.DXA },
+            }),
+            new TableCell({
+              children: [
+                new Paragraph({
+                  children: runs(item.value, { size: 20 }),
+                  spacing: { after: 0, line: 240 },
+                }),
+              ],
+              margins: { bottom: 70, left: 120, right: 120, top: 70 },
+              verticalAlign: VerticalAlign.CENTER,
+              width: { size: rightW, type: WidthType.DXA },
+            }),
+          ],
+        }),
+    ),
+    width: { size: palette.textWidth, type: WidthType.DXA },
+  });
+}
+
 function tableFor(
   columns: readonly string[],
   rows: readonly (readonly string[])[],
   palette: WordStyle,
-  options: { readonly compact?: boolean } = {},
+  options: {
+    readonly bordered?: boolean;
+    readonly columnWidthsPct?: readonly number[];
+    readonly compact?: boolean;
+    readonly highlightRows?: readonly number[];
+  } = {},
 ): Table {
   const line = { color: palette.rule, size: 4, style: BorderStyle.SINGLE };
   const none = { color: "FFFFFF", size: 0, style: BorderStyle.NONE };
+  const highlighted = new Set(options.highlightRows ?? []);
   const numericColumn = columns.map((_, index) => {
     const values = rows
       .map((row) => (row[index] ?? "").trim())
@@ -1038,7 +1474,15 @@ function tableFor(
   const pad = options.compact ? 50 : 90;
   const margins = { bottom: pad, left: 140, right: 140, top: pad };
   const spacing = { after: 0, line: 252 };
-  const columnWidths = columnWidthsFor(columns, rows, palette.textWidth);
+  const columnWidths =
+    options.columnWidthsPct && options.columnWidthsPct.length === columns.length
+      ? (() => {
+          const sum = options.columnWidthsPct.reduce((a, b) => a + b, 0);
+          return options.columnWidthsPct.map((pct) =>
+            Math.floor((pct / sum) * palette.textWidth),
+          );
+        })()
+      : columnWidthsFor(columns, rows, palette.textWidth);
   const size = options.compact ? 19 : 21;
   const alignment = (index: number) =>
     numericColumn[index] ? AlignmentType.RIGHT : AlignmentType.LEFT;
@@ -1046,14 +1490,15 @@ function tableFor(
     size: columnWidths[index] ?? columnWidths[0]!,
     type: WidthType.DXA,
   });
+  const outer = options.bordered ? line : none;
   return new Table({
     borders: {
       bottom: line,
       insideHorizontal: line,
-      insideVertical: none,
-      left: none,
-      right: none,
-      top: none,
+      insideVertical: outer,
+      left: outer,
+      right: outer,
+      top: outer,
     },
     columnWidths,
     layout: TableLayoutType.FIXED,
@@ -1092,11 +1537,14 @@ function tableFor(
       ...rows.map((row, rowIndex) => {
         const isTotal =
           rowIndex === rows.length - 1 && isTotalLabel(row[0] ?? "");
-        const fill = isTotal
-          ? palette.accentSoft
-          : rowIndex % 2 === 1 && !options.compact
-            ? palette.tableStripe
-            : undefined;
+        const isHighlighted = highlighted.has(rowIndex + 1);
+        const fill = isHighlighted
+          ? "FEF08A"
+          : isTotal
+            ? palette.accentSoft
+            : rowIndex % 2 === 1 && !options.compact
+              ? palette.tableStripe
+              : undefined;
         return new TableRow({
           cantSplit: true,
           children: row.map(
@@ -1280,31 +1728,41 @@ function stepStrips(
   ];
 }
 
-function headingAnchor(index: number): string {
-  return `section_${index + 1}`;
-}
-
-/** Text runs with **bold** and *italic* marks, and line breaks kept. */
+/** Text runs with **bold**, *italic*, and ==highlight== marks, and line breaks kept. */
 export function runs(
   text: string,
   base: {
     readonly bold?: boolean;
     readonly color?: string;
+    readonly highlight?: HighlightColorV1;
     readonly italics?: boolean;
     readonly size?: number;
+    readonly underline?: boolean;
   } = {},
 ): TextRun[] {
   const result: TextRun[] = [];
   for (const piece of inlineMarks(text)) {
+    const highlightKey = piece.highlight
+      ? "yellow"
+      : base.highlight && base.highlight !== "none"
+        ? base.highlight
+        : undefined;
+    const docxHighlight = highlightKey
+      ? DOCX_HIGHLIGHT_MAP[highlightKey]
+      : undefined;
     piece.text.split("\n").forEach((line, index) => {
       result.push(
         new TextRun({
           ...(index > 0 ? { break: 1 } : {}),
           bold: Boolean(base.bold || piece.bold),
           ...(base.color ? { color: base.color } : {}),
+          ...(docxHighlight ? { highlight: docxHighlight } : {}),
           italics: Boolean(base.italics || piece.italic),
           ...(base.size ? { size: base.size } : {}),
           text: line,
+          ...(base.underline
+            ? { underline: { type: UnderlineType.SINGLE } }
+            : {}),
         }),
       );
     });
@@ -1312,14 +1770,20 @@ export function runs(
   return result;
 }
 
-/** Splits **bold** and *italic* spans; unmatched marks stay as typed. */
+/** Splits **bold**, *italic*, and ==highlight== spans; unmatched marks stay as typed. */
 export function inlineMarks(text: string): {
   readonly bold: boolean;
+  readonly highlight?: boolean;
   readonly italic: boolean;
   readonly text: string;
 }[] {
-  const pieces: { bold: boolean; italic: boolean; text: string }[] = [];
-  const pattern = /\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/gu;
+  const pieces: {
+    bold: boolean;
+    highlight?: boolean;
+    italic: boolean;
+    text: string;
+  }[] = [];
+  const pattern = /\*\*([^*\n]+)\*\*|==([^=\n]+)==|\*([^*\n]+)\*/gu;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > last)
@@ -1331,7 +1795,9 @@ export function inlineMarks(text: string): {
     pieces.push(
       match[1] !== undefined
         ? { bold: true, italic: false, text: match[1] }
-        : { bold: false, italic: true, text: match[2]! },
+        : match[2] !== undefined
+          ? { bold: false, highlight: true, italic: false, text: match[2] }
+          : { bold: false, italic: true, text: match[3]! },
     );
     last = match.index + match[0].length;
   }

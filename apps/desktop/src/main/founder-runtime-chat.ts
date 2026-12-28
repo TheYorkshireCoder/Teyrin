@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { extname } from "node:path";
+import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
 import type {
   ChatLoopVerificationStatusV1,
   CodingVerificationEvaluationV1,
@@ -563,10 +565,27 @@ async function* streamTimedChat(
           !isUnattended &&
           !isScheduled &&
           !isGuestSession;
+        const effectiveWorkspaceRoot =
+          nativeWorkspaceRoot ??
+          (allowMcpConnectorsForTurn
+            ? (() => {
+                const safeDir =
+                  resolvedConversationId
+                    .replace(/[^A-Za-z0-9_-]/gu, "_")
+                    .slice(0, 64) || "default";
+                const chatSandbox = join(
+                  tmpdir(),
+                  "teyrin-claude-chat",
+                  safeDir,
+                );
+                mkdirSync(chatSandbox, { recursive: true });
+                return chatSandbox;
+              })()
+            : undefined);
         const nativeProtocol = ctx.state.nativeSessionProtocolFor(
           definition.id,
         );
-        if (nativeProtocol && !isPrivate && nativeWorkspaceRoot) {
+        if (nativeProtocol && !isPrivate && effectiveWorkspaceRoot) {
           const fallbackAdapter = isOpenCode
             ? undefined
             : getLocalCliAdapter(definition.id, policy);
@@ -596,12 +615,12 @@ async function* streamTimedChat(
                   workspaceId:
                     activeCodeWorkspace?.id ??
                     ctx.state.session.scope.workspaceId,
-                  worktreePath: nativeWorkspaceRoot,
+                  worktreePath: effectiveWorkspaceRoot,
                 },
               ),
             policy,
             providerId: definition.id,
-            sandboxMode: "workspace-write",
+            sandboxMode: nativeWorkspaceRoot ? "workspace-write" : "read-only",
             ...(isOpenCode
               ? {
                   resolveCommand: async () =>
@@ -613,7 +632,7 @@ async function* streamTimedChat(
             ...(isScheduled ? { scheduled: true } : {}),
             sessionPool: ctx.state.nativeCliSessionPool,
             ...(isUnattended ? { unattended: true } : {}),
-            workspaceRoot: nativeWorkspaceRoot,
+            workspaceRoot: effectiveWorkspaceRoot,
           });
         }
         if (isOpenCode) {

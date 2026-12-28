@@ -249,6 +249,8 @@ export function MobileSettingsTab() {
 
   const hasLink = status !== null && status.link !== "unavailable";
   const linkOn = hasLink && status.link !== "stopped";
+  const shouldSuggestPhoneLinkMigration =
+    hasLink && !linkOn && Boolean(status?.tailscaleServeActive);
   const tailscaleDetail = status?.tailscaleServeActive
     ? `Connected privately through ${status.tailscaleDnsName ?? "Tailscale"}.`
     : `Sign in to the free Tailscale app on ${THIS_COMPUTER} and your phone, then press Connect. Only your own devices can get in.`;
@@ -332,6 +334,23 @@ export function MobileSettingsTab() {
     {
       body: hasLink ? (
         <>
+          {shouldSuggestPhoneLinkMigration && (
+            <div className="callout" role="status">
+              <p>
+                Direct Phone Link is now available, so your phone stays
+                connected without needing Tailscale turned on. Switch once and
+                scan a fresh code on your phone to finish moving over.
+              </p>
+              <button
+                className="primary-button"
+                disabled={busy || !status?.enabled}
+                onClick={() => void toggleLink(true)}
+                type="button"
+              >
+                Switch to direct Phone Link
+              </button>
+            </div>
+          )}
           <div className="companion-actions">
             <button
               className={linkOn ? "secondary-button" : "primary-button"}

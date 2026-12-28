@@ -89,10 +89,11 @@ async function main() {
    */
   // Raised from 40 MB for playwright-core (browser control; its trace viewer,
   // recorder and type files are left out), from 48 MB to 50 MB for universal
-  // catalogue/autonomous evaluation/onboarding/worktree provisioning, and to
-  // 52 MB for the combined universal build/release domain package (~250 KB of
-  // shipped JavaScript after tests, maps and declarations are excluded).
-  const MAX_ARCHIVE_BYTES = 52 * 1024 * 1024;
+  // catalogue/autonomous evaluation/onboarding/worktree provisioning, to 52 MB
+  // for the combined universal build/release domain package, and to 54 MB for
+  // the 0.10.23 general-purpose Word reading/editing/branded creation and SVG
+  // diagram upgrade (~32 KB past 52 MB).
+  const MAX_ARCHIVE_BYTES = 54 * 1024 * 1024;
 
   const failures = [];
   const warnings = [];
