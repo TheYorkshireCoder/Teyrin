@@ -47,11 +47,11 @@ export interface ScheduleIdea {
 export const SCHEDULE_IDEAS: readonly ScheduleIdea[] = [
   {
     days: WEEKDAYS,
-    description: "Today's calendar, and the emails that need you",
+    description: "Today's calendar, emails needing you, and open follow-ups",
     localTime: "08:00",
     name: "Morning brief",
     prompt:
-      "Prepare a concise morning brief: today's calendar, emails and messages that need attention, and anything due soon in my connected tools. Lead with what needs a decision first.",
+      "Check my permitted connected sources first, then prepare a concise morning brief using the same calm structure: Today's calendar, Waiting on you, Open commitments, and What moved. Lead with decisions first and state plainly if any source was turned off, paused, stale, or unavailable.",
     skillHint: "morning-brief",
   },
   {

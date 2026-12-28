@@ -1344,9 +1344,14 @@ export function registerGoogleIpc(ctx: MainIpcContext): void {
   secureHandle("teyrin:google:connect", "developer.configure", async () => {
     const operation = (async () => {
       const initiatingSession = desktopSession.require("developer.configure");
+      const googleMod = await import("@teyrin/google-connector");
+      const requestedScopes = [
+        ...Object.values(googleMod.GOOGLE_SCOPES),
+        ...Object.values(googleMod.GOOGLE_WRITE_SCOPES),
+      ].flatMap((value) => value.split(/\s+/u).filter(Boolean));
       await requireNativeConfirmation(
         "Sign in to Google Workspace",
-        "Open Google in your browser and allow Teyrin read-only access to Drive, Gmail and Calendar? Nothing is selected for this workspace until you approve an exact resource.",
+        googleMod.describeRequestedGoogleScopes([...new Set(requestedScopes)]),
       );
       desktopSession.requireSameSession(
         initiatingSession.sessionId,

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type {
   DataClassification,
@@ -7,8 +7,12 @@ import type {
   "resolution-mode": "import",
 };
 import type {
+  ChiefOfStaffBriefingSectionView,
   ChiefOfStaffBriefingView,
   ChiefOfStaffDelegationProposalView,
+  ChiefOfStaffProposalDecisionRecordV1,
+  ChiefOfStaffProposalStatus,
+  ChiefOfStaffSourceCoverageView,
   CreatePersistentAgentInput,
   FounderStateRepository,
   PersistentAgentActivityView,
@@ -296,15 +300,252 @@ export type PersistentAgentMutationActorV1 =
   | { readonly kind: "owner" }
   | { readonly kind: "agent"; readonly agentId: string };
 
+export interface ChiefOfStaffSynthesisInputV1 {
+  readonly contextSummary: string;
+  readonly googleWorkspaceIsolated: boolean;
+}
+
+export interface ChiefOfStaffSynthesisOutputV1 {
+  readonly headline: string;
+  readonly summary: string;
+  readonly priorities: readonly string[];
+  readonly sections?: readonly ChiefOfStaffBriefingSectionView[];
+}
+
+export interface ChiefOfStaffProposalDecisionResultView {
+  readonly ok: boolean;
+  readonly status:
+    | "completed"
+    | "blocked"
+    | "interrupted"
+    | "failed"
+    | "already_claimed"
+    | "already_decided"
+    | "not_found";
+  readonly summary: string;
+  readonly targetAgentName: string;
+  readonly blockedReason?: string;
+  readonly resultId?: string;
+  readonly error?: string;
+  readonly result?: PersistentAgentRunResultView;
+}
+
+export function computeProactiveSourceCoverage(input: {
+  readonly proactiveState?: ProactiveStateV1;
+  readonly hasGoogleConnected: boolean;
+  readonly hasMicrosoftConnected: boolean;
+  readonly activeSpecialistCount: number;
+  readonly nowMs?: number;
+}): readonly ChiefOfStaffSourceCoverageView[] {
+  const nowMs = input.nowMs ?? Date.now();
+  const state = input.proactiveState;
+  const config = state?.config;
+  const staleAfterMs =
+    Math.max((config?.intervalMinutes ?? 30) * 3, 90) * 60_000;
+  const outcomes =
+    state?.latestSourceOutcomes ?? state?.lastRun?.sourceOutcomes ?? [];
+
+  const summarizeSource = (
+    targetSource: "calendar" | "inbox" | "commitments",
+    outcomeSource: "calendar" | "email" | "commitments",
+    enabledFlag: boolean,
+    requiresAccount: boolean,
+    missingAccountDetail: string,
+    offDetail: string,
+  ): ChiefOfStaffSourceCoverageView => {
+    const matching = outcomes.filter((o) => o.source === outcomeSource);
+    const newest = [...matching].sort((a, b) =>
+      b.completedAt.localeCompare(a.completedAt),
+    )[0];
+    const hasAccount = input.hasGoogleConnected || input.hasMicrosoftConnected;
+
+    if (requiresAccount && !hasAccount) {
+      return {
+        detail: missingAccountDetail,
+        source: targetSource,
+        status: "not_connected",
+      };
+    }
+    if (!config) {
+      return {
+        detail: "Background monitor is not active.",
+        source: targetSource,
+        status: "never_checked",
+      };
+    }
+    if (!enabledFlag) {
+      return {
+        ...(newest?.completedAt ? { checkedAt: newest.completedAt } : {}),
+        detail: offDetail,
+        source: targetSource,
+        status: "off",
+      };
+    }
+    if (!config.enabled || config.paused) {
+      return {
+        ...(newest?.completedAt ? { checkedAt: newest.completedAt } : {}),
+        detail: "Background checks are paused.",
+        source: targetSource,
+        status: "paused",
+      };
+    }
+    if (matching.length === 0 || !newest) {
+      return {
+        detail: "Not checked yet.",
+        source: targetSource,
+        status: "never_checked",
+      };
+    }
+    const failed = matching.filter((o) => o.status === "failed");
+    const fresh = matching.filter((o) => o.status === "fresh");
+    const windowLabel = newest.windowTo
+      ? `Through ${newest.windowTo.slice(11, 16)} UTC`
+      : undefined;
+    if (failed.length > 0 && fresh.length > 0) {
+      const names = failed.map((f) => f.account || outcomeSource).join(", ");
+      return {
+        ...(newest.completedAt ? { checkedAt: newest.completedAt } : {}),
+        detail: `Partial check — failed for ${names}.`,
+        source: targetSource,
+        status: "partial",
+        ...(windowLabel ? { windowLabel } : {}),
+      };
+    }
+    if (failed.length > 0) {
+      const firstErr = failed[0]?.detail || "Check failed.";
+      return {
+        ...(newest.completedAt ? { checkedAt: newest.completedAt } : {}),
+        ...(failed[0]?.account ? { account: failed[0].account } : {}),
+        detail: firstErr,
+        source: targetSource,
+        status: "failed",
+      };
+    }
+    const ageMs = nowMs - Date.parse(newest.completedAt);
+    if (Number.isFinite(ageMs) && ageMs > staleAfterMs) {
+      return {
+        checkedAt: newest.completedAt,
+        detail: "Last check is out of date.",
+        source: targetSource,
+        status: "stale",
+        ...(windowLabel ? { windowLabel } : {}),
+      };
+    }
+    return {
+      checkedAt: newest.completedAt,
+      detail: `${matching.reduce((sum, o) => sum + o.itemCount, 0)} item(s) checked`,
+      source: targetSource,
+      status: "fresh",
+      ...(windowLabel ? { windowLabel } : {}),
+    };
+  };
+
+  return [
+    summarizeSource(
+      "inbox",
+      "email",
+      Boolean(config?.monitors.email),
+      true,
+      "No mailbox connected.",
+      "Email monitoring is turned off.",
+    ),
+    summarizeSource(
+      "calendar",
+      "calendar",
+      Boolean(config?.monitors.calendar),
+      true,
+      "No calendar connected.",
+      "Calendar check is turned off.",
+    ),
+    summarizeSource(
+      "commitments",
+      "commitments",
+      config?.monitors.commitments === true,
+      false,
+      "",
+      "Local follow-up tracking is turned off.",
+    ),
+    {
+      detail: `${input.activeSpecialistCount} active`,
+      source: "specialists",
+      status: "fresh",
+    },
+  ];
+}
+
 export interface PersistentAgentsServiceOptionsV1 {
   readonly founderState: FounderStateRepository;
   readonly usageLog?: UsageLog;
   readonly now?: () => Date;
   readonly getScheduler?: () => PersistentAgentSchedulerAdapterV1 | undefined;
   readonly getProactiveState?: () => ProactiveStateV1 | undefined;
+  readonly getPendingApprovalCount?: () => number;
+  readonly getSourceCoverage?: () =>
+    | readonly ChiefOfStaffSourceCoverageView[]
+    | Promise<readonly ChiefOfStaffSourceCoverageView[]>;
   readonly executeObjective?: (
     context: PersistentAgentExecutionContextV1,
   ) => Promise<PersistentAgentExecutionResponseV1>;
+  readonly synthesizeBriefing?: (
+    input: ChiefOfStaffSynthesisInputV1,
+  ) => Promise<ChiefOfStaffSynthesisOutputV1 | undefined>;
+  readonly hasGoogleWorkspaceConnected?: () => boolean;
+  readonly hasMicrosoftWorkspaceConnected?: () => boolean;
+}
+
+function matchSpecialistForInboxSource(
+  source: string,
+  specialists: readonly PersistentAgentProfileView[],
+): PersistentAgentProfileView | undefined {
+  const hasApprovedTool = (
+    agent: PersistentAgentProfileView,
+    names: readonly string[],
+  ) => {
+    const tools = new Set(
+      agent.approvedTools.map((tool) => tool.trim().toLowerCase()),
+    );
+    return names.some((name) => tools.has(name));
+  };
+  if (source === "github") {
+    return (
+      specialists.find((s) => s.roleTemplate === "engineering_lead") ??
+      specialists.find((s) => hasApprovedTool(s, ["repo.read", "diff.read"]))
+    );
+  }
+  if (source === "web") {
+    return (
+      specialists.find((s) => s.roleTemplate === "research_scientist") ??
+      specialists.find((s) => s.roleTemplate === "business_analyst")
+    );
+  }
+  if (source === "email") {
+    return (
+      specialists.find((s) => s.roleTemplate === "personal_assistant") ??
+      specialists.find((s) => hasApprovedTool(s, ["mail.read"]))
+    );
+  }
+  if (source === "calendar") {
+    return (
+      specialists.find((s) => s.roleTemplate === "personal_assistant") ??
+      specialists.find((s) => hasApprovedTool(s, ["calendar.read"]))
+    );
+  }
+  return (
+    specialists.find((s) => s.roleTemplate === "personal_assistant") ??
+    specialists.find((s) => hasApprovedTool(s, ["inbox.read"]))
+  );
+}
+
+function dedupeStrings(items: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const key = item.replace(/\s+/gu, " ").trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
 }
 
 /**
@@ -319,12 +560,27 @@ export class PersistentAgentsServiceV1 {
   readonly #getScheduler:
     (() => PersistentAgentSchedulerAdapterV1 | undefined) | undefined;
   readonly #getProactiveState: (() => ProactiveStateV1 | undefined) | undefined;
+  readonly #getPendingApprovalCount: (() => number) | undefined;
+  readonly #getSourceCoverage:
+    | (() =>
+        | readonly ChiefOfStaffSourceCoverageView[]
+        | Promise<readonly ChiefOfStaffSourceCoverageView[]>)
+    | undefined;
   readonly #executeObjective:
     | ((
         context: PersistentAgentExecutionContextV1,
       ) => Promise<PersistentAgentExecutionResponseV1>)
     | undefined;
+  readonly #synthesizeBriefing:
+    | ((
+        input: ChiefOfStaffSynthesisInputV1,
+      ) => Promise<ChiefOfStaffSynthesisOutputV1 | undefined>)
+    | undefined;
+  readonly #hasGoogleWorkspaceConnected: (() => boolean) | undefined;
+  readonly #hasMicrosoftWorkspaceConnected: (() => boolean) | undefined;
   readonly #triggerFingerprints = new Map<string, number>();
+  readonly #inFlightProposalClaims = new Set<string>();
+  #latestBriefing: ChiefOfStaffBriefingView | null = null;
 
   public constructor(options: PersistentAgentsServiceOptionsV1) {
     this.#founderState = options.founderState;
@@ -332,7 +588,426 @@ export class PersistentAgentsServiceV1 {
     this.#now = options.now ?? (() => new Date());
     this.#getScheduler = options.getScheduler;
     this.#getProactiveState = options.getProactiveState;
+    this.#getPendingApprovalCount = options.getPendingApprovalCount;
+    this.#getSourceCoverage = options.getSourceCoverage;
     this.#executeObjective = options.executeObjective;
+    this.#synthesizeBriefing = options.synthesizeBriefing;
+    this.#hasGoogleWorkspaceConnected = options.hasGoogleWorkspaceConnected;
+    this.#hasMicrosoftWorkspaceConnected =
+      options.hasMicrosoftWorkspaceConnected;
+  }
+
+  #reconcileDecisions(
+    decisions: readonly ChiefOfStaffProposalDecisionRecordV1[],
+  ): readonly ChiefOfStaffProposalDecisionRecordV1[] {
+    const activities = this.listActivity();
+    const nowMs = this.#now().getTime();
+    const activeClaimLeaseMs = 5 * 60_000;
+    return decisions.map((decision) => {
+      if (
+        decision.status !== "claimed" ||
+        this.#inFlightProposalClaims.has(decision.proposalId)
+      ) {
+        return decision;
+      }
+      const matchedActivity = decision.resultId
+        ? activities.find(
+            (a) => a.id === decision.resultId && a.status === "completed",
+          )
+        : undefined;
+      if (matchedActivity) {
+        return {
+          ...decision,
+          completedAt: matchedActivity.createdAt,
+          status: "completed" as const,
+          summary: decision.summary || matchedActivity.summary,
+        };
+      }
+      const claimedMs = decision.claimedAt
+        ? Date.parse(decision.claimedAt)
+        : NaN;
+      if (
+        Number.isFinite(claimedMs) &&
+        nowMs - claimedMs < activeClaimLeaseMs
+      ) {
+        return decision;
+      }
+      return {
+        ...decision,
+        blockedReason: "Interrupted — review needed before retrying.",
+        status: "interrupted" as const,
+        summary: "Interrupted — review needed before retrying.",
+      };
+    });
+  }
+
+  #mergeBriefingWithDecisions(
+    briefing: ChiefOfStaffBriefingView | null,
+    decisions: readonly ChiefOfStaffProposalDecisionRecordV1[],
+  ): ChiefOfStaffBriefingView | null {
+    if (!briefing) return null;
+    const reconciled = this.#reconcileDecisions(decisions);
+    const byId = new Map<string, ChiefOfStaffProposalDecisionRecordV1>();
+    for (const decision of reconciled) {
+      byId.set(decision.proposalId, decision);
+    }
+    const dismissed = new Set(briefing.dismissedProposalIds ?? []);
+    const proposals = briefing.proposals.map((proposal) => {
+      const decision = byId.get(proposal.id);
+      if (!decision) return proposal;
+      if (decision.status === "dismissed" || decision.hidden === true) {
+        dismissed.add(proposal.id);
+      }
+      const nextStatus: ChiefOfStaffProposalStatus = decision.status;
+      return {
+        ...proposal,
+        ...(decision.attemptId ? { attemptId: decision.attemptId } : {}),
+        ...(decision.blockedReason
+          ? { blockedReason: decision.blockedReason }
+          : {}),
+        ...(decision.hidden ? { hidden: true } : {}),
+        ...(decision.resultId ? { resultId: decision.resultId } : {}),
+        ...(decision.status === "completed" && decision.summary
+          ? { resultSummary: decision.summary }
+          : {}),
+        status: nextStatus,
+      };
+    });
+    return {
+      ...briefing,
+      dismissedProposalIds: [...dismissed],
+      proposals,
+    };
+  }
+
+  #recordProposalDecision(
+    record: ChiefOfStaffProposalDecisionRecordV1,
+  ): ChiefOfStaffBriefingView | null {
+    const persisted = this.#founderState.loadChiefOfStaffState();
+    const baseBriefing = persisted.latestBriefing ?? this.#latestBriefing;
+    const nextDecisions = [
+      ...persisted.decisions.filter(
+        (entry) => entry.proposalId !== record.proposalId,
+      ),
+      record,
+    ].slice(-200);
+    const hydrated = this.#mergeBriefingWithDecisions(
+      baseBriefing,
+      nextDecisions,
+    );
+    this.#founderState.saveChiefOfStaffState({
+      decisions: nextDecisions,
+      latestBriefing: baseBriefing,
+      version: 1,
+    });
+    this.#latestBriefing = hydrated;
+    return hydrated;
+  }
+
+  public getLatestChiefOfStaffBriefing(): ChiefOfStaffBriefingView | null {
+    const persisted = this.#founderState.loadChiefOfStaffState();
+    const base = persisted.latestBriefing ?? this.#latestBriefing;
+    const merged = this.#mergeBriefingWithDecisions(base, persisted.decisions);
+    this.#latestBriefing = merged;
+    return merged;
+  }
+
+  public dismissChiefOfStaffProposalChecked(proposalId: string): {
+    readonly rejected: boolean;
+    readonly reason?: string;
+    readonly briefing: ChiefOfStaffBriefingView | null;
+  } {
+    const cleanId = proposalId.trim();
+    if (!cleanId) {
+      return {
+        briefing: this.getLatestChiefOfStaffBriefing(),
+        rejected: false,
+      };
+    }
+    const persisted = this.#founderState.loadChiefOfStaffState();
+    const existing = persisted.decisions.find(
+      (item) => item.proposalId === cleanId,
+    );
+    if (
+      existing?.status === "completed" ||
+      existing?.status === "claimed" ||
+      this.#inFlightProposalClaims.has(cleanId)
+    ) {
+      return {
+        briefing: this.getLatestChiefOfStaffBriefing(),
+        reason:
+          existing?.status === "completed"
+            ? "This proposal is already completed and its draft is saved."
+            : "This proposal is currently running and cannot be dismissed.",
+        rejected: true,
+      };
+    }
+    return {
+      briefing: this.#recordProposalDecision({
+        actor: "owner",
+        decidedAt: this.#now().toISOString(),
+        proposalId: cleanId,
+        status: "dismissed",
+      }),
+      rejected: false,
+    };
+  }
+
+  public dismissChiefOfStaffProposal(
+    proposalId: string,
+  ): ChiefOfStaffBriefingView | null {
+    return this.dismissChiefOfStaffProposalChecked(proposalId).briefing;
+  }
+
+  public hideChiefOfStaffProposalResult(
+    proposalId: string,
+  ): ChiefOfStaffBriefingView | null {
+    const cleanId = proposalId.trim();
+    if (!cleanId) return this.getLatestChiefOfStaffBriefing();
+    const persisted = this.#founderState.loadChiefOfStaffState();
+    const existing = persisted.decisions.find(
+      (item) => item.proposalId === cleanId,
+    );
+    if (!existing) return this.getLatestChiefOfStaffBriefing();
+    return this.#recordProposalDecision({
+      ...existing,
+      hidden: true,
+    });
+  }
+
+  public async approveChiefOfStaffProposal(
+    proposalId: string,
+    options?: {
+      readonly actor?: "desktop" | "companion" | "owner";
+      readonly retryInterrupted?: boolean;
+    },
+  ): Promise<ChiefOfStaffProposalDecisionResultView> {
+    const cleanId = proposalId.trim();
+    const actor = options?.actor ?? "owner";
+    const persisted = this.#founderState.loadChiefOfStaffState();
+    const reconciled = this.#reconcileDecisions(persisted.decisions);
+    const current = this.#mergeBriefingWithDecisions(
+      persisted.latestBriefing ?? this.#latestBriefing,
+      reconciled,
+    );
+    const proposal = current?.proposals.find((item) => item.id === cleanId);
+    if (!proposal || !proposal.targetAgentId) {
+      return {
+        error: "This briefing proposal is no longer available.",
+        ok: false,
+        status: "not_found",
+        summary: "This briefing proposal is no longer available.",
+        targetAgentName: "",
+      };
+    }
+    const existingDecision = reconciled.find(
+      (item) => item.proposalId === cleanId,
+    );
+    if (existingDecision?.status === "dismissed") {
+      return {
+        error: "This proposal was already dismissed.",
+        ok: false,
+        status: "already_decided",
+        summary: "This proposal was already dismissed.",
+        targetAgentName: proposal.targetAgentName,
+      };
+    }
+    if (existingDecision?.status === "completed") {
+      return {
+        error: "This proposal was already approved and completed.",
+        ok: false,
+        ...(existingDecision.resultId
+          ? { resultId: existingDecision.resultId }
+          : {}),
+        status: "already_decided",
+        summary:
+          existingDecision.summary ||
+          "This proposal was already approved and completed.",
+        targetAgentName: proposal.targetAgentName,
+      };
+    }
+    if (
+      existingDecision?.status === "claimed" ||
+      this.#inFlightProposalClaims.has(cleanId)
+    ) {
+      return {
+        error: "This proposal is already being handled.",
+        ok: false,
+        status: "already_claimed",
+        summary: "This proposal is already being handled.",
+        targetAgentName: proposal.targetAgentName,
+      };
+    }
+    if (
+      existingDecision?.status === "interrupted" &&
+      options?.retryInterrupted !== true
+    ) {
+      const msg = "Interrupted — review needed before retrying.";
+      return {
+        blockedReason: msg,
+        error: msg,
+        ok: false,
+        status: "interrupted",
+        summary: msg,
+        targetAgentName: proposal.targetAgentName,
+      };
+    }
+
+    const attemptId = `att_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const claimedAt = this.#now().toISOString();
+    this.#inFlightProposalClaims.add(cleanId);
+    // Persist the claim synchronously BEFORE any await so a second instance or
+    // restart sees the attempt immediately.
+    this.#recordProposalDecision({
+      actor,
+      attemptId,
+      claimedAt,
+      decidedAt: claimedAt,
+      proposalId: cleanId,
+      status: "claimed",
+    });
+
+    try {
+      const agents = this.list();
+      const target = agents.find((item) => item.id === proposal.targetAgentId);
+      if (!target) {
+        const msg = `${proposal.targetAgentName || "That specialist"} is no longer available.`;
+        this.#recordProposalDecision({
+          actor,
+          attemptId,
+          blockedReason: msg,
+          claimedAt,
+          decidedAt: this.#now().toISOString(),
+          proposalId: cleanId,
+          status: "failed",
+          summary: msg,
+        });
+        return {
+          error: msg,
+          ok: false,
+          status: "failed",
+          summary: msg,
+          targetAgentName: proposal.targetAgentName,
+        };
+      }
+      const distinctChief = agents.find(
+        (item) =>
+          item.id !== target.id &&
+          item.roleTemplate === "chief_of_staff" &&
+          item.status === "active",
+      );
+      const result = distinctChief
+        ? await this.delegate({
+            approvedByOwner: true,
+            objective: proposal.objective,
+            parentAgentId: distinctChief.id,
+            targetAgentId: target.id,
+          })
+        : await this.run(target.id, proposal.objective);
+
+      const summary = (result.outputText || result.activity.summary).slice(
+        0,
+        1_200,
+      );
+      const finishedAt = this.#now().toISOString();
+      if (result.activity.status === "completed" && !result.blockedReason) {
+        this.#recordProposalDecision({
+          actor,
+          attemptId,
+          claimedAt,
+          completedAt: finishedAt,
+          decidedAt: finishedAt,
+          proposalId: cleanId,
+          resultId: result.activity.id,
+          status: "completed",
+          summary,
+        });
+        return {
+          ok: true,
+          result,
+          resultId: result.activity.id,
+          status: "completed",
+          summary,
+          targetAgentName: target.name,
+        };
+      }
+      if (
+        result.activity.status === "blocked" ||
+        result.activity.status === "denied" ||
+        Boolean(result.blockedReason)
+      ) {
+        const blockedReason =
+          result.blockedReason ||
+          result.activity.summary ||
+          "That specialist cannot handle this right now.";
+        this.#recordProposalDecision({
+          actor,
+          attemptId,
+          blockedReason,
+          claimedAt,
+          decidedAt: finishedAt,
+          proposalId: cleanId,
+          resultId: result.activity.id,
+          status: "blocked",
+          summary: blockedReason,
+        });
+        return {
+          blockedReason,
+          ok: false,
+          result,
+          resultId: result.activity.id,
+          status: "blocked",
+          summary: blockedReason,
+          targetAgentName: target.name,
+        };
+      }
+      const failureSummary =
+        result.activity.summary || "Specialist run failed.";
+      this.#recordProposalDecision({
+        actor,
+        attemptId,
+        blockedReason: failureSummary,
+        claimedAt,
+        decidedAt: finishedAt,
+        proposalId: cleanId,
+        resultId: result.activity.id,
+        status: "failed",
+        summary: failureSummary,
+      });
+      return {
+        error: failureSummary,
+        ok: false,
+        result,
+        resultId: result.activity.id,
+        status: "failed",
+        summary: failureSummary,
+        targetAgentName: target.name,
+      };
+    } catch (error) {
+      const msg =
+        error instanceof Error
+          ? error.message
+          : "Specialist execution failed unexpectedly.";
+      this.#recordProposalDecision({
+        actor,
+        attemptId,
+        blockedReason: msg,
+        claimedAt,
+        decidedAt: this.#now().toISOString(),
+        proposalId: cleanId,
+        status: "failed",
+        summary: msg,
+      });
+      return {
+        error: msg,
+        ok: false,
+        status: "failed",
+        summary: msg,
+        targetAgentName: proposal.targetAgentName,
+      };
+    } finally {
+      this.#inFlightProposalClaims.delete(cleanId);
+    }
   }
 
   public templates(): readonly PersistentAgentTemplateView[] {
@@ -1061,83 +1736,256 @@ export class PersistentAgentsServiceV1 {
 
     const proactiveState = this.#getProactiveState?.();
     const pendingInboxCount = proactiveState?.unreadCount ?? 0;
+    const pendingApprovalCount = this.#getPendingApprovalCount?.() ?? 0;
     const inboxItems = proactiveState?.activeItems ?? [];
     const recentActivity = this.listActivity().slice(0, 20);
     const blockedCount = recentActivity.filter(
       (entry) => entry.status === "blocked" || entry.status === "failed",
     ).length;
 
-    const priorities: string[] = [];
+    const prioritiesRaw: string[] = [];
+    if (pendingApprovalCount > 0) {
+      prioritiesRaw.push(
+        `${pendingApprovalCount} approval${pendingApprovalCount === 1 ? "" : "s"} waiting for your decision.`,
+      );
+    }
     for (const item of inboxItems.slice(0, 3)) {
-      priorities.push(
+      prioritiesRaw.push(
         `[${item.severity.toUpperCase()}] ${item.title}: ${item.summary}`,
       );
     }
     if (blockedCount > 0) {
-      priorities.push(
+      prioritiesRaw.push(
         `Review ${blockedCount} recent blocked or failed specialist run(s) in the activity log.`,
       );
     }
-    if (priorities.length === 0) {
-      priorities.push(
+    if (prioritiesRaw.length === 0) {
+      prioritiesRaw.push(
         specialists.length > 0
           ? `All ${specialists.length} active specialist(s) are ready for owner-directed tasks.`
           : "No active specialists yet — create a specialist from a starter template when ready.",
       );
     }
+    const priorities = [...dedupeStrings(prioritiesRaw)];
 
     const proposals: ChiefOfStaffDelegationProposalView[] = [];
+    const seenProposalIds = new Set<string>();
     for (const item of inboxItems.slice(0, 3)) {
-      const suggestedRole: PersistentAgentRoleTemplateId =
-        item.source === "github"
-          ? "engineering_lead"
-          : item.source === "web"
-            ? "research_scientist"
-            : "personal_assistant";
-      const matchedSpecialist =
-        specialists.find((s) => s.roleTemplate === suggestedRole) ??
-        specialists[0];
-      if (matchedSpecialist) {
-        proposals.push({
-          id: `prop_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
-          targetAgentId: matchedSpecialist.id,
-          targetAgentName: matchedSpecialist.name,
-          roleTemplate: matchedSpecialist.roleTemplate,
-          objective:
-            item.draftedAction?.prompt ??
-            `Prepare a concise summary and next-step options for: ${item.title}`,
-          rationale: `Triggered by ${item.source} item (${item.severity}).`,
-          estimatedCostUsdCents: Math.min(
-            matchedSpecialist.budget.maxCostUsdCentsPerRun,
-            25,
-          ),
-          requiresOwnerApproval: true,
-        });
-      }
-    }
-
-    if (proposals.length === 0 && specialists.length > 0) {
-      const lead =
-        specialists.find((s) => s.roleTemplate === "engineering_lead") ??
-        specialists[0]!;
+      const matchedSpecialist = matchSpecialistForInboxSource(
+        item.source,
+        specialists,
+      );
+      if (!matchedSpecialist) continue;
+      const objective =
+        item.draftedAction?.prompt ??
+        `Prepare a concise summary and next-step options for: ${item.title}`;
+      const proposalId = `prop_${createHash("sha256")
+        .update(`${item.id}:${matchedSpecialist.id}:${objective}`)
+        .digest("hex")
+        .slice(0, 16)}`;
+      if (seenProposalIds.has(proposalId)) continue;
+      seenProposalIds.add(proposalId);
       proposals.push({
-        id: `prop_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
-        targetAgentId: lead.id,
-        targetAgentName: lead.name,
-        roleTemplate: lead.roleTemplate,
-        objective: `Summarise current status and key risks for ${lead.name}'s focus area.`,
-        rationale:
-          "Routine supervisory check-in proposed by Chief of Staff; nothing runs until you approve.",
-        estimatedCostUsdCents: Math.min(lead.budget.maxCostUsdCentsPerRun, 15),
+        id: proposalId,
+        targetAgentId: matchedSpecialist.id,
+        targetAgentName: matchedSpecialist.name,
+        roleTemplate: matchedSpecialist.roleTemplate,
+        objective,
+        rationale: `Triggered by ${item.source} item (${item.severity}).`,
+        estimatedCostUsdCents: Math.min(
+          matchedSpecialist.budget.maxCostUsdCentsPerRun,
+          25,
+        ),
         requiresOwnerApproval: true,
+        status: "pending",
       });
     }
 
     const generatedAt = this.#now().toISOString();
-    const summary =
+    const providedCoverage = this.#getSourceCoverage
+      ? await Promise.resolve(this.#getSourceCoverage()).catch(() => undefined)
+      : undefined;
+    const coverage: readonly ChiefOfStaffSourceCoverageView[] =
+      providedCoverage && providedCoverage.length > 0
+        ? providedCoverage
+        : computeProactiveSourceCoverage({
+            activeSpecialistCount: specialists.length,
+            hasGoogleConnected: Boolean(this.#hasGoogleWorkspaceConnected?.()),
+            hasMicrosoftConnected: Boolean(
+              this.#hasMicrosoftWorkspaceConnected?.(),
+            ),
+            nowMs: this.#now().getTime(),
+            ...(proactiveState ? { proactiveState } : {}),
+          });
+    const calendarCov = coverage.find((c) => c.source === "calendar");
+    const inboxCov = coverage.find((c) => c.source === "inbox");
+    const calendarFailed =
+      calendarCov?.status === "failed" ||
+      calendarCov?.status === "unavailable" ||
+      calendarCov?.status === "partial";
+    const calendarOffWhileConnected = calendarCov?.status === "off";
+    const hasIncompleteCoverage = coverage.some(
+      (entry) =>
+        entry.source !== "specialists" &&
+        (entry.status === "paused" ||
+          entry.status === "never_checked" ||
+          entry.status === "stale" ||
+          entry.status === "partial" ||
+          entry.status === "failed" ||
+          entry.status === "unavailable" ||
+          entry.status === "off"),
+    );
+    const hasUnavailableCoverage =
+      calendarFailed ||
+      inboxCov?.status === "failed" ||
+      inboxCov?.status === "unavailable";
+
+    const deterministicSummary =
       `${specialists.length} active specialist(s) across ${projectIds.size} assigned project(s); ` +
-      `${pendingInboxCount} unread inbox item(s); ` +
+      `${pendingInboxCount} unread inbox item(s)` +
+      `${pendingApprovalCount > 0 ? `; ${pendingApprovalCount} approval(s) waiting` : ""}; ` +
       `$${(spentTodayUsdCents / 100).toFixed(2)} spent today.`;
+
+    // Structured Dots/Duet-style sections (deterministic fallback when offline).
+    const todayItems = dedupeStrings(
+      inboxItems
+        .filter(
+          (item) => item.source === "calendar" || item.severity === "urgent",
+        )
+        .slice(0, 4)
+        .map((item) => `${item.title}: ${item.summary}`),
+    );
+    const waitingItems = dedupeStrings(
+      inboxItems
+        .filter((item) => item.source === "email" || item.source === "github")
+        .slice(0, 4)
+        .map((item) => `${item.title}: ${item.summary}`),
+    );
+    const commitmentItems = dedupeStrings(
+      inboxItems
+        .filter((item) => item.source === "system")
+        .slice(0, 4)
+        .map((item) => `${item.title}: ${item.summary}`),
+    );
+    const movedItems = dedupeStrings(
+      recentActivity
+        .filter((entry) => entry.status === "completed")
+        .slice(0, 4)
+        .map((entry) => `${entry.agentName}: ${entry.summary}`),
+    );
+    const deterministicSections: ChiefOfStaffBriefingSectionView[] = [
+      ...(todayItems.length > 0
+        ? [{ kind: "today" as const, title: "Today", items: todayItems }]
+        : []),
+      ...(waitingItems.length > 0
+        ? [
+            {
+              kind: "waiting" as const,
+              title: "Waiting on you",
+              items: waitingItems,
+            },
+          ]
+        : []),
+      ...(commitmentItems.length > 0
+        ? [
+            {
+              kind: "commitments" as const,
+              title: "Open commitments",
+              items: commitmentItems,
+            },
+          ]
+        : []),
+      ...(movedItems.length > 0
+        ? [{ kind: "moved" as const, title: "What moved", items: movedItems }]
+        : []),
+    ];
+
+    const hasMailOrCalendar = inboxItems.some(
+      (item) => item.source === "email" || item.source === "calendar",
+    );
+    const googleWorkspaceIsolated =
+      Boolean(this.#hasGoogleWorkspaceConnected?.()) || hasMailOrCalendar;
+
+    let headline: string;
+    if (pendingApprovalCount > 0 && pendingInboxCount > 0) {
+      const total = pendingApprovalCount + pendingInboxCount;
+      headline = `${total} items waiting for your review.`;
+    } else if (pendingApprovalCount > 0) {
+      headline = `${pendingApprovalCount} decision${pendingApprovalCount === 1 ? "" : "s"} waiting for you.`;
+    } else if (pendingInboxCount > 0) {
+      headline = `${pendingInboxCount} item${pendingInboxCount === 1 ? "" : "s"} waiting for your review.`;
+    } else if (calendarFailed) {
+      headline = "Calendar unavailable. Meeting preparation may be incomplete.";
+    } else if (calendarOffWhileConnected) {
+      headline =
+        "Calendar check is turned off — meeting preparation may be incomplete.";
+    } else if (hasUnavailableCoverage) {
+      headline = "Some sources could not be checked.";
+    } else if (hasIncompleteCoverage) {
+      headline = "Checks have not run recently — brief may be incomplete.";
+    } else {
+      headline = "No waiting items in the checked window.";
+    }
+    let summary = deterministicSummary;
+    let finalPriorities: readonly string[] = priorities;
+    let sections: readonly ChiefOfStaffBriefingSectionView[] =
+      deterministicSections;
+    let usedAiSynthesis = false;
+
+    if (this.#synthesizeBriefing) {
+      const contextLines = [
+        `Active specialists: ${specialists.map((s) => `${s.name} (${s.roleTemplate})`).join(", ") || "none"}.`,
+        `Assigned projects: ${projectIds.size}. Spend today: $${(spentTodayUsdCents / 100).toFixed(2)}.`,
+        `Pending approvals: ${pendingApprovalCount}.`,
+        `Coverage: ${coverage.map((c) => `${c.source}=${c.status}`).join(", ")}.`,
+        inboxItems.length > 0
+          ? `Inbox items (${inboxItems.length}):\n${inboxItems
+              .slice(0, 10)
+              .map(
+                (i) => `- [${i.source}/${i.severity}] ${i.title}: ${i.summary}`,
+              )
+              .join("\n")}`
+          : "Inbox items: none.",
+        recentActivity.length > 0
+          ? `Recent specialist runs:\n${recentActivity
+              .slice(0, 8)
+              .map((a) => `- ${a.agentName} (${a.status}): ${a.summary}`)
+              .join("\n")}`
+          : "Recent specialist runs: none.",
+      ].join("\n\n");
+      try {
+        const synthesised = await this.#synthesizeBriefing({
+          contextSummary: contextLines,
+          googleWorkspaceIsolated,
+        });
+        if (synthesised && synthesised.summary.trim().length > 0) {
+          const synthHeadline = synthesised.headline.trim();
+          const hasActionableOrUnavailable =
+            pendingApprovalCount > 0 ||
+            pendingInboxCount > 0 ||
+            hasUnavailableCoverage ||
+            hasIncompleteCoverage;
+          const falselyQuiet =
+            hasActionableOrUnavailable &&
+            /\b(?:quiet|all\s+clear|nothing\s+(?:waiting|needs)|no\s+waiting\s+items)\b/iu.test(
+              synthHeadline,
+            );
+          if (synthHeadline && !falselyQuiet) {
+            headline = synthHeadline;
+          }
+          summary = synthesised.summary.trim();
+          if (synthesised.priorities.length > 0) {
+            finalPriorities = dedupeStrings(synthesised.priorities);
+          }
+          if (synthesised.sections && synthesised.sections.length > 0) {
+            sections = synthesised.sections;
+          }
+          usedAiSynthesis = true;
+        }
+      } catch {
+        // Offline or synthesis failure always falls back cleanly to deterministic briefing.
+      }
+    }
 
     this.#appendActivity({
       agentId: chief?.id ?? "chief_of_staff",
@@ -1148,17 +1996,34 @@ export class PersistentAgentsServiceV1 {
       costUsdCents: 0,
     });
 
-    return {
+    const persisted = this.#founderState.loadChiefOfStaffState();
+    const rawBriefing: ChiefOfStaffBriefingView = {
       generatedAt,
       ...(chief ? { agentId: chief.id } : {}),
+      headline,
       summary,
       activeProjectCount: projectIds.size,
       activeSpecialistCount: specialists.length,
       pendingInboxCount,
       spentTodayUsdCents,
-      priorities,
+      priorities: finalPriorities,
+      ...(sections.length > 0 ? { sections } : {}),
       proposals,
+      dismissedProposalIds: [],
+      usedAiSynthesis,
+      coverage,
     };
+    this.#founderState.saveChiefOfStaffState({
+      decisions: persisted.decisions,
+      latestBriefing: rawBriefing,
+      version: 1,
+    });
+    const hydrated = this.#mergeBriefingWithDecisions(
+      rawBriefing,
+      persisted.decisions,
+    )!;
+    this.#latestBriefing = hydrated;
+    return hydrated;
   }
 
   public async delegate(input: {

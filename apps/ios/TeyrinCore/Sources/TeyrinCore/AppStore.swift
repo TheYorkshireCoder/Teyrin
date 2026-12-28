@@ -51,6 +51,9 @@ public final class AppStore {
     public private(set) var activeProjectId = "workspace_root"
     public private(set) var approvals: [Approval] = []
     public private(set) var automations: [Automation] = []
+    public private(set) var chiefOfStaffBriefing: ChiefOfStaffBriefing?
+    public private(set) var codingRuns: [MissionControlCampaign] = []
+    public private(set) var isBriefBusy = false
     public private(set) var capabilities = Capabilities()
     public private(set) var isWorkingWithoutAsking = false
     /// Standalone Cloud Chat, Direct Encrypted Cloud Sync & Opt-In Key Vault state (never contains raw API keys).
@@ -148,6 +151,8 @@ public final class AppStore {
     private var computer: (any Computer)?
     private var session: Task<Void, Never>?
     private var refreshing: Task<Void, Never>?
+    private var dailyBriefTask: Task<Void, Never>?
+    private var pairingGeneration: UInt64 = 0
     private var directTask: Task<Void, Never>?
     /// Independently confirmed paired-computer history (never mutated by Cloud Sync).
     private var computerConversations: [ConversationSummary] = []
@@ -467,6 +472,9 @@ public final class AppStore {
 
     private func reset() {
         suspend()
+        dailyBriefTask?.cancel()
+        dailyBriefTask = nil
+        pairingGeneration &+= 1
         connection = .connecting
         connectionProblem = nil
         hostName = ""
@@ -479,6 +487,9 @@ public final class AppStore {
         activeCodeWorkspaceId = nil
         approvals = []
         automations = []
+        chiefOfStaffBriefing = nil
+        codingRuns = []
+        isBriefBusy = false
         capabilities = Capabilities()
         isWorkingWithoutAsking = false
         chat = OpenChat()
@@ -943,6 +954,172 @@ public final class AppStore {
         guard let computer else { return notice = Self.notConnected }
         do { automations = try await computer.setAutomation(automation.id, enabled: enabled).automations }
         catch { handle(error) }
+    }
+
+    public func loadDailyBriefAndRuns() async {
+        guard phase == .paired, let computer else { return }
+        let gen = pairingGeneration
+        if let briefResponse = try? await computer.chiefOfStaff(),
+           pairingGeneration == gen, phase == .paired,
+           let current = self.computer, current === computer
+        {
+            chiefOfStaffBriefing = briefResponse.briefing
+        }
+        guard pairingGeneration == gen, phase == .paired,
+              let current = self.computer, current === computer
+        else { return }
+        if let mcResponse = try? await computer.missionControl(),
+           pairingGeneration == gen, phase == .paired,
+           let latest = self.computer, latest === computer
+        {
+            codingRuns = mcResponse.campaigns
+        }
+    }
+
+    public func runChiefOfStaffBrief() async {
+        if phase == .demo {
+            let waitingCount = approvals.count
+            let headline = waitingCount == 0
+                ? "Everything is quiet today."
+                : "\(waitingCount) \(waitingCount == 1 ? "decision" : "decisions") waiting for you."
+            chiefOfStaffBriefing = ChiefOfStaffBriefing(
+                generatedAt: Date().iso8601,
+                agentId: nil,
+                headline: headline,
+                summary: waitingCount == 0
+                    ? "Sample data only · 1 active specialist ready for your direction."
+                    : "Sample data only · Review the waiting \(waitingCount == 1 ? "approval" : "approvals") below.",
+                activeProjectCount: 1,
+                activeSpecialistCount: 1,
+                pendingInboxCount: 0,
+                spentTodayUsdCents: 0,
+                priorities: waitingCount == 0 ? [] : ["Review waiting demo approval"],
+                sections: [],
+                proposals: [],
+                dismissedProposalIds: [],
+                usedAiSynthesis: false,
+                coverage: [
+                    ChiefOfStaffSourceCoverage(source: "inbox", status: "demo", detail: "Sample inbox"),
+                    ChiefOfStaffSourceCoverage(source: "calendar", status: "demo", detail: "Sample calendar"),
+                    ChiefOfStaffSourceCoverage(source: "commitments", status: "demo", detail: "Sample notes"),
+                ]
+            )
+            notice = "Your daily brief is ready."
+            return
+        }
+        guard phase == .paired, let computer else { return notice = Self.notConnected }
+        let gen = pairingGeneration
+        dailyBriefTask?.cancel()
+        isBriefBusy = true
+        let task = Task { [weak self] in
+            defer {
+                if let self, self.pairingGeneration == gen {
+                    self.isBriefBusy = false
+                    self.dailyBriefTask = nil
+                }
+            }
+            do {
+                let response = try await computer.runChiefOfStaffBrief()
+                guard let self, !Task.isCancelled,
+                      self.pairingGeneration == gen, self.phase == .paired,
+                      let current = self.computer, current === computer
+                else { return }
+                self.chiefOfStaffBriefing = response.briefing
+                self.notice = "Your daily brief is ready."
+            } catch {
+                guard let self, !Task.isCancelled,
+                      self.pairingGeneration == gen, self.phase == .paired,
+                      let current = self.computer, current === computer
+                else { return }
+                self.handle(error)
+            }
+        }
+        dailyBriefTask = task
+        await task.value
+    }
+
+    public func approveChiefOfStaffProposal(_ proposal: ChiefOfStaffProposal) async {
+        if phase == .demo {
+            await dismissChiefOfStaffProposal(proposal.id)
+            return
+        }
+        guard phase == .paired, let computer else { return notice = Self.notConnected }
+        let gen = pairingGeneration
+        isBriefBusy = true
+        defer { if pairingGeneration == gen { isBriefBusy = false } }
+        do {
+            let result = try await computer.approveChiefOfStaffProposal(id: proposal.id)
+            guard pairingGeneration == gen, phase == .paired,
+                  let current = self.computer, current === computer
+            else { return }
+            let status = result.status?.lowercased()
+            if result.ok && (status == nil || status == "completed") {
+                notice = result.targetAgentName.isEmpty
+                    ? (result.summary.isEmpty ? "Draft ready." : result.summary)
+                    : "Draft ready from \(result.targetAgentName)."
+            } else if status == "blocked" || !(result.blockedReason ?? "").isEmpty {
+                notice = result.blockedReason ?? (result.summary.isEmpty ? "That proposal is blocked right now." : result.summary)
+            } else {
+                notice = result.summary.isEmpty ? (result.error ?? "Could not approve that proposal.") : result.summary
+            }
+            if let refreshed = try? await computer.chiefOfStaff(),
+               pairingGeneration == gen, phase == .paired,
+               let latest = self.computer, latest === computer
+            {
+                chiefOfStaffBriefing = refreshed.briefing
+            }
+        } catch {
+            guard pairingGeneration == gen, phase == .paired,
+                  let current = self.computer, current === computer
+            else { return }
+            handle(error)
+            if let refreshed = try? await computer.chiefOfStaff(),
+               pairingGeneration == gen, phase == .paired,
+               let latest = self.computer, latest === computer
+            {
+                chiefOfStaffBriefing = refreshed.briefing
+            }
+        }
+    }
+
+    public func dismissChiefOfStaffProposal(_ proposalId: String) async {
+        if phase == .demo {
+            if var brief = chiefOfStaffBriefing, !brief.dismissedProposalIds.contains(proposalId) {
+                brief.dismissedProposalIds.append(proposalId)
+                chiefOfStaffBriefing = brief
+            }
+            return
+        }
+        guard phase == .paired, let computer else { return }
+        let gen = pairingGeneration
+        if let response = try? await computer.dismissChiefOfStaffProposal(id: proposalId),
+           pairingGeneration == gen, phase == .paired,
+           let current = self.computer, current === computer
+        {
+            chiefOfStaffBriefing = response.briefing
+        }
+    }
+
+    public func dismissCodingRun(_ goalRunId: String) async {
+        if phase == .demo {
+            codingRuns.removeAll { $0.goalRunId == goalRunId }
+            return
+        }
+        guard phase == .paired, let computer else { return notice = Self.notConnected }
+        let gen = pairingGeneration
+        do {
+            _ = try await computer.dismissGoalRun(goalRunId: goalRunId)
+            guard pairingGeneration == gen, phase == .paired,
+                  let current = self.computer, current === computer
+            else { return }
+            codingRuns.removeAll { $0.goalRunId == goalRunId }
+            notice = "Run discarded."
+        } catch {
+            guard pairingGeneration == gen, phase == .paired,
+                  let current = self.computer, current === computer
+            else { return }
+            handle(error)
+        }
     }
 
     /// Files are kept only until the app next removes its temporary folder.

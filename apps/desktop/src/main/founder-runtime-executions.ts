@@ -1462,6 +1462,241 @@ export function getAppearanceState(
   return { preference: ctx.state.founderState.loadAppearancePreference() };
 }
 
+export interface OpenCommitmentCandidateV1 {
+  readonly conversationId: string;
+  readonly createdAt: string;
+  readonly id: string;
+  readonly snippet: string;
+  readonly title: string;
+  readonly turnId: string;
+}
+
+export interface OpenCommitmentScanResultV1 {
+  readonly open: readonly OpenCommitmentCandidateV1[];
+  readonly resolvedIds: readonly string[];
+}
+
+const COMMITMENT_PROMISE_RE =
+  /\b(?:i['’]?ll\s+(?:send|follow\s+up|reply|check|share|update|get\s+back|book|confirm|call|email|arrange)|i\s+will\s+(?:send|follow\s+up|reply|check|share|update|get\s+back|book|confirm|call|email|arrange)|promise\s+to|remind\s+me\s+to)\b/iu;
+const COMMITMENT_RESOLVED_RE =
+  /\b(?:sent\b|already\s+(?:sent|replied|shared|checked|updated|done|finished|followed\s+up|booked|confirmed|called|emailed)|all\s+done|done\s+now|never\s+mind|no\s+longer\s+need|cancel(?:led)?\b|forget\s+about\s+that|sorted\s+that|handled\s+that|followed\s+up)\b/iu;
+const COMMITMENT_STOP_WORDS = new Set([
+  "that",
+  "this",
+  "with",
+  "from",
+  "will",
+  "send",
+  "have",
+  "done",
+  "sent",
+  "over",
+  "just",
+  "today",
+  "later",
+  "tomorrow",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+  "sunday",
+  "week",
+  "already",
+  "about",
+  "follow",
+  "check",
+  "share",
+  "update",
+  "back",
+  "need",
+  "cancel",
+  "cancelled",
+  "sorted",
+  "handled",
+  "never",
+  "mind",
+  "forget",
+  "please",
+  "remind",
+  "promise",
+  "reply",
+  "book",
+  "booked",
+  "confirm",
+  "confirmed",
+  "email",
+  "emailed",
+  "call",
+  "called",
+]);
+
+function commitmentKeywords(text: string): ReadonlySet<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/gu, " ")
+    .split(/\s+/u);
+  const out = new Set<string>();
+  for (const word of words) {
+    if (word.length >= 4 && !COMMITMENT_STOP_WORDS.has(word)) {
+      out.add(word);
+    }
+  }
+  return out;
+}
+
+/**
+ * Bounded local scan over recent non-isolated, non-archived, non-private chats.
+ * Excludes isolated/private/archived conversations before reading message text,
+ * tracks all open promises per chat, and only emits explicit resolution IDs
+ * when a later turn resolves a promise unambiguously.
+ */
+export function scanCommitmentsDetailed(
+  ctx: FounderRuntimeContext,
+  options?: {
+    readonly limit?: number;
+    readonly maxConversations?: number;
+    readonly maxMessagesPerConversation?: number;
+  },
+): OpenCommitmentScanResultV1 {
+  const maxConversations = Math.max(
+    1,
+    Math.min(50, options?.maxConversations ?? 15),
+  );
+  const maxMessages = Math.max(
+    1,
+    Math.min(100, options?.maxMessagesPerConversation ?? 20),
+  );
+  const limit = Math.max(1, Math.min(20, options?.limit ?? 10));
+
+  const summaries = [...ctx.state.founderState.listConversations("all")].sort(
+    (left, right) => right.updatedAt.localeCompare(left.updatedAt),
+  );
+
+  const open: OpenCommitmentCandidateV1[] = [];
+  const resolvedIds = new Set<string>();
+  let scanned = 0;
+
+  for (const summary of summaries) {
+    if (scanned >= maxConversations) break;
+    const id = summary.conversationId;
+    if (
+      !id ||
+      summary.archived === true ||
+      id.startsWith("incog_") ||
+      id.startsWith("private_") ||
+      id.startsWith("vault_")
+    ) {
+      continue;
+    }
+    if (ctx.state.founderState.isConversationGoogleWorkspaceIsolated(id)) {
+      continue;
+    }
+    scanned += 1;
+    let projected;
+    try {
+      projected = ctx.state.founderState
+        .loadConversation(id)
+        .project(ctx.state.session.scope, id);
+    } catch {
+      continue;
+    }
+    if (projected.some((entry) => entry.message.sensitivity === "restricted")) {
+      continue;
+    }
+
+    const recent = projected.slice(-maxMessages);
+    let openTurns: {
+      readonly createdAt: string;
+      readonly id: string;
+      readonly keywords: ReadonlySet<string>;
+      readonly text: string;
+    }[] = [];
+
+    for (const entry of recent) {
+      if (
+        entry.message.role !== "user" ||
+        typeof entry.message.content !== "string"
+      ) {
+        continue;
+      }
+      const text = entry.message.content.replace(/\s+/gu, " ").trim();
+      if (!text) continue;
+
+      if (openTurns.length > 0 && COMMITMENT_RESOLVED_RE.test(text)) {
+        if (openTurns.length === 1) {
+          const only = openTurns[0]!;
+          resolvedIds.add(`${id}:${only.id}`);
+          openTurns = [];
+          continue;
+        }
+        const replyKeywords = commitmentKeywords(text);
+        if (replyKeywords.size > 0) {
+          const remaining: typeof openTurns = [];
+          for (const turn of openTurns) {
+            let matched = false;
+            for (const kw of replyKeywords) {
+              if (turn.keywords.has(kw)) {
+                matched = true;
+                break;
+              }
+            }
+            if (matched) {
+              resolvedIds.add(`${id}:${turn.id}`);
+            } else {
+              remaining.push(turn);
+            }
+          }
+          openTurns = remaining;
+          if (!COMMITMENT_PROMISE_RE.test(text)) continue;
+        } else {
+          // Ambiguous generic resolution ("Sent it.") when multiple promises are open:
+          // keep all open turns unresolved rather than closing the wrong one.
+          if (!COMMITMENT_PROMISE_RE.test(text)) continue;
+        }
+      }
+
+      if (COMMITMENT_PROMISE_RE.test(text)) {
+        openTurns.push({
+          createdAt: entry.occurredAt,
+          id: entry.eventId,
+          keywords: commitmentKeywords(text),
+          text,
+        });
+      }
+    }
+
+    for (const turn of openTurns) {
+      if (open.length >= limit) break;
+      open.push({
+        conversationId: id,
+        createdAt: turn.createdAt || summary.updatedAt,
+        id: `${id}:${turn.id}`,
+        snippet: turn.text.slice(0, 180),
+        title: summary.title || "Recent chat",
+        turnId: turn.id,
+      });
+    }
+  }
+
+  return {
+    open,
+    resolvedIds: [...resolvedIds],
+  };
+}
+
+export function scanOpenCommitments(
+  ctx: FounderRuntimeContext,
+  options?: {
+    readonly limit?: number;
+    readonly maxConversations?: number;
+    readonly maxMessagesPerConversation?: number;
+  },
+): readonly OpenCommitmentCandidateV1[] {
+  return scanCommitmentsDetailed(ctx, options).open;
+}
+
 export function getConversations(
   ctx: FounderRuntimeContext,
 ): readonly FounderConversationView[] {

@@ -134,6 +134,7 @@
     "tests-main/mcp-oauth.test.ts",
     "tests-main/google-runtime.test.ts",
     "tests-main/google-workspace-isolation.test.ts",
+    "tests-main/chief-of-staff-and-cleanup.test.ts",
     "tests-main/connector-directory.test.ts",
     "tests-main/connected-services-loop.test.ts",
     "src/main/document-authoring.ts",

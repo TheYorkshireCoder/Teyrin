@@ -40,6 +40,8 @@ export type BackgroundCompletion = (input: {
   readonly preferFastCloud?: boolean;
   /** Restrict routing strictly to local models (e.g. confidential memory extraction). */
   readonly localOnly?: boolean;
+  /** Restrict routing strictly to Google Workspace Limited Use compliant providers (incl. OpenRouter ZDR). */
+  readonly googleWorkspaceIsolated?: boolean;
   /** Optional parent run ID so background summary spend attributes to the active run. */
   readonly parentRunId?: string;
   readonly purpose: "checkpoint" | "memory" | "vision";

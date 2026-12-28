@@ -28,6 +28,7 @@ export interface ProactiveHeartbeatConfigView {
     readonly email: boolean;
     readonly calendar: boolean;
     readonly github: boolean;
+    readonly commitments?: boolean;
     readonly watchedUrls: readonly WatchedUrlMonitorView[];
   };
 }
@@ -43,6 +44,7 @@ export interface ProactiveHeartbeatConfigPatchView {
     readonly email?: boolean;
     readonly calendar?: boolean;
     readonly github?: boolean;
+    readonly commitments?: boolean;
   };
 }
 
@@ -724,6 +726,23 @@ export function WatchSettings({ inbox }: { readonly inbox: ProactiveInbox }) {
             />
           </div>
         ))}
+        <div className="settings-list__row">
+          <span className="row__main">
+            <strong>Track open commitments</strong>
+            <small>
+              Opt-in local check for promises in recent ordinary chats (off by
+              default; never uses cloud AI).
+            </small>
+          </span>
+          <Switch
+            checked={config.monitors.commitments === true}
+            disabled={busy}
+            label="Track open commitments"
+            onChange={(on) =>
+              void inbox.handlePatchConfig({ monitors: { commitments: on } })
+            }
+          />
+        </div>
         <div className="settings-list__row">
           <span className="row__main">
             <strong>How often</strong>

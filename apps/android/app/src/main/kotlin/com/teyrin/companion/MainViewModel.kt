@@ -83,6 +83,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissMissionControlDiff() = repository.dismissMissionControlDiff()
     fun mergeMissionControlGoal(goalRunId: String, expectedCommitSha: String) =
         repository.mergeMissionControlGoal(goalRunId, expectedCommitSha)
+    fun dismissMissionControlGoal(goalRunId: String) =
+        repository.dismissMissionControlGoal(goalRunId)
+    fun refreshChiefOfStaff() = repository.refreshChiefOfStaff()
+    fun runChiefOfStaffBrief() = repository.runChiefOfStaffBrief()
+    fun approveChiefOfStaffProposal(proposalId: String) =
+        repository.approveChiefOfStaffProposal(proposalId)
+    fun dismissChiefOfStaffProposal(proposalId: String) =
+        repository.dismissChiefOfStaffProposal(proposalId)
     fun refreshBuildRelease() = repository.refreshBuildRelease()
     fun planBuild(
         workspaceId: String,

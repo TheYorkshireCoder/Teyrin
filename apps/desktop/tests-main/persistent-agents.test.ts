@@ -797,6 +797,10 @@ test("main-ipc-agents registers all 16 channels with secureHandle, enforces capa
       "teyrin:agents:activity:list",
       "teyrin:agents:run",
       "teyrin:agents:chief-of-staff:review",
+      "teyrin:agents:chief-of-staff:latest",
+      "teyrin:agents:chief-of-staff:approve-proposal",
+      "teyrin:agents:chief-of-staff:hide-proposal-result",
+      "teyrin:agents:chief-of-staff:dismiss-proposal",
       "teyrin:agents:delegate",
     ];
     assert.deepEqual([...handlers.keys()], expectedChannels);
@@ -842,7 +846,7 @@ test("main-ipc-agents registers all 16 channels with secureHandle, enforces capa
     const briefing = (await handlers
       .get("teyrin:agents:chief-of-staff:review")!
       .handler(chief.id)) as { proposals: readonly unknown[] };
-    assert.ok(briefing.proposals.length >= 1);
+    assert.equal(briefing.proposals.length, 0);
 
     const delDenied = (await handlers.get("teyrin:agents:delegate")!.handler({
       parentAgentId: chief.id,

@@ -97,12 +97,29 @@ export interface GoogleServiceV1 {
   ) => Promise<CalendarEventV1>;
   readonly listEvents: (
     input: {
+      readonly calendarId?: string;
       readonly from: string;
       readonly query?: string;
       readonly to: string;
     },
     signal?: AbortSignal,
   ) => Promise<readonly CalendarEventV1[]>;
+  readonly listEventsDetailed?: (
+    input: {
+      readonly calendarId?: string;
+      readonly from: string;
+      readonly query?: string;
+      readonly to: string;
+    },
+    signal?: AbortSignal,
+  ) => Promise<{
+    readonly calendarId: string;
+    readonly coveredUntil?: string;
+    readonly events: readonly CalendarEventV1[];
+    readonly pagesFetched: number;
+    readonly timeZone?: string;
+    readonly truncated: boolean;
+  }>;
   readonly readDrive: (
     id: string,
     signal?: AbortSignal,
@@ -445,10 +462,11 @@ export function connectorTools(
       }),
       read({
         description:
-          "List the person's Google Calendar events between two times (ISO 8601, for example 2026-10-23T00:00:00). Use their local date and time to work out 'today', 'tomorrow' or 'this week'.",
+          "List the person's Google Calendar events between two times (ISO 8601, for example 2026-10-23T00:00:00). Follows pagination automatically and warns if results are truncated. Defaults to the primary calendar; pass calendarId for a secondary calendar.",
         label: "Checking the calendar…",
         name: "calendar.list_events",
         properties: {
+          calendarId: { maxLength: 200, minLength: 1, type: "string" },
           from: { maxLength: 40, minLength: 10, type: "string" },
           query: { maxLength: 200, minLength: 1, type: "string" },
           to: { maxLength: 40, minLength: 10, type: "string" },
@@ -456,24 +474,61 @@ export function connectorTools(
         required: ["from", "to"],
         async run(args, signal) {
           const query = optionalStringArgument(args, "query", 200);
-          const events = await google.listEvents(
-            {
-              from: stringArgument(args, "from", 40),
-              ...(query ? { query } : {}),
-              to: stringArgument(args, "to", 40),
-            },
-            signal,
-          );
-          return records(
+          const calendarId = optionalStringArgument(args, "calendarId", 200);
+          const from = stringArgument(args, "from", 40);
+          const to = stringArgument(args, "to", 40);
+          const req = {
+            ...(calendarId ? { calendarId } : {}),
+            from,
+            ...(query ? { query } : {}),
+            to,
+          };
+          const detailed = google.listEventsDetailed
+            ? await google.listEventsDetailed(req, signal)
+            : {
+                calendarId: calendarId ?? "primary",
+                events: await google.listEvents(req, signal),
+                pagesFetched: 1,
+                truncated: false,
+              };
+          const metaParts = [
+            `Account: ${google.account}`,
+            `Calendar: ${detailed.calendarId}`,
+            ...(detailed.timeZone ? [`Timezone: ${detailed.timeZone}`] : []),
+            `Range: ${from} to ${to}`,
+            ...(query ? [`Filter: ${query}`] : []),
+            `Fetched: ${detailed.events.length} event(s)`,
+            ...(detailed.pagesFetched > 1
+              ? [`Pages read: ${detailed.pagesFetched}`]
+              : []),
+          ];
+          const warning = detailed.truncated
+            ? `Partial result: reached the lookup limit${detailed.coveredUntil ? ` (covered through ${detailed.coveredUntil})` : ""}. Narrow the date range or add a query filter to see remaining events.`
+            : undefined;
+          const clipEventDescription = (desc: string): string => {
+            const clean = desc.trim();
+            return clean.length <= 240 ? clean : `${clean.slice(0, 239)}…`;
+          };
+          const items = detailed.events.map((event) => ({
+            content: `${event.start} to ${event.end}${event.location ? `\nWhere: ${event.location}` : ""}${event.attendees.length ? `\nWith: ${event.attendees.join(", ")}` : ""}${event.description ? `\n${clipEventDescription(event.description)}` : ""}`,
+            id: event.id,
+            title: event.title,
+            ...(event.webUrl ? { url: event.webUrl } : {}),
+          }));
+          const headerNote = [
+            metaParts.join(" · "),
+            ...(warning ? [warning] : []),
+          ].join("\n");
+          const out = records(
             "calendar",
-            events.map((event) => ({
-              content: `${event.start} to ${event.end}${event.location ? `\nWhere: ${event.location}` : ""}${event.attendees.length ? `\nWith: ${event.attendees.join(", ")}` : ""}${event.description ? `\n${event.description}` : ""}`,
-              id: event.id,
-              title: event.title,
-              ...(event.webUrl ? { url: event.webUrl } : {}),
-            })),
-            "There are no events in that window.",
+            items,
+            `There are no events in that window.\n${headerNote}`,
           );
+          if (items.length === 0) return out;
+          return {
+            ...out,
+            note: headerNote,
+          };
         },
       }),
       read({
@@ -1317,6 +1372,7 @@ function definition(spec: {
 
 interface RenderedRecords {
   readonly empty?: string;
+  readonly note?: string;
   readonly records: readonly {
     readonly citation: SourceCitation;
     readonly record: ServiceRecordV1;
@@ -1362,24 +1418,54 @@ function render(
       status: "success",
     };
   }
+  const totalCount = rendered.records.length;
+  const headerPrefix = rendered.note ? `${rendered.note}\n\n` : "";
+  const footerReserveBytes = 220;
+  const headerBytes = Buffer.byteLength(headerPrefix, "utf8");
   const blocks: string[] = [];
   const citations: SourceCitation[] = [];
-  let bytes = 0;
-  const budget = maxResultBytes - 256;
+  let bodyBytes = 0;
+  const budget = Math.max(0, maxResultBytes - headerBytes - footerReserveBytes);
   for (const { citation, record } of rendered.records) {
     let block = `[source:${citation.sourceId}] ${record.title}\n${record.content}`;
-    const remaining = budget - bytes;
-    if (remaining < 200) break;
-    if (Buffer.byteLength(block, "utf8") > remaining)
-      block = `${truncateUtf8(block, remaining - 20)}\n[cut to fit]`;
+    const separator = blocks.length > 0 ? 2 : 0;
+    const remaining = budget - bodyBytes - separator;
+    if (remaining < 120) break;
+    if (Buffer.byteLength(block, "utf8") > remaining) {
+      block = `${truncateUtf8(block, Math.max(1, remaining - 20))}\n[cut to fit]`;
+    }
     blocks.push(block);
     citations.push(citation);
-    bytes += Buffer.byteLength(block, "utf8") + 2;
+    bodyBytes += separator + Buffer.byteLength(block, "utf8");
+  }
+  const buildFooter = (displayed: number): string => {
+    const omitted = totalCount - displayed;
+    if (omitted > 0) {
+      return `\n\nDisplayed: ${displayed} of ${totalCount} (omitted ${omitted} due to output size limit; narrow the date range or query to see remaining items).`;
+    }
+    if (rendered.note) {
+      return `\n\nDisplayed: ${displayed} of ${totalCount}.`;
+    }
+    return "";
+  };
+  let footer = buildFooter(blocks.length);
+  let content = `${headerPrefix}${blocks.join("\n\n")}${footer}`;
+  while (
+    blocks.length > 0 &&
+    Buffer.byteLength(content, "utf8") > maxResultBytes
+  ) {
+    blocks.pop();
+    citations.pop();
+    footer = buildFooter(blocks.length);
+    content = `${headerPrefix}${blocks.join("\n\n")}${footer}`;
+  }
+  if (Buffer.byteLength(content, "utf8") > maxResultBytes) {
+    content = truncateUtf8(content, maxResultBytes);
   }
   return {
     citations,
     classification: SERVICE_CLASSIFICATION,
-    content: blocks.join("\n\n"),
+    content,
     status: "success",
   };
 }

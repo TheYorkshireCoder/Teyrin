@@ -806,10 +806,20 @@ export function safeChatError(error: unknown): string {
 
   if (
     error instanceof Error &&
-    error.name === "RollingSpendCapExceededError" &&
+    (error.name === "RollingSpendCapExceededError" ||
+      error.name === "GoogleWorkspaceRouteBlockedError") &&
     error.message.trim().length > 0
   ) {
     return error.message;
+  }
+
+  // Typed Google Workspace isolation errors stay human-readable even if wrapped.
+  if (
+    message.startsWith("Google Workspace data protection ") &&
+    message.length <= 500 &&
+    !/sk-|AIza|ghp_|Bearer\s/iu.test(message)
+  ) {
+    return message;
   }
 
   const loopFailure = chatLoopFailureInfo(error);

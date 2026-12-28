@@ -160,6 +160,7 @@ export interface CompanionMissionControlCampaignV1 {
   readonly worktreeBranch?: string;
   readonly verificationPassed?: boolean;
   readonly verificationSummary?: string;
+  readonly worktreeMissing?: boolean;
   readonly steps: readonly CompanionMissionControlStepV1[];
   readonly updatedAt: string;
 }
@@ -206,6 +207,85 @@ export interface CompanionMissionControlMergeResponseV1 {
   readonly ok: true;
   readonly mergeCommitSha?: string;
   readonly campaign: CompanionMissionControlCampaignV1;
+}
+
+export interface CompanionMissionControlDismissResponseV1 {
+  readonly ok: true;
+  readonly goalRunId: string;
+  readonly removed: boolean;
+}
+
+export interface CompanionChiefOfStaffSectionV1 {
+  readonly kind: "today" | "waiting" | "commitments" | "moved" | "decisions";
+  readonly title: string;
+  readonly items: readonly string[];
+}
+
+export interface CompanionChiefOfStaffSourceCoverageV1 {
+  readonly source: "inbox" | "calendar" | "commitments" | "specialists";
+  readonly status:
+    | "fresh"
+    | "ok"
+    | "off"
+    | "paused"
+    | "never_checked"
+    | "stale"
+    | "partial"
+    | "failed"
+    | "unavailable"
+    | "not_connected"
+    | "demo";
+  readonly detail?: string;
+  readonly checkedAt?: string;
+  readonly windowLabel?: string;
+  readonly account?: string;
+}
+
+export interface CompanionChiefOfStaffProposalV1 {
+  readonly id: string;
+  readonly targetAgentId?: string;
+  readonly targetAgentName: string;
+  readonly roleTemplate: string;
+  readonly objective: string;
+  readonly rationale: string;
+  readonly estimatedCostUsdCents: number;
+  readonly requiresOwnerApproval: true;
+  readonly status?:
+    | "pending"
+    | "claimed"
+    | "approved"
+    | "blocked"
+    | "interrupted"
+    | "dismissed"
+    | "completed"
+    | "failed";
+  readonly blockedReason?: string;
+  readonly attemptId?: string;
+  readonly resultId?: string;
+  readonly resultSummary?: string;
+  readonly hidden?: boolean;
+}
+
+export interface CompanionChiefOfStaffBriefingV1 {
+  readonly generatedAt: string;
+  readonly agentId?: string;
+  readonly headline?: string;
+  readonly summary: string;
+  readonly activeProjectCount: number;
+  readonly activeSpecialistCount: number;
+  readonly pendingInboxCount: number;
+  readonly spentTodayUsdCents: number;
+  readonly priorities: readonly string[];
+  readonly sections?: readonly CompanionChiefOfStaffSectionV1[];
+  readonly proposals: readonly CompanionChiefOfStaffProposalV1[];
+  readonly dismissedProposalIds?: readonly string[];
+  readonly usedAiSynthesis?: boolean;
+  readonly coverage?: readonly CompanionChiefOfStaffSourceCoverageV1[];
+}
+
+export interface CompanionChiefOfStaffResponseV1 {
+  readonly briefing: CompanionChiefOfStaffBriefingV1 | null;
+  readonly activeSpecialistCount: number;
 }
 
 export interface CompanionIncognitoClearRequestV1 {

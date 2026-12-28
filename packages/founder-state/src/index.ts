@@ -104,6 +104,7 @@ const WORKFORCE_POLICY_RESOURCE = "workforce-policy-v1";
 const PERSISTENT_AGENTS_RESOURCE = "persistent-agents-v1";
 const PERSISTENT_AGENT_MEMORIES_RESOURCE = "persistent-agent-memories-v1";
 const PERSISTENT_AGENT_ACTIVITY_RESOURCE = "persistent-agent-activity-v1";
+const CHIEF_OF_STAFF_STATE_RESOURCE = "chief-of-staff-state-v1";
 const MAX_PERSISTENT_AGENTS = 50;
 const MAX_PERSISTENT_AGENT_MEMORIES = 2_000;
 const MAX_PERSISTENT_AGENT_ACTIVITIES = 500;
@@ -249,6 +250,38 @@ export interface PersistentAgentRunResultView {
   readonly blockedReason?: string;
 }
 
+export type ChiefOfStaffProposalStatus =
+  | "pending"
+  | "claimed"
+  | "approved"
+  | "blocked"
+  | "interrupted"
+  | "dismissed"
+  | "completed"
+  | "failed";
+
+export type ChiefOfStaffSourceCoverageStatus =
+  | "fresh"
+  | "ok"
+  | "off"
+  | "paused"
+  | "never_checked"
+  | "stale"
+  | "partial"
+  | "failed"
+  | "unavailable"
+  | "not_connected"
+  | "demo";
+
+export interface ChiefOfStaffSourceCoverageView {
+  readonly source: "inbox" | "calendar" | "commitments" | "specialists";
+  readonly status: ChiefOfStaffSourceCoverageStatus;
+  readonly detail?: string;
+  readonly checkedAt?: string;
+  readonly windowLabel?: string;
+  readonly account?: string;
+}
+
 export interface ChiefOfStaffDelegationProposalView {
   readonly id: string;
   readonly targetAgentId?: string;
@@ -258,18 +291,61 @@ export interface ChiefOfStaffDelegationProposalView {
   readonly rationale: string;
   readonly estimatedCostUsdCents: number;
   readonly requiresOwnerApproval: true;
+  readonly status?: ChiefOfStaffProposalStatus;
+  readonly blockedReason?: string;
+  readonly attemptId?: string;
+  readonly resultId?: string;
+  readonly resultSummary?: string;
+  readonly hidden?: boolean;
+}
+
+export interface ChiefOfStaffBriefingSectionView {
+  readonly kind: "today" | "waiting" | "commitments" | "moved" | "decisions";
+  readonly title: string;
+  readonly items: readonly string[];
 }
 
 export interface ChiefOfStaffBriefingView {
   readonly generatedAt: string;
   readonly agentId?: string;
+  readonly headline?: string;
   readonly summary: string;
   readonly activeProjectCount: number;
   readonly activeSpecialistCount: number;
   readonly pendingInboxCount: number;
   readonly spentTodayUsdCents: number;
   readonly priorities: readonly string[];
+  readonly sections?: readonly ChiefOfStaffBriefingSectionView[];
   readonly proposals: readonly ChiefOfStaffDelegationProposalView[];
+  readonly dismissedProposalIds?: readonly string[];
+  readonly usedAiSynthesis?: boolean;
+  readonly coverage?: readonly ChiefOfStaffSourceCoverageView[];
+}
+
+export interface ChiefOfStaffProposalDecisionRecordV1 {
+  readonly proposalId: string;
+  readonly status:
+    | "claimed"
+    | "completed"
+    | "blocked"
+    | "interrupted"
+    | "failed"
+    | "dismissed";
+  readonly decidedAt: string;
+  readonly actor: "desktop" | "companion" | "owner";
+  readonly summary?: string;
+  readonly blockedReason?: string;
+  readonly attemptId?: string;
+  readonly resultId?: string;
+  readonly claimedAt?: string;
+  readonly completedAt?: string;
+  readonly hidden?: boolean;
+}
+
+export interface ChiefOfStaffPersistedStateV1 {
+  readonly version: 1;
+  readonly latestBriefing: ChiefOfStaffBriefingView | null;
+  readonly decisions: readonly ChiefOfStaffProposalDecisionRecordV1[];
 }
 
 function clampFinitePolicyUsd(
@@ -3328,6 +3404,93 @@ export class FounderStateRepository {
     }
     this.#saveSetting(PERSISTENT_AGENTS_RESOURCE, {
       agents: validated,
+      version: 1,
+    });
+  }
+
+  public loadChiefOfStaffState(): ChiefOfStaffPersistedStateV1 {
+    const raw = this.#loadSetting<Record<string, unknown>>(
+      CHIEF_OF_STAFF_STATE_RESOURCE,
+    );
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      Array.isArray(raw) ||
+      raw["version"] !== 1
+    ) {
+      return { decisions: [], latestBriefing: null, version: 1 };
+    }
+    const rawDecisions = Array.isArray(raw["decisions"])
+      ? raw["decisions"]
+      : [];
+    const decisions: ChiefOfStaffProposalDecisionRecordV1[] = [];
+    for (const item of rawDecisions) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const proposalId =
+        typeof rec["proposalId"] === "string" ? rec["proposalId"].trim() : "";
+      const status = rec["status"];
+      const decidedAt =
+        typeof rec["decidedAt"] === "string" ? rec["decidedAt"] : "";
+      const actor = rec["actor"];
+      if (
+        !proposalId ||
+        (status !== "claimed" &&
+          status !== "completed" &&
+          status !== "blocked" &&
+          status !== "interrupted" &&
+          status !== "failed" &&
+          status !== "dismissed") ||
+        !decidedAt ||
+        (actor !== "desktop" && actor !== "companion" && actor !== "owner")
+      ) {
+        continue;
+      }
+      decisions.push({
+        actor,
+        ...(typeof rec["attemptId"] === "string" && rec["attemptId"].trim()
+          ? { attemptId: rec["attemptId"] }
+          : {}),
+        ...(typeof rec["blockedReason"] === "string" &&
+        rec["blockedReason"].trim()
+          ? { blockedReason: rec["blockedReason"] }
+          : {}),
+        ...(typeof rec["claimedAt"] === "string" && rec["claimedAt"].trim()
+          ? { claimedAt: rec["claimedAt"] }
+          : {}),
+        ...(typeof rec["completedAt"] === "string" && rec["completedAt"].trim()
+          ? { completedAt: rec["completedAt"] }
+          : {}),
+        decidedAt,
+        ...(rec["hidden"] === true ? { hidden: true } : {}),
+        proposalId,
+        ...(typeof rec["resultId"] === "string" && rec["resultId"].trim()
+          ? { resultId: rec["resultId"] }
+          : {}),
+        status,
+        ...(typeof rec["summary"] === "string" && rec["summary"].trim()
+          ? { summary: rec["summary"] }
+          : {}),
+      });
+    }
+    const rawBriefing = raw["latestBriefing"];
+    const latestBriefing =
+      rawBriefing &&
+      typeof rawBriefing === "object" &&
+      !Array.isArray(rawBriefing)
+        ? (rawBriefing as ChiefOfStaffBriefingView)
+        : null;
+    return {
+      decisions: decisions.slice(-200),
+      latestBriefing,
+      version: 1,
+    };
+  }
+
+  public saveChiefOfStaffState(state: ChiefOfStaffPersistedStateV1): void {
+    this.#saveSetting(CHIEF_OF_STAFF_STATE_RESOURCE, {
+      decisions: state.decisions.slice(-200),
+      latestBriefing: state.latestBriefing ?? null,
       version: 1,
     });
   }

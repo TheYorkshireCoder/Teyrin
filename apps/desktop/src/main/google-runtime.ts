@@ -97,7 +97,7 @@ export const GOOGLE_OAUTH_ERROR_MESSAGES = {
 
 const PRESERVED_INTERNAL_GOOGLE_MESSAGES = new Set([
   "Google authorisation state did not match.",
-  "Google returned scopes outside Teyrin's read-only policy.",
+  "Google returned scopes outside Teyrin's approved Workspace policy.",
   "Google identity response is incomplete.",
   "Google did not return the approved credential.",
   "Google access requires additional consent.",
@@ -1274,7 +1274,7 @@ export function approvedGrantedScopes(scopeValue: string): readonly string[] {
   );
   if (!hasIdentity || !hasApprovedService) {
     throw new Error(
-      "Google returned scopes outside Teyrin's read-only policy.",
+      "Google returned scopes outside Teyrin's approved Workspace policy.",
     );
   }
   return filtered;

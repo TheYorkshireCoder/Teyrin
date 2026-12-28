@@ -440,6 +440,10 @@ fun TeyrinApp(
                                 onInspectDiff = viewModel::loadMissionControlDiff,
                                 onDismissDiff = viewModel::dismissMissionControlDiff,
                                 onMergeGoal = viewModel::mergeMissionControlGoal,
+                                onDiscardGoal = viewModel::dismissMissionControlGoal,
+                                onRunBrief = viewModel::runChiefOfStaffBrief,
+                                onApproveBriefProposal = viewModel::approveChiefOfStaffProposal,
+                                onDismissBriefProposal = viewModel::dismissChiefOfStaffProposal,
                                 onOpenConversation = { cid ->
                                     viewModel.openConversation(cid)
                                     pendingDraft = ""

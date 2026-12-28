@@ -1041,7 +1041,7 @@ export function createGoogleAuthorisationUrl(input: {
     access_type: "offline",
     code_challenge: input.codeChallenge,
     code_challenge_method: CodeChallengeMethod.S256,
-    include_granted_scopes: true,
+    include_granted_scopes: false,
     prompt: "consent",
     scope: scopes,
     state: input.state,
@@ -1052,6 +1052,89 @@ export function createGoogleAuthorisationUrl(input: {
       "Google authorisation URL escaped its approved origin.",
     );
   return url.toString();
+}
+
+export interface GoogleCapabilitySummaryV1 {
+  readonly canReadGmail: boolean;
+  readonly canComposeGmail: boolean;
+  readonly canReadDrive: boolean;
+  readonly canReadCalendar: boolean;
+  readonly canEditCalendarEvents: boolean;
+  readonly grantedLabels: readonly string[];
+  readonly missingLabels: readonly string[];
+}
+
+const GOOGLE_SCOPE_DESCRIPTION_ENTRIES: readonly (readonly [string, string])[] =
+  [
+    [GOOGLE_SCOPES.gmail, "read Gmail"],
+    [GOOGLE_SCOPES.drive, "Drive"],
+    [GOOGLE_SCOPES.calendar, "Calendar"],
+    [GOOGLE_WRITE_SCOPES.gmailCompose, "manage drafts, send mail"],
+    [GOOGLE_WRITE_SCOPES.calendarEvents, "edit calendar events"],
+  ];
+
+/** Builds accurate plain-English consent copy from the exact requested scope list. */
+export function describeRequestedGoogleScopes(
+  requestedScopes: readonly string[],
+): string {
+  const scopeSet = new Set(
+    requestedScopes.flatMap((value) => value.split(/\s+/u).filter(Boolean)),
+  );
+  const readParts: string[] = [];
+  if (scopeSet.has(GOOGLE_SCOPES.gmail)) readParts.push("Gmail");
+  if (scopeSet.has(GOOGLE_SCOPES.drive)) readParts.push("Drive");
+  if (scopeSet.has(GOOGLE_SCOPES.calendar)) readParts.push("Calendar");
+
+  const clauses: string[] = [];
+  if (readParts.length > 0) {
+    clauses.push(`read ${joinOxfordFree(readParts)}`);
+  }
+  if (scopeSet.has(GOOGLE_WRITE_SCOPES.gmailCompose)) {
+    clauses.push("manage drafts", "send mail");
+  }
+  if (scopeSet.has(GOOGLE_WRITE_SCOPES.calendarEvents)) {
+    clauses.push("edit calendar events");
+  }
+  if (clauses.length === 0) {
+    return "Google will ask which access to allow. You can decline permissions. Teyrin checks your approval settings before it takes an action.";
+  }
+  return `Google will ask which access to allow. Teyrin requests permission to ${joinOxfordFree(clauses)}. You can decline permissions. Teyrin checks your approval settings before it takes an action.`;
+}
+
+/** Summarises granted and missing Workspace capabilities after an OAuth callback. */
+export function summarizeGrantedGoogleCapabilities(
+  grantedScopes: readonly string[],
+): GoogleCapabilitySummaryV1 {
+  const granted = new Set(
+    grantedScopes.flatMap((value) => value.split(/\s+/u).filter(Boolean)),
+  );
+  const grantedLabels: string[] = [];
+  const missingLabels: string[] = [];
+  for (const [scope, label] of GOOGLE_SCOPE_DESCRIPTION_ENTRIES) {
+    const humanLabel =
+      label === "Drive"
+        ? "read Google Drive"
+        : label === "Calendar"
+          ? "read Google Calendar"
+          : label;
+    if (granted.has(scope)) grantedLabels.push(humanLabel);
+    else missingLabels.push(humanLabel);
+  }
+  return {
+    canReadGmail: granted.has(GOOGLE_SCOPES.gmail),
+    canComposeGmail: granted.has(GOOGLE_WRITE_SCOPES.gmailCompose),
+    canReadDrive: granted.has(GOOGLE_SCOPES.drive),
+    canReadCalendar: granted.has(GOOGLE_SCOPES.calendar),
+    canEditCalendarEvents: granted.has(GOOGLE_WRITE_SCOPES.calendarEvents),
+    grantedLabels,
+    missingLabels,
+  };
+}
+
+function joinOxfordFree(parts: readonly string[]): string {
+  if (parts.length <= 1) return parts[0] ?? "";
+  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
 function oauthWithToken(accessToken: string): OAuth2Client {

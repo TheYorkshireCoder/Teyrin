@@ -123,7 +123,11 @@ test("tomorrow's calendar and unread mail come back cited and confidential", asy
   assert.equal(events.classification, "confidential");
   assert.match(
     events.content,
-    /^\[source:calendar\.[a-f0-9]{16}\] Site review\n2026-10-23T10:00:00\+01:00 to .*\nWhere: Leeds office\nWith: sam@example\.com$/u,
+    /Account: me@example\.com · Calendar: primary · Range: 2026-10-23T00:00:00 to 2026-10-24T00:00:00/u,
+  );
+  assert.match(
+    events.content,
+    /\[source:calendar\.[a-f0-9]{16}\] Site review\n2026-10-23T10:00:00\+01:00 to .*\nWhere: Leeds office\nWith: sam@example\.com\n\nDisplayed: 1 of 1\.$/u,
   );
   assert.equal(events.citations?.[0]?.locator.startsWith("https://"), true);
 

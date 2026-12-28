@@ -28,7 +28,37 @@ function getAgentsApi() {
   return window.teyrin?.agents;
 }
 
-export function PersistentAgentsPanel() {
+export interface PersistentAgentsPanelProps {
+  readonly externalBriefing?: ChiefOfStaffBriefingView | null;
+  readonly externalDismissedProposalIds?: readonly string[];
+  readonly onExternalBriefingChange?: (
+    briefing: ChiefOfStaffBriefingView | null,
+  ) => void;
+  readonly onExternalDismissProposal?: (proposalId: string) => void;
+  readonly onExternalStatusMessage?: (message: string | null) => void;
+  readonly externalRunResults?: Readonly<
+    Record<string, PersistentAgentRunResultView>
+  >;
+  readonly onExternalRunResult?: (
+    agentId: string,
+    result: PersistentAgentRunResultView,
+  ) => void;
+  /** When hoisted to AutomationsView header/top card, omit duplicate Brief me / Briefing UI. */
+  readonly hideBriefingControls?: boolean;
+  readonly refreshSignal?: number;
+}
+
+export function PersistentAgentsPanel({
+  externalBriefing,
+  externalDismissedProposalIds,
+  externalRunResults,
+  onExternalBriefingChange,
+  onExternalDismissProposal,
+  onExternalRunResult,
+  onExternalStatusMessage,
+  hideBriefingControls = false,
+  refreshSignal = 0,
+}: PersistentAgentsPanelProps = {}) {
   const [agents, setAgents] = useState<readonly PersistentAgentProfileView[]>(
     [],
   );
@@ -37,20 +67,37 @@ export function PersistentAgentsPanel() {
   const [activity, setActivity] = useState<
     readonly PersistentAgentActivityView[]
   >([]);
-  const [briefing, setBriefing] = useState<ChiefOfStaffBriefingView | null>(
-    null,
-  );
-  const [dismissedProposalIds, setDismissedProposalIds] = useState<
-    readonly string[]
-  >([]);
+  const [internalBriefing, setInternalBriefing] =
+    useState<ChiefOfStaffBriefingView | null>(null);
+  const [internalDismissedProposalIds, setInternalDismissedProposalIds] =
+    useState<readonly string[]>([]);
+  const briefing =
+    externalBriefing !== undefined ? externalBriefing : internalBriefing;
+  const dismissedProposalIds =
+    externalDismissedProposalIds !== undefined
+      ? externalDismissedProposalIds
+      : internalDismissedProposalIds;
+  const setBriefing = (next: ChiefOfStaffBriefingView | null) => {
+    setInternalBriefing(next);
+    onExternalBriefingChange?.(next);
+  };
+  const dismissProposalId = (id: string) => {
+    setInternalDismissedProposalIds((current) =>
+      current.includes(id) ? current : [...current, id],
+    );
+    onExternalDismissProposal?.(id);
+  };
 
   const [creating, setCreating] = useState(false);
   const [objectiveByAgent, setObjectiveByAgent] = useState<
     Readonly<Record<string, string>>
   >({});
-  const [runResultByAgent, setRunResultByAgent] = useState<
+  const [internalRunResultByAgent, setRunResultByAgent] = useState<
     Readonly<Record<string, PersistentAgentRunResultView>>
   >({});
+  const runResultByAgent = externalRunResults
+    ? { ...internalRunResultByAgent, ...externalRunResults }
+    : internalRunResultByAgent;
   const [openAgentId, setOpenAgentId] = useState<string | null>(null);
   const [memoriesByAgent, setMemoriesByAgent] = useState<
     Readonly<Record<string, readonly PersistentAgentMemoryView[]>>
@@ -96,6 +143,11 @@ export function PersistentAgentsPanel() {
     })();
   }, []);
 
+  useEffect(() => {
+    if (refreshSignal <= 0) return;
+    void refreshAll().catch(() => undefined);
+  }, [refreshSignal]);
+
   async function handleRunBriefing() {
     const api = getAgentsApi();
     if (!api) return;
@@ -107,8 +159,10 @@ export function PersistentAgentsPanel() {
       );
       const nextBriefing = await api.chiefOfStaffReview(chiefAgent?.id);
       setBriefing(nextBriefing);
-      setDismissedProposalIds([]);
-      setStatusMessage("Your briefing is ready.");
+      setInternalDismissedProposalIds([]);
+      const msg = "Your briefing is ready.";
+      setStatusMessage(msg);
+      onExternalStatusMessage?.(msg);
       await refreshAll();
     } catch (error) {
       setStatusMessage(
@@ -187,6 +241,7 @@ export function PersistentAgentsPanel() {
     try {
       const result = await api.run(agent.id, objective);
       setRunResultByAgent((current) => ({ ...current, [agent.id]: result }));
+      onExternalRunResult?.(agent.id, result);
       setObjectiveByAgent((current) => ({ ...current, [agent.id]: "" }));
       setStatusMessage(
         result.blockedReason
@@ -267,34 +322,37 @@ export function PersistentAgentsPanel() {
   ) {
     const api = getAgentsApi();
     if (!api || !proposal.targetAgentId) return;
-    const chiefAgent = agents.find(
-      (entry) => entry.roleTemplate === "chief_of_staff",
-    );
-    const parentAgentId =
-      briefing?.agentId ?? chiefAgent?.id ?? agents[0]?.id ?? "";
-    if (!parentAgentId) {
-      setStatusMessage("Create a Chief of Staff specialist first.");
-      return;
-    }
     setBusy(true);
     setStatusMessage(null);
     try {
-      const result = await api.delegate({
-        approvedByOwner: true,
-        objective: proposal.objective,
-        parentAgentId,
-        targetAgentId: proposal.targetAgentId,
-      });
-      setDismissedProposalIds((current) => [...current, proposal.id]);
-      setRunResultByAgent((current) => ({
-        ...current,
-        [proposal.targetAgentId!]: result,
-      }));
-      setStatusMessage(
-        result.blockedReason
-          ? `${proposal.targetAgentName} could not do that: ${result.blockedReason}`
-          : `${proposal.targetAgentName} has it.`,
-      );
+      const outcome = api.approveProposal
+        ? await api.approveProposal(proposal.id)
+        : undefined;
+      if (!outcome) {
+        setStatusMessage("Update Teyrin to approve briefing proposals.");
+        return;
+      }
+      if (outcome.result) {
+        setRunResultByAgent((current) => ({
+          ...current,
+          [proposal.targetAgentId!]: outcome.result!,
+        }));
+      }
+      const latest = await api.getLatestBriefing?.().catch(() => null);
+      if (latest) {
+        setBriefing(latest);
+        setInternalDismissedProposalIds(latest.dismissedProposalIds ?? []);
+      }
+      const msg =
+        outcome.ok && outcome.status === "completed"
+          ? `Draft ready from ${proposal.targetAgentName}.`
+          : outcome.blockedReason
+            ? `${proposal.targetAgentName} could not do that: ${outcome.blockedReason}`
+            : outcome.error ||
+              outcome.summary ||
+              "That could not be passed on.";
+      setStatusMessage(msg);
+      onExternalStatusMessage?.(msg);
       await refreshAll();
     } catch (error) {
       setStatusMessage(errorMessage(error, "That could not be passed on."));
@@ -316,14 +374,16 @@ export function PersistentAgentsPanel() {
     <div className="block" data-testid="specialists-panel">
       <div className="block__head">
         <p>Helpers with one job, their own notes and a daily spending limit.</p>
-        <button
-          className="secondary-button"
-          disabled={busy}
-          onClick={() => void handleRunBriefing()}
-          type="button"
-        >
-          Brief me
-        </button>
+        {!hideBriefingControls && (
+          <button
+            className="secondary-button"
+            disabled={busy}
+            onClick={() => void handleRunBriefing()}
+            type="button"
+          >
+            Brief me
+          </button>
+        )}
         <button
           className="secondary-button"
           onClick={() => setCreating(true)}
@@ -353,7 +413,7 @@ export function PersistentAgentsPanel() {
         </p>
       )}
 
-      {briefing && (
+      {!hideBriefingControls && briefing && (
         <section aria-label="Briefing" className="briefing">
           <p>{briefing.summary}</p>
           {briefing.priorities.length > 0 && (
@@ -373,28 +433,63 @@ export function PersistentAgentsPanel() {
                       For {proposal.targetAgentName} · {proposal.rationale} ·
                       about {formatMoney(proposal.estimatedCostUsdCents)}
                     </small>
+                    {proposal.status === "completed" &&
+                      proposal.resultSummary && (
+                        <small className="muted">
+                          <strong>Draft ready</strong> —{" "}
+                          {proposal.resultSummary}
+                        </small>
+                      )}
+                    {!proposal.targetAgentId &&
+                      proposal.status !== "completed" && (
+                        <small className="muted">
+                          No matching specialist is currently active.
+                        </small>
+                      )}
+                    {proposal.blockedReason && (
+                      <small className="status-banner" role="alert">
+                        {proposal.blockedReason}
+                      </small>
+                    )}
                   </span>
-                  <button
-                    className="secondary-button"
-                    disabled={busy || !proposal.targetAgentId}
-                    onClick={() => void handleApproveProposal(proposal)}
-                    type="button"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    className="text-button"
-                    disabled={busy}
-                    onClick={() =>
-                      setDismissedProposalIds((current) => [
-                        ...current,
-                        proposal.id,
-                      ])
-                    }
-                    type="button"
-                  >
-                    Dismiss
-                  </button>
+                  {proposal.status === "completed" ? (
+                    <button
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => {
+                        setInternalDismissedProposalIds((current) =>
+                          current.includes(proposal.id)
+                            ? current
+                            : [...current, proposal.id],
+                        );
+                        void getAgentsApi()
+                          ?.hideProposalResult?.(proposal.id)
+                          .catch(() => undefined);
+                      }}
+                      type="button"
+                    >
+                      Hide
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        className="secondary-button"
+                        disabled={busy || !proposal.targetAgentId}
+                        onClick={() => void handleApproveProposal(proposal)}
+                        type="button"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        className="text-button"
+                        disabled={busy}
+                        onClick={() => dismissProposalId(proposal.id)}
+                        type="button"
+                      >
+                        Dismiss
+                      </button>
+                    </>
+                  )}
                 </li>
               ))}
             </ul>

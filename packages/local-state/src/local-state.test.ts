@@ -618,6 +618,7 @@ test("registry coverage test covers 100% of production LocalState tables", () =>
     "persistent-agents-v1",
     "persistent-agent-memories-v1",
     "persistent-agent-activity-v1",
+    "chief-of-staff-state-v1",
   ]) {
     const policy = localStateModule.resolveLocalStatePolicy(
       "founder.settings_v1",

@@ -578,6 +578,8 @@ contextBridge.exposeInMainWorld("teyrin", {
         "teyrin:orchestrate:unknown-price-providers:set",
         providerIds,
       ),
+    dismissGoalRun: (goalRunId: string) =>
+      ipcRenderer.invoke("teyrin:orchestrate:dismiss-goal-run", goalRunId),
     stopGoalRun: (goalRunId: string) =>
       ipcRenderer.invoke("teyrin:orchestrate:stop-goal", goalRunId),
     steer: (input: { readonly workPackageId: string; readonly note: string }) =>
@@ -2161,6 +2163,23 @@ contextBridge.exposeInMainWorld("teyrin", {
     ) => ipcRenderer.invoke("teyrin:agents:memory:add", agentId, input),
     chiefOfStaffReview: (agentId?: string) =>
       ipcRenderer.invoke("teyrin:agents:chief-of-staff:review", agentId),
+    getLatestBriefing: () =>
+      ipcRenderer.invoke("teyrin:agents:chief-of-staff:latest"),
+    approveProposal: (proposalId: string) =>
+      ipcRenderer.invoke(
+        "teyrin:agents:chief-of-staff:approve-proposal",
+        proposalId,
+      ),
+    hideProposalResult: (proposalId: string) =>
+      ipcRenderer.invoke(
+        "teyrin:agents:chief-of-staff:hide-proposal-result",
+        proposalId,
+      ),
+    dismissProposal: (proposalId: string) =>
+      ipcRenderer.invoke(
+        "teyrin:agents:chief-of-staff:dismiss-proposal",
+        proposalId,
+      ),
     create: (input: {
       readonly approvedTools?: readonly string[];
       readonly assignedProjectIds?: readonly string[];

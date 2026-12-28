@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { basename, relative, resolve } from "node:path";
 
@@ -1361,6 +1362,89 @@ export function createCompanionRuntimeBridge(
         ...(mergeCommitSha ? { mergeCommitSha } : {}),
         campaign: toCompanionMissionControlCampaign(merged),
       };
+    },
+    dismissMissionControlGoal: async (goalRunId) => {
+      const runtime = deps.getFounderRuntime();
+      return runtime.dismissGoalRun(goalRunId);
+    },
+    getChiefOfStaff: async () => {
+      const runtime = deps.getFounderRuntime();
+      const briefing = runtime.persistentAgents.getLatestChiefOfStaffBriefing();
+      const activeSpecialistCount = runtime.persistentAgents
+        .list()
+        .filter(
+          (item) =>
+            item.roleTemplate !== "chief_of_staff" && item.status === "active",
+        ).length;
+      return { briefing, activeSpecialistCount };
+    },
+    runChiefOfStaffBrief: async () => {
+      const runtime = deps.getFounderRuntime();
+      const agents = runtime.persistentAgents.list();
+      const chief = agents.find(
+        (item) => item.roleTemplate === "chief_of_staff",
+      );
+      const briefing = await runtime.persistentAgents.chiefOfStaffReview(
+        chief?.id,
+      );
+      const activeSpecialistCount = agents.filter(
+        (item) =>
+          item.roleTemplate !== "chief_of_staff" && item.status === "active",
+      ).length;
+      return { briefing, activeSpecialistCount };
+    },
+    approveChiefOfStaffProposal: async (proposalId) => {
+      const runtime = deps.getFounderRuntime();
+      const outcome =
+        await runtime.persistentAgents.approveChiefOfStaffProposal(proposalId, {
+          actor: "companion",
+        });
+      if (outcome.status === "not_found") {
+        throw new CompanionResourceNotFoundError(
+          outcome.error || "This briefing proposal is no longer available.",
+        );
+      }
+      if (
+        outcome.status === "already_claimed" ||
+        outcome.status === "already_decided" ||
+        outcome.status === "interrupted"
+      ) {
+        throw new CompanionConflictError(
+          outcome.error ||
+            outcome.blockedReason ||
+            outcome.summary ||
+            "This proposal was already handled.",
+        );
+      }
+      return {
+        ...(outcome.blockedReason
+          ? { blockedReason: outcome.blockedReason }
+          : {}),
+        ...(outcome.error ? { error: outcome.error } : {}),
+        ...(outcome.resultId ? { resultId: outcome.resultId } : {}),
+        ok: outcome.ok,
+        status: outcome.status,
+        summary: outcome.summary,
+        targetAgentName: outcome.targetAgentName,
+      };
+    },
+    dismissChiefOfStaffProposal: async (proposalId) => {
+      const runtime = deps.getFounderRuntime();
+      const outcome =
+        runtime.persistentAgents.dismissChiefOfStaffProposalChecked(proposalId);
+      if (outcome.rejected) {
+        throw new CompanionConflictError(
+          outcome.reason ||
+            "This proposal is already completed or in progress and cannot be dismissed.",
+        );
+      }
+      const activeSpecialistCount = runtime.persistentAgents
+        .list()
+        .filter(
+          (item) =>
+            item.roleTemplate !== "chief_of_staff" && item.status === "active",
+        ).length;
+      return { briefing: outcome.briefing, activeSpecialistCount };
     },
     cancelChat: async (request: CompanionChatCancelRequestV1, context) =>
       deps.cancelChat(request.runId, context.deviceId),
@@ -3004,9 +3088,22 @@ export async function buildMissionControlSnapshot(
     typeof runtime.listGoalRuns === "function"
       ? await runtime.listGoalRuns()
       : [];
-  const campaigns = [...goals]
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .map(toCompanionMissionControlCampaign);
+  const campaigns = await Promise.all(
+    [...goals]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map(async (goal): Promise<CompanionMissionControlCampaignV1> => {
+        const campaign = toCompanionMissionControlCampaign(goal);
+        const terminal =
+          goal.status === "completed" || goal.status === "cancelled";
+        if (!terminal && goal.worktreePath) {
+          const info = await lstat(goal.worktreePath).catch(() => undefined);
+          if (!info?.isDirectory() || info.isSymbolicLink()) {
+            return { ...campaign, worktreeMissing: true };
+          }
+        }
+        return campaign;
+      }),
+  );
   let resourceStatus: LocalResourceStatusV1 | undefined;
   if (typeof runtime.getLocalResourceStatus === "function") {
     try {

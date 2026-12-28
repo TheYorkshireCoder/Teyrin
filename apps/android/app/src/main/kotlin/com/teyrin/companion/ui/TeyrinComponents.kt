@@ -145,6 +145,7 @@ internal fun SectionLabel(
     text: String,
     modifier: Modifier = Modifier,
     trailing: String? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -155,9 +156,11 @@ internal fun SectionLabel(
             text = text,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.semantics { heading() },
+            modifier = Modifier.weight(1f).semantics { heading() },
         )
-        if (!trailing.isNullOrBlank()) {
+        if (trailingContent != null) {
+            trailingContent()
+        } else if (!trailing.isNullOrBlank()) {
             Text(
                 text = trailing,
                 style = MaterialTheme.typography.labelMedium,

@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.teyrin.companion.data.AutomationDto
 import com.teyrin.companion.data.BriefingSummaryDto
 import com.teyrin.companion.data.BuildArtifactDto
+import com.teyrin.companion.data.ChiefOfStaffBriefingDto
 import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ConnectionState
 import com.teyrin.companion.data.MissionControlCampaignDto
@@ -95,7 +96,9 @@ fun hasActiveLiveWork(state: CompanionUiState): Boolean {
 fun computeAutomationsBadgeCount(state: CompanionUiState): Int =
     state.pendingApprovals.size +
         state.proactiveUnreadCount +
-        state.missionControlCampaigns.count { canApproveMerge(it) || isCampaignActivelyRunning(it) }
+        state.missionControlCampaigns.count {
+            !it.worktreeMissing && (canApproveMerge(it) || isCampaignActivelyRunning(it))
+        }
 
 /**
  * True when the phone cannot trust live Mac state without confirmation.
@@ -127,6 +130,10 @@ fun AutomationsScreen(
     onInspectDiff: (goalRunId: String) -> Unit,
     onDismissDiff: () -> Unit,
     onMergeGoal: (goalRunId: String, expectedCommitSha: String) -> Unit,
+    onDiscardGoal: (goalRunId: String) -> Unit = {},
+    onRunBrief: () -> Unit = {},
+    onApproveBriefProposal: (proposalId: String) -> Unit = {},
+    onDismissBriefProposal: (proposalId: String) -> Unit = {},
     onOpenConversation: (String) -> Unit,
     onStartObjective: (
         prompt: String,
@@ -151,8 +158,12 @@ fun AutomationsScreen(
 ) {
     val sem = LocalTeyrinColors.current
     var showNewObjectiveSheet by remember { mutableStateOf(false) }
+    var showClearStaleConfirm by remember { mutableStateOf(false) }
     var mergeConfirmationCampaign by remember { mutableStateOf<MissionControlCampaignDto?>(null) }
     var diffInspectGoalId by remember { mutableStateOf<String?>(null) }
+    var codingRunsExpanded by remember(highlightedGoalRunId) {
+        mutableStateOf(highlightedGoalRunId != null)
+    }
     val listState = rememberLazyListState()
 
     val isDisconnected = isDisconnectedFromMac(state)
@@ -187,13 +198,17 @@ fun AutomationsScreen(
         state.buildRelease?.operations?.count { it.status.lowercase() in ACTIVE_BUILD_OPERATION_STATUSES } ?: 0
     }
 
-    // A job opened from a notification or link comes first, so nobody has to hunt for it.
+    val staleCampaigns = remember(state.missionControlCampaigns) {
+        state.missionControlCampaigns.filter { it.worktreeMissing }
+    }
     val orderedCampaigns = remember(state.missionControlCampaigns, highlightedGoalRunId) {
         state.missionControlCampaigns
-            // Work waiting to be merged is already under "Needs you".
-            .filterNot(::canApproveMerge)
             .sortedByDescending { it.goalRunId == highlightedGoalRunId }
     }
+    val hasActiveCoding = remember(orderedCampaigns) {
+        orderedCampaigns.any { isCampaignActivelyRunning(it) }
+    }
+    val showCodingBody = codingRunsExpanded || hasActiveCoding || highlightedGoalRunId != null
     val latestBriefing = remember(state.briefings) {
         state.briefings.groupBy { it.scheduleId }.mapValues { (_, runs) -> runs.maxBy { it.completedAt } }
     }
@@ -209,18 +224,6 @@ fun AutomationsScreen(
                 isOffline = isDisconnected,
                 onOpenChat = approval.conversationId?.let { cid -> { onOpenConversation(cid) } },
                 onDecision = { decision -> onDecideApproval(approval.approvalId, decision, approval.payloadDigest) },
-            )
-        }
-        items(mergeApprovalCampaigns, key = { "merge-${it.goalRunId}" }) { campaign ->
-            MergeApprovalHighlightCard(
-                campaign = campaign,
-                isOffline = isDisconnected,
-                isMerging = state.missionControlBusyGoalId == campaign.goalRunId,
-                onInspectDiff = {
-                    diffInspectGoalId = campaign.goalRunId
-                    onInspectDiff(campaign.goalRunId)
-                },
-                onRequestMerge = { mergeConfirmationCampaign = campaign },
             )
         }
     }
@@ -252,6 +255,7 @@ fun AutomationsScreen(
                     onInspectDiff(campaign.goalRunId)
                 },
                 onRequestMerge = { mergeConfirmationCampaign = campaign },
+                onDiscard = { onDiscardGoal(campaign.goalRunId) },
                 onOpenConversation = campaign.conversationId?.let { cid -> { onOpenConversation(cid) } },
             )
         }
@@ -346,36 +350,41 @@ fun AutomationsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val needsYou = state.pendingApprovals.isNotEmpty() ||
-                    mergeApprovalCampaigns.isNotEmpty() ||
                     sortedInbox.isNotEmpty()
-                val jobs: LazyListScope.() -> Unit = {
-                    if (orderedCampaigns.isNotEmpty()) {
-                        item(key = "jobs-label") {
-                            PageSection("Team runs", if (activeRunsCount > 0) "$activeRunsCount active" else null)
-                        }
-                        campaignItems()
-                    }
+
+                // 1. Calm Daily Brief card (compact 1-row trigger when quiet)
+                item(key = "daily-brief") {
+                    val isUnpaired = state.connectionState == ConnectionState.UNPAIRED && !state.isDemoMode
+                    DailyBriefCard(
+                        briefing = state.chiefOfStaffBriefing,
+                        busy = state.isChiefOfStaffBusy,
+                        isOffline = isDisconnected,
+                        isUnpaired = isUnpaired,
+                        onRunBrief = onRunBrief,
+                        onApproveProposal = onApproveBriefProposal,
+                        onDismissProposal = onDismissBriefProposal,
+                    )
                 }
-                if (highlightedGoalRunId != null) jobs()
+
+                // 2. Needs you (real approvals & proactive inbox items — trailing button inside SectionLabel so it never wraps!)
                 if (needsYou) {
                     item(key = "needs-you-label") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            PageSection("Needs you")
-                            if (sortedInbox.isNotEmpty()) {
-                                TextButton(onClick = onDismissAllProactive) {
-                                    Text("Clear all")
+                        PageSection(
+                            text = "Needs you",
+                            trailingContent = if (sortedInbox.isNotEmpty()) {
+                                {
+                                    TextButton(onClick = onDismissAllProactive) {
+                                        Text("Clear all", maxLines = 1)
+                                    }
                                 }
-                            }
-                        }
+                            } else null,
+                        )
                     }
                     approvalItems()
                     suggestionItems()
                 }
 
+                // 3. Scheduled routines
                 val hasSchedule = state.automations.isNotEmpty() || latestBriefing.isNotEmpty()
                 if (hasSchedule) item(key = "scheduled-label") { PageSection("Scheduled") }
                 if (state.automations.isNotEmpty()) {
@@ -404,12 +413,41 @@ fun AutomationsScreen(
                         EmptyAutomations(
                             title = "Nothing scheduled yet",
                             body = "Ask in any chat, for example: every weekday at 8, tell me what needs a reply.",
-                            compact = needsYou || orderedCampaigns.isNotEmpty(),
+                            compact = needsYou || orderedCampaigns.isNotEmpty() || state.chiefOfStaffBriefing != null,
                         )
                     }
                 }
 
-                if (highlightedGoalRunId == null) jobs()
+                // 4. Collapsible Coding runs (keeps stale/merge dumps calm and discardable)
+                if (orderedCampaigns.isNotEmpty()) {
+                    item(key = "coding-runs-toggle") {
+                        PageSection(
+                            text = if (activeRunsCount > 0) {
+                                "Coding runs ($activeRunsCount active)"
+                            } else {
+                                "Coding runs (${orderedCampaigns.size})"
+                            },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (staleCampaigns.isNotEmpty()) {
+                                        TextButton(
+                                            onClick = { showClearStaleConfirm = true },
+                                            enabled = !isDisconnected,
+                                        ) { Text("Clear stale", maxLines = 1) }
+                                    }
+                                    TextButton(
+                                        onClick = { codingRunsExpanded = !showCodingBody },
+                                    ) {
+                                        Text(if (showCodingBody) "Hide" else "Show", maxLines = 1)
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    if (showCodingBody) {
+                        campaignItems()
+                    }
+                }
 
                 if (state.supportsBuildRelease || state.isDemoMode) {
                     item(key = "builds") {
@@ -519,6 +557,50 @@ fun AutomationsScreen(
                 TextButton(onClick = { mergeConfirmationCampaign = null }) {
                     Text("Cancel")
                 }
+            },
+        )
+    }
+
+    if (showClearStaleConfirm && staleCampaigns.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showClearStaleConfirm = false },
+            title = { Text("Discard ${staleCampaigns.size} stale ${if (staleCampaigns.size == 1) "run" else "runs"}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "These saved runs point to temporary folders that no longer exist on your computer:",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    staleCampaigns.take(6).forEach { run ->
+                        Text(
+                            text = "• ${run.title}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (staleCampaigns.size > 6) {
+                        Text(
+                            text = "And ${staleCampaigns.size - 6} more.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDisconnected,
+                    onClick = {
+                        val ids = staleCampaigns.map { it.goalRunId }
+                        showClearStaleConfirm = false
+                        ids.forEach { onDiscardGoal(it) }
+                    },
+                ) { Text("Discard stale runs") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearStaleConfirm = false }) { Text("Cancel") }
             },
         )
     }
@@ -641,12 +723,169 @@ private fun MergeApprovalHighlightCard(
 }
 
 @Composable
-private fun PageSection(text: String, trailing: String? = null) {
+private fun PageSection(
+    text: String,
+    trailing: String? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
+) {
     SectionLabel(
         text = text,
         trailing = trailing,
+        trailingContent = trailingContent,
         modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 10.dp),
     )
+}
+
+@Composable
+private fun DailyBriefCard(
+    briefing: ChiefOfStaffBriefingDto?,
+    busy: Boolean,
+    isOffline: Boolean,
+    isUnpaired: Boolean = false,
+    onRunBrief: () -> Unit,
+    onApproveProposal: (String) -> Unit,
+    onDismissProposal: (String) -> Unit,
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val visibleProposals = briefing?.proposals?.filterNot {
+        it.id in briefing.dismissedProposalIds
+    }.orEmpty()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = briefing?.headline?.takeIf { it.isNotBlank() } ?: "Daily brief",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = if (isUnpaired) {
+                        "Pair your computer in Settings to generate a daily brief."
+                    } else {
+                        briefing?.summary?.takeIf { it.isNotBlank() }
+                            ?: "A calm snapshot of today, what is waiting, and what moved."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted,
+                )
+            }
+            TextButton(
+                onClick = onRunBrief,
+                enabled = !busy && !isOffline && !isUnpaired,
+            ) {
+                Text(if (busy) "Preparing" else "Brief me", maxLines = 1)
+            }
+        }
+        if (briefing != null) {
+            if (briefing.coverage.isNotEmpty()) {
+                val warnings = briefing.coverage.filter { item ->
+                    item.source != "specialists" &&
+                        item.status != "fresh" &&
+                        item.status != "ok" &&
+                        item.status != "demo" &&
+                        item.status != "not_connected"
+                }
+                if (warnings.isNotEmpty()) {
+                    val warningText = warnings.joinToString(" · ") { item ->
+                        if (item.source == "calendar") {
+                            when (item.status) {
+                                "off" -> "Calendar check is turned off. Meeting preparation may be incomplete."
+                                "paused" -> "Calendar check is paused. Meeting preparation may be incomplete."
+                                "never_checked" -> "Calendar has not been checked yet. Meeting preparation may be incomplete."
+                                "stale" -> "Calendar check is out of date. Meeting preparation may be incomplete."
+                                "partial" -> "Calendar check was partial (${item.detail ?: "one account failed"})."
+                                else -> "Calendar unavailable. Meeting preparation may be incomplete."
+                            }
+                        } else {
+                            "${item.source.replaceFirstChar { it.uppercase() }}: ${item.status.replace('_', ' ')}"
+                        }
+                    }
+                    Text(
+                        text = warningText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else {
+                    val summary = briefing.coverage.joinToString(" · ") { item ->
+                        "${item.source.replaceFirstChar { it.uppercase() }}: ${item.status.replace('_', ' ')}"
+                    }
+                    Text(
+                        text = "Checked — $summary",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = muted,
+                    )
+                }
+            }
+            briefing.sections.take(3).forEach { section ->
+                if (section.items.isNotEmpty()) {
+                    Text(
+                        text = section.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = muted,
+                    )
+                    section.items.take(2).forEach { item ->
+                        Text(
+                            text = "• $item",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            visibleProposals.take(2).forEach { proposal ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = proposal.objective,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (proposal.status != "completed") {
+                            TextButton(
+                                onClick = { onDismissProposal(proposal.id) },
+                                enabled = !busy && !isOffline,
+                            ) { Text("Dismiss", maxLines = 1) }
+                            FilledTonalButton(
+                                onClick = { onApproveProposal(proposal.id) },
+                                enabled = !busy && !isOffline,
+                            ) { Text("Approve", maxLines = 1) }
+                        }
+                    }
+                    if (proposal.status == "completed" && !proposal.resultSummary.isNullOrBlank()) {
+                        Text(
+                            text = "Draft ready — ${proposal.resultSummary}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = muted,
+                        )
+                    }
+                    if (!proposal.blockedReason.isNullOrBlank()) {
+                        Text(
+                            text = proposal.blockedReason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** One automation: its switch, when it runs, and what it last found. */

@@ -80,6 +80,7 @@ class CompanionRepository(
     private val cloudStateLock = Any()
     private val cloudAccountGeneration = AtomicLong(0L)
     private val keySyncConsentGeneration = AtomicLong(0L)
+    private val pairingGeneration = AtomicLong(0L)
     private val summaryRevision = AtomicLong()
     private val tokenRenewInFlight = AtomicBoolean(false)
     private val demoMessages = mutableMapOf<String, MutableList<ChatMessageDto>>()
@@ -403,6 +404,7 @@ class CompanionRepository(
     }
 
     fun enterDemoMode() {
+        pairingGeneration.incrementAndGet()
         val dataset = DemoModeData.createDataset()
         demoMessages.clear()
         dataset.messagesByConversation.forEach { (id, msgs) ->
@@ -439,6 +441,7 @@ class CompanionRepository(
     }
 
     fun exitDemoMode() {
+        pairingGeneration.incrementAndGet()
         demoMessages.clear()
         val prefs = credentialStore.loadPreferences()
         _uiState.value = CompanionUiState(
@@ -509,6 +512,7 @@ class CompanionRepository(
         )
         credentialStore.savePairedComputer(creds)
         val paired = credentialStore.loadPairedComputers()
+        pairingGeneration.incrementAndGet()
         demoMessages.clear()
         started = true
         _uiState.update {
@@ -520,6 +524,11 @@ class CompanionRepository(
                 serverUrl = creds.serverUrl,
                 activeComputerId = creds.deviceId,
                 pairedComputers = paired,
+                chiefOfStaffBriefing = null,
+                chiefOfStaffActiveSpecialists = 0,
+                isChiefOfStaffBusy = false,
+                missionControlCampaigns = emptyList(),
+                missionControlBusyGoalId = null,
                 statusMessage = "Paired with ${creds.hostName}.",
                 errorMessage = null,
             )
@@ -531,6 +540,7 @@ class CompanionRepository(
         if (_uiState.value.isDemoMode) return
         val next = credentialStore.setActiveComputer(deviceId) ?: return
         val paired = credentialStore.loadPairedComputers()
+        pairingGeneration.incrementAndGet()
         socket.disconnect()
         synchronized(finishedRunIds) { finishedRunIds.clear() }
         notifications?.onApprovalsUpdated(emptyList())
@@ -583,6 +593,7 @@ class CompanionRepository(
             return
         }
         if (wasActive) {
+            pairingGeneration.incrementAndGet()
             socket.disconnect()
             synchronized(finishedRunIds) { finishedRunIds.clear() }
             notifications?.onApprovalsUpdated(emptyList())
@@ -863,6 +874,207 @@ class CompanionRepository(
                 activeMissionControlDiff = null,
                 isMissionControlDiffLoading = false,
             )
+        }
+    }
+
+    fun dismissMissionControlGoal(goalRunId: String) {
+        if (_uiState.value.isDemoMode) {
+            _uiState.update { state ->
+                state.copy(
+                    missionControlCampaigns = state.missionControlCampaigns.filterNot { it.goalRunId == goalRunId },
+                    activeMissionControlDiff = state.activeMissionControlDiff?.takeUnless { it.goalRunId == goalRunId },
+                    statusMessage = "Run discarded.",
+                )
+            }
+            return
+        }
+        val creds = credentialStore.loadCredentials() ?: return
+        val gen = pairingGeneration.get()
+        scope.launch {
+            _uiState.update { it.copy(missionControlBusyGoalId = goalRunId, errorMessage = null) }
+            try {
+                api.dismissMissionControlGoal(creds, goalRunId)
+                if (pairingGeneration.get() != gen || credentialStore.loadCredentials() != creds) return@launch
+                _uiState.update { state ->
+                    state.copy(
+                        missionControlBusyGoalId = null,
+                        missionControlCampaigns = state.missionControlCampaigns.filterNot { it.goalRunId == goalRunId },
+                        activeMissionControlDiff = state.activeMissionControlDiff?.takeUnless { it.goalRunId == goalRunId },
+                        statusMessage = "Run discarded.",
+                    )
+                }
+            } catch (error: Throwable) {
+                if (pairingGeneration.get() != gen || credentialStore.loadCredentials() != creds) return@launch
+                _uiState.update {
+                    it.copy(
+                        missionControlBusyGoalId = null,
+                        errorMessage = error.message?.takeIf { msg -> msg.isNotBlank() } ?: "Could not discard that run.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshChiefOfStaff() {
+        if (_uiState.value.isDemoMode) return
+        val creds = credentialStore.loadCredentials() ?: return
+        val gen = pairingGeneration.get()
+        scope.launch {
+            runCatching { api.getChiefOfStaff(creds) }.onSuccess { res ->
+                if (pairingGeneration.get() != gen || credentialStore.loadCredentials() != creds) return@onSuccess
+                _uiState.update {
+                    it.copy(
+                        chiefOfStaffBriefing = res.briefing,
+                        chiefOfStaffActiveSpecialists = res.activeSpecialistCount,
+                    )
+                }
+            }
+        }
+    }
+
+    fun runChiefOfStaffBrief() {
+        if (_uiState.value.isDemoMode) {
+            val stateNow = _uiState.value
+            val waitingCount = stateNow.pendingApprovals.size + stateNow.proactiveUnreadCount
+            val headline = if (waitingCount == 0) {
+                "Everything is quiet today."
+            } else {
+                "$waitingCount ${if (waitingCount == 1) "item" else "items"} waiting for you."
+            }
+            _uiState.update {
+                it.copy(
+                    chiefOfStaffBriefing = ChiefOfStaffBriefingDto(
+                        generatedAt = Instant.now().toString(),
+                        headline = headline,
+                        summary = if (waitingCount == 0) {
+                            "Sample data only · 1 active specialist ready for your direction."
+                        } else {
+                            "Sample data only · Review the waiting ${if (waitingCount == 1) "item" else "items"} below."
+                        },
+                        activeSpecialistCount = 1,
+                        pendingInboxCount = it.proactiveUnreadCount,
+                        priorities = if (waitingCount == 0) emptyList() else listOf("Review waiting demo items"),
+                        coverage = listOf(
+                            ChiefOfStaffSourceCoverageDto(source = "inbox", status = "demo", detail = "Sample inbox"),
+                            ChiefOfStaffSourceCoverageDto(source = "calendar", status = "demo", detail = "Sample calendar"),
+                            ChiefOfStaffSourceCoverageDto(source = "commitments", status = "demo", detail = "Sample notes"),
+                        ),
+                    ),
+                    statusMessage = "Your daily brief is ready.",
+                )
+            }
+            return
+        }
+        val creds = credentialStore.loadCredentials() ?: return
+        val gen = pairingGeneration.get()
+        scope.launch {
+            _uiState.update { it.copy(isChiefOfStaffBusy = true, errorMessage = null) }
+            try {
+                val res = api.runChiefOfStaffBrief(creds)
+                if (pairingGeneration.get() != gen || credentialStore.loadCredentials() != creds) return@launch
+                _uiState.update {
+                    it.copy(
+                        isChiefOfStaffBusy = false,
+                        chiefOfStaffBriefing = res.briefing,
+                        chiefOfStaffActiveSpecialists = res.activeSpecialistCount,
+                        statusMessage = "Your daily brief is ready.",
+                    )
+                }
+            } catch (error: Throwable) {
+                if (pairingGeneration.get() != gen || credentialStore.loadCredentials() != creds) return@launch
+                _uiState.update {
+                    it.copy(
+                        isChiefOfStaffBusy = false,
+                        errorMessage = error.message?.takeIf { msg -> msg.isNotBlank() } ?: "Could not prepare your daily brief.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun approveChiefOfStaffProposal(proposalId: String) {
+        if (_uiState.value.isDemoMode) {
+            dismissChiefOfStaffProposal(proposalId)
+            _uiState.update { it.copy(statusMessage = "Delegation approved.") }
+            return
+        }
+        val creds = credentialStore.loadCredentials() ?: return
+        val gen = pairingGeneration.get()
+        scope.launch {
+            _uiState.update { it.copy(isChiefOfStaffBusy = true, errorMessage = null) }
+            try {
+                val res = api.approveChiefOfStaffProposal(creds, proposalId)
+                if (pairingGeneration.get() != gen || credentialStore.loadCredentials() != creds) return@launch
+                val refreshed = runCatching { api.getChiefOfStaff(creds) }.getOrNull()
+                if (pairingGeneration.get() != gen || credentialStore.loadCredentials() != creds) return@launch
+                val status = res.status?.lowercase()
+                val completed = res.ok && (status == null || status == "completed")
+                val blocked = status == "blocked" || !res.blockedReason.isNullOrBlank()
+                _uiState.update {
+                    it.copy(
+                        isChiefOfStaffBusy = false,
+                        chiefOfStaffBriefing = refreshed?.briefing ?: if (completed) {
+                            it.chiefOfStaffBriefing?.let { brief ->
+                                brief.copy(dismissedProposalIds = (brief.dismissedProposalIds + proposalId).distinct())
+                            }
+                        } else {
+                            it.chiefOfStaffBriefing
+                        },
+                        chiefOfStaffActiveSpecialists = refreshed?.activeSpecialistCount ?: it.chiefOfStaffActiveSpecialists,
+                        statusMessage = if (completed) {
+                            if (res.targetAgentName.isNotBlank()) "Draft ready from ${res.targetAgentName}." else res.summary.ifBlank { "Draft ready." }
+                        } else {
+                            null
+                        },
+                        errorMessage = if (completed) {
+                            null
+                        } else if (blocked) {
+                            res.blockedReason?.takeIf { r -> r.isNotBlank() }
+                                ?: res.summary.ifBlank { "That proposal is blocked right now." }
+                        } else {
+                            res.summary.ifBlank { res.error ?: "Could not approve that proposal." }
+                        },
+                    )
+                }
+            } catch (error: Throwable) {
+                if (pairingGeneration.get() != gen || credentialStore.loadCredentials() != creds) return@launch
+                val refreshed = runCatching { api.getChiefOfStaff(creds) }.getOrNull()
+                if (pairingGeneration.get() != gen || credentialStore.loadCredentials() != creds) return@launch
+                _uiState.update {
+                    it.copy(
+                        isChiefOfStaffBusy = false,
+                        chiefOfStaffBriefing = refreshed?.briefing ?: it.chiefOfStaffBriefing,
+                        chiefOfStaffActiveSpecialists = refreshed?.activeSpecialistCount ?: it.chiefOfStaffActiveSpecialists,
+                        errorMessage = error.message?.takeIf { msg -> msg.isNotBlank() } ?: "Could not approve that proposal.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissChiefOfStaffProposal(proposalId: String) {
+        if (_uiState.value.isDemoMode) {
+            _uiState.update { state ->
+                state.copy(
+                    chiefOfStaffBriefing = state.chiefOfStaffBriefing?.let { brief ->
+                        brief.copy(dismissedProposalIds = (brief.dismissedProposalIds + proposalId).distinct())
+                    },
+                )
+            }
+            return
+        }
+        val creds = credentialStore.loadCredentials() ?: return
+        val gen = pairingGeneration.get()
+        scope.launch {
+            runCatching { api.dismissChiefOfStaffProposal(creds, proposalId) }.onSuccess { res ->
+                if (pairingGeneration.get() != gen || credentialStore.loadCredentials() != creds) return@onSuccess
+                _uiState.update {
+                    it.copy(
+                        chiefOfStaffBriefing = res.briefing,
+                        chiefOfStaffActiveSpecialists = res.activeSpecialistCount,
+                    )
+                }
+            }
         }
     }
 
@@ -3065,6 +3277,7 @@ class CompanionRepository(
                             statusMessage = "Cleared all items that needed you.",
                         )
                     }
+                    refreshChiefOfStaff()
                 }
                 .onFailure { err ->
                     if (err is CompanionUnauthorizedException) handleRevoked(creds, err.isExpired)
@@ -3358,6 +3571,7 @@ class CompanionRepository(
                     )
                 }
                 fetchAndApplyProactiveInbox(creds)
+                refreshChiefOfStaff()
             } catch (err: CompanionUnauthorizedException) {
                 handleRevoked(creds, err.isExpired)
             } catch (err: Exception) {
@@ -3391,6 +3605,7 @@ class CompanionRepository(
                     )
                 }
                 fetchAndApplyProactiveInbox(creds)
+                refreshChiefOfStaff()
             } catch (err: CompanionUnauthorizedException) {
                 handleRevoked(creds, err.isExpired)
             } catch (err: Exception) {
@@ -5623,6 +5838,7 @@ class CompanionRepository(
             exitDemoMode()
             return
         }
+        pairingGeneration.incrementAndGet()
         started = false
         synchronized(finishedRunIds) { finishedRunIds.clear() }
         socket.disconnect()
@@ -5639,6 +5855,7 @@ class CompanionRepository(
 
     private fun handleRevoked(creds: CompanionCredentials, expired: Boolean = false) {
         if (credentialStore.loadCredentials() != creds) return
+        pairingGeneration.incrementAndGet()
         socket.disconnect()
         synchronized(finishedRunIds) { finishedRunIds.clear() }
         notifications?.onApprovalsUpdated(emptyList())

@@ -277,6 +277,20 @@ export async function stopGoalRun(
   return ctx.state.orchestratorRuntime.stopGoalRun(goalRunId, reason);
 }
 
+export async function dismissGoalRun(
+  ctx: FounderRuntimeContext,
+  goalRunId: string,
+): Promise<{
+  readonly ok: true;
+  readonly goalRunId: string;
+  readonly removed: boolean;
+}> {
+  const installing = goalDependencyInstalls.get(goalRunId);
+  if (installing?.ctx === ctx) installing.controller.abort();
+  const removed = await ctx.state.orchestratorRuntime.dismissGoalRun(goalRunId);
+  return { ok: true, goalRunId, removed };
+}
+
 export async function pauseParallelStep(
   ctx: FounderRuntimeContext,
   goalRunId: string,

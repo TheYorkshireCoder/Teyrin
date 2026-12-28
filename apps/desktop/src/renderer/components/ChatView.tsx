@@ -256,6 +256,7 @@ export interface ChatViewProps {
   readonly onResumeConversation?: (conversationId: string) => void;
   readonly onOpenReturnArtifact?: (artifact: DesktopArtifactView) => void;
   readonly openOfflineExampleToken?: number;
+  readonly onNewChat?: () => void;
 }
 
 export function ChatView({
@@ -353,6 +354,7 @@ export function ChatView({
   onResumeConversation,
   onOpenReturnArtifact,
   openOfflineExampleToken = 0,
+  onNewChat,
 }: ChatViewProps) {
   const [showOfflineExample, setShowOfflineExample] = useState(false);
   useEffect(() => {
@@ -975,14 +977,13 @@ export function ChatView({
             )}
             {showGoogleWorkspaceIsolationBadge && (
               <span
-                className="pill pill--accent"
+                aria-label="Google Workspace protected. Non-training or zero-retention models only."
+                className="pill pill--accent google-protected-badge"
                 data-testid="chat-google-workspace-isolation-badge"
-                title="Google Workspace Limited Use isolation is active for this chat. Only local offline models (Ollama), OpenRouter with forced Zero Data Retention, Anthropic/OpenAI commercial APIs, or Teyrin zero-retention plan models may answer. All other providers are blocked."
+                title="Google Workspace Limited Use isolation is active for this chat. Only local offline models (Ollama), OpenRouter with forced Zero Data Retention, Anthropic/OpenAI commercial APIs, or Teyrin zero-retention plan models may answer. Nothing from this chat is saved to memory or Cloud Sync."
               >
                 <Icon name="lock" />
-                <span>
-                  Google Workspace protected · Non-training / ZDR only
-                </span>
+                <span>Google protected</span>
               </span>
             )}
             {activeProjectName &&
@@ -1893,6 +1894,7 @@ export function ChatView({
                       chatMode={messageMode ?? suggestedChatMode}
                       currencyDisplay={currencyDisplay}
                       message={message}
+                      onNewChat={onNewChat}
                       onOpenMissionControl={onOpenMissionControl}
                       onRerunWithMode={
                         previousUser
@@ -1994,6 +1996,9 @@ export function ChatView({
                         )
                       }
                       onOpenLink={onOpenLink}
+                      googleWorkspaceProtected={
+                        showGoogleWorkspaceIsolationBadge
+                      }
                       connectFirst={
                         preflight?.noAiConnected === true &&
                         message === lastMessage

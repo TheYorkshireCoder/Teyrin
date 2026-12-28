@@ -91,6 +91,7 @@ export const LOCAL_STATE_POLICY_MATRIX: readonly LocalStatePolicyEntry[] = [
         "persistent-agent-activity-v1",
         "persistent-agent-memories-v1",
         "persistent-agents-v1",
+        "chief-of-staff-state-v1",
         "private-details",
         "provider-cooldowns-v1",
         "rolling-spend-caps",

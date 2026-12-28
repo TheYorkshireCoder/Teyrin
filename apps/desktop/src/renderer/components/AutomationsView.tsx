@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import "../styles/pages.css";
 
 import { Icon } from "../components";
-import { errorMessage } from "../types/app";
+import { errorMessage, formatMoney } from "../types/app";
 import {
   classifyScheduleBlocker,
   weeklyDaysLabel,
@@ -71,6 +71,18 @@ export function AutomationsView({
   >({});
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const [briefing, setBriefing] = useState<ChiefOfStaffBriefingView | null>(
+    null,
+  );
+  const [dismissedProposalIds, setDismissedProposalIds] = useState<
+    readonly string[]
+  >([]);
+  const [briefBusy, setBriefBusy] = useState(false);
+  const [agentsRefreshSignal, setAgentsRefreshSignal] = useState(0);
+  const [delegationResults, setDelegationResults] = useState<
+    Readonly<Record<string, PersistentAgentRunResultView>>
+  >({});
+  const [hasActiveCodingRun, setHasActiveCodingRun] = useState(false);
   const inbox = useProactiveInbox({
     ...(onOpenApprovedActionInChat ? { onOpenApprovedActionInChat } : {}),
   });
@@ -107,7 +119,118 @@ export function AutomationsView({
       ?.list?.()
       .then((list) => list && setSkills(list))
       .catch(() => undefined);
+    void window.teyrin?.agents
+      ?.getLatestBriefing?.()
+      .then((latest) => {
+        if (latest) {
+          setBriefing(latest);
+          setDismissedProposalIds(latest.dismissedProposalIds ?? []);
+        }
+      })
+      .catch(() => undefined);
+    void window.teyrin?.orchestrate
+      ?.getMissionControlSnapshot?.()
+      .then((snapshot) => {
+        setHasActiveCodingRun(
+          (snapshot?.campaigns ?? []).some(
+            (campaign) =>
+              campaign.status === "running" ||
+              campaign.status === "verifying" ||
+              campaign.status === "planning",
+          ),
+        );
+      })
+      .catch(() => undefined);
   }, []);
+
+  async function handleRunBriefing() {
+    const api = window.teyrin?.agents;
+    if (!api) return;
+    setBriefBusy(true);
+    setStatus(null);
+    try {
+      const agentsList = await api.list().catch(() => []);
+      const chiefAgent = agentsList.find(
+        (entry) => entry.roleTemplate === "chief_of_staff",
+      );
+      const nextBriefing = await api.chiefOfStaffReview(chiefAgent?.id);
+      setBriefing(nextBriefing);
+      setDismissedProposalIds(nextBriefing.dismissedProposalIds ?? []);
+      setStatus("Your briefing is ready.");
+      setAgentsRefreshSignal((n) => n + 1);
+    } catch (error) {
+      setStatus(errorMessage(error, "The briefing could not be prepared."));
+    } finally {
+      setBriefBusy(false);
+    }
+  }
+
+  async function handleApproveProposal(
+    proposal: ChiefOfStaffDelegationProposalView,
+  ) {
+    const api = window.teyrin?.agents;
+    if (!api || !proposal.targetAgentId) return;
+    setBriefBusy(true);
+    setStatus(null);
+    try {
+      const outcome = api.approveProposal
+        ? await api.approveProposal(proposal.id)
+        : undefined;
+      if (outcome) {
+        if (outcome.result) {
+          setDelegationResults((current) => ({
+            ...current,
+            [proposal.targetAgentId!]: outcome.result!,
+          }));
+        }
+        const latest = await api.getLatestBriefing?.().catch(() => null);
+        if (latest) {
+          setBriefing(latest);
+          setDismissedProposalIds(latest.dismissedProposalIds ?? []);
+        } else if (outcome.ok) {
+          setDismissedProposalIds((current) =>
+            current.includes(proposal.id) ? current : [...current, proposal.id],
+          );
+        }
+        if (outcome.ok && outcome.status === "completed") {
+          setStatus(`Draft ready from ${proposal.targetAgentName}.`);
+        } else if (outcome.blockedReason) {
+          setStatus(
+            `${proposal.targetAgentName} could not do that: ${outcome.blockedReason}`,
+          );
+        } else {
+          setStatus(
+            outcome.error || outcome.summary || "That could not be passed on.",
+          );
+        }
+        setAgentsRefreshSignal((n) => n + 1);
+        return;
+      }
+      setStatus("Update Teyrin to approve briefing proposals.");
+    } catch (error) {
+      setStatus(errorMessage(error, "That could not be passed on."));
+    } finally {
+      setBriefBusy(false);
+    }
+  }
+
+  function handleHideProposalResult(proposalId: string) {
+    setDismissedProposalIds((current) =>
+      current.includes(proposalId) ? current : [...current, proposalId],
+    );
+    void window.teyrin?.agents
+      ?.hideProposalResult?.(proposalId)
+      .catch(() => undefined);
+  }
+
+  function handleDismissProposal(proposalId: string) {
+    setDismissedProposalIds((current) =>
+      current.includes(proposalId) ? current : [...current, proposalId],
+    );
+    void window.teyrin?.agents
+      ?.dismissProposal?.(proposalId)
+      .catch(() => undefined);
+  }
 
   useEffect(() => {
     if (!focusScheduleId) return;
@@ -115,6 +238,20 @@ export function AutomationsView({
     void refresh().catch(() => undefined);
     void loadLogs(focusScheduleId);
   }, [focusScheduleId]);
+
+  // Keep the briefing in sync when inbox items change (Mark done / Snooze).
+  useEffect(() => {
+    if (!inbox.available) return;
+    void window.teyrin?.agents
+      ?.getLatestBriefing?.()
+      .then((latest) => {
+        if (latest) {
+          setBriefing(latest);
+          setDismissedProposalIds(latest.dismissedProposalIds ?? []);
+        }
+      })
+      .catch(() => undefined);
+  }, [inbox.activeItems.length, inbox.available]);
 
   const rows = useMemo(
     () =>
@@ -223,6 +360,12 @@ export function AutomationsView({
     );
   }
 
+  const visibleBriefingProposals = briefing
+    ? briefing.proposals.filter(
+        (proposal) => !dismissedProposalIds.includes(proposal.id),
+      )
+    : [];
+
   return (
     <div className="page-scroll">
       <section
@@ -232,9 +375,19 @@ export function AutomationsView({
         <header className="page-header">
           <div className="page-header__text">
             <h1 id="route-heading">Automations</h1>
-            <p>Jobs Teyrin does for you, on a schedule.</p>
+            <p>Quiet background help, briefings, and scheduled routines.</p>
           </div>
           <div className="page-header__actions">
+            {window.teyrin?.agents && (
+              <button
+                className="secondary-button"
+                disabled={briefBusy}
+                onClick={() => void handleRunBriefing()}
+                type="button"
+              >
+                {briefBusy ? "Briefing…" : "Brief me"}
+              </button>
+            )}
             <button
               className="primary-button"
               data-testid="create-automation-top-btn"
@@ -253,10 +406,178 @@ export function AutomationsView({
           </p>
         )}
 
-        <MissionControlView
-          embedded
-          {...(onOpenConversation ? { onOpenConversation } : {})}
-        />
+        {briefing && (
+          <section
+            aria-label="Briefing"
+            className="briefing block"
+            data-testid="daily-briefing"
+          >
+            {briefing.headline && <h2>{briefing.headline}</h2>}
+            <p>{briefing.summary}</p>
+            {briefing.coverage &&
+              briefing.coverage.length > 0 &&
+              (() => {
+                const warningSources = briefing.coverage.filter(
+                  (entry) =>
+                    entry.source !== "specialists" &&
+                    entry.status !== "fresh" &&
+                    entry.status !== "ok" &&
+                    entry.status !== "demo" &&
+                    entry.status !== "not_connected",
+                );
+                const healthySources = briefing.coverage.filter(
+                  (entry) => !warningSources.includes(entry),
+                );
+                return (
+                  <div
+                    className="briefing__coverage"
+                    data-testid="briefing-coverage"
+                  >
+                    {warningSources.length > 0 && (
+                      <div className="status-banner" role="status">
+                        <span>
+                          {warningSources
+                            .map((entry) => {
+                              if (entry.source === "calendar") {
+                                const base =
+                                  entry.status === "off"
+                                    ? "Calendar check is turned off. Meeting preparation may be incomplete."
+                                    : entry.status === "paused"
+                                      ? "Calendar check is paused. Meeting preparation may be incomplete."
+                                      : entry.status === "never_checked"
+                                        ? "Calendar has not been checked yet. Meeting preparation may be incomplete."
+                                        : entry.status === "stale"
+                                          ? "Calendar check is out of date. Meeting preparation may be incomplete."
+                                          : entry.status === "partial"
+                                            ? `Calendar check was partial (${entry.detail ?? "one account failed"}).`
+                                            : "Calendar unavailable. Meeting preparation may be incomplete.";
+                                return entry.checkedAt
+                                  ? `${base} Last checked ${new Date(entry.checkedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}.`
+                                  : base;
+                              }
+                              const name =
+                                entry.source.charAt(0).toUpperCase() +
+                                entry.source.slice(1);
+                              return `${name}: ${entry.status.replace(/_/g, " ")}${entry.detail ? ` (${entry.detail})` : ""}`;
+                            })
+                            .join(" · ")}
+                        </span>
+                        <button
+                          className="text-button"
+                          disabled={briefBusy}
+                          onClick={() => void handleRunBriefing()}
+                          type="button"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+                    {healthySources.length > 0 && (
+                      <details className="muted">
+                        <summary>Source status</summary>
+                        <p>
+                          {healthySources
+                            .map(
+                              (entry) =>
+                                `${entry.source.charAt(0).toUpperCase()}${entry.source.slice(1)}: ${entry.status.replace(/_/g, " ")}${entry.detail ? ` (${entry.detail})` : ""}`,
+                            )
+                            .join(" · ")}
+                        </p>
+                      </details>
+                    )}
+                  </div>
+                );
+              })()}
+            {briefing.sections && briefing.sections.length > 0 ? (
+              <div className="briefing__sections">
+                {briefing.sections.map((section) => (
+                  <div className="briefing__section" key={section.kind}>
+                    <strong>{section.title}</strong>
+                    <ul>
+                      {section.items.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              briefing.priorities.length > 0 && (
+                <ol>
+                  {briefing.priorities.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ol>
+              )
+            )}
+            {visibleBriefingProposals.length > 0 && (
+              <ul aria-label="Suggested work" className="rows">
+                {visibleBriefingProposals.map((proposal) => (
+                  <li className="row row--top" key={proposal.id}>
+                    <span className="row__main">
+                      <strong>{proposal.objective}</strong>
+                      <small>
+                        For {proposal.targetAgentName} · {proposal.rationale} ·
+                        about {formatMoney(proposal.estimatedCostUsdCents)}
+                      </small>
+                      {proposal.status === "completed" &&
+                        proposal.resultSummary && (
+                          <small className="muted">
+                            <strong>Draft ready</strong> —{" "}
+                            {proposal.resultSummary}
+                          </small>
+                        )}
+                      {!proposal.targetAgentId &&
+                        proposal.status !== "completed" && (
+                          <small className="muted">
+                            No matching specialist is currently active.
+                          </small>
+                        )}
+                      {proposal.blockedReason && (
+                        <small className="status-banner" role="alert">
+                          {proposal.blockedReason}
+                        </small>
+                      )}
+                    </span>
+                    {proposal.status === "completed" ? (
+                      <button
+                        className="text-button"
+                        disabled={briefBusy}
+                        onClick={() => handleHideProposalResult(proposal.id)}
+                        type="button"
+                      >
+                        Hide
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          className="secondary-button"
+                          disabled={briefBusy || !proposal.targetAgentId}
+                          onClick={() => void handleApproveProposal(proposal)}
+                          type="button"
+                        >
+                          {proposal.status === "interrupted"
+                            ? "Review needed"
+                            : "Approve"}
+                        </button>
+                        <button
+                          className="text-button"
+                          disabled={briefBusy}
+                          onClick={() => handleDismissProposal(proposal.id)}
+                          type="button"
+                        >
+                          Dismiss
+                        </button>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        <NeedsYou inbox={inbox} />
 
         {rows.length > 0 && (
           <section aria-labelledby="schedules-heading" className="block">
@@ -329,8 +650,6 @@ export function AutomationsView({
           </section>
         )}
 
-        <NeedsYou inbox={inbox} />
-
         {schedules && rows.length === 0 && (
           <section aria-labelledby="ideas-heading" className="block">
             <header className="block__head">
@@ -352,6 +671,10 @@ export function AutomationsView({
                 </button>
               ))}
             </div>
+            <p className="muted" style={{ marginTop: "8px" }}>
+              Tip: you can also ask in any chat — for example, &ldquo;Every
+              weekday at 8am, tell me what needs a reply.&rdquo;
+            </p>
           </section>
         )}
 
@@ -385,7 +708,33 @@ export function AutomationsView({
           <WatchSettings inbox={inbox} />
           <details className="more-options" data-testid="specialists">
             <summary>Specialists</summary>
-            <PersistentAgentsPanel />
+            <PersistentAgentsPanel
+              externalBriefing={briefing}
+              externalDismissedProposalIds={dismissedProposalIds}
+              externalRunResults={delegationResults}
+              hideBriefingControls
+              onExternalBriefingChange={setBriefing}
+              onExternalDismissProposal={handleDismissProposal}
+              onExternalRunResult={(agentId, result) =>
+                setDelegationResults((current) => ({
+                  ...current,
+                  [agentId]: result,
+                }))
+              }
+              onExternalStatusMessage={setStatus}
+              refreshSignal={agentsRefreshSignal}
+            />
+          </details>
+          <details
+            className="more-options"
+            data-testid="coding-team-runs"
+            open={hasActiveCodingRun}
+          >
+            <summary>Coding team runs</summary>
+            <MissionControlView
+              embedded
+              {...(onOpenConversation ? { onOpenConversation } : {})}
+            />
           </details>
         </div>
       </section>

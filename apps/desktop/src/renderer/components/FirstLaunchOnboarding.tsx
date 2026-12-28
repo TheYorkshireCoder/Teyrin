@@ -308,6 +308,20 @@ export function FirstLaunchOnboarding({
 
   const connectList = (
     <ul className="onboarding-provider-list">
+      <li className="onboarding-provider onboarding-provider--guide">
+        <div className="onboarding-provider__top">
+          <span className="onboarding-provider__name">
+            <strong>Three easy ways to start</strong>
+            <span className="onboarding-provider__summary">
+              <strong>Try now:</strong> Teyrin hosted free starter (zero data
+              retention, £0 to start). <strong>Use a model I have:</strong>{" "}
+              connect an existing AI plan or API key (billed by your provider).{" "}
+              <strong>Run locally:</strong> use Ollama on {THIS_COMPUTER} (data
+              stays on this machine, free).
+            </span>
+          </span>
+        </div>
+      </li>
       {state.billingAvailable && !state.hasTeyrinPlan && (
         <li className="onboarding-provider">
           <div className="onboarding-provider__top">

@@ -121,6 +121,25 @@ interface CompanionApi {
         goalRunId: String,
         expectedCommitSha: String,
     ): MissionControlMergeResponseDto
+    suspend fun dismissMissionControlGoal(
+        creds: CompanionCredentials,
+        goalRunId: String,
+    ): MissionControlDismissResponseDto =
+        throw UnsupportedOperationException("Discard is unavailable.")
+    suspend fun getChiefOfStaff(creds: CompanionCredentials): ChiefOfStaffResponseDto =
+        ChiefOfStaffResponseDto()
+    suspend fun runChiefOfStaffBrief(creds: CompanionCredentials): ChiefOfStaffResponseDto =
+        throw UnsupportedOperationException("Daily brief is unavailable.")
+    suspend fun approveChiefOfStaffProposal(
+        creds: CompanionCredentials,
+        proposalId: String,
+    ): ChiefOfStaffApproveResponseDto =
+        throw UnsupportedOperationException("Daily brief is unavailable.")
+    suspend fun dismissChiefOfStaffProposal(
+        creds: CompanionCredentials,
+        proposalId: String,
+    ): ChiefOfStaffResponseDto =
+        throw UnsupportedOperationException("Daily brief is unavailable.")
     suspend fun getBuildRelease(creds: CompanionCredentials): BuildReleaseResponseDto
     suspend fun planBuild(creds: CompanionCredentials, request: BuildPlanRequestDto): BuildPlanResponseDto
     suspend fun startBuild(creds: CompanionCredentials, request: BuildStartRequestDto): BuildStartResponseDto
@@ -448,6 +467,52 @@ class OkHttpCompanionApi(
                     json.encodeToString(MissionControlMergeRequestDto(expectedCommitSha = expectedCommitSha))
                         .toRequestBody(jsonMediaType),
                 )
+                .build(),
+        )
+    }
+
+    override suspend fun dismissMissionControlGoal(
+        creds: CompanionCredentials,
+        goalRunId: String,
+    ): MissionControlDismissResponseDto {
+        val encodedGoal = encodePathSegment(goalRunId)
+        return executeJson(
+            authBuilder(creds, "/api/v1/mission-control/$encodedGoal/dismiss")
+                .post(ByteArray(0).toRequestBody(jsonMediaType))
+                .build(),
+        )
+    }
+
+    override suspend fun getChiefOfStaff(creds: CompanionCredentials): ChiefOfStaffResponseDto =
+        executeJson(authGet(creds, "/api/v1/chief-of-staff"))
+
+    override suspend fun runChiefOfStaffBrief(creds: CompanionCredentials): ChiefOfStaffResponseDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/chief-of-staff/brief")
+                .post(ByteArray(0).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    override suspend fun approveChiefOfStaffProposal(
+        creds: CompanionCredentials,
+        proposalId: String,
+    ): ChiefOfStaffApproveResponseDto {
+        val encodedId = encodePathSegment(proposalId)
+        return executeJson(
+            authBuilder(creds, "/api/v1/chief-of-staff/proposals/$encodedId/approve")
+                .post(ByteArray(0).toRequestBody(jsonMediaType))
+                .build(),
+        )
+    }
+
+    override suspend fun dismissChiefOfStaffProposal(
+        creds: CompanionCredentials,
+        proposalId: String,
+    ): ChiefOfStaffResponseDto {
+        val encodedId = encodePathSegment(proposalId)
+        return executeJson(
+            authBuilder(creds, "/api/v1/chief-of-staff/proposals/$encodedId/dismiss")
+                .post(ByteArray(0).toRequestBody(jsonMediaType))
                 .build(),
         )
     }

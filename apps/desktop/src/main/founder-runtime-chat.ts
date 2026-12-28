@@ -88,6 +88,7 @@ import {
 } from "./provider-profiles.js";
 import {
   GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE,
+  GoogleWorkspaceRouteBlockedError,
   filterGoogleWorkspaceCompliantProviders,
   formatGoogleWorkspaceBlockedMessage,
   isGoogleWorkspaceCompliantRoute,
@@ -536,13 +537,16 @@ async function* streamTimedChat(
       providerId: chat.routeId,
       reason: "non_compliant_provider",
     });
-    throw new TypeError(
-      formatGoogleWorkspaceBlockedMessage(
+    throw new GoogleWorkspaceRouteBlockedError({
+      code: "google_workspace_route_blocked",
+      message: formatGoogleWorkspaceBlockedMessage(
         googleBlockedProviderLabel(chat.routeId),
         chat.routeId,
         chat.modelId,
       ),
-    );
+      providerName: googleBlockedProviderLabel(chat.routeId),
+      reason: "non_compliant_provider",
+    });
   }
   const promptClassificationDecision = classifyUserPrompt(
     chat.prompt,
@@ -2991,7 +2995,12 @@ async function* streamTimedChat(
             throw new TypeError(NO_AI_CONNECTED_MESSAGE);
           }
           if (enforceGoogleIsolation) {
-            throw new TypeError(GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE);
+            throw new GoogleWorkspaceRouteBlockedError({
+              code: "google_workspace_no_eligible_provider",
+              message: GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE,
+              reason:
+                "None of your configured providers meet Google Workspace data-isolation rules.",
+            });
           }
           if (
             configured.length > 0 &&
@@ -3029,13 +3038,17 @@ async function* streamTimedChat(
             providerId: requestedRoute,
             reason: "non_compliant_provider",
           });
-          throw new TypeError(
-            formatGoogleWorkspaceBlockedMessage(
-              googleBlockedProviderLabel(requestedRoute),
-              requestedRoute,
-              blockedModel,
-            ),
+          const blockedMessage = formatGoogleWorkspaceBlockedMessage(
+            googleBlockedProviderLabel(requestedRoute),
+            requestedRoute,
+            blockedModel,
           );
+          throw new GoogleWorkspaceRouteBlockedError({
+            code: "google_workspace_route_blocked",
+            message: blockedMessage,
+            providerName: googleBlockedProviderLabel(requestedRoute),
+            reason: blockedMessage,
+          });
         }
         if (
           blockSubscriptionCli &&

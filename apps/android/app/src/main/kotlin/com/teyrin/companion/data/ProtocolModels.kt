@@ -517,8 +517,85 @@ data class MissionControlCampaignDto(
     val worktreeBranch: String? = null,
     val verificationPassed: Boolean? = null,
     val verificationSummary: String? = null,
+    val worktreeMissing: Boolean = false,
     val steps: List<MissionControlStepDto> = emptyList(),
     val updatedAt: String = "",
+)
+
+@Serializable
+data class MissionControlDismissResponseDto(
+    val ok: Boolean = false,
+    val goalRunId: String = "",
+    val removed: Boolean = false,
+)
+
+@Serializable
+data class ChiefOfStaffSectionDto(
+    val kind: String = "today",
+    val title: String = "",
+    val items: List<String> = emptyList(),
+)
+
+@Serializable
+data class ChiefOfStaffSourceCoverageDto(
+    val source: String = "",
+    val status: String = "unavailable",
+    val detail: String? = null,
+    val checkedAt: String? = null,
+    val windowLabel: String? = null,
+    val account: String? = null,
+)
+
+@Serializable
+data class ChiefOfStaffProposalDto(
+    val id: String = "",
+    val targetAgentId: String = "",
+    val targetAgentName: String = "",
+    val roleTemplate: String = "",
+    val objective: String = "",
+    val rationale: String = "",
+    val estimatedCostUsdCents: Int = 0,
+    val requiresOwnerApproval: Boolean = true,
+    val status: String? = null,
+    val blockedReason: String? = null,
+    val attemptId: String? = null,
+    val resultId: String? = null,
+    val resultSummary: String? = null,
+    val hidden: Boolean? = null,
+)
+
+@Serializable
+data class ChiefOfStaffBriefingDto(
+    val generatedAt: String = "",
+    val agentId: String? = null,
+    val headline: String? = null,
+    val summary: String = "",
+    val activeProjectCount: Int = 0,
+    val activeSpecialistCount: Int = 0,
+    val pendingInboxCount: Int = 0,
+    val spentTodayUsdCents: Int = 0,
+    val priorities: List<String> = emptyList(),
+    val sections: List<ChiefOfStaffSectionDto> = emptyList(),
+    val proposals: List<ChiefOfStaffProposalDto> = emptyList(),
+    val dismissedProposalIds: List<String> = emptyList(),
+    val usedAiSynthesis: Boolean = false,
+    val coverage: List<ChiefOfStaffSourceCoverageDto> = emptyList(),
+)
+
+@Serializable
+data class ChiefOfStaffResponseDto(
+    val briefing: ChiefOfStaffBriefingDto? = null,
+    val activeSpecialistCount: Int = 0,
+)
+
+@Serializable
+data class ChiefOfStaffApproveResponseDto(
+    val ok: Boolean = false,
+    val status: String? = null,
+    val summary: String = "",
+    val targetAgentName: String = "",
+    val blockedReason: String? = null,
+    val error: String? = null,
 )
 
 @Serializable
@@ -815,6 +892,9 @@ data class CompanionUiState(
     val isMissionControlDiffLoading: Boolean = false,
     val missionControlBusyGoalId: String? = null,
     val missionControlBusyStepKey: String? = null,
+    val chiefOfStaffBriefing: ChiefOfStaffBriefingDto? = null,
+    val chiefOfStaffActiveSpecialists: Int = 0,
+    val isChiefOfStaffBusy: Boolean = false,
     val buildRelease: BuildReleaseResponseDto? = null,
     val buildDownloadProgress: Map<String, Long> = emptyMap(),
     val isBuildReleaseLoading: Boolean = false,

@@ -515,6 +515,23 @@ export function MissionControlView({
     }
   }
 
+  async function handleDiscardCampaign(goalRunId: string) {
+    const orch = window.teyrin?.orchestrate;
+    if (!orch?.dismissGoalRun) return;
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    setBusyAction(`discard:${goalRunId}`);
+    try {
+      await orch.dismissGoalRun(goalRunId);
+      setSuccessBanner("Run discarded.");
+      await loadSnapshot();
+    } catch (error) {
+      setErrorBanner(errorMessage(error, "Could not discard this run."));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function handleApproveMerge() {
     if (!selectedCampaign) return;
     const orch = window.teyrin?.orchestrate;
@@ -573,8 +590,13 @@ export function MissionControlView({
         )
       : 0;
 
-  // Beside the schedules, a team with nothing to do takes no room at all.
-  if (embedded && !errorBanner && snapshot.campaigns.length === 0) return null;
+  if (embedded && !errorBanner && snapshot.campaigns.length === 0) {
+    return (
+      <p className="muted" data-testid="mission-control-empty-embedded">
+        No coding team runs right now.
+      </p>
+    );
+  }
 
   return (
     <section
@@ -741,7 +763,9 @@ export function MissionControlView({
                       {campaign.title}
                     </span>
                     <span className={statusPillTone(campaign.status)}>
-                      {formatStatusLabel(campaign.status)}
+                      {campaign.worktreeMissing
+                        ? "Folder removed"
+                        : formatStatusLabel(campaign.status)}
                     </span>
                   </div>
                   <div className="mission-control__campaign-meta">
@@ -775,6 +799,11 @@ export function MissionControlView({
                       <span className={statusPillTone(selectedCampaign.status)}>
                         {formatStatusLabel(selectedCampaign.status)}
                       </span>
+                      {selectedCampaign.worktreeMissing && (
+                        <span className="mission-control__pill mission-control__pill--warning">
+                          Folder removed — safe to discard
+                        </span>
+                      )}
                       <span>
                         Updated {relativeTime(selectedCampaign.updatedAt)}
                       </span>
@@ -822,7 +851,8 @@ export function MissionControlView({
                       </button>
                     )}
                     {selectedCampaign.status !== "completed" &&
-                      selectedCampaign.status !== "cancelled" && (
+                      selectedCampaign.status !== "cancelled" &&
+                      !selectedCampaign.worktreeMissing && (
                         <button
                           className="secondary-button"
                           disabled={busyAction !== null}
@@ -830,6 +860,27 @@ export function MissionControlView({
                           type="button"
                         >
                           Stop run
+                        </button>
+                      )}
+                    {selectedCampaign.status !== "running" &&
+                      selectedCampaign.status !== "verifying" &&
+                      selectedCampaign.status !== "planning" &&
+                      window.teyrin?.orchestrate?.dismissGoalRun && (
+                        <button
+                          className="text-button"
+                          data-testid="mc-discard-btn"
+                          disabled={busyAction !== null}
+                          onClick={() =>
+                            void handleDiscardCampaign(
+                              selectedCampaign.goalRunId,
+                            )
+                          }
+                          type="button"
+                        >
+                          {busyAction ===
+                          `discard:${selectedCampaign.goalRunId}`
+                            ? "Discarding…"
+                            : "Discard"}
                         </button>
                       )}
                   </div>
@@ -899,7 +950,7 @@ export function MissionControlView({
                   </p>
                 )}
 
-                {canApproveMerge && (
+                {canApproveMerge && !selectedCampaign.worktreeMissing && (
                   <div
                     className="mission-control__merge-bar"
                     data-testid="mc-merge-approval-bar"

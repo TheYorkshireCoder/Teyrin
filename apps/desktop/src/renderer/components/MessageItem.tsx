@@ -325,8 +325,10 @@ function MemorySavedChips({
 }
 
 function MemoryUsedPanel({
+  googleWorkspaceProtected = false,
   items,
 }: {
+  readonly googleWorkspaceProtected?: boolean;
   readonly items: readonly RichMemoryUsedItem[];
 }) {
   const [pinnedById, setPinnedById] = useState<
@@ -378,6 +380,12 @@ function MemoryUsedPanel({
       className="memory-used-panel"
       role="region"
     >
+      {googleWorkspaceProtected && (
+        <p className="memory-used-panel__note">
+          Existing saved preferences can shape replies here; nothing from this
+          Google Workspace chat is saved to memory or Cloud Sync.
+        </p>
+      )}
       <ul className="memory-used-list">
         {items.map((item) => {
           const isForgotten = Boolean(forgottenIds[item.recordId]);
@@ -453,7 +461,11 @@ function MemoryUsedPanel({
 
 export { formatToolStepLabel };
 
-export function isConfidentialRouteBlockError(message: string): boolean {
+export function isGoogleWorkspaceRouteBlockError(message: string): boolean {
+  return message.startsWith("Google Workspace data protection ");
+}
+
+function isConfidentialRouteBlockError(message: string): boolean {
   return /classified as confidential|see private files|no approved provider route|confidential data|not eligible for the scoped request data/iu.test(
     message,
   );
@@ -535,6 +547,8 @@ export interface MessageItemProps {
   readonly onApprovePlan?: (planSummary: string) => void;
   readonly onBranchFromMessage?: (messageId: string) => void;
   readonly currencyDisplay?: "GBP" | "USD";
+  readonly googleWorkspaceProtected?: boolean;
+  readonly onNewChat?: () => void;
   readonly onOpenMissionControl?: () => void;
   readonly onStopActiveRun?: () => void;
   readonly onRerunWithMode?: (mode: ChatMode) => void;
@@ -994,6 +1008,8 @@ export const MessageItem = memo(function MessageItem({
   onApprovePlan,
   onBranchFromMessage,
   currencyDisplay = "USD",
+  googleWorkspaceProtected = false,
+  onNewChat,
   onOpenMissionControl,
   onStopActiveRun,
   onRerunWithMode,
@@ -1602,6 +1618,38 @@ export const MessageItem = memo(function MessageItem({
               )}
             </div>
           </div>
+        ) : isGoogleWorkspaceRouteBlockError(visibleError.message) ? (
+          <div
+            className="msg__recovery-card"
+            data-testid="google-workspace-block-recovery"
+            role="alert"
+          >
+            <div className="msg__recovery-head">
+              <Icon name="lock" />
+              <span>Model blocked for Google Workspace protection</span>
+            </div>
+            <p className="msg__recovery-copy">{visibleError.message}</p>
+            <div className="msg__recovery-actions">
+              {onOpenModelsSettings && (
+                <button
+                  className="primary-button"
+                  onClick={onOpenModelsSettings}
+                  type="button"
+                >
+                  Choose an allowed model
+                </button>
+              )}
+              {onNewChat && (
+                <button
+                  className="secondary-button"
+                  onClick={onNewChat}
+                  type="button"
+                >
+                  New chat without Google data
+                </button>
+              )}
+            </div>
+          </div>
         ) : (
           <div className="msg__error" role="alert">
             <span>{visibleError.message}</span>
@@ -1927,7 +1975,10 @@ export const MessageItem = memo(function MessageItem({
         memoryUsedOpen &&
         message.memoryUsed &&
         message.memoryUsed.length > 0 && (
-          <MemoryUsedPanel items={message.memoryUsed} />
+          <MemoryUsedPanel
+            googleWorkspaceProtected={googleWorkspaceProtected}
+            items={message.memoryUsed}
+          />
         )}
     </article>
   );

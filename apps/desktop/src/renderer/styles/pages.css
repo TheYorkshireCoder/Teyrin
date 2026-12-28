@@ -1273,6 +1273,12 @@
   line-height: 1.55;
 }
 
+.briefing > h2 {
+  margin: 0;
+  font-size: var(--teyrin-text-base);
+  font-weight: 600;
+}
+
 .briefing > p,
 .briefing > ol {
   max-width: var(--teyrin-measure-read);
@@ -1281,6 +1287,26 @@
 
 .briefing > ol {
   padding-inline-start: 20px;
+}
+
+.briefing__sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.briefing__section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--teyrin-surface-sunken);
+}
+
+.briefing__section > ul {
+  margin: 0;
+  padding-inline-start: 18px;
 }
 
 /* Settings: one row per setting */

@@ -4,6 +4,28 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.25 (28 December 2026)
+
+### Added
+
+- **Quiet Chief of Staff & Automations overhaul (Desktop, Android `1.5.10`, iOS):**
+  - Reorganised Automations around a calm briefing card (`Today`, `Waiting on you`, `Open commitments`, `What moved`), clear `Needs you` approvals, scheduled tasks, and collapsed disclosures for `Watch`, `Specialists`, and `Coding team runs`, fixing Android's vertical `SectionLabel` spacing bug and adding a subtle Daily Brief button and sheet on iOS Home.
+  - Added read-only, Google-isolated specialist tooling (`specialist-tools.ts`, up to 3 observations / 5 attempts) with strict capability-based specialist routing and AI-synthesised briefings with deterministic offline fallback.
+  - Added conservative stale temp-run cleanup and manual **Discard** / **Clear stale** actions with confirmation dialogs, ensuring real user repositories are never deleted and missing-worktree runs cannot be merged or inflate badge counts.
+  - Added opt-in local follow-up commitment scanning (`monitors.commitments`, off by default) across eligible non-archived, non-isolated chats, tracking multiple open promises per conversation and resolving items only on explicit unique matches rather than absence from a scan.
+- **Per-source & per-account coverage honesty (`packages/founder-state`, `packages/companion-protocol`, `apps/desktop`, Android, iOS):**
+  - Checks Google and Microsoft mail and calendar independently with explicit per-source/per-account outcomes (`fresh`, `off`, `paused`, `never_checked`, `stale`, `partial`, `failed`, `unavailable`, `not_connected`, `demo`), surfacing consequence-first warnings with last-checked times and Retry actions, and refusing falsely quiet `"Everything is quiet today."` summaries when coverage is incomplete or approvals are waiting.
+- **Durable shared proposal execution & stale-dismiss protection (`apps/desktop`, Android, iOS):**
+  - Persists deterministic proposal IDs and durable pre-execution `claimed` records (with a 5-minute active-claim lease and restart reconciliation to `interrupted`) before running approved actions, rejecting stale overwrites of `claimed` or `completed` items, keeping finished drafts visible as `Draft ready` until explicitly hidden, and guarding mobile refreshes against stale responses across pairing/demo switches.
+- **Website & Connections parity:**
+  - Reached **48/48** parity on the Connections page against the desktop connector directory, added Slack, Asana, and HubSpot logos, updated `Connections` navigation across all 23 site pages, and refreshed README and site copy for the quiet Chief of Staff experience.
+
+### Fixed
+
+- **Google Workspace consent, routing, pagination & onboarding polish (`packages/google-connector`, `apps/desktop`):**
+  - Disabled `include_granted_scopes`, drove consent confirmation copy directly from exact requested scopes, widened calendar pagination (up to 250 active events / 10 pages with secondary calendar support and structured metadata headers), tightened implicit account-access detection so ordinary prompts no longer trigger Google isolation, and preserved typed route-blocked errors with recovery actions.
+  - Fixed calendar and connector result byte clamping (`<= 65,536` bytes with displayed/omitted counts), safe `ENOENT`/`ENOTDIR` checks during worktree cleanup, and refreshed first-launch onboarding with three clear starting options.
+
 ## 0.10.24 (28 December 2026)
 
 ### Added

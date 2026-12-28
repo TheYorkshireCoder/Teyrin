@@ -89,6 +89,7 @@ import {
 } from "./connector-tools.js";
 import {
   GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE,
+  GoogleWorkspaceRouteBlockedError,
   filterGoogleWorkspaceCompliantProviders,
   formatGoogleWorkspaceBlockedMessage,
   isGoogleWorkspaceCompliantRoute,
@@ -1283,6 +1284,14 @@ export async function assembleChatTurnToolsAndContext(
         guard();
         return google.listEvents(input, signal);
       },
+      ...(google.listEventsDetailed
+        ? {
+            listEventsDetailed: async (input, signal) => {
+              guard();
+              return google.listEventsDetailed!(input, signal);
+            },
+          }
+        : {}),
       readDrive: async (id, signal) => {
         guard();
         return google.readDrive(id, signal);
@@ -3096,9 +3105,12 @@ export async function assembleChatTurnToolsAndContext(
             }
             if (!definition) {
               if (googleIsolatedSubagent) {
-                throw new TypeError(
-                  GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE,
-                );
+                throw new GoogleWorkspaceRouteBlockedError({
+                  code: "google_workspace_no_eligible_provider",
+                  message: GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE,
+                  reason:
+                    "None of your configured providers meet Google Workspace data-isolation rules.",
+                });
               }
               if (blockedOnlySubscriptionClis) {
                 throw new TypeError(SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR);

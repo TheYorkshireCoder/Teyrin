@@ -99,6 +99,18 @@ export interface GoogleEventDraftV1 {
   readonly title: string;
 }
 
+export interface GoogleCalendarListResultV1 {
+  readonly calendarId: string;
+  readonly coveredUntil?: string;
+  readonly events: readonly GoogleCalendarEventV1[];
+  readonly pagesFetched: number;
+  readonly timeZone?: string;
+  readonly truncated: boolean;
+}
+
+const MAX_CALENDAR_LIST_LIMIT = 250;
+const MAX_CALENDAR_PAGES = 10;
+
 export class GoogleLiveClientV1 {
   readonly #token: GoogleAccessTokenSourceV1;
   readonly #timeoutMs: number;
@@ -165,36 +177,117 @@ export class GoogleLiveClientV1 {
     };
   }
 
-  /** Events overlapping a window, expanded into single occurrences. */
+  /** Events overlapping a window, expanded into single occurrences across pages. */
   async listEvents(input: {
     readonly calendarId?: string;
     readonly connectionId: string;
     readonly limit?: number;
+    readonly maxPages?: number;
     readonly query?: string;
     readonly signal?: AbortSignal;
     readonly timeMax: string;
     readonly timeMin: string;
   }): Promise<readonly GoogleCalendarEventV1[]> {
+    const detailed = await this.listEventsDetailed(input);
+    return detailed.events;
+  }
+
+  /**
+   * Paginates Google Calendar `events.list` across `nextPageToken` up to an
+   * explicit work limit, continuing past cancelled-only pages and reporting
+   * when results are truncated.
+   */
+  async listEventsDetailed(input: {
+    readonly calendarId?: string;
+    readonly connectionId: string;
+    readonly limit?: number;
+    readonly maxPages?: number;
+    readonly query?: string;
+    readonly signal?: AbortSignal;
+    readonly timeMax: string;
+    readonly timeMin: string;
+  }): Promise<GoogleCalendarListResultV1> {
+    const calendarId = providerId(input.calendarId ?? "primary");
+    const targetLimit = Math.min(
+      MAX_CALENDAR_LIST_LIMIT,
+      Math.max(1, (input.limit ?? MAX_CALENDAR_LIST_LIMIT) | 0),
+    );
+    const maxPages = Math.min(
+      MAX_CALENDAR_PAGES,
+      Math.max(1, (input.maxPages ?? MAX_CALENDAR_PAGES) | 0),
+    );
+    const timeMin = isoTime(input.timeMin);
+    const timeMax = isoTime(input.timeMax);
+    const query = input.query ? boundedText(input.query, 200) : undefined;
     const client = new calendar_v3.Calendar({
       auth: withToken(
         await this.#token(input.connectionId, [GOOGLE_SCOPES.calendar]),
       ),
     });
-    const response = await client.events.list(
-      {
-        calendarId: providerId(input.calendarId ?? "primary"),
-        maxResults: Math.min(250, (input.limit ?? 50) | 0 || 50),
-        orderBy: "startTime",
-        singleEvents: true,
-        timeMax: isoTime(input.timeMax),
-        timeMin: isoTime(input.timeMin),
-        ...(input.query ? { q: boundedText(input.query, 200) } : {}),
-      },
-      this.#options(input.signal),
-    );
-    return (response.data.items ?? [])
-      .filter((event) => event.id && event.status !== "cancelled")
-      .map(calendarEvent);
+
+    const events: GoogleCalendarEventV1[] = [];
+    let pageToken: string | undefined;
+    let pagesFetched = 0;
+    let timeZone: string | undefined;
+    let truncated = false;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      const response = await client.events.list(
+        {
+          calendarId,
+          maxResults: 250,
+          orderBy: "startTime",
+          singleEvents: true,
+          timeMax,
+          timeMin,
+          ...(query ? { q: query } : {}),
+          ...(pageToken ? { pageToken } : {}),
+        },
+        this.#options(input.signal),
+      );
+      pagesFetched += 1;
+      if (!timeZone && typeof response.data.timeZone === "string") {
+        timeZone = response.data.timeZone;
+      }
+      const items = response.data.items ?? [];
+      for (const item of items) {
+        if (!item.id || item.status === "cancelled") continue;
+        events.push(calendarEvent(item));
+        if (events.length >= targetLimit) {
+          truncated = Boolean(
+            response.data.nextPageToken ||
+            items.indexOf(item) < items.length - 1,
+          );
+          break;
+        }
+      }
+      if (events.length >= targetLimit) {
+        break;
+      }
+      const nextToken =
+        typeof response.data.nextPageToken === "string" &&
+        response.data.nextPageToken.trim().length > 0
+          ? response.data.nextPageToken
+          : undefined;
+      if (!nextToken) {
+        break;
+      }
+      if (page === maxPages - 1) {
+        truncated = true;
+        break;
+      }
+      pageToken = nextToken;
+    }
+
+    const lastEvent = events[events.length - 1];
+    return {
+      calendarId,
+      ...(truncated && lastEvent ? { coveredUntil: lastEvent.start } : {}),
+      events,
+      pagesFetched,
+      ...(timeZone ? { timeZone } : {}),
+      truncated,
+    };
   }
 
   /** Drive files whose name or content matches the words. */

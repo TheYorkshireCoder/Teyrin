@@ -14,14 +14,20 @@ import type { LocalStateProfileKeyProvider } from "@teyrin/local-state";
 
 import {
   GOOGLE_CONNECTOR_MANIFEST_V2,
+  GOOGLE_SCOPES,
+  GOOGLE_WRITE_SCOPES,
   GoogleConnectorAdapterV2,
   GoogleConnectorRepositoryV1,
+  GoogleLiveClientV1,
   createGoogleAuthorisationUrl,
   createGoogleOAuthClient,
+  describeRequestedGoogleScopes,
+  summarizeGrantedGoogleCapabilities,
   type GoogleCredentialCustodyV1,
   type GooglePrincipalAccountStoreV1,
   type GoogleReadTransportV1,
 } from "./index.js";
+import { OAuth2Client } from "google-auth-library";
 
 const NOW = new Date("2031-01-02T03:04:05.000Z");
 const SCOPE: CanonicalScopeV2 = {
@@ -229,6 +235,232 @@ test("Google OAuth helper accepts optional clientSecret and refresh-only clients
       }),
     /client secret/u,
   );
+});
+
+test("Google OAuth URL disables include_granted_scopes and builds accurate consent copy", () => {
+  const client = createGoogleOAuthClient({
+    clientId: "public-client.apps.googleusercontent.com",
+    redirectUri: "http://127.0.0.1:43127/oauth/callback",
+  });
+  const allScopes = [
+    GOOGLE_SCOPES.gmail,
+    GOOGLE_SCOPES.drive,
+    GOOGLE_SCOPES.calendar,
+    GOOGLE_WRITE_SCOPES.gmailCompose,
+    GOOGLE_WRITE_SCOPES.calendarEvents,
+  ];
+  const url = new URL(
+    createGoogleAuthorisationUrl({
+      client,
+      codeChallenge: "a".repeat(43),
+      scopes: allScopes,
+      state: "b".repeat(32),
+    }),
+  );
+  assert.equal(url.searchParams.get("include_granted_scopes"), "false");
+
+  const fullCopy = describeRequestedGoogleScopes(allScopes);
+  assert.match(fullCopy, /read Gmail, Drive and Calendar/u);
+  assert.match(fullCopy, /manage drafts/u);
+  assert.match(fullCopy, /send mail/u);
+  assert.match(fullCopy, /edit calendar events/u);
+
+  const readOnlyCopy = describeRequestedGoogleScopes([GOOGLE_SCOPES.gmail]);
+  assert.match(readOnlyCopy, /read Gmail/u);
+  assert.doesNotMatch(readOnlyCopy, /send mail/u);
+  assert.doesNotMatch(readOnlyCopy, /edit calendar events/u);
+
+  const partialCopy = describeRequestedGoogleScopes([
+    GOOGLE_SCOPES.calendar,
+    GOOGLE_WRITE_SCOPES.calendarEvents,
+  ]);
+  assert.match(partialCopy, /read Calendar and edit calendar events/u);
+  assert.doesNotMatch(partialCopy, /send mail/u);
+
+  const fullCap = summarizeGrantedGoogleCapabilities(allScopes);
+  assert.equal(fullCap.canReadGmail, true);
+  assert.equal(fullCap.canComposeGmail, true);
+  assert.equal(fullCap.canReadDrive, true);
+  assert.equal(fullCap.canReadCalendar, true);
+  assert.equal(fullCap.canEditCalendarEvents, true);
+  assert.deepEqual(fullCap.missingLabels, []);
+
+  const partialCap = summarizeGrantedGoogleCapabilities([
+    GOOGLE_SCOPES.gmail,
+    GOOGLE_SCOPES.calendar,
+  ]);
+  assert.equal(partialCap.canReadGmail, true);
+  assert.equal(partialCap.canComposeGmail, false);
+  assert.equal(partialCap.canReadDrive, false);
+  assert.equal(partialCap.canReadCalendar, true);
+  assert.equal(partialCap.canEditCalendarEvents, false);
+  assert.ok(partialCap.missingLabels.includes("read Google Drive"));
+  assert.ok(partialCap.missingLabels.includes("manage drafts, send mail"));
+  assert.ok(partialCap.missingLabels.includes("edit calendar events"));
+});
+
+test("GoogleLiveClientV1.listEventsDetailed paginates 0, 1, 50, 51, 251 events, cancelled-only page, recurring, DST and secondary calendar", async () => {
+  const originalRequest = OAuth2Client.prototype.request;
+  const makeClient = () =>
+    new GoogleLiveClientV1({
+      accessToken: async () => "test-access-token",
+    });
+
+  const makeEvent = (
+    index: number,
+    overrides: Record<string, unknown> = {},
+  ) => ({
+    end: { dateTime: "2027-03-28T02:30:00+01:00" },
+    id: `evt_${index}`,
+    start: { dateTime: "2027-03-28T00:30:00+00:00" },
+    status: "confirmed",
+    summary: `Event ${index}`,
+    ...overrides,
+  });
+
+  const scenarios: {
+    readonly calendarId?: string;
+    readonly expectedCount: number;
+    readonly expectedPages: number;
+    readonly expectedTruncated: boolean;
+    readonly name: string;
+    readonly pages: readonly Record<string, unknown>[][];
+  }[] = [
+    {
+      expectedCount: 0,
+      expectedPages: 1,
+      expectedTruncated: false,
+      name: "0 events",
+      pages: [[]],
+    },
+    {
+      expectedCount: 1,
+      expectedPages: 1,
+      expectedTruncated: false,
+      name: "1 event",
+      pages: [[makeEvent(1)]],
+    },
+    {
+      expectedCount: 50,
+      expectedPages: 1,
+      expectedTruncated: false,
+      name: "50 events",
+      pages: [Array.from({ length: 50 }, (_, i) => makeEvent(i + 1))],
+    },
+    {
+      expectedCount: 51,
+      expectedPages: 2,
+      expectedTruncated: false,
+      name: "51 events across two pages",
+      pages: [
+        Array.from({ length: 50 }, (_, i) => makeEvent(i + 1)),
+        [makeEvent(51)],
+      ],
+    },
+    {
+      expectedCount: 250,
+      expectedPages: 1,
+      expectedTruncated: true,
+      name: "251 events truncated at 250",
+      pages: [
+        Array.from({ length: 250 }, (_, i) => makeEvent(i + 1)),
+        [makeEvent(251)],
+      ],
+    },
+    {
+      expectedCount: 1,
+      expectedPages: 2,
+      expectedTruncated: false,
+      name: "cancelled-only first page continues to page 2",
+      pages: [
+        [makeEvent(1, { status: "cancelled" })],
+        [
+          makeEvent(2, {
+            end: { dateTime: "2027-03-28T03:00:00+01:00" },
+            recurringEventId: "series_1",
+            start: { dateTime: "2027-03-28T00:45:00Z" },
+            summary: "UK DST recurring check-in",
+          }),
+        ],
+      ],
+    },
+    {
+      calendarId: "team-calendar@group.calendar.google.com",
+      expectedCount: 1,
+      expectedPages: 1,
+      expectedTruncated: false,
+      name: "secondary calendarId",
+      pages: [[makeEvent(1, { summary: "Secondary calendar meeting" })]],
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    let callIndex = 0;
+    const seenRequests: {
+      readonly params?: Record<string, unknown>;
+      readonly url: string;
+    }[] = [];
+    OAuth2Client.prototype.request = (async (opts: {
+      params?: Record<string, unknown>;
+      url?: string | URL;
+    }) => {
+      const url = String(opts.url ?? "");
+      seenRequests.push({
+        ...(opts.params ? { params: opts.params } : {}),
+        url,
+      });
+      const items = scenario.pages[callIndex] ?? [];
+      const hasMore = callIndex < scenario.pages.length - 1;
+      callIndex += 1;
+      return {
+        data: {
+          items,
+          timeZone: "Europe/London",
+          ...(hasMore ? { nextPageToken: `token_${callIndex}` } : {}),
+        },
+        status: 200,
+      };
+    }) as typeof OAuth2Client.prototype.request;
+
+    try {
+      const result = await makeClient().listEventsDetailed({
+        ...(scenario.calendarId ? { calendarId: scenario.calendarId } : {}),
+        connectionId: "conn_1",
+        timeMax: "2027-03-29T00:00:00.000Z",
+        timeMin: "2027-03-27T00:00:00.000Z",
+      });
+      assert.equal(result.events.length, scenario.expectedCount, scenario.name);
+      assert.equal(result.pagesFetched, scenario.expectedPages, scenario.name);
+      assert.equal(result.truncated, scenario.expectedTruncated, scenario.name);
+      assert.equal(result.timeZone, "Europe/London", scenario.name);
+      assert.equal(
+        result.calendarId,
+        scenario.calendarId ?? "primary",
+        scenario.name,
+      );
+      if (scenario.expectedTruncated) {
+        assert.ok(result.coveredUntil, scenario.name);
+      }
+      if (scenario.calendarId) {
+        assert.ok(
+          seenRequests.every((req) =>
+            req.url.includes(encodeURIComponent(scenario.calendarId!)),
+          ),
+          scenario.name,
+        );
+      }
+      assert.ok(
+        seenRequests.every(
+          (req) =>
+            req.params?.["singleEvents"] === true ||
+            req.url.includes("singleEvents=true"),
+        ),
+        scenario.name,
+      );
+    } finally {
+      OAuth2Client.prototype.request = originalRequest;
+    }
+  }
 });
 
 function createFixture() {

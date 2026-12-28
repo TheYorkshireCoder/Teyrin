@@ -362,6 +362,100 @@ public struct LiveEvent: Codable, Sendable {
     public var payload: JSONValue?
 }
 
+public struct MissionControlCampaign: Codable, Equatable, Identifiable, Sendable {
+    public var goalRunId: String
+    public var conversationId: String?
+    public var projectId: String?
+    public var title: String
+    public var status: String
+    @Lenient public var activeConcurrency: Int
+    @Lenient public var maxConcurrency: Int
+    public var verifiedCommitSha: String?
+    public var baseBranch: String?
+    public var verificationSummary: String?
+    @Lenient public var worktreeMissing: Bool
+    @Lenient public var updatedAt: String
+    public var id: String { goalRunId }
+
+    public var isActivelyRunning: Bool {
+        ["running", "in_progress", "implementing", "verifying", "planning", "queued"]
+            .contains(status.lowercased()) || activeConcurrency > 0
+    }
+}
+
+public struct MissionControlResponse: Codable, Sendable {
+    @Lenient public var campaigns: [MissionControlCampaign]
+}
+
+public struct MissionControlDismissResponse: Codable, Sendable {
+    @Lenient public var ok: Bool
+    @Lenient public var goalRunId: String
+    @Lenient public var removed: Bool
+}
+
+public struct ChiefOfStaffSection: Codable, Equatable, Sendable {
+    @Lenient public var kind: String
+    @Lenient public var title: String
+    @Lenient public var items: [String]
+}
+
+public struct ChiefOfStaffSourceCoverage: Codable, Equatable, Sendable {
+    @Lenient public var source: String
+    @Lenient public var status: String
+    public var detail: String?
+    public var checkedAt: String?
+    public var windowLabel: String?
+    public var account: String?
+}
+
+public struct ChiefOfStaffProposal: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    @Lenient public var targetAgentId: String
+    @Lenient public var targetAgentName: String
+    @Lenient public var roleTemplate: String
+    @Lenient public var objective: String
+    @Lenient public var rationale: String
+    @Lenient public var estimatedCostUsdCents: Int
+    @Lenient public var requiresOwnerApproval: Bool
+    public var status: String?
+    public var blockedReason: String?
+    public var attemptId: String?
+    public var resultId: String?
+    public var resultSummary: String?
+    public var hidden: Bool?
+}
+
+public struct ChiefOfStaffBriefing: Codable, Equatable, Sendable {
+    @Lenient public var generatedAt: String
+    public var agentId: String?
+    public var headline: String?
+    @Lenient public var summary: String
+    @Lenient public var activeProjectCount: Int
+    @Lenient public var activeSpecialistCount: Int
+    @Lenient public var pendingInboxCount: Int
+    @Lenient public var spentTodayUsdCents: Int
+    @Lenient public var priorities: [String]
+    @Lenient public var sections: [ChiefOfStaffSection]
+    @Lenient public var proposals: [ChiefOfStaffProposal]
+    @Lenient public var dismissedProposalIds: [String]
+    @Lenient public var usedAiSynthesis: Bool
+    @Lenient public var coverage: [ChiefOfStaffSourceCoverage]
+}
+
+public struct ChiefOfStaffResponse: Codable, Equatable, Sendable {
+    public var briefing: ChiefOfStaffBriefing?
+    @Lenient public var activeSpecialistCount: Int
+}
+
+public struct ChiefOfStaffApproveResponse: Codable, Equatable, Sendable {
+    @Lenient public var ok: Bool
+    public var status: String?
+    @Lenient public var summary: String
+    @Lenient public var targetAgentName: String
+    public var blockedReason: String?
+    public var error: String?
+}
+
 extension Date {
     public var iso8601: String { formatted(.iso8601) }
 

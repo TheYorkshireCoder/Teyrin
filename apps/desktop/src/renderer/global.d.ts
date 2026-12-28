@@ -2254,6 +2254,7 @@ declare global {
     readonly worktreeBranch?: string;
     readonly verificationPassed?: boolean;
     readonly verificationSummary?: string;
+    readonly worktreeMissing?: boolean;
     readonly steps: readonly MissionControlStepView[];
     readonly updatedAt: string;
   }
@@ -2791,6 +2792,30 @@ declare global {
         readonly chiefOfStaffReview: (
           agentId?: string,
         ) => Promise<ChiefOfStaffBriefingView>;
+        readonly getLatestBriefing?: () => Promise<ChiefOfStaffBriefingView | null>;
+        readonly approveProposal?: (proposalId: string) => Promise<{
+          readonly blockedReason?: string;
+          readonly error?: string;
+          readonly ok: boolean;
+          readonly result?: PersistentAgentRunResultView;
+          readonly resultId?: string;
+          readonly status:
+            | "completed"
+            | "blocked"
+            | "interrupted"
+            | "failed"
+            | "already_claimed"
+            | "already_decided"
+            | "not_found";
+          readonly summary: string;
+          readonly targetAgentName: string;
+        }>;
+        readonly hideProposalResult?: (
+          proposalId: string,
+        ) => Promise<ChiefOfStaffBriefingView | null>;
+        readonly dismissProposal?: (
+          proposalId: string,
+        ) => Promise<ChiefOfStaffBriefingView | null>;
         readonly create: (
           input: CreatePersistentAgentInput,
         ) => Promise<PersistentAgentProfileView>;
@@ -4333,6 +4358,11 @@ declare global {
         readonly setUnknownPriceProviders?: (
           providerIds: readonly string[],
         ) => Promise<OrchestrationRoutesStateView>;
+        readonly dismissGoalRun?: (goalRunId: string) => Promise<{
+          readonly ok: true;
+          readonly goalRunId: string;
+          readonly removed: boolean;
+        }>;
         readonly stopGoalRun?: (goalRunId: string) => Promise<unknown>;
         readonly steer?: (input: {
           readonly note: string;
@@ -4685,6 +4715,7 @@ declare global {
     readonly intervalMinutes: number;
     readonly monitors: {
       readonly calendar: boolean;
+      readonly commitments?: boolean;
       readonly email: boolean;
       readonly github: boolean;
       readonly watchedUrls: readonly WatchedUrlMonitorGlobalView[];
@@ -4970,26 +5001,71 @@ declare global {
     readonly outputText: string;
   }
 
+  interface ChiefOfStaffSourceCoverageView {
+    readonly account?: string;
+    readonly checkedAt?: string;
+    readonly detail?: string;
+    readonly source: "inbox" | "calendar" | "commitments" | "specialists";
+    readonly status:
+      | "fresh"
+      | "ok"
+      | "off"
+      | "paused"
+      | "never_checked"
+      | "stale"
+      | "partial"
+      | "failed"
+      | "unavailable"
+      | "not_connected"
+      | "demo";
+    readonly windowLabel?: string;
+  }
+
   interface ChiefOfStaffDelegationProposalView {
+    readonly attemptId?: string;
+    readonly blockedReason?: string;
     readonly estimatedCostUsdCents: number;
+    readonly hidden?: boolean;
     readonly id: string;
     readonly objective: string;
     readonly rationale: string;
     readonly requiresOwnerApproval: true;
+    readonly resultId?: string;
+    readonly resultSummary?: string;
     readonly roleTemplate: PersistentAgentRoleTemplateId;
+    readonly status?:
+      | "pending"
+      | "claimed"
+      | "approved"
+      | "blocked"
+      | "interrupted"
+      | "dismissed"
+      | "completed"
+      | "failed";
     readonly targetAgentId?: string;
     readonly targetAgentName: string;
+  }
+
+  interface ChiefOfStaffBriefingSectionView {
+    readonly items: readonly string[];
+    readonly kind: "today" | "waiting" | "commitments" | "moved" | "decisions";
+    readonly title: string;
   }
 
   interface ChiefOfStaffBriefingView {
     readonly activeProjectCount: number;
     readonly activeSpecialistCount: number;
     readonly agentId?: string;
+    readonly coverage?: readonly ChiefOfStaffSourceCoverageView[];
+    readonly dismissedProposalIds?: readonly string[];
     readonly generatedAt: string;
+    readonly headline?: string;
     readonly pendingInboxCount: number;
     readonly priorities: readonly string[];
     readonly proposals: readonly ChiefOfStaffDelegationProposalView[];
+    readonly sections?: readonly ChiefOfStaffBriefingSectionView[];
     readonly spentTodayUsdCents: number;
     readonly summary: string;
+    readonly usedAiSynthesis?: boolean;
   }
 }

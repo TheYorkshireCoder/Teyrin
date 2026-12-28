@@ -164,6 +164,16 @@ function googleService(
       }),
     listEvents: (window, signal) =>
       client.listEvents({
+        ...(window.calendarId ? { calendarId: window.calendarId } : {}),
+        connectionId,
+        ...(window.query ? { query: window.query } : {}),
+        timeMax: window.to,
+        timeMin: window.from,
+        ...(signal ? { signal } : {}),
+      }),
+    listEventsDetailed: (window, signal) =>
+      client.listEventsDetailed({
+        ...(window.calendarId ? { calendarId: window.calendarId } : {}),
         connectionId,
         ...(window.query ? { query: window.query } : {}),
         timeMax: window.to,

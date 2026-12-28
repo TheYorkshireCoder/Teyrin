@@ -585,4 +585,14 @@ export class GoalRunStoreV1 {
       return cloneGoalRunState(next);
     });
   }
+
+  public async delete(goalRunId: string): Promise<boolean> {
+    return this.#serialize(async () => {
+      await this.#ensureLoaded();
+      const deleted = this.#runsById.delete(goalRunId);
+      if (!deleted) return false;
+      await this.#persist();
+      return true;
+    });
+  }
 }

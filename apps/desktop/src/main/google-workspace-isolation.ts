@@ -65,16 +65,56 @@ export const GOOGLE_WORKSPACE_BLOCKED_PROVIDER_REASONS: Readonly<
     "External CLI harnesses manage their own upstream model routing and training settings outside Teyrin's control.",
 };
 
+export const GOOGLE_WORKSPACE_ELIGIBLE_PROVIDER_LABELS = [
+  "Ollama (local)",
+  "OpenRouter (Zero Data Retention)",
+  "Anthropic API",
+  "OpenAI API",
+  "Teyrin plan",
+] as const;
+
 export const GOOGLE_WORKSPACE_NO_ELIGIBLE_PROVIDER_MESSAGE =
   "Google Workspace data protection requires a verified non-training or local model (Ollama, OpenRouter with Zero Data Retention, Anthropic API, OpenAI API, or a Teyrin plan). None is currently eligible in Settings -> Models & Keys.";
+
+export class GoogleWorkspaceRouteBlockedError extends TypeError {
+  public readonly code:
+    "google_workspace_route_blocked" | "google_workspace_no_eligible_provider";
+  public readonly providerName?: string;
+  public readonly reason: string;
+  public readonly eligibleProviders: readonly string[];
+  public readonly canStartFreshChat = true;
+
+  public constructor(input: {
+    readonly code:
+      | "google_workspace_route_blocked"
+      | "google_workspace_no_eligible_provider";
+    readonly eligibleProviders?: readonly string[];
+    readonly message: string;
+    readonly providerName?: string;
+    readonly reason: string;
+  }) {
+    super(input.message);
+    this.name = "GoogleWorkspaceRouteBlockedError";
+    this.code = input.code;
+    this.reason = input.reason;
+    this.eligibleProviders =
+      input.eligibleProviders ?? GOOGLE_WORKSPACE_ELIGIBLE_PROVIDER_LABELS;
+    if (input.providerName) this.providerName = input.providerName;
+  }
+}
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 const EXPLICIT_GOOGLE_WORKSPACE_PROMPT_RE =
   /\b(?:gmail|google\s+drive|google\s+calendar|google\s+workspace|google\s+docs?|google\s+sheets?|google\s+slides?)\b/iu;
 
-const IMPLICIT_MAIL_OR_CALENDAR_PROMPT_RE =
-  /\b(?:e-?mails?|inbox|calendar|meetings?|schedule|drive)\b/iu;
+/**
+ * Matches only genuine personal-account access intent (never ambiguous general
+ * phrases such as "drive to York", "draft a project schedule", or "organise
+ * meetings").
+ */
+const IMPLICIT_ACCOUNT_ACCESS_RE =
+  /\b(?:(?:check|search|read|find|open|list|summari[sz]e|reply\s+to|respond\s+to|forward|send|draft|save|compose|show|pull|look\s+up|create|add|book|schedule|move|reschedule)\s+(?:my|the)\s+(?:e-?mails?|inbox|unread\s+(?:e-?mails?|mail|messages?)|mail|calendar|agenda|schedule|meetings?|events?|drive|files?\s+in\s+drive)|my\s+(?:e-?mails?|inbox|unread\s+(?:mail|e-?mails?|messages?)|calendar|agenda|google\s+drive|drive\s+files?)|what(?:'s|s|\s+is|\s+are)\s+on\s+my\s+(?:calendar|schedule|agenda)|who\s+e-?mailed\s+me|any\s+new\s+(?:e-?mails?|mail|messages?\s+in\s+my\s+inbox)|in\s+my\s+(?:inbox|calendar|drive)|from\s+my\s+(?:inbox|e-?mail|calendar|drive))\b/iu;
 
 export function isGoogleWorkspaceToolName(toolName: string): boolean {
   return GOOGLE_WORKSPACE_TOOL_NAMES.has(toolName.trim().toLowerCase());
@@ -269,11 +309,14 @@ export function promptTargetsGoogleWorkspace(
   const otherConnected =
     options?.hasOtherMailConnected === true ||
     options?.hasOtherCalendarConnected === true;
-  if (!otherConnected && IMPLICIT_MAIL_OR_CALENDAR_PROMPT_RE.test(text)) {
+  if (!otherConnected && IMPLICIT_ACCOUNT_ACCESS_RE.test(text)) {
     return true;
   }
   return false;
 }
+
+export const promptRequestsGoogleWorkspaceAccount =
+  promptTargetsGoogleWorkspace;
 
 export function formatGoogleWorkspaceBlockedMessage(
   providerLabel: string,
@@ -282,7 +325,10 @@ export function formatGoogleWorkspaceBlockedMessage(
 ): string {
   const normalizedId = providerId?.trim().toLowerCase();
   if (normalizedId === "openrouter" && isOpenRouterFreeModelSlug(modelId)) {
-    return `Google Workspace data protection blocked free OpenRouter endpoint (${modelId}) because free endpoints may allow data collection or model training. Switch to a non-free OpenRouter model (Zero Data Retention), Ollama (local), Anthropic API, OpenAI API, or a Teyrin plan model to work with Gmail, Google Drive, or Google Calendar.`;
+    return `Google Workspace data protection blocked free OpenRouter endpoint (${modelId}) because free endpoints may allow data collection or model training. Switch to a non-free OpenRouter model (Zero Data Retention), Ollama (local), Anthropic API, OpenAI API, or a Teyrin plan model — or start a new chat without Google data.`;
   }
-  return `Google Workspace data protection blocked ${providerLabel} because it is not verified for Google Workspace Limited Use (zero AI model training). Switch to Ollama (local), OpenRouter (Zero Data Retention), Anthropic API, OpenAI API, or a Teyrin plan model to work with Gmail, Google Drive, or Google Calendar.`;
+  const reason = normalizedId
+    ? GOOGLE_WORKSPACE_BLOCKED_PROVIDER_REASONS[normalizedId]
+    : undefined;
+  return `Google Workspace data protection blocked ${providerLabel}${reason ? ` — ${reason}` : " because it is not verified for zero AI model training."} Switch to Ollama (local), OpenRouter (Zero Data Retention), Anthropic API, OpenAI API, or a Teyrin plan model — or start a new chat without Google data.`;
 }

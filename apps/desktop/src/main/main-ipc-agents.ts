@@ -440,6 +440,34 @@ export function registerPersistentAgentsIpc(ctx: MainIpcContext): void {
         optionalAgentId(agentId),
       ),
   );
+  secureHandle("teyrin:agents:chief-of-staff:latest", "workspace.read", () =>
+    requireFounderRuntime().persistentAgents.getLatestChiefOfStaffBriefing(),
+  );
+  secureHandle(
+    "teyrin:agents:chief-of-staff:approve-proposal",
+    "chat.stream",
+    (proposalId: unknown) =>
+      requireFounderRuntime().persistentAgents.approveChiefOfStaffProposal(
+        requireIdentifier(proposalId, "proposalId"),
+        { actor: "desktop" },
+      ),
+  );
+  secureHandle(
+    "teyrin:agents:chief-of-staff:hide-proposal-result",
+    "workspace.configure",
+    (proposalId: unknown) =>
+      requireFounderRuntime().persistentAgents.hideChiefOfStaffProposalResult(
+        requireIdentifier(proposalId, "proposalId"),
+      ),
+  );
+  secureHandle(
+    "teyrin:agents:chief-of-staff:dismiss-proposal",
+    "workspace.configure",
+    (proposalId: unknown) =>
+      requireFounderRuntime().persistentAgents.dismissChiefOfStaffProposal(
+        requireIdentifier(proposalId, "proposalId"),
+      ),
+  );
   secureHandle("teyrin:agents:delegate", "chat.stream", (input: unknown) =>
     requireFounderRuntime().persistentAgents.delegate(
       validateDelegateInput(input),

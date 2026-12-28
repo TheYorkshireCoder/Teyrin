@@ -5,6 +5,7 @@ struct HomeView: View {
     @Environment(AppStore.self) private var store
     @State private var isChatOpen = false
     @State private var isShowingSettings = false
+    @State private var isShowingDailyBrief = false
     @State private var search = ""
     @State private var renaming: ConversationSummary?
     @State private var newTitle = ""
@@ -32,6 +33,11 @@ struct HomeView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Settings", systemImage: "gearshape") { isShowingSettings = true }
                 }
+                if store.phase == .paired || store.phase == .demo {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Daily brief", systemImage: "sun.horizon") { isShowingDailyBrief = true }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("New chat", systemImage: "square.and.pencil") {
                         Button("New chat", systemImage: "square.and.pencil") { startChat() }
@@ -46,6 +52,7 @@ struct HomeView: View {
         }
         .foregroundStyle(Color.ink)
         .sheet(isPresented: $isShowingSettings) { SettingsView() }
+        .sheet(isPresented: $isShowingDailyBrief) { DailyBriefSheet() }
         .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newTitle)
             Button("Cancel", role: .cancel) {}
@@ -214,5 +221,133 @@ struct ConnectionBar: View {
         .background(Color.sunken, in: .rect(cornerRadius: 14))
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
+    }
+}
+
+private struct DailyBriefSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Daily brief") {
+                    if let briefing = store.chiefOfStaffBriefing {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let headline = briefing.headline, !headline.isEmpty {
+                                Text(headline).font(.headline)
+                            }
+                            Text(briefing.summary).font(.subheadline).foregroundStyle(Color.muted)
+                        }
+                        if !briefing.coverage.isEmpty {
+                            let warnings = briefing.coverage.filter { item in
+                                item.source != "specialists" &&
+                                item.status != "fresh" &&
+                                item.status != "ok" &&
+                                item.status != "demo" &&
+                                item.status != "not_connected"
+                            }
+                            if !warnings.isEmpty {
+                                let warningText = warnings.map { item -> String in
+                                    if item.source == "calendar" {
+                                        switch item.status {
+                                        case "off": return "Calendar check is turned off. Meeting preparation may be incomplete."
+                                        case "paused": return "Calendar check is paused. Meeting preparation may be incomplete."
+                                        case "never_checked": return "Calendar has not been checked yet. Meeting preparation may be incomplete."
+                                        case "stale": return "Calendar check is out of date. Meeting preparation may be incomplete."
+                                        case "partial": return "Calendar check was partial (\(item.detail ?? "one account failed"))."
+                                        default: return "Calendar unavailable. Meeting preparation may be incomplete."
+                                        }
+                                    }
+                                    return "\(item.source.capitalized): \(item.status.replacingOccurrences(of: "_", with: " "))"
+                                }.joined(separator: " · ")
+                                Text(warningText)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.danger)
+                            } else {
+                                let label = briefing.coverage.map { item in
+                                    "\(item.source.capitalized): \(item.status.replacingOccurrences(of: "_", with: " "))"
+                                }.joined(separator: " · ")
+                                Text("Checked — \(label)")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.muted)
+                            }
+                        }
+                        ForEach(briefing.sections.prefix(3), id: \.title) { section in
+                            if !section.items.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(section.title).font(.caption.weight(.semibold)).foregroundStyle(Color.muted)
+                                    ForEach(section.items.prefix(3), id: \.self) { item in
+                                        Text("• \(item)").font(.subheadline)
+                                    }
+                                }
+                            }
+                        }
+                        ForEach(briefing.proposals.filter { !briefing.dismissedProposalIds.contains($0.id) }) { proposal in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(proposal.objective).font(.subheadline)
+                                if proposal.status == "completed", let draft = proposal.resultSummary, !draft.isEmpty {
+                                    Text("Draft ready — \(draft)").font(.caption).foregroundStyle(Color.muted)
+                                }
+                                if let reason = proposal.blockedReason, !reason.isEmpty {
+                                    Text(reason).font(.caption).foregroundStyle(Color.danger)
+                                }
+                                if proposal.status != "completed" {
+                                    HStack {
+                                        Button("Approve") {
+                                            Task { await store.approveChiefOfStaffProposal(proposal) }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .disabled(store.isBriefBusy || (store.phase == .paired && store.connection != .connected))
+                                        Button("Dismiss") {
+                                            Task { await store.dismissChiefOfStaffProposal(proposal.id) }
+                                        }
+                                        .foregroundStyle(Color.muted)
+                                        .disabled(store.isBriefBusy || (store.phase == .paired && store.connection != .connected))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text("A calm snapshot of today, what is waiting, and what moved.")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.muted)
+                    }
+                    Button(store.isBriefBusy ? "Preparing…" : "Brief me") {
+                        Task { await store.runChiefOfStaffBrief() }
+                    }
+                    .disabled(store.isBriefBusy || (store.phase == .paired && store.connection != .connected))
+                }
+                if !store.codingRuns.isEmpty {
+                    Section("Coding runs") {
+                        ForEach(store.codingRuns) { run in
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(run.title).font(.subheadline).lineLimit(2)
+                                    Text(run.worktreeMissing ? "Folder removed — safe to discard" : run.status.replacingOccurrences(of: "_", with: " "))
+                                        .font(.caption)
+                                        .foregroundStyle(Color.muted)
+                                }
+                                Spacer()
+                                if !run.isActivelyRunning {
+                                    Button("Discard", role: .destructive) {
+                                        Task { await store.dismissCodingRun(run.goalRunId) }
+                                    }
+                                    .font(.caption)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Daily brief")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .task { await store.loadDailyBriefAndRuns() }
+        }
     }
 }

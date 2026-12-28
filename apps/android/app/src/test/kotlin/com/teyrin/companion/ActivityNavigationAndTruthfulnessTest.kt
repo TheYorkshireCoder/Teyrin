@@ -3,6 +3,10 @@ package com.teyrin.companion
 import com.teyrin.companion.data.ApprovalItemDto
 import com.teyrin.companion.data.BootstrapResponseDto
 import com.teyrin.companion.data.BriefingSummaryDto
+import com.teyrin.companion.data.ChiefOfStaffApproveResponseDto
+import com.teyrin.companion.data.ChiefOfStaffBriefingDto
+import com.teyrin.companion.data.ChiefOfStaffProposalDto
+import com.teyrin.companion.data.ChiefOfStaffResponseDto
 import com.teyrin.companion.data.BuildOperationDto
 import com.teyrin.companion.data.BuildReleaseResponseDto
 import com.teyrin.companion.data.CachedSnapshot
@@ -216,9 +220,46 @@ class ActivityNavigationAndTruthfulnessTest {
                     status = "completed",
                     activeConcurrency = 0,
                 ),
+                MissionControlCampaignDto(
+                    goalRunId = "g-stale-merge",
+                    title = "Deleted benchmark worktree",
+                    status = "awaiting_merge_approval",
+                    activeConcurrency = 0,
+                    verifiedCommitSha = "deadbeef1234",
+                    worktreeMissing = true,
+                ),
             ),
         )
         assertEquals(5, computeAutomationsBadgeCount(state))
+        assertEquals(false, com.teyrin.companion.ui.canApproveMerge(state.missionControlCampaigns.last()))
+    }
+
+    @Test
+    fun chiefOfStaffResponseDecodesCleanlyWithOptionalSections() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val raw = """
+            {
+              "briefing": {
+                "generatedAt": "2026-12-28T18:00:00Z",
+                "headline": "Everything is quiet today.",
+                "summary": "1 active specialist ready.",
+                "sections": [
+                  { "kind": "today", "title": "Today", "items": ["Check standup notes"] }
+                ],
+                "proposals": [
+                  { "id": "p1", "targetAgentId": "a1", "targetAgentName": "PA", "objective": "Summarise mail", "rationale": "Unread email", "estimatedCostUsdCents": 15, "requiresOwnerApproval": true }
+                ],
+                "usedAiSynthesis": true
+              },
+              "activeSpecialistCount": 1
+            }
+        """.trimIndent()
+        val parsed = json.decodeFromString<com.teyrin.companion.data.ChiefOfStaffResponseDto>(raw)
+        assertEquals(1, parsed.activeSpecialistCount)
+        assertEquals("Everything is quiet today.", parsed.briefing?.headline)
+        assertEquals("Today", parsed.briefing?.sections?.firstOrNull()?.title)
+        assertEquals("p1", parsed.briefing?.proposals?.firstOrNull()?.id)
+        assertEquals(true, parsed.briefing?.usedAiSynthesis)
     }
 
     @Test
@@ -381,6 +422,91 @@ class ActivityNavigationAndTruthfulnessTest {
     }
 
     @Test
+    fun round9ResetDemoBriefAndBlockedApprovalAreTruthful() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val socket = FakeSocket()
+        val prop = ChiefOfStaffProposalDto(
+            id = "prop_r9",
+            targetAgentId = "agent_pa",
+            targetAgentName = "Assistant",
+            roleTemplate = "personal_assistant",
+            objective = "Draft reply",
+            rationale = "Unread email",
+        )
+        val initialBrief = ChiefOfStaffBriefingDto(
+            generatedAt = "2026-12-28T18:00:00Z",
+            headline = "1 item waiting for your review.",
+            summary = "1 active specialist",
+            proposals = listOf(prop),
+        )
+        val api = MinimalFakeApi().apply {
+            chiefOfStaffResponse = ChiefOfStaffResponseDto(briefing = initialBrief, activeSpecialistCount = 1)
+            approveProposalResponse = ChiefOfStaffApproveResponseDto(
+                ok = false,
+                status = "blocked",
+                summary = "Specialist is paused.",
+                targetAgentName = "Assistant",
+                blockedReason = "Specialist is paused.",
+            )
+        }
+        val repo = CompanionRepository(
+            scope = childScope,
+            credentialStore = InMemoryCredStore(),
+            cacheStore = InMemoryCacheStore(),
+            api = api,
+            socket = socket,
+            cacheDir = File("build/tmp-test-r9-cos"),
+        )
+        repo.pairManual("https://teyrin-host.example.ts.net", "pair_" + "c".repeat(18), "Pixel 11")
+        childScope.advanceUntilIdle()
+
+        repo.refreshChiefOfStaff()
+        childScope.advanceUntilIdle()
+        assertEquals(initialBrief, repo.uiState.value.chiefOfStaffBriefing)
+
+        // Blocked approval keeps proposal visible and surfaces blockedReason as errorMessage.
+        repo.approveChiefOfStaffProposal("prop_r9")
+        childScope.advanceUntilIdle()
+        assertNull(repo.uiState.value.statusMessage)
+        assertEquals("Specialist is paused.", repo.uiState.value.errorMessage)
+        assertFalse(repo.uiState.value.chiefOfStaffBriefing?.dismissedProposalIds?.contains("prop_r9") == true)
+
+        // Unpair clears Chief of Staff state cleanly.
+        repo.unpair()
+        assertNull(repo.uiState.value.chiefOfStaffBriefing)
+        assertFalse(repo.uiState.value.isChiefOfStaffBusy)
+
+        // Demo brief counts waiting approvals/inbox items instead of claiming quiet.
+        repo.enterDemoMode()
+        repo.runChiefOfStaffBrief()
+        val demoBrief = repo.uiState.value.chiefOfStaffBriefing
+        assertNotNull(demoBrief)
+        if (repo.uiState.value.pendingApprovals.isNotEmpty() || repo.uiState.value.proactiveUnreadCount > 0) {
+            assertTrue(demoBrief!!.headline != "Everything is quiet today.")
+        }
+        repo.exitDemoMode()
+        assertNull(repo.uiState.value.chiefOfStaffBriefing)
+        assertFalse(repo.uiState.value.isChiefOfStaffBusy)
+
+        // Round 10: completed proposal decodes resultSummary and reports "Draft ready from ...".
+        val rawDone = """{"id":"prop_done","targetAgentId":"agent_pa","targetAgentName":"Assistant","status":"completed","resultSummary":"Draft email prepared."}"""
+        val decodedDone = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+            .decodeFromString<ChiefOfStaffProposalDto>(rawDone)
+        assertEquals("Draft email prepared.", decodedDone.resultSummary)
+        api.approveProposalResponse = ChiefOfStaffApproveResponseDto(
+            ok = true,
+            status = "completed",
+            summary = "Draft email prepared.",
+            targetAgentName = "Assistant",
+        )
+        repo.pairManual("https://teyrin-host.example.ts.net", "pair_" + "d".repeat(18), "Pixel 11")
+        childScope.advanceUntilIdle()
+        repo.approveChiefOfStaffProposal("prop_done")
+        childScope.advanceUntilIdle()
+        assertEquals("Draft ready from Assistant.", repo.uiState.value.statusMessage)
+    }
+
+    @Test
     fun zeroPermanentPhoneSideShellGrantCheck() {
         val normalApproval = ApprovalItemDto(
             approvalId = "a1",
@@ -464,6 +590,8 @@ class ActivityNavigationAndTruthfulnessTest {
         var bootstrapConversation: ConversationSummaryDto? = null
         var conversationDetail: ConversationDetailDto? = null
         var missionControlResponse = MissionControlResponseDto()
+        var chiefOfStaffResponse = ChiefOfStaffResponseDto()
+        var approveProposalResponse = ChiefOfStaffApproveResponseDto(ok = true, status = "completed", targetAgentName = "Assistant")
         var mergeCalls = 0
 
         override suspend fun pair(serverUrl: String, fingerprint: String, request: PairRequestDto) =
@@ -494,6 +622,10 @@ class ActivityNavigationAndTruthfulnessTest {
         }
 
         override suspend fun getProactiveInbox(creds: CompanionCredentials) = ProactiveInboxResponseDto()
+        override suspend fun getChiefOfStaff(creds: CompanionCredentials) = chiefOfStaffResponse
+        override suspend fun runChiefOfStaffBrief(creds: CompanionCredentials) = chiefOfStaffResponse
+        override suspend fun approveChiefOfStaffProposal(creds: CompanionCredentials, proposalId: String) = approveProposalResponse
+        override suspend fun dismissChiefOfStaffProposal(creds: CompanionCredentials, proposalId: String) = chiefOfStaffResponse
         override suspend fun getMissionControl(creds: CompanionCredentials) = missionControlResponse
         override suspend fun performMissionControlStepAction(
             creds: CompanionCredentials,

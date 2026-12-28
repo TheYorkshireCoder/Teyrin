@@ -29,6 +29,7 @@ import type {
   CompanionBuildStartResponseV1,
   CompanionChatCancelRequestV1,
   CompanionChatStartRequestV1,
+  CompanionChiefOfStaffResponseV1,
   CompanionCodeWorkspacesResponseV1,
   CompanionConnectionsResponseV1,
   CompanionConversationDetailV1,
@@ -38,6 +39,7 @@ import type {
   CompanionIncognitoAttachmentUploadRequestV1,
   CompanionIncognitoAttachmentUploadResponseV1,
   CompanionMissionControlDiffResponseV1,
+  CompanionMissionControlDismissResponseV1,
   CompanionMissionControlMergeResponseV1,
   CompanionMissionControlResponseV1,
   CompanionMissionControlStepActionResponseV1,
@@ -227,6 +229,34 @@ export interface CompanionRuntimeBridgeV1 {
     expectedCommitSha: string,
     context: { readonly deviceId: string },
   ): Promise<CompanionMissionControlMergeResponseV1>;
+  dismissMissionControlGoal?(
+    goalRunId: string,
+    context: { readonly deviceId: string },
+  ): Promise<CompanionMissionControlDismissResponseV1>;
+  getChiefOfStaff?(): Promise<CompanionChiefOfStaffResponseV1>;
+  runChiefOfStaffBrief?(): Promise<CompanionChiefOfStaffResponseV1>;
+  approveChiefOfStaffProposal?(
+    proposalId: string,
+    context: { readonly deviceId: string },
+  ): Promise<{
+    readonly ok: boolean;
+    readonly status?:
+      | "completed"
+      | "blocked"
+      | "interrupted"
+      | "failed"
+      | "already_claimed"
+      | "already_decided"
+      | "not_found";
+    readonly summary: string;
+    readonly targetAgentName: string;
+    readonly blockedReason?: string;
+    readonly resultId?: string;
+    readonly error?: string;
+  }>;
+  dismissChiefOfStaffProposal?(
+    proposalId: string,
+  ): Promise<CompanionChiefOfStaffResponseV1>;
   cancelChat(
     request: CompanionChatCancelRequestV1,
     context: { readonly deviceId: string },
@@ -1232,6 +1262,74 @@ export class CompanionServerV1 {
         return;
       }
 
+      const mcDismissMatch =
+        /^\/api\/v1\/mission-control\/([^/]+)\/dismiss$/u.exec(path);
+      if (method === "POST" && mcDismissMatch) {
+        if (!this.#bridge.dismissMissionControlGoal) {
+          sendJson(res, 503, { error: "Team runs are unavailable." });
+          return;
+        }
+        const goalRunId = decodeURIComponent(mcDismissMatch[1]!);
+        const result = await this.#bridge.dismissMissionControlGoal(goalRunId, {
+          deviceId: device.deviceId,
+        });
+        this.publishMissionControlChanged(goalRunId);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "GET" && path === "/api/v1/chief-of-staff") {
+        if (!this.#bridge.getChiefOfStaff) {
+          sendJson(res, 503, { error: "Daily brief is unavailable." });
+          return;
+        }
+        sendJson(res, 200, await this.#bridge.getChiefOfStaff());
+        return;
+      }
+
+      if (method === "POST" && path === "/api/v1/chief-of-staff/brief") {
+        if (!this.#bridge.runChiefOfStaffBrief) {
+          sendJson(res, 503, { error: "Daily brief is unavailable." });
+          return;
+        }
+        sendJson(res, 200, await this.#bridge.runChiefOfStaffBrief());
+        return;
+      }
+
+      const cosApproveMatch =
+        /^\/api\/v1\/chief-of-staff\/proposals\/([^/]+)\/approve$/u.exec(path);
+      if (method === "POST" && cosApproveMatch) {
+        if (!this.#bridge.approveChiefOfStaffProposal) {
+          sendJson(res, 503, { error: "Daily brief is unavailable." });
+          return;
+        }
+        const proposalId = decodeURIComponent(cosApproveMatch[1]!);
+        sendJson(
+          res,
+          200,
+          await this.#bridge.approveChiefOfStaffProposal(proposalId, {
+            deviceId: device.deviceId,
+          }),
+        );
+        return;
+      }
+
+      const cosDismissMatch =
+        /^\/api\/v1\/chief-of-staff\/proposals\/([^/]+)\/dismiss$/u.exec(path);
+      if (method === "POST" && cosDismissMatch) {
+        if (!this.#bridge.dismissChiefOfStaffProposal) {
+          sendJson(res, 503, { error: "Daily brief is unavailable." });
+          return;
+        }
+        const proposalId = decodeURIComponent(cosDismissMatch[1]!);
+        sendJson(
+          res,
+          200,
+          await this.#bridge.dismissChiefOfStaffProposal(proposalId),
+        );
+        return;
+      }
+
       if (method === "POST" && path === "/api/v1/incognito/clear") {
         if (!this.#bridge.clearIncognito) {
           sendJson(res, 503, { error: "Incognito clear is unavailable." });
@@ -1877,6 +1975,17 @@ export class CompanionServerV1 {
     } catch (error) {
       if (error instanceof CompanionRequestBusyError) {
         sendJson(res, 503, { error: error.message });
+        return;
+      }
+      if (
+        error instanceof Error &&
+        (error.message === "The worktree has been removed." ||
+          error.message === "The worktree is unavailable in this project.")
+      ) {
+        sendJson(res, 409, {
+          error:
+            "This coding run's temporary folder no longer exists. You can discard it.",
+        });
         return;
       }
       const status =

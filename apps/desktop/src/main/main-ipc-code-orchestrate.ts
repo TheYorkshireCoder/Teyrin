@@ -512,6 +512,16 @@ export function registerCodeAndOrchestrateIpc(ctx: MainIpcContext): void {
     },
   );
   secureHandle(
+    "teyrin:orchestrate:dismiss-goal-run",
+    "action.approve",
+    async (input: unknown) => {
+      const goalRunId = parseGoalRunIdInput(input);
+      const result = await requireFounderRuntime().dismissGoalRun(goalRunId);
+      getCompanionServer()?.publishMissionControlChanged(goalRunId);
+      return result;
+    },
+  );
+  secureHandle(
     "teyrin:orchestrate:pause-step",
     "action.approve",
     async (input: unknown) => {

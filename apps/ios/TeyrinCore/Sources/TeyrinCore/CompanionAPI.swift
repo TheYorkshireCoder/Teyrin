@@ -133,6 +133,30 @@ public final class CompanionAPI: Sendable {
         try await call("POST", "/api/v1/cloud-sync/handoff", [String: String]())
     }
 
+    public func missionControl() async throws -> MissionControlResponse {
+        try await call("GET", "/api/v1/mission-control")
+    }
+
+    public func dismissGoalRun(goalRunId: String) async throws -> MissionControlDismissResponse {
+        try await call("POST", "/api/v1/mission-control/\(Self.segment(goalRunId))/dismiss", [String: String]())
+    }
+
+    public func chiefOfStaff() async throws -> ChiefOfStaffResponse {
+        try await call("GET", "/api/v1/chief-of-staff")
+    }
+
+    public func runChiefOfStaffBrief() async throws -> ChiefOfStaffResponse {
+        try await call("POST", "/api/v1/chief-of-staff/brief", [String: String]())
+    }
+
+    public func approveChiefOfStaffProposal(id: String) async throws -> ChiefOfStaffApproveResponse {
+        try await call("POST", "/api/v1/chief-of-staff/proposals/\(Self.segment(id))/approve", [String: String]())
+    }
+
+    public func dismissChiefOfStaffProposal(id: String) async throws -> ChiefOfStaffResponse {
+        try await call("POST", "/api/v1/chief-of-staff/proposals/\(Self.segment(id))/dismiss", [String: String]())
+    }
+
     /// Saves a file the assistant made. What arrives must match the checksum
     /// the computer gives, or nothing is kept.
     public func download(_ artifact: ArtifactRef, into folder: URL) async throws -> URL {

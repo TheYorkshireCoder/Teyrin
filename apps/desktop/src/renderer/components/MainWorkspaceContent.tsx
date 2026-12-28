@@ -445,6 +445,7 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
           onMoveChatToPrivate={handleMoveChatToPrivate}
           onMoveChatToProject={handleMoveChatToProject}
           onOpenArtifact={handleOpenArtifact}
+          onNewChat={() => void startScopedChat(null)}
           onOpenCodeView={() => {
             setDestination("code");
           }}

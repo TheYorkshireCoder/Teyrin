@@ -20,11 +20,41 @@ public protocol Computer: Sendable {
     func setAutomation(_ id: String, enabled: Bool) async throws -> AutomationsResponse
     func download(_ artifact: ArtifactRef, into folder: URL) async throws -> URL
     func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse
+    func missionControl() async throws -> MissionControlResponse
+    func dismissGoalRun(goalRunId: String) async throws -> MissionControlDismissResponse
+    func chiefOfStaff() async throws -> ChiefOfStaffResponse
+    func runChiefOfStaffBrief() async throws -> ChiefOfStaffResponse
+    func approveChiefOfStaffProposal(id: String) async throws -> ChiefOfStaffApproveResponse
+    func dismissChiefOfStaffProposal(id: String) async throws -> ChiefOfStaffResponse
 }
 
 public extension Computer {
     func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse {
         throw PlainError("Cloud Sync handoff isn't supported by this computer yet. Update Teyrin on your computer.")
+    }
+
+    func missionControl() async throws -> MissionControlResponse {
+        MissionControlResponse(campaigns: [])
+    }
+
+    func dismissGoalRun(goalRunId: String) async throws -> MissionControlDismissResponse {
+        throw PlainError("Discarding coding runs isn't supported by this computer yet.")
+    }
+
+    func chiefOfStaff() async throws -> ChiefOfStaffResponse {
+        ChiefOfStaffResponse(briefing: nil, activeSpecialistCount: 0)
+    }
+
+    func runChiefOfStaffBrief() async throws -> ChiefOfStaffResponse {
+        throw PlainError("Daily brief isn't supported by this computer yet.")
+    }
+
+    func approveChiefOfStaffProposal(id: String) async throws -> ChiefOfStaffApproveResponse {
+        throw PlainError("Daily brief isn't supported by this computer yet.")
+    }
+
+    func dismissChiefOfStaffProposal(id: String) async throws -> ChiefOfStaffResponse {
+        throw PlainError("Daily brief isn't supported by this computer yet.")
     }
 }
 

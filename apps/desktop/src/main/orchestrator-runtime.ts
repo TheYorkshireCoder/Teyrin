@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { resolve, sep } from "node:path";
 
 import type * as TaskRuntimeModule from "@teyrin/task-runtime" with {
   "resolution-mode": "import",
@@ -257,6 +258,7 @@ export class DesktopOrchestratorRuntimeV1 {
     ) => void
   >();
   #reconciledOnStartup = false;
+  #prunedStaleTempOnce = false;
   readonly #startedAtMs = Date.now();
 
   public constructor(options: DesktopOrchestratorRuntimeOptionsV1 = {}) {
@@ -421,6 +423,10 @@ export class DesktopOrchestratorRuntimeV1 {
   public async listGoalRuns(): Promise<
     readonly TaskRuntimeModule.GoalRunStateV1[]
   > {
+    if (!this.#prunedStaleTempOnce) {
+      this.#prunedStaleTempOnce = true;
+      await this.pruneStaleTempGoalRuns().catch(() => 0);
+    }
     const [store, parallel] = await Promise.all([
       this.getGoalRunStore(),
       this.listParallelRuns(),
@@ -1191,6 +1197,96 @@ export class DesktopOrchestratorRuntimeV1 {
     return stopGoalRunImpl(this.#goalContext(), goalRunId, reason);
   }
 
+  /**
+   * Dismisses a coding team run from persisted history without ever touching
+   * the owner's main repository. Active runs are stopped first; safe worktrees
+   * inside `.teyrin-worktrees` are left untouched if already gone.
+   */
+  public async dismissGoalRun(goalRunId: string): Promise<boolean> {
+    if (this.#activeGoalRunners.has(goalRunId)) {
+      await this.stopGoalRun(goalRunId, "Discarded by owner.").catch(
+        () => undefined,
+      );
+    }
+    if (this.#activeParallelRuns.has(goalRunId)) {
+      await this.stopParallelRun(goalRunId, "Discarded by owner.").catch(
+        () => undefined,
+      );
+    }
+    const removedExternal = this.#externalGoalRuns.delete(goalRunId);
+    const [store, parallelStore] = await Promise.all([
+      this.getGoalRunStore(),
+      this.#getParallelRunStore(),
+    ]);
+    const removedGoal = await store.delete(goalRunId);
+    const removedParallel = await parallelStore.delete(goalRunId);
+    const removed = removedExternal || removedGoal || removedParallel;
+    if (removed) {
+      this.#lastParallelStepDiagnostics.delete(goalRunId);
+      this.#nativeRepairEscalationsUsed.delete(goalRunId);
+    }
+    return removed;
+  }
+
+  /**
+   * Removes orphaned runs whose repo or worktree lived strictly inside an OS
+   * temporary directory and no longer exists on disk. Never auto-removes runs
+   * pointing at real user repositories.
+   */
+  public async pruneStaleTempGoalRuns(): Promise<number> {
+    const [store, parallelStore] = await Promise.all([
+      this.getGoalRunStore(),
+      this.#getParallelRunStore(),
+    ]);
+    const goals = await store.list({ reload: true });
+    const parallels = await parallelStore.list();
+    let pruned = 0;
+
+    for (const goal of goals) {
+      if (
+        this.#activeGoalRunners.has(goal.goalRunId) ||
+        this.#externalGoalRuns.has(goal.goalRunId) ||
+        !goal.repoPath ||
+        !isOsTempPath(goal.repoPath)
+      ) {
+        continue;
+      }
+      if (goal.worktreePath && !isOsTempPath(goal.worktreePath)) {
+        continue;
+      }
+      const missingRepo = await isPathDefinitelyNotFound(goal.repoPath);
+      const missingWorktree = goal.worktreePath
+        ? await isPathDefinitelyNotFound(goal.worktreePath)
+        : true;
+      if (missingRepo && missingWorktree) {
+        if (await store.delete(goal.goalRunId)) {
+          pruned += 1;
+        }
+      }
+    }
+
+    for (const run of parallels) {
+      if (this.#activeParallelRuns.has(run.runId)) continue;
+      const candidateRepo = run.workspace?.repoPath;
+      const candidateWorktree = run.integrationWorktree?.worktreePath;
+      // Never auto-delete a run whose repo lives outside an OS temp directory
+      // (even if its temporary integration worktree was cleaned up).
+      if (!candidateRepo || !isOsTempPath(candidateRepo)) continue;
+      if (candidateWorktree && !isOsTempPath(candidateWorktree)) continue;
+      const missingRepo = await isPathDefinitelyNotFound(candidateRepo);
+      const missingWorktree = candidateWorktree
+        ? await isPathDefinitelyNotFound(candidateWorktree)
+        : true;
+      if (missingRepo && missingWorktree) {
+        if (await parallelStore.delete(run.runId)) {
+          pruned += 1;
+        }
+      }
+    }
+
+    return pruned;
+  }
+
   public async resumeGoalRun(
     goalRunId: string,
     input: DesktopGoalCampaignResumeInputV1 = {},
@@ -1425,5 +1521,28 @@ export class DesktopOrchestratorRuntimeV1 {
     input: DesktopParallelCampaignRunInputV1,
   ): Promise<TaskRuntimeModule.ParallelRunStateV1> {
     return runParallelCampaignImpl(this.#parallelContext(), input);
+  }
+}
+
+function isOsTempPath(candidatePath: string): boolean {
+  const normalized = resolve(candidatePath);
+  const sysTmp = resolve(tmpdir());
+  const prefixes = [
+    sysTmp.endsWith(sep) ? sysTmp : `${sysTmp}${sep}`,
+    "/tmp/",
+    "/private/tmp/",
+    "/var/folders/",
+    "/private/var/folders/",
+  ];
+  return prefixes.some((prefix) => normalized.startsWith(prefix));
+}
+
+async function isPathDefinitelyNotFound(targetPath: string): Promise<boolean> {
+  try {
+    await lstat(targetPath);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code === "ENOENT" || code === "ENOTDIR";
   }
 }

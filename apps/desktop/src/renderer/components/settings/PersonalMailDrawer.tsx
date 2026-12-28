@@ -557,8 +557,9 @@ export function PersonalMailDrawer({
               </strong>
               <p className="conn-drawer__hint">
                 Connect Gmail, Google Calendar, and Google Drive together in one
-                sign-in. Reading and drafting are automatic; sending email or
-                changing events always asks for your approval.
+                sign-in. Reading is automatic; drafting, sending email and
+                editing calendar events follow your approval settings. You can
+                untick individual permissions in Google&apos;s consent screen.
               </p>
               <p className="conn-drawer__hint">
                 Note: Google is currently reviewing Teyrin for general accounts.
@@ -621,10 +622,17 @@ export function PersonalMailDrawer({
                 Before opening your browser
               </div>
               <p className="conn-drawer__hint">
-                Teyrin will open Google in your default browser to connect{" "}
-                <strong>{includedGoogleServices.join(", ")}</strong>. Tokens
-                stay encrypted in {SECURE_STORAGE} and are never shared with
-                models.
+                Teyrin will open Google in your default browser to request
+                access to read{" "}
+                <strong>{includedGoogleServices.join(", ")}</strong>, manage
+                drafts, send mail and edit calendar events. You can decline any
+                permission. Teyrin checks your approval settings before it takes
+                an action and never replays a write automatically after
+                reconnecting. Tokens stay encrypted in {SECURE_STORAGE}.
+              </p>
+              <p className="conn-drawer__hint">
+                Setup steps: Browser opened → Account authorised → Tools
+                discovered → First read completed.
               </p>
 
               {googleNeedsSecret && (

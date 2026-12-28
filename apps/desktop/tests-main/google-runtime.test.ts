@@ -410,12 +410,12 @@ test("approvedGrantedScopes supports granular subsets and filters unapproved ext
       approvedGrantedScopes(
         "openid email https://www.googleapis.com/auth/drive",
       ),
-    /outside Teyrin's read-only policy/,
+    /outside Teyrin's approved Workspace policy/,
   );
   assert.throws(
     () =>
       approvedGrantedScopes("https://www.googleapis.com/auth/gmail.readonly"),
-    /outside Teyrin's read-only policy/,
+    /outside Teyrin's approved Workspace policy/,
   );
 });
 

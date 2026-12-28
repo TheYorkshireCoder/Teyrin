@@ -50,102 +50,170 @@ export function buildProactiveCollectors(deps: {
   readonly getDeveloperRuntime: () => DeveloperDesktopRuntime | undefined;
   readonly getGoogleRuntime: () => GoogleDesktopRuntime | undefined;
   readonly getMicrosoftRuntime: () => MicrosoftDesktopRuntime | undefined;
+  readonly getOpenCommitments?: () => readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly snippet: string;
+    readonly createdAt: string;
+  }[];
+  readonly getCommitmentScan?: () => {
+    readonly open: readonly {
+      readonly id: string;
+      readonly title: string;
+      readonly snippet: string;
+      readonly createdAt: string;
+    }[];
+    readonly resolvedIds: readonly string[];
+  };
 }): ProactiveCollectorsV1 {
+  const safeDetail = (error: unknown): string => {
+    const raw = error instanceof Error ? error.message : String(error ?? "");
+    return raw.replace(/\s+/gu, " ").trim().slice(0, 160) || "Check failed.";
+  };
   return {
     checkEmail: async (signal) => {
-      try {
-        const googleRuntime = deps.getGoogleRuntime();
-        const microsoftRuntime = deps.getMicrosoftRuntime();
-        const services = await connectedServices({
-          ...(googleRuntime ? { google: googleRuntime } : {}),
-          ...(microsoftRuntime ? { microsoft: microsoftRuntime } : {}),
-        });
-        const items: ProactiveCandidateItemV1[] = [];
-        // More is read than shown: most unread mail turns out not to matter.
-        const add = (
-          service: "google" | "microsoft",
-          hits: readonly {
-            readonly from: string;
-            readonly id: string;
-            readonly snippet: string;
-            readonly subject: string;
-          }[],
-        ) => {
-          const name = service === "google" ? "Gmail" : "Outlook";
-          let added = 0;
-          for (const hit of hits) {
-            const attention = mailAttention(hit);
-            if (attention === "skip" || added >= 5) continue;
-            added += 1;
-            const details = `From: ${hit.from}\nSubject: ${hit.subject}\nPreview: ${hit.snippet}`;
-            items.push({
-              draftedAction:
-                attention === "reply"
-                  ? {
-                      kind: "reply_email",
-                      label: "Draft a reply",
-                      prompt: `Help me review and draft a reply to this ${name} message:\n\n${details}`,
-                      requiresApproval: true,
-                    }
-                  : {
-                      kind: "open_chat",
-                      label: "Explain what it needs",
-                      prompt: `This automatic ${name} message may need something from me. Tell me what it is about, whether it looks genuine, and what to do next. Do not open its links.\n\n${details}`,
-                      requiresApproval: true,
-                    },
-              fingerprint: `email:${service}:${hit.id}`,
-              severity: "important",
-              source: "email",
-              summary: hit.snippet || `Unread message from ${hit.from}.`,
-              title: hit.subject || `Unread ${name} message`,
-            });
-          }
-        };
-        if (services.google) {
-          add(
-            "google",
-            await services.google
-              .searchMail(
-                "is:unread newer_than:1d -category:promotions -category:social -category:forums",
-                20,
-                signal,
-              )
-              .catch(() => []),
-          );
+      const items: ProactiveCandidateItemV1[] = [];
+      const outcomes: {
+        source: "email";
+        account?: string;
+        itemCount: number;
+        status: "fresh" | "partial" | "failed";
+        detail?: string;
+      }[] = [];
+      const googleRuntime = deps.getGoogleRuntime();
+      const microsoftRuntime = deps.getMicrosoftRuntime();
+      const services = await connectedServices({
+        ...(googleRuntime ? { google: googleRuntime } : {}),
+        ...(microsoftRuntime ? { microsoft: microsoftRuntime } : {}),
+      });
+      // More is read than shown: most unread mail turns out not to matter.
+      const add = (
+        service: "google" | "microsoft",
+        hits: readonly {
+          readonly from: string;
+          readonly id: string;
+          readonly snippet: string;
+          readonly subject: string;
+        }[],
+      ): number => {
+        const name = service === "google" ? "Gmail" : "Outlook";
+        let added = 0;
+        for (const hit of hits) {
+          const attention = mailAttention(hit);
+          if (attention === "skip" || added >= 5) continue;
+          added += 1;
+          const details = `From: ${hit.from}\nSubject: ${hit.subject}\nPreview: ${hit.snippet}`;
+          items.push({
+            draftedAction:
+              attention === "reply"
+                ? {
+                    kind: "reply_email",
+                    label: "Draft a reply",
+                    prompt: `Help me review and draft a reply to this ${name} message:\n\n${details}`,
+                    requiresApproval: true,
+                  }
+                : {
+                    kind: "open_chat",
+                    label: "Explain what it needs",
+                    prompt: `This automatic ${name} message may need something from me. Tell me what it is about, whether it looks genuine, and what to do next. Do not open its links.\n\n${details}`,
+                    requiresApproval: true,
+                  },
+            fingerprint: `email:${service}:${hit.id}`,
+            severity: "important",
+            source: "email",
+            summary: hit.snippet || `Unread message from ${hit.from}.`,
+            title: hit.subject || `Unread ${name} message`,
+          });
         }
-        if (services.microsoft) {
-          add(
-            "microsoft",
-            await services.microsoft
-              .searchMail("isRead:false", 20, signal)
-              .catch(() => []),
+        return added;
+      };
+      if (services.google) {
+        const account = services.google.account || "Google";
+        try {
+          const hits = await services.google.searchMail(
+            "is:unread newer_than:1d -category:promotions -category:social -category:forums",
+            20,
+            signal,
           );
+          const added = add("google", hits);
+          outcomes.push({
+            account,
+            itemCount: added,
+            source: "email",
+            status: "fresh",
+          });
+        } catch (error) {
+          outcomes.push({
+            account,
+            detail: safeDetail(error),
+            itemCount: 0,
+            source: "email",
+            status: "failed",
+          });
         }
-        return items;
-      } catch {
-        return [];
       }
+      if (services.microsoft) {
+        const account = services.microsoft.account || "Microsoft";
+        try {
+          const hits = await services.microsoft.searchMail(
+            "isRead:false",
+            20,
+            signal,
+          );
+          const added = add("microsoft", hits);
+          outcomes.push({
+            account,
+            itemCount: added,
+            source: "email",
+            status: "fresh",
+          });
+        } catch (error) {
+          outcomes.push({
+            account,
+            detail: safeDetail(error),
+            itemCount: 0,
+            source: "email",
+            status: "failed",
+          });
+        }
+      }
+      return { items, outcomes };
     },
     checkCalendar: async (signal) => {
-      try {
-        const googleRuntime = deps.getGoogleRuntime();
-        const microsoftRuntime = deps.getMicrosoftRuntime();
-        const services = await connectedServices({
-          ...(googleRuntime ? { google: googleRuntime } : {}),
-          ...(microsoftRuntime ? { microsoft: microsoftRuntime } : {}),
-        });
-        const now = new Date();
-        const horizon = new Date(now.getTime() + 2 * 60 * 60_000);
-        const window = {
-          from: now.toISOString(),
-          to: horizon.toISOString(),
-        };
-        const items: ProactiveCandidateItemV1[] = [];
-        if (services.google) {
-          const events = await services.google
-            .listEvents(window, signal)
-            .catch(() => []);
-          for (const ev of events.slice(0, 5)) {
+      const googleRuntime = deps.getGoogleRuntime();
+      const microsoftRuntime = deps.getMicrosoftRuntime();
+      const services = await connectedServices({
+        ...(googleRuntime ? { google: googleRuntime } : {}),
+        ...(microsoftRuntime ? { microsoft: microsoftRuntime } : {}),
+      });
+      const now = new Date();
+      const endOfToday = new Date(now);
+      endOfToday.setHours(23, 59, 59, 999);
+      const twelveHoursAhead = new Date(now.getTime() + 12 * 60 * 60_000);
+      const horizon =
+        endOfToday.getTime() >= twelveHoursAhead.getTime()
+          ? endOfToday
+          : twelveHoursAhead;
+      const window = {
+        from: now.toISOString(),
+        to: horizon.toISOString(),
+      };
+      const items: ProactiveCandidateItemV1[] = [];
+      const outcomes: {
+        source: "calendar";
+        account?: string;
+        windowFrom: string;
+        windowTo: string;
+        itemCount: number;
+        status: "fresh" | "partial" | "failed";
+        detail?: string;
+      }[] = [];
+      if (services.google) {
+        const account = services.google.account || "Google";
+        try {
+          const events = await services.google.listEvents(window, signal);
+          const slice = events.slice(0, 8);
+          for (const ev of slice) {
             items.push({
               draftedAction: {
                 kind: "open_chat",
@@ -160,12 +228,32 @@ export function buildProactiveCollectors(deps: {
               title: ev.title || "Upcoming meeting",
             });
           }
+          outcomes.push({
+            account,
+            itemCount: slice.length,
+            source: "calendar",
+            status: "fresh",
+            windowFrom: window.from,
+            windowTo: window.to,
+          });
+        } catch (error) {
+          outcomes.push({
+            account,
+            detail: safeDetail(error),
+            itemCount: 0,
+            source: "calendar",
+            status: "failed",
+            windowFrom: window.from,
+            windowTo: window.to,
+          });
         }
-        if (services.microsoft) {
-          const events = await services.microsoft
-            .listEvents(window, signal)
-            .catch(() => []);
-          for (const ev of events.slice(0, 5)) {
+      }
+      if (services.microsoft) {
+        const account = services.microsoft.account || "Microsoft";
+        try {
+          const events = await services.microsoft.listEvents(window, signal);
+          const slice = events.slice(0, 8);
+          for (const ev of slice) {
             items.push({
               draftedAction: {
                 kind: "open_chat",
@@ -180,11 +268,27 @@ export function buildProactiveCollectors(deps: {
               title: ev.title || "Upcoming meeting",
             });
           }
+          outcomes.push({
+            account,
+            itemCount: slice.length,
+            source: "calendar",
+            status: "fresh",
+            windowFrom: window.from,
+            windowTo: window.to,
+          });
+        } catch (error) {
+          outcomes.push({
+            account,
+            detail: safeDetail(error),
+            itemCount: 0,
+            source: "calendar",
+            status: "failed",
+            windowFrom: window.from,
+            windowTo: window.to,
+          });
         }
-        return items;
-      } catch {
-        return [];
       }
+      return { items, outcomes };
     },
     checkGithub: async (signal) => {
       try {
@@ -192,40 +296,121 @@ export function buildProactiveCollectors(deps: {
         const services = await connectedServices({
           ...(developerRuntime ? { developer: developerRuntime } : {}),
         });
-        if (!services.github || !developerRuntime) return [];
+        if (!services.github || !developerRuntime) {
+          return { items: [], outcomes: [] };
+        }
         const devState = await developerRuntime.getState();
         const approvedRepos = devState.github.repositories
           .filter((repo) => repo.approved && repo.readable)
           .slice(0, 3);
         const items: ProactiveCandidateItemV1[] = [];
+        let repoFailures = 0;
+        let lastErr = "";
         for (const repo of approvedRepos) {
-          const prs = await services.github
-            .listPullRequests(
+          try {
+            const prs = await services.github.listPullRequests(
               { repository: repo.displayName, state: "open" },
               signal,
-            )
-            .catch(() => []);
-          for (const pr of prs.slice(0, 3)) {
-            items.push({
-              draftedAction: {
-                kind: "review_pr",
-                label: "Review PR in Chat",
-                prompt: `Review open pull request #${pr.number} "${pr.title}" by ${pr.author} in ${repo.displayName} and highlight risks, bugs, and test gaps.`,
-                requiresApproval: true,
-              },
-              fingerprint: `github:pr:${repo.displayName}:${pr.number}`,
-              severity: "info",
-              source: "github",
-              summary: pr.body
-                ? pr.body.slice(0, 180)
-                : `Open PR #${pr.number} by ${pr.author} in ${repo.displayName}`,
-              title: `${repo.displayName} #${pr.number}: ${pr.title}`,
-            });
+            );
+            for (const pr of prs.slice(0, 3)) {
+              items.push({
+                draftedAction: {
+                  kind: "review_pr",
+                  label: "Review PR in Chat",
+                  prompt: `Review open pull request #${pr.number} "${pr.title}" by ${pr.author} in ${repo.displayName} and highlight risks, bugs, and test gaps.`,
+                  requiresApproval: true,
+                },
+                fingerprint: `github:pr:${repo.displayName}:${pr.number}`,
+                severity: "info",
+                source: "github",
+                summary: pr.body
+                  ? pr.body.slice(0, 180)
+                  : `Open PR #${pr.number} by ${pr.author} in ${repo.displayName}`,
+                title: `${repo.displayName} #${pr.number}: ${pr.title}`,
+              });
+            }
+          } catch (error) {
+            repoFailures += 1;
+            lastErr = safeDetail(error);
           }
         }
-        return items;
-      } catch {
-        return [];
+        const status: "fresh" | "partial" | "failed" =
+          repoFailures === 0
+            ? "fresh"
+            : repoFailures >= approvedRepos.length
+              ? "failed"
+              : "partial";
+        return {
+          items,
+          outcomes: [
+            {
+              ...(lastErr ? { detail: lastErr } : {}),
+              itemCount: items.length,
+              source: "github",
+              status,
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          items: [],
+          outcomes: [
+            {
+              detail: safeDetail(error),
+              itemCount: 0,
+              source: "github",
+              status: "failed",
+            },
+          ],
+        };
+      }
+    },
+    checkCommitments: async () => {
+      try {
+        const scan = deps.getCommitmentScan
+          ? deps.getCommitmentScan()
+          : {
+              open: deps.getOpenCommitments?.() ?? [],
+              resolvedIds: [],
+            };
+        const items = scan.open.slice(0, 5).map((entry) => ({
+          draftedAction: {
+            kind: "follow_up" as const,
+            label: "Follow up in chat",
+            prompt: `Help me follow up on this commitment from "${entry.title}":\n\n${entry.snippet}`,
+            requiresApproval: true,
+          },
+          fingerprint: `commitment:${entry.id}`,
+          severity: "info" as const,
+          source: "system" as const,
+          summary: entry.snippet.slice(0, 180),
+          title: `Open commitment: ${entry.title}`,
+        }));
+        return {
+          items,
+          outcomes: [
+            {
+              itemCount: items.length,
+              source: "commitments",
+              status: "fresh",
+            },
+          ],
+          resolvedFingerprints: scan.resolvedIds.map(
+            (id) => `commitment:${id}`,
+          ),
+        };
+      } catch (error) {
+        return {
+          items: [],
+          outcomes: [
+            {
+              detail: safeDetail(error),
+              itemCount: 0,
+              source: "commitments",
+              status: "failed",
+            },
+          ],
+        };
       }
     },
   };

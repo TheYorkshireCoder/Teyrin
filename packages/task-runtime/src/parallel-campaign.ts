@@ -698,6 +698,22 @@ export class ParallelRunStoreV1 {
       this.#runsById = updated;
     });
   }
+
+  public async delete(runId: string): Promise<boolean> {
+    await this.load();
+    return this.#serialize(async () => {
+      if (!this.#runsById.has(runId)) return false;
+      const updated = new Map(this.#runsById);
+      updated.delete(runId);
+      await this.#adapter.save({
+        version: PARALLEL_RUN_STATE_V1_SCHEMA_VERSION,
+        runs: [...updated.values()],
+        updatedAt: this.#now(),
+      });
+      this.#runsById = updated;
+      return true;
+    });
+  }
 }
 
 function assertNonNegativeFinite(value: number, field: string): void {

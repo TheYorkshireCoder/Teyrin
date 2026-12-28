@@ -147,6 +147,7 @@
         </a>
         <nav class="site-nav" aria-label="Primary navigation">
           <a href="/features">Features</a>
+          <a href="/connections" aria-current="page">Connections</a>
           <a href="/developers">Developers</a>
           <a href="/industries">Industries</a>
           <a href="/open-source">Open Source</a>
@@ -457,6 +458,26 @@
                 <li class="provider-pill">
                   <img
                     class="provider-logo"
+                    src="/img/logos/slack.svg"
+                    alt=""
+                    width="18"
+                    height="18"
+                    loading="lazy"
+                  />Slack†
+                </li>
+                <li class="provider-pill">
+                  <img
+                    class="provider-logo"
+                    src="/img/logos/asana.svg"
+                    alt=""
+                    width="18"
+                    height="18"
+                    loading="lazy"
+                  />Asana†
+                </li>
+                <li class="provider-pill">
+                  <img
+                    class="provider-logo"
                     src="/img/logos/jira.svg"
                     alt=""
                     width="18"
@@ -690,6 +711,16 @@
                 <li class="provider-pill">
                   <img
                     class="provider-logo"
+                    src="/img/logos/hubspot.svg"
+                    alt=""
+                    width="18"
+                    height="18"
+                    loading="lazy"
+                  />HubSpot†
+                </li>
+                <li class="provider-pill">
+                  <img
+                    class="provider-logo"
                     src="/img/logos/pipedrive.svg"
                     alt=""
                     width="18"
@@ -734,8 +765,9 @@
             *Google Workspace (Gmail, Google Drive and Google Calendar) is
             currently undergoing Google’s Data Access review (branding verified;
             available now with your own OAuth app or by requesting tester access
-            at <a href="mailto:hello@teyrin.app">hello@teyrin.app</a>). †Figma
-            and Canva require registering your own OAuth app with the provider.
+            at <a href="mailto:hello@teyrin.app">hello@teyrin.app</a>). †Slack,
+            Asana, HubSpot, Figma and Canva require registering your own OAuth
+            app (Client ID or token) with the provider in Custom MCP setup.
           </p>
         </div>
       </section>
@@ -789,12 +821,15 @@
           </div>
           <ul class="feature-grid">
             <li class="feature-card">
-              <h3>Browser sign-in with zero secret exposure</h3>
+              <h3>Clear separation of who receives what</h3>
               <p>
-                OAuth tokens and API keys stay encrypted in your operating
-                system’s keychain inside Teyrin’s main process. They are never
-                sent to AI models, chat transcripts, sandboxes or shell
-                commands.
+                <strong>Connected provider:</strong> receives only the sign-in
+                request and approved action.{" "}
+                <strong>Teyrin on your computer:</strong> keeps OAuth tokens and
+                API keys encrypted in your operating system’s keychain.{" "}
+                <strong>Your chosen AI model:</strong> receives only the task
+                text and tool results you permit — never your passwords, keys or
+                OAuth tokens.
               </p>
             </li>
             <li class="feature-card">

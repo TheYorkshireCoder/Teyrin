@@ -72,6 +72,81 @@ struct SettingsView: View {
                         }
                     }
                 }
+                if store.phase == .paired || store.phase == .demo {
+                    Section("Daily brief") {
+                        if let briefing = store.chiefOfStaffBriefing {
+                            VStack(alignment: .leading, spacing: 4) {
+                                if let headline = briefing.headline, !headline.isEmpty {
+                                    Text(headline).font(.headline)
+                                }
+                                Text(briefing.summary).font(.subheadline).foregroundStyle(Color.muted)
+                                if !briefing.coverage.isEmpty {
+                                    let label = briefing.coverage.map { item in
+                                        "\(item.source.capitalized): \(item.status.replacingOccurrences(of: "_", with: " "))"
+                                    }.joined(separator: " · ")
+                                    Text("Checked — \(label)")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.muted)
+                                }
+                            }
+                            ForEach(briefing.proposals.filter { !briefing.dismissedProposalIds.contains($0.id) }) { proposal in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(proposal.objective).font(.subheadline)
+                                    if proposal.status == "completed", let draft = proposal.resultSummary, !draft.isEmpty {
+                                        Text("Draft ready — \(draft)").font(.caption).foregroundStyle(Color.muted)
+                                    }
+                                    if let reason = proposal.blockedReason, !reason.isEmpty {
+                                        Text(reason).font(.caption).foregroundStyle(Color.danger)
+                                    }
+                                    if proposal.status != "completed" {
+                                        HStack {
+                                            Button("Approve") {
+                                                Task { await store.approveChiefOfStaffProposal(proposal) }
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .disabled(store.isBriefBusy)
+                                            Button("Dismiss") {
+                                                Task { await store.dismissChiefOfStaffProposal(proposal.id) }
+                                            }
+                                            .foregroundStyle(Color.muted)
+                                            .disabled(store.isBriefBusy)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text("A calm snapshot of today, what is waiting, and what moved.")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.muted)
+                        }
+                        Button(store.isBriefBusy ? "Preparing…" : "Brief me") {
+                            Task { await store.runChiefOfStaffBrief() }
+                        }
+                        .disabled(store.isBriefBusy || (store.phase == .paired && store.connection != .connected))
+                    }
+                    .task { await store.loadDailyBriefAndRuns() }
+                }
+                if !store.codingRuns.isEmpty {
+                    Section("Coding runs") {
+                        ForEach(store.codingRuns) { run in
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(run.title).font(.subheadline).lineLimit(2)
+                                    Text(run.worktreeMissing ? "Folder removed — safe to discard" : run.status.replacingOccurrences(of: "_", with: " "))
+                                        .font(.caption)
+                                        .foregroundStyle(Color.muted)
+                                }
+                                Spacer()
+                                if !run.isActivelyRunning {
+                                    Button("Discard", role: .destructive) {
+                                        Task { await store.dismissCodingRun(run.goalRunId) }
+                                    }
+                                    .font(.caption)
+                                }
+                            }
+                        }
+                    }
+                }
                 if !store.automations.isEmpty {
                     Section("Automations") {
                         ForEach(store.automations) { automation in

@@ -1896,4 +1896,156 @@ struct CloudSyncAndDirectAiTests {
         #expect(app4.chat.messages.contains(where: { $0.content.contains("VERIFIED_COMPUTER_HISTORY_99") }))
         #expect(app4.chat.messages.allSatisfy { !$0.content.contains(vaultAStreamMarker) })
     }
+
+    @Test("ChiefOfStaffResponse and MissionControlCampaign decode leniently including worktreeMissing")
+    func chiefOfStaffAndWorktreeMissingDecoding() throws {
+        let mcJson = #"{"campaigns":[{"goalRunId":"g1","title":"Old run","status":"awaiting_merge_approval","worktreeMissing":true}]}"#
+        let mc = try JSONDecoder().decode(MissionControlResponse.self, from: Data(mcJson.utf8))
+        #expect(mc.campaigns.count == 1)
+        #expect(mc.campaigns[0].worktreeMissing == true)
+        #expect(mc.campaigns[0].isActivelyRunning == false)
+
+        let briefJson = #"{"briefing":{"generatedAt":"2026-12-28T18:00:00Z","headline":"Calm day","summary":"1 specialist ready","sections":[{"kind":"today","title":"Today","items":["Standup"]}],"proposals":[{"id":"p1","targetAgentId":"a1","targetAgentName":"PA","objective":"Check mail","rationale":"Unread","estimatedCostUsdCents":10,"requiresOwnerApproval":true}],"usedAiSynthesis":true},"activeSpecialistCount":1}"#
+        let cos = try JSONDecoder().decode(ChiefOfStaffResponse.self, from: Data(briefJson.utf8))
+        #expect(cos.activeSpecialistCount == 1)
+        #expect(cos.briefing?.headline == "Calm day")
+        #expect(cos.briefing?.sections.first?.title == "Today")
+        #expect(cos.briefing?.proposals.first?.id == "p1")
+        #expect(cos.briefing?.usedAiSynthesis == true)
+    }
+
+    @Test("Round 9 Blocker 1: unpair and leaveDemo clear brief/runs, late reply discarded, Demo counts approvals, blocked approval stays truthful")
+    @MainActor
+    func round9ChiefOfStaffResetGenerationAndTruthfulness() async throws {
+        final class FakeVault: CredentialStore, @unchecked Sendable {
+            var creds: Credentials?
+            var cloud = CloudAccountVault()
+            func load() -> Credentials? { creds }
+            func save(_ credentials: Credentials) throws { creds = credentials }
+            func clear() { creds = nil }
+            func loadCloudAccount() -> CloudAccountVault { cloud }
+            func saveCloudAccount(_ account: CloudAccountVault) throws { cloud = account }
+            func clearCloudAccount() { cloud = CloudAccountVault() }
+        }
+        final class DelayedBriefComputer: Computer, @unchecked Sendable {
+            private let lock = NSLock()
+            private var cont: CheckedContinuation<ChiefOfStaffResponse, Never>?
+            var approveResponse: ChiefOfStaffApproveResponse = try! JSONDecoder().decode(
+                ChiefOfStaffApproveResponse.self,
+                from: Data(#"{"ok":false,"status":"blocked","summary":"Paused","targetAgentName":"PA","blockedReason":"Specialist is paused"}"#.utf8)
+            )
+            func waitForBriefCall() async {
+                while true {
+                    let ready = lock.withLock { cont != nil }
+                    if ready { return }
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            func resolveBrief(_ response: ChiefOfStaffResponse) {
+                let c = lock.withLock { () -> CheckedContinuation<ChiefOfStaffResponse, Never>? in
+                    let tmp = cont; cont = nil; return tmp
+                }
+                c?.resume(returning: response)
+            }
+            func bootstrap() async throws -> Bootstrap {
+                let raw = #"{"hostName":"Computer A","protocolVersion":"1","models":[],"conversations":[],"projects":[],"pendingApprovals":[],"automations":[],"bypassPermissions":false,"latestSeq":0}"#
+                return try JSONDecoder().decode(Bootstrap.self, from: Data(raw.utf8))
+            }
+            func renewToken() async throws -> TokenRenewal { throw PlainError("unused") }
+            func conversation(_ id: String) async throws -> ConversationDetail { throw PlainError("unused") }
+            func rename(_ id: String, title: String) async throws {}
+            func pin(_ id: String, _ pinned: Bool) async throws {}
+            func delete(_ id: String) async throws {}
+            func startChat(_ chat: ChatStart) async throws -> ChatStarted { throw PlainError("unused") }
+            func cancelChat(runId: String) async throws {}
+            func clearIncognito(_ id: String) async throws {}
+            func upload(_ upload: AttachmentUpload, incognito: Bool) async throws -> AttachmentUploaded { throw PlainError("unused") }
+            func selectProject(_ id: String) async throws -> ProjectsResponse { throw PlainError("unused") }
+            func decide(_ approval: Approval, _ decision: ApprovalDecision) async throws {}
+            func setBypassPermissions(_ enabled: Bool) async throws -> BypassPermissions { throw PlainError("unused") }
+            func setAutomation(_ id: String, enabled: Bool) async throws -> AutomationsResponse { throw PlainError("unused") }
+            func download(_ artifact: ArtifactRef, into folder: URL) async throws -> URL { throw PlainError("unused") }
+            func chiefOfStaff() async throws -> ChiefOfStaffResponse {
+                ChiefOfStaffResponse(briefing: nil, activeSpecialistCount: 1)
+            }
+            func runChiefOfStaffBrief() async throws -> ChiefOfStaffResponse {
+                await withCheckedContinuation { c in lock.withLock { cont = c } }
+            }
+            func approveChiefOfStaffProposal(id: String) async throws -> ChiefOfStaffApproveResponse {
+                approveResponse
+            }
+            func missionControl() async throws -> MissionControlResponse {
+                let raw = #"{"campaigns":[{"goalRunId":"g1","title":"Run A","status":"paused","worktreeMissing":false}]}"#
+                return try JSONDecoder().decode(MissionControlResponse.self, from: Data(raw.utf8))
+            }
+            func updates(lastSequence: @escaping @Sendable () async -> Int) -> AsyncStream<LiveUpdate> {
+                AsyncStream { $0.yield(.connected) }
+            }
+            func stop() {}
+        }
+
+        let suite = "teyrin-r9-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(true, forKey: "hasRun")
+        let vault = FakeVault()
+        vault.creds = Credentials(serverUrl: "https://comp-a.ts.net", accessToken: "tok", deviceId: "comp-a", hostName: "Computer A", fingerprint: "fp")
+        let delayed = DelayedBriefComputer()
+        let store = AppStore(vault: vault, defaults: defaults, appVersion: "1.0.0", connect: { _ in delayed })
+        store.activate()
+        try await Task.sleep(for: .milliseconds(30))
+
+        // Start a brief request on Computer A, then unpair before it returns.
+        let briefTask = Task { await store.runChiefOfStaffBrief() }
+        await delayed.waitForBriefCall()
+        store.unpair()
+        #expect(store.phase == .unpaired)
+        #expect(store.chiefOfStaffBriefing == nil)
+        #expect(store.codingRuns.isEmpty)
+        #expect(store.isBriefBusy == false)
+
+        let staleResponse = try JSONDecoder().decode(
+            ChiefOfStaffResponse.self,
+            from: Data(#"{"briefing":{"generatedAt":"2026-12-28T18:00:00Z","headline":"STALE COMPUTER A","summary":"Leak","sections":[],"proposals":[],"dismissedProposalIds":[],"coverage":[]},"activeSpecialistCount":1}"#.utf8)
+        )
+        delayed.resolveBrief(staleResponse)
+        await briefTask.value
+        #expect(store.chiefOfStaffBriefing == nil)
+
+        // Demo brief must count waiting approvals honestly and leaveDemo clears state.
+        store.startDemo()
+        await store.runChiefOfStaffBrief()
+        if !store.approvals.isEmpty {
+            #expect(store.chiefOfStaffBriefing?.headline != "Everything is quiet today.")
+        }
+        store.leaveDemo()
+        #expect(store.chiefOfStaffBriefing == nil)
+        #expect(store.codingRuns.isEmpty)
+        #expect(store.isBriefBusy == false)
+
+        // Truthful blocked approval surfaces blockedReason instead of "has it".
+        vault.creds = Credentials(serverUrl: "https://comp-a.ts.net", accessToken: "tok", deviceId: "comp-a", hostName: "Computer A", fingerprint: "fp")
+        let store2 = AppStore(vault: vault, defaults: defaults, appVersion: "1.0.0", connect: { _ in delayed })
+        store2.activate()
+        try await Task.sleep(for: .milliseconds(30))
+        let prop = try JSONDecoder().decode(
+            ChiefOfStaffProposal.self,
+            from: Data(#"{"id":"prop_1","targetAgentId":"a1","targetAgentName":"PA","objective":"Check mail","rationale":"Unread","estimatedCostUsdCents":10,"requiresOwnerApproval":true}"#.utf8)
+        )
+        await store2.approveChiefOfStaffProposal(prop)
+        #expect(store2.notice == "Specialist is paused")
+
+        // Round 10: completed proposal toast says "Draft ready from ..." and resultSummary decodes.
+        let completedProp = try JSONDecoder().decode(
+            ChiefOfStaffProposal.self,
+            from: Data(#"{"id":"prop_done","targetAgentId":"a1","targetAgentName":"PA","objective":"Draft reply","rationale":"Unread","estimatedCostUsdCents":10,"requiresOwnerApproval":true,"status":"completed","resultSummary":"Draft reply ready for review."}"#.utf8)
+        )
+        #expect(completedProp.resultSummary == "Draft reply ready for review.")
+        delayed.approveResponse = try JSONDecoder().decode(
+            ChiefOfStaffApproveResponse.self,
+            from: Data(#"{"ok":true,"status":"completed","summary":"Draft reply ready for review.","targetAgentName":"PA"}"#.utf8)
+        )
+        await store2.approveChiefOfStaffProposal(completedProp)
+        #expect(store2.notice == "Draft ready from PA.")
+        defaults.removePersistentDomain(forName: suite)
+    }
 }

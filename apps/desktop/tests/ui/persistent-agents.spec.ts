@@ -262,6 +262,7 @@ test("Specialists & Chief of Staff: template creation, briefing & approved deleg
                 (entry) => entry.status === "active",
               ).length,
               agentId: agentId ?? "agent-cos",
+              dismissedProposalIds: [] as string[],
               generatedAt: new Date().toISOString(),
               pendingInboxCount: 3,
               priorities: [
@@ -296,6 +297,9 @@ test("Specialists & Chief of Staff: template creation, briefing & approved deleg
               summary:
                 "2 active projects and 3 inbox items need attention today.",
             };
+            (
+              window as unknown as { __mockBriefing?: typeof briefing }
+            ).__mockBriefing = briefing;
             activity.unshift({
               agentId: briefing.agentId,
               agentName: "Executive Chief of Staff",
@@ -307,6 +311,102 @@ test("Specialists & Chief of Staff: template creation, briefing & approved deleg
               summary: briefing.summary,
             });
             return briefing;
+          },
+          getLatestBriefing: async () =>
+            (window as unknown as { __mockBriefing?: unknown })
+              .__mockBriefing ?? null,
+          dismissProposal: async (proposalId: string) => {
+            const b = (
+              window as unknown as {
+                __mockBriefing?: { dismissedProposalIds: string[] };
+              }
+            ).__mockBriefing;
+            if (b && !b.dismissedProposalIds.includes(proposalId)) {
+              b.dismissedProposalIds.push(proposalId);
+            }
+            return b ?? null;
+          },
+          hideProposalResult: async (proposalId: string) => {
+            const b = (
+              window as unknown as {
+                __mockBriefing?: { dismissedProposalIds: string[] };
+              }
+            ).__mockBriefing;
+            if (b && !b.dismissedProposalIds.includes(proposalId)) {
+              b.dismissedProposalIds.push(proposalId);
+            }
+            return b ?? null;
+          },
+          approveProposal: async (proposalId: string) => {
+            const b = (
+              window as unknown as {
+                __mockBriefing?: {
+                  agentId: string;
+                  dismissedProposalIds: string[];
+                  proposals: {
+                    id: string;
+                    objective: string;
+                    targetAgentId?: string;
+                    targetAgentName: string;
+                  }[];
+                };
+              }
+            ).__mockBriefing;
+            const proposal = b?.proposals.find((p) => p.id === proposalId);
+            if (!proposal || !proposal.targetAgentId) {
+              return {
+                ok: false,
+                status: "not_found" as const,
+                summary: "Proposal unavailable.",
+                targetAgentName: "",
+              };
+            }
+            calls.delegate.push({
+              approvedByOwner: true,
+              objective: proposal.objective,
+              parentAgentId: b!.agentId,
+              targetAgentId: proposal.targetAgentId,
+            });
+            const target = profiles.find(
+              (entry) => entry.id === proposal.targetAgentId,
+            );
+            if (target) {
+              target.runsToday += 1;
+              target.spentTodayUsdCents += 18;
+            }
+            const entry = {
+              agentId: proposal.targetAgentId,
+              agentName: target?.name ?? proposal.targetAgentName,
+              costUsdCents: 18,
+              createdAt: new Date().toISOString(),
+              delegatedByAgentId: b!.agentId,
+              id: `act-del-${activity.length + 1}`,
+              kind: "delegation",
+              status: "completed",
+              summary: `Delegated task completed: ${proposal.objective}`,
+            };
+            activity.unshift(entry);
+            if (!b!.dismissedProposalIds.includes(proposalId)) {
+              b!.dismissedProposalIds.push(proposalId);
+            }
+            const result = {
+              activity: entry,
+              outputText: `Completed delegated research: ${proposal.objective}`,
+            };
+            const fullProposal = b!.proposals.find(
+              (p) => p.id === proposalId,
+            ) as { status?: string; resultSummary?: string } | undefined;
+            if (fullProposal) {
+              fullProposal.status = "completed";
+              fullProposal.resultSummary = result.outputText;
+            }
+            return {
+              ok: true,
+              result,
+              status: "completed" as const,
+              summary: result.outputText,
+              targetAgentName: target?.name ?? proposal.targetAgentName,
+            };
           },
           create: async (input: {
             readonly approvedTools?: readonly string[];
@@ -561,7 +661,9 @@ test("Specialists & Chief of Staff: template creation, briefing & approved deleg
     briefing.getByText("Archive stale QA notes from last month"),
   ).toHaveCount(0);
   await briefing.getByRole("button", { name: "Approve" }).click();
-  await expect(page.getByText("Lead Researcher has it.")).toBeVisible();
+  await expect(
+    page.getByText("Draft ready from Lead Researcher."),
+  ).toBeVisible();
 
   // 3. Ask one directly.
   await researcher.getByRole("button", { name: /^Lead Researcher/u }).click();

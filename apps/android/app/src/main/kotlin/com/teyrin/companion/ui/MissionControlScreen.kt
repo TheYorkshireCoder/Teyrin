@@ -112,6 +112,7 @@ internal fun MissionControlCampaignCard(
     onStepAction: (stepId: String, action: String) -> Unit,
     onInspectDiff: () -> Unit,
     onRequestMerge: () -> Unit,
+    onDiscard: (() -> Unit)? = null,
     onOpenConversation: (() -> Unit)?,
 ) {
     val sem = LocalTeyrinColors.current
@@ -135,9 +136,13 @@ internal fun MissionControlCampaignCard(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                text = formatOrchestrationStageLabel(campaign.status),
+                text = if (campaign.worktreeMissing) {
+                    "Folder removed — safe to discard"
+                } else {
+                    formatOrchestrationStageLabel(campaign.status)
+                },
                 style = MaterialTheme.typography.labelMedium,
-                color = campaignStatusColor(campaign.status),
+                color = if (campaign.worktreeMissing) sem.warning else campaignStatusColor(campaign.status),
             )
             Text(text = campaign.title, style = MaterialTheme.typography.titleMedium)
             Text(
@@ -221,13 +226,20 @@ internal fun MissionControlCampaignCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilledTonalButton(onClick = onInspectDiff) { Text("See changes", maxLines = 1) }
-            if (canApproveMerge(campaign)) {
-                Button(onClick = onRequestMerge, enabled = !isMerging && !isOffline) {
-                    Text(
-                        text = if (isMerging) "Merging" else "Merge",
-                        maxLines = 1,
-                    )
+            if (!campaign.worktreeMissing) {
+                FilledTonalButton(onClick = onInspectDiff) { Text("See changes", maxLines = 1) }
+                if (canApproveMerge(campaign)) {
+                    Button(onClick = onRequestMerge, enabled = !isMerging && !isOffline) {
+                        Text(
+                            text = if (isMerging) "Merging" else "Merge",
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            if (onDiscard != null && !isCampaignActivelyRunning(campaign)) {
+                TextButton(onClick = onDiscard, enabled = !isMerging && !isOffline) {
+                    Text("Discard", maxLines = 1)
                 }
             }
             if (onOpenConversation != null) {
@@ -886,6 +898,7 @@ private fun campaignStatusColor(status: String): Color {
 }
 
 internal fun canApproveMerge(campaign: MissionControlCampaignDto): Boolean {
+    if (campaign.worktreeMissing) return false
     if (campaign.verifiedCommitSha.isNullOrBlank()) return false
     val status = campaign.status.lowercase()
     if (status in setOf("completed", "merged", "cancelled", "failed")) return false

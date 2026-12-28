@@ -78,6 +78,7 @@ import { hydrateMacOsProcessPath } from "./macos-path.js";
 import type { McpServerToolDetailV1 } from "./mcp-hub.js";
 import { MicrosoftDesktopRuntime } from "./microsoft-runtime.js";
 import { PrivateVaultService } from "./private-vault.js";
+import { computeProactiveSourceCoverage } from "./persistent-agents.js";
 import { ProactiveHeartbeatService } from "./proactive-heartbeat.js";
 import {
   buildQuickCaptureRendererUrl,
@@ -1545,6 +1546,12 @@ if (ownsDesktopInstance) {
           getDeveloperRuntime: () => developerRuntime,
           getGoogleRuntime: () => googleRuntime,
           getMicrosoftRuntime: () => microsoftRuntime,
+          getCommitmentScan: () =>
+            founderRuntime?.scanCommitmentsDetailed() ?? {
+              open: [],
+              resolvedIds: [],
+            },
+          getOpenCommitments: () => founderRuntime?.scanOpenCommitments() ?? [],
         }),
         encryption: {
           available: () => safeStorage.isEncryptionAvailable(),
@@ -1576,8 +1583,42 @@ if (ownsDesktopInstance) {
         proactiveHeartbeat.start();
       }
       founderRuntime?.attachPersistentAgentsDependencies({
+        getActiveScheduleCount: () =>
+          scheduledTaskRuntime?.list().filter((s) => s.status === "active")
+            .length ?? 0,
+        getPendingApprovalCount: () => approvalBroker.listPending().length,
         getProactiveState: () => proactiveHeartbeat?.getState(),
+        getProjectNames: () => {
+          const map: Record<string, string> = {};
+          for (const project of workspaceRuntime?.projectCatalogue().projects ??
+            []) {
+            if (project.status !== "archived") {
+              map[project.id] = project.name;
+            }
+          }
+          return map;
+        },
         getScheduler: () => scheduledTaskRuntime?.getRepository(),
+        getServices: () =>
+          connectedServices({
+            ...(developerRuntime ? { developer: developerRuntime } : {}),
+            ...(googleRuntime ? { google: googleRuntime } : {}),
+            ...(microsoftRuntime ? { microsoft: microsoftRuntime } : {}),
+          }),
+        getSourceCoverage: () =>
+          computeProactiveSourceCoverage({
+            activeSpecialistCount:
+              founderRuntime?.persistentAgents
+                .list()
+                .filter((a) => a.status === "active").length ?? 0,
+            hasGoogleConnected: Boolean(googleRuntime?.liveAccount()),
+            hasMicrosoftConnected: Boolean(microsoftRuntime?.liveAccount?.()),
+            ...(proactiveHeartbeat?.getState()
+              ? { proactiveState: proactiveHeartbeat.getState() }
+              : {}),
+          }),
+        hasGoogleConnected: () => Boolean(googleRuntime?.liveAccount()),
+        hasMicrosoftConnected: () => Boolean(microsoftRuntime?.liveAccount?.()),
       });
       await companionLifecycle.syncCompanionLifecycle();
       storageMaintenance = startStorageMaintenance(app.getPath("userData"));

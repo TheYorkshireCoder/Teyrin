@@ -53,6 +53,7 @@ export interface ProactiveHeartbeatConfigV1 {
     readonly email: boolean;
     readonly calendar: boolean;
     readonly github: boolean;
+    readonly commitments?: boolean;
     readonly watchedUrls: readonly WatchedUrlMonitorV1[];
   };
 }
@@ -68,6 +69,7 @@ export interface ProactiveHeartbeatConfigPatchV1 {
     readonly email?: boolean;
     readonly calendar?: boolean;
     readonly github?: boolean;
+    readonly commitments?: boolean;
   };
 }
 
@@ -109,12 +111,34 @@ export interface ProactiveInboxItemV1 {
 export type ProactiveHeartbeatOutcomeV1 =
   "no_reply" | "surfaced" | "skipped_quiet_hours" | "skipped_paused" | "error";
 
+export interface ProactiveSourceCheckOutcomeV1 {
+  readonly source: "email" | "calendar" | "github" | "commitments" | "web";
+  readonly account?: string;
+  readonly runId: string;
+  readonly windowFrom?: string;
+  readonly windowTo?: string;
+  readonly completedAt: string;
+  readonly itemCount: number;
+  readonly status: "fresh" | "partial" | "failed";
+  readonly detail?: string;
+}
+
+export interface ProactiveCollectorResultV1 {
+  readonly items: readonly ProactiveCandidateItemV1[];
+  readonly outcomes?: readonly Omit<
+    ProactiveSourceCheckOutcomeV1,
+    "runId" | "completedAt"
+  >[];
+  readonly resolvedFingerprints?: readonly string[];
+}
+
 export interface ProactiveHeartbeatRunV1 {
   readonly runId: string;
   readonly ranAt: string;
   readonly outcome: ProactiveHeartbeatOutcomeV1;
   readonly surfacedCount: number;
   readonly checkedSources: readonly string[];
+  readonly sourceOutcomes?: readonly ProactiveSourceCheckOutcomeV1[];
   readonly note?: string;
 }
 
@@ -134,6 +158,7 @@ export interface ProactiveStateV1 {
   readonly unreadCount: number;
   readonly recentRuns: readonly ProactiveHeartbeatRunV1[];
   readonly lastRun: ProactiveHeartbeatRunV1 | null;
+  readonly latestSourceOutcomes?: readonly ProactiveSourceCheckOutcomeV1[];
   readonly auditTrail: readonly ProactiveAuditEntryV1[];
 }
 
@@ -162,13 +187,24 @@ export interface ProactiveCandidateItemV1 {
 export interface ProactiveCollectorsV1 {
   readonly checkEmail?: (
     signal: AbortSignal,
-  ) => Promise<readonly ProactiveCandidateItemV1[]>;
+  ) => Promise<
+    readonly ProactiveCandidateItemV1[] | ProactiveCollectorResultV1
+  >;
   readonly checkCalendar?: (
     signal: AbortSignal,
-  ) => Promise<readonly ProactiveCandidateItemV1[]>;
+  ) => Promise<
+    readonly ProactiveCandidateItemV1[] | ProactiveCollectorResultV1
+  >;
   readonly checkGithub?: (
     signal: AbortSignal,
-  ) => Promise<readonly ProactiveCandidateItemV1[]>;
+  ) => Promise<
+    readonly ProactiveCandidateItemV1[] | ProactiveCollectorResultV1
+  >;
+  readonly checkCommitments?: (
+    signal: AbortSignal,
+  ) => Promise<
+    readonly ProactiveCandidateItemV1[] | ProactiveCollectorResultV1
+  >;
   readonly fetchWatchedUrl?: (
     url: string,
     signal: AbortSignal,
@@ -210,6 +246,7 @@ interface PersistedProactiveStateV1 {
   readonly config: ProactiveHeartbeatConfigV1;
   readonly items: readonly ProactiveInboxItemV1[];
   readonly recentRuns: readonly ProactiveHeartbeatRunV1[];
+  readonly latestSourceOutcomes?: readonly ProactiveSourceCheckOutcomeV1[];
   readonly auditTrail: readonly ProactiveAuditEntryV1[];
   readonly knownFingerprints: readonly string[];
 }
@@ -232,6 +269,7 @@ export const DEFAULT_PROACTIVE_HEARTBEAT_CONFIG: ProactiveHeartbeatConfigV1 = {
     email: true,
     calendar: true,
     github: true,
+    commitments: false,
     watchedUrls: [],
   },
 };
@@ -510,6 +548,10 @@ export class ProactiveHeartbeatService {
           typeof patch.monitors?.github === "boolean"
             ? patch.monitors.github
             : current.monitors.github,
+        commitments:
+          typeof patch.monitors?.commitments === "boolean"
+            ? patch.monitors.commitments
+            : current.monitors.commitments === true,
         watchedUrls: current.monitors.watchedUrls,
       },
     };
@@ -837,45 +879,96 @@ export class ProactiveHeartbeatService {
     const checkedSources: string[] = [];
     const errors: string[] = [];
     const candidates: ProactiveCandidateItemV1[] = [];
+    const sourceOutcomes: ProactiveSourceCheckOutcomeV1[] = [];
+    const resolvedFingerprints = new Set<string>();
+
+    const unwrapResult = (
+      raw: readonly ProactiveCandidateItemV1[] | ProactiveCollectorResultV1,
+    ): ProactiveCollectorResultV1 =>
+      Array.isArray(raw) ? { items: raw } : (raw as ProactiveCollectorResultV1);
+
+    const runSourceCollector = async (
+      source: "email" | "calendar" | "github" | "commitments",
+      fn: (
+        signal: AbortSignal,
+      ) => Promise<
+        readonly ProactiveCandidateItemV1[] | ProactiveCollectorResultV1
+      >,
+    ) => {
+      checkedSources.push(source);
+      try {
+        const res = unwrapResult(await fn(controller.signal));
+        candidates.push(...res.items);
+        if (res.resolvedFingerprints) {
+          for (const fp of res.resolvedFingerprints) {
+            if (fp.trim()) resolvedFingerprints.add(fp.trim());
+          }
+        }
+        if (res.outcomes && res.outcomes.length > 0) {
+          for (const outcome of res.outcomes) {
+            sourceOutcomes.push({
+              ...outcome,
+              completedAt: nowIso,
+              runId,
+            });
+            if (outcome.status === "failed") {
+              const label = outcome.account
+                ? `${source}(${outcome.account})`
+                : source;
+              errors.push(`${label}: ${outcome.detail || "Check failed."}`);
+            }
+          }
+        } else {
+          sourceOutcomes.push({
+            completedAt: nowIso,
+            itemCount: res.items.length,
+            runId,
+            source,
+            status: "fresh",
+          });
+        }
+      } catch (error) {
+        const note = safeErrorNote(error);
+        errors.push(`${source}: ${note}`);
+        sourceOutcomes.push({
+          completedAt: nowIso,
+          detail: note,
+          itemCount: 0,
+          runId,
+          source,
+          status: "failed",
+        });
+      }
+    };
 
     if (config.monitors.email && this.#collectors.checkEmail) {
-      checkedSources.push("email");
-      try {
-        const emailItems = await this.#collectors.checkEmail(controller.signal);
-        candidates.push(...emailItems);
-      } catch (error) {
-        errors.push(`email: ${safeErrorNote(error)}`);
-      }
+      await runSourceCollector("email", this.#collectors.checkEmail);
     }
 
     if (config.monitors.calendar && this.#collectors.checkCalendar) {
-      checkedSources.push("calendar");
-      try {
-        const calendarItems = await this.#collectors.checkCalendar(
-          controller.signal,
-        );
-        candidates.push(...calendarItems);
-      } catch (error) {
-        errors.push(`calendar: ${safeErrorNote(error)}`);
-      }
+      await runSourceCollector("calendar", this.#collectors.checkCalendar);
     }
 
     if (config.monitors.github && this.#collectors.checkGithub) {
-      checkedSources.push("github");
-      try {
-        const githubItems = await this.#collectors.checkGithub(
-          controller.signal,
-        );
-        candidates.push(...githubItems);
-      } catch (error) {
-        errors.push(`github: ${safeErrorNote(error)}`);
-      }
+      await runSourceCollector("github", this.#collectors.checkGithub);
+    }
+
+    if (
+      config.monitors.commitments === true &&
+      this.#collectors.checkCommitments
+    ) {
+      await runSourceCollector(
+        "commitments",
+        this.#collectors.checkCommitments,
+      );
     }
 
     let updatedWatchedUrls: WatchedUrlMonitorV1[] | undefined;
     if (config.monitors.watchedUrls.length > 0) {
       checkedSources.push("web");
       updatedWatchedUrls = [];
+      let webCount = 0;
+      let webFailures = 0;
       for (const monitor of config.monitors.watchedUrls) {
         try {
           const checkResult = await this.#checkWatchedUrl(
@@ -886,8 +979,10 @@ export class ProactiveHeartbeatService {
           updatedWatchedUrls.push(checkResult.monitor);
           if (checkResult.candidate) {
             candidates.push(checkResult.candidate);
+            webCount += 1;
           }
         } catch (error) {
+          webFailures += 1;
           updatedWatchedUrls.push({
             ...monitor,
             lastCheckedAt: nowIso,
@@ -895,11 +990,55 @@ export class ProactiveHeartbeatService {
           errors.push(`web(${monitor.label}): ${safeErrorNote(error)}`);
         }
       }
+      sourceOutcomes.push({
+        completedAt: nowIso,
+        ...(webFailures > 0
+          ? { detail: `${webFailures} watched URL check(s) failed.` }
+          : {}),
+        itemCount: webCount,
+        runId,
+        source: "web",
+        status:
+          webFailures === 0
+            ? "fresh"
+            : webFailures >= config.monitors.watchedUrls.length
+              ? "failed"
+              : "partial",
+      });
     }
+
+    // Apply explicit resolution events tied to individual turns before deduplicating.
+    let resolvedAny = false;
+    const resolutionAuditEntries: ProactiveAuditEntryV1[] = [];
+    const baseItems =
+      resolvedFingerprints.size > 0
+        ? this.#state.items.map((item) => {
+            if (
+              resolvedFingerprints.has(item.fingerprint) &&
+              (item.status === "unread" || item.status === "snoozed")
+            ) {
+              resolvedAny = true;
+              resolutionAuditEntries.push({
+                action: "dismissed",
+                actor: "commitment_resolved",
+                id: `aud_${randomUUID().slice(0, 12)}`,
+                itemId: item.id,
+                note: "Resolved by later conversation turn.",
+                occurredAt: nowIso,
+              });
+              return {
+                ...item,
+                status: "dismissed" as const,
+                updatedAt: nowIso,
+              };
+            }
+            return item;
+          })
+        : this.#state.items;
 
     // Deduplicate against previously surfaced fingerprints and within the tick.
     const knownSet = new Set<string>(this.#state.knownFingerprints);
-    for (const existing of this.#state.items) {
+    for (const existing of baseItems) {
       knownSet.add(existing.fingerprint);
     }
 
@@ -923,8 +1062,8 @@ export class ProactiveHeartbeatService {
       : this.#state.config;
 
     const allSourcesFailed =
-      checkedSources.length > 0 &&
-      errors.length >= checkedSources.length &&
+      sourceOutcomes.length > 0 &&
+      sourceOutcomes.every((o) => o.status === "failed") &&
       newItems.length === 0;
 
     const outcome: ProactiveHeartbeatOutcomeV1 =
@@ -940,8 +1079,17 @@ export class ProactiveHeartbeatService {
       outcome,
       surfacedCount: newItems.length,
       checkedSources,
+      ...(sourceOutcomes.length > 0 ? { sourceOutcomes } : {}),
       ...(errors.length > 0 ? { note: errors.join("; ").slice(0, 300) } : {}),
     };
+
+    const outcomeMap = new Map<string, ProactiveSourceCheckOutcomeV1>();
+    for (const prev of this.#state.latestSourceOutcomes ?? []) {
+      outcomeMap.set(`${prev.source}:${prev.account ?? ""}`, prev);
+    }
+    for (const next of sourceOutcomes) {
+      outcomeMap.set(`${next.source}:${next.account ?? ""}`, next);
+    }
 
     const nextKnownFingerprints = [
       ...newItems.map((item) => item.fingerprint),
@@ -950,14 +1098,23 @@ export class ProactiveHeartbeatService {
 
     const mergedItems = [
       ...newItems,
-      ...withoutStaleItems(this.#state.items, now.getTime()),
+      ...withoutStaleItems(baseItems, now.getTime()),
     ].slice(0, PROACTIVE_MAX_INBOX_ITEMS);
 
     this.#state = {
       ...this.#state,
+      ...(resolutionAuditEntries.length > 0
+        ? {
+            auditTrail: [
+              ...resolutionAuditEntries,
+              ...this.#state.auditTrail,
+            ].slice(0, PROACTIVE_MAX_AUDIT_ENTRIES),
+          }
+        : {}),
       config: nextConfig,
       items: mergedItems,
       knownFingerprints: nextKnownFingerprints,
+      latestSourceOutcomes: [...outcomeMap.values()],
       recentRuns: [run, ...this.#state.recentRuns].slice(
         0,
         PROACTIVE_MAX_RECENT_RUNS,
@@ -967,7 +1124,7 @@ export class ProactiveHeartbeatService {
 
     // Strict NO_REPLY Silence Contract:
     // Only notify and emit inbox updates when new actionable items were
-    // surfaced (or a snoozed item woke up). Never emit noise on no_reply.
+    // surfaced (or a snoozed/resolved item changed). Never emit noise on no_reply.
     if (newItems.length > 0) {
       const sortedNew = sortProactiveInboxItems(newItems);
       const top = sortedNew[0]!;
@@ -977,7 +1134,7 @@ export class ProactiveHeartbeatService {
         // Notification failures never disrupt heartbeat state.
       }
       this.#emitInboxChanged();
-    } else if (wokeSnoozed) {
+    } else if (wokeSnoozed || resolvedAny) {
       this.#emitInboxChanged();
     }
 
@@ -1124,6 +1281,9 @@ export class ProactiveHeartbeatService {
       unreadCount: activeItems.length,
       recentRuns: this.#state.recentRuns,
       lastRun: this.#state.recentRuns[0] ?? null,
+      ...(this.#state.latestSourceOutcomes
+        ? { latestSourceOutcomes: this.#state.latestSourceOutcomes }
+        : {}),
       auditTrail: this.#state.auditTrail,
     };
   }
@@ -1331,6 +1491,7 @@ function createEmptyPersistedState(): PersistedProactiveStateV1 {
     config: { ...DEFAULT_PROACTIVE_HEARTBEAT_CONFIG, paused: true },
     items: [],
     recentRuns: [],
+    latestSourceOutcomes: [],
     auditTrail: [],
     knownFingerprints: [],
   };
@@ -1388,6 +1549,10 @@ function normalizePersistedState(
           typeof cfg.monitors?.github === "boolean"
             ? cfg.monitors.github
             : DEFAULT_PROACTIVE_HEARTBEAT_CONFIG.monitors.github,
+        commitments:
+          typeof cfg.monitors?.commitments === "boolean"
+            ? cfg.monitors.commitments
+            : false,
         watchedUrls: Array.isArray(cfg.monitors?.watchedUrls)
           ? cfg.monitors.watchedUrls
           : [],
@@ -1395,6 +1560,9 @@ function normalizePersistedState(
     },
     items: Array.isArray(raw.items) ? raw.items : [],
     recentRuns: Array.isArray(raw.recentRuns) ? raw.recentRuns : [],
+    latestSourceOutcomes: Array.isArray(raw.latestSourceOutcomes)
+      ? raw.latestSourceOutcomes
+      : [],
     auditTrail: Array.isArray(raw.auditTrail) ? raw.auditTrail : [],
     knownFingerprints: Array.isArray(raw.knownFingerprints)
       ? raw.knownFingerprints

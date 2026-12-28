@@ -72,6 +72,7 @@ import {
   selectLocalExplorationCandidate,
 } from "./model-routes.js";
 import { NO_AI_CONNECTED_MESSAGE } from "./chat-errors.js";
+import { filterGoogleWorkspaceCompliantProviders } from "./google-workspace-isolation.js";
 import { PrivateVaultLockedError } from "./private-vault.js";
 import {
   classifyUserPrompt,
@@ -429,16 +430,30 @@ export async function completeInBackground(
     input.localOnly === true || isLocalOnlyPresetActive(ctx);
   // Background memory/checkpoint work stays on API-key or local Ollama routes
   // so it never silently spawns subscription CLI subprocesses or uses manual-only routes.
-  const configured = (await rtConfiguredProviders(ctx)).filter(
+  const baseConfigured = (await rtConfiguredProviders(ctx)).filter(
     (definition) =>
       !isLocalCliProviderId(definition.id) &&
       definition.manualOnly !== true &&
       (!hardLocalOnly ||
         definition.policy.endpointProfile.dataHandling.local === true),
   );
+  // When Google Workspace data is involved, enforce Limited Use isolation:
+  // only Ollama, Teyrin hosted, OpenRouter (forced ZDR, non-free), Anthropic, or OpenAI.
+  const configured = input.googleWorkspaceIsolated
+    ? filterGoogleWorkspaceCompliantProviders(baseConfigured)
+    : baseConfigured;
   if (configured.length === 0) return undefined;
 
-  const available = await rtAvailableModels(ctx, configured);
+  const rawAvailable = await rtAvailableModels(ctx, configured);
+  const available = input.googleWorkspaceIsolated
+    ? rawAvailable.filter(
+        (model) =>
+          !(
+            model.providerId === "openrouter" &&
+            model.model.trim().toLowerCase().includes(":free")
+          ),
+      )
+    : rawAvailable;
   const routeTable = parseRouteTable(ctx.state.founderState.loadRouteTable());
   // The owner's Background assistant role wins when it is an eligible route;
   // otherwise the cheapest safe background route is used.

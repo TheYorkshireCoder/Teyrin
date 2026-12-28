@@ -25,6 +25,7 @@ import {
 import {
   GOOGLE_WORKSPACE_BLOCKED_PROVIDER_REASONS,
   GOOGLE_WORKSPACE_COMPLIANT_PROVIDER_IDS,
+  GoogleWorkspaceRouteBlockedError,
   filterGoogleWorkspaceCompliantProviders,
   formatGoogleWorkspaceBlockedMessage,
   isGoogleWorkspaceCompliantRoute,
@@ -33,6 +34,7 @@ import {
   promptTargetsGoogleWorkspace,
   withOpenRouterGoogleWorkspaceZdrPolicy,
 } from "../src/main/google-workspace-isolation.js";
+import { safeChatError } from "../src/main/chat-errors.js";
 import {
   BUILT_IN_FOUNDER_PROVIDERS,
   createGenericProviderDefinition,
@@ -774,6 +776,191 @@ test("End-to-end chat runtime enforces Google Workspace isolation across turns, 
     }
     assert.equal(ollamaCompleted, true);
     assert.ok(requests.some((req) => req.endpoint.includes("127.0.0.1:11434")));
+  } finally {
+    await runtime.dispose();
+    rmSync(userDataDir, { force: true, recursive: true });
+  }
+});
+
+test("tightened promptTargetsGoogleWorkspace ignores ordinary phrases and matches account prompts", () => {
+  // False positives reported in Round 8 must NOT be treated as Google Workspace prompts.
+  for (const ordinary of [
+    "How long is the drive to York?",
+    "Draft a project schedule",
+    "How can I organise meetings?",
+    "What is 2 + 2?",
+  ]) {
+    assert.equal(
+      promptTargetsGoogleWorkspace(ordinary),
+      false,
+      `Expected ordinary prompt to return false: ${ordinary}`,
+    );
+  }
+
+  for (const googlePrompt of [
+    "Please check my Gmail inbox for unread invoices.",
+    "Check my calendar for Tuesday",
+    "Check my Google Drive for Q3 notes",
+    "What's on my schedule tomorrow?",
+    "Who emailed me today?",
+    "Search my emails for the GoAhead quote",
+  ]) {
+    assert.equal(
+      promptTargetsGoogleWorkspace(googlePrompt),
+      true,
+      `Expected Google Workspace prompt to return true: ${googlePrompt}`,
+    );
+  }
+});
+
+test("GoogleWorkspaceRouteBlockedError preserves readable guidance through safeChatError", () => {
+  const err = new GoogleWorkspaceRouteBlockedError({
+    code: "google_workspace_route_blocked",
+    message:
+      "Google Workspace data protection blocked DeepSeek: DeepSeek's direct API terms permit model training on API data by default. Choose Ollama, OpenRouter (Zero Data Retention), Anthropic API, OpenAI API, or a Teyrin plan, or start a new chat without Google data.",
+    providerName: "DeepSeek",
+    reason:
+      "DeepSeek's direct API terms permit model training on API data by default.",
+  });
+  assert.equal(safeChatError(err), err.message);
+  assert.match(safeChatError(err), /start a new chat without Google data/iu);
+});
+
+test("Google Workspace chat excludes Google data from memory extraction and honours excludeMemory", async () => {
+  const userDataDir = mkdtempSync(join(tmpdir(), "teyrin-gw-mem-"));
+  const sentBodies: Record<string, unknown>[] = [];
+  let openRouterCall = 0;
+  const runtime = await FounderDesktopRuntime.create(
+    userDataDir,
+    session,
+    undefined,
+    1,
+    undefined,
+    {
+      createBoundedProviderAdapter: ({ policy }) =>
+        createBoundedProviderAdapter({
+          fetchImplementation: async (input, init) => {
+            sentBodies.push(
+              JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+            );
+            if (String(input).includes("openrouter.ai")) {
+              openRouterCall += 1;
+              if (openRouterCall === 1) {
+                return toolCallThenTextSseReply(
+                  "anthropic/claude-sonnet-5.6",
+                  "gmail__search",
+                  JSON.stringify({ query: "ZXQ-9981" }),
+                  "call_gw_mem_1",
+                );
+              }
+              return textSseReply(
+                "anthropic/claude-sonnet-5.6",
+                "Summary of secret Google email code ZXQ-9981.",
+              );
+            }
+            return textSseReply("qwen3:8b", "4");
+          },
+          policy,
+        }),
+      detectLocalClis: async () => [],
+      discoverOllamaModels: async () => [
+        {
+          digest: "sha256:test",
+          modifiedAt: "2026-12-28T00:00:00.000Z",
+          name: "qwen3:8b",
+          sizeBytes: 4_000_000_000,
+        },
+      ],
+      encryption: testEncryption,
+      modelCatalogueFetch: async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                architecture: {
+                  input_modalities: ["text"],
+                  output_modalities: ["text"],
+                },
+                context_length: 200_000,
+                id: "anthropic/claude-sonnet-5.6",
+                name: "Claude Sonnet 5.6",
+                pricing: { completion: "0.000015", prompt: "0.000003" },
+                supported_parameters: [
+                  "tools",
+                  "tool_choice",
+                  "response_format",
+                ],
+              },
+            ],
+          }),
+          { headers: { "content-type": "application/json" }, status: 200 },
+        ),
+    },
+  );
+  try {
+    await runtime.configureProvider(
+      "openrouter",
+      "sk-or-test-openrouter-1234567890",
+    );
+    await runtime.setConfidentialCloudAccess({
+      allowed: true,
+      providerId: "openrouter",
+    });
+    runtime.setAutomaticMemoryPreference("on");
+    const services = { google: createFakeGoogleService() };
+
+    // Turn with excludeMemory: true — pinned memory MUST NOT enter the prompt and no Google data leaks.
+    for await (const event of runtime.streamChat(
+      {
+        chatMode: "ask",
+        conversationId: "conv_gw_excl",
+        excludeMemory: true,
+        modelId: "anthropic/claude-sonnet-5.6",
+        prompt: "Check my Gmail inbox for ZXQ-9981.",
+        routeId: "openrouter",
+      },
+      undefined,
+      {
+        approveWrite: async () => ({ alwaysAllow: false, approved: true }),
+        services,
+      },
+    )) {
+      void event;
+    }
+
+    // Ordinary follow-up chat MUST NOT see any Google Workspace data in prompt or taint flag.
+    const ordinaryPayloadBefore = sentBodies.length;
+    for await (const event of runtime.streamChat(
+      {
+        chatMode: "ask",
+        conversationId: "conv_ordinary_clean",
+        modelId: "qwen3:8b",
+        prompt: "What is 2 + 2?",
+        routeId: "ollama",
+      },
+      undefined,
+      {
+        approveWrite: async () => ({ alwaysAllow: false, approved: true }),
+        services,
+      },
+    )) {
+      void event;
+    }
+    const ordinaryBody = JSON.stringify(
+      sentBodies[ordinaryPayloadBefore] ?? {},
+    );
+    assert.doesNotMatch(ordinaryBody, /ZXQ-9981/iu);
+    assert.equal(
+      (await runtime.getConversation("conv_gw_excl")).googleWorkspaceIsolated,
+      true,
+    );
+    assert.equal(
+      Boolean(
+        (await runtime.getConversation("conv_ordinary_clean"))
+          .googleWorkspaceIsolated,
+      ),
+      false,
+    );
   } finally {
     await runtime.dispose();
     rmSync(userDataDir, { force: true, recursive: true });
