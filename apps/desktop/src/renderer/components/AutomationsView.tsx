@@ -9,6 +9,7 @@ import {
   weeklyDaysLabel,
   type AttentionBlocker,
 } from "./automations/schedule-helpers";
+import { CloudBriefingsPanel } from "./automations/CloudBriefingsPanel";
 import {
   SCHEDULE_IDEAS,
   ScheduleForm,
@@ -420,6 +421,9 @@ export function AutomationsView({
                 const warningSources = briefing.coverage.filter(
                   (entry) =>
                     entry.source !== "specialists" &&
+                    !(
+                      entry.source === "commitments" && entry.status === "off"
+                    ) &&
                     entry.status !== "fresh" &&
                     entry.status !== "ok" &&
                     entry.status !== "demo" &&
@@ -578,6 +582,8 @@ export function AutomationsView({
         )}
 
         <NeedsYou inbox={inbox} />
+
+        <CloudBriefingsPanel />
 
         {rows.length > 0 && (
           <section aria-labelledby="schedules-heading" className="block">

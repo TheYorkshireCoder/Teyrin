@@ -3,6 +3,7 @@ export type SecureKeyEntryTarget =
   | "allmodels"
   | "anthropic"
   | "artificial_analysis"
+  | "brave"
   | "cloudflare"
   | "deepseek"
   | "firecrawl"

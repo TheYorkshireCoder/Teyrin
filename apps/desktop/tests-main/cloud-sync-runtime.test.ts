@@ -137,6 +137,10 @@ function makeFakeSyncServer(publicKey: KeyObject) {
       readonly subscriptionId: string;
     }
   >();
+  const deleteRequests: {
+    readonly namespaceId: string | null;
+    readonly ownerId: string | null;
+  }[] = [];
   const devices = new Map<
     string,
     {
@@ -278,6 +282,10 @@ function makeFakeSyncServer(publicKey: KeyObject) {
     }
 
     if (init?.method === "DELETE" && url.pathname === "/v1/sync/data") {
+      deleteRequests.push({
+        namespaceId: url.searchParams.get("namespaceId"),
+        ownerId: headers.get("X-Teyrin-Owner-Id"),
+      });
       envelopes.length = 0;
       snapshots.clear();
       devices.clear();
@@ -287,7 +295,7 @@ function makeFakeSyncServer(publicKey: KeyObject) {
     return Response.json({ error: "not_found" }, { status: 404 });
   };
 
-  return { devices, envelopes, fetcher, snapshots };
+  return { deleteRequests, devices, envelopes, fetcher, snapshots };
 }
 
 test("CloudSyncRuntime: two-PC encrypted sync, secret skip, conflict preservation, backups, device revocation, and cloud deletion", async () => {
@@ -492,6 +500,157 @@ test("CloudSyncRuntime: two-PC encrypted sync, secret skip, conflict preservatio
     assert.equal(server.envelopes.length, 0);
     assert.equal(server.snapshots.size, 0);
     assert.equal(macData.conversations.has("conv_kitchen"), true);
+    assert.match(
+      server.deleteRequests[0]?.namespaceId ?? "",
+      /^[0-9a-f]{40}$/u,
+    );
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("Finding 5 & Photo Strip: CloudSyncRuntime exports private connector taint monotonically and strips legacy data:image blobs from synced chats", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-cloud-sync-taint-"));
+  try {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const server = makeFakeSyncServer(publicKey);
+    const nowMs = Date.parse("2026-12-29T11:00:00.000Z");
+    const makePaid = (deviceId: string): CloudSyncPaidLicenceV1 => ({
+      deviceId,
+      planId: "pro",
+      planName: "Pro",
+      state: "active",
+      token: signLicence(
+        {
+          deviceId,
+          expiresAt: nowMs + 30 * 86_400_000,
+          issuedAt: nowMs,
+          paidThrough: nowMs + 30 * 86_400_000,
+          plan: "pro",
+          seats: 1,
+          subscriptionId: "sub_taint_test",
+          v: 1,
+        },
+        privateKey,
+      ),
+    });
+
+    const macData = makeFakeDataBridge();
+    const tinyPngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const legacyGalleryMarkdown = [
+      "Yes, dogs are welcome on leads in the grounds.",
+      "```teyrin-gallery",
+      JSON.stringify({
+        images: [
+          {
+            alt: "Alnwick Castle",
+            dataUrl: `data:image/png;base64,${tinyPngBase64}`,
+            thumbDataUrl: `data:image/png;base64,${tinyPngBase64}`,
+            url: "https://upload.wikimedia.org/wikipedia/commons/a/a1/Alnwick_Castle.jpg",
+          },
+        ],
+        schemaVersion: 1,
+      }),
+      "```",
+    ].join("\n");
+
+    // 1. Conversation with private connector citations + legacy data:image gallery
+    macData.conversations.set("conv_payroll_mail", {
+      archived: false,
+      hasPrivateConnectorData: true,
+      hasUntrustedExternalContent: true,
+      id: "conv_payroll_mail",
+      messages: [
+        { content: "Check my latest payroll email", role: "user" },
+        {
+          citations: [
+            {
+              id: "microsoft.0123456789abcdef",
+              locator: "teyrin-service://microsoft/msg-42",
+              title: "Microsoft 365 · Payroll Q4",
+            },
+          ],
+          content: `Found salary 41250 Smith.\n${legacyGalleryMarkdown}`,
+          role: "assistant",
+          sensitivity: "confidential",
+          sourceTrust: "external",
+        },
+      ],
+      pinned: false,
+      projectId: null,
+      title: "Payroll mail",
+      updatedAt: "2026-12-29T11:01:00.000Z",
+    });
+
+    const macRuntime = await CloudSyncRuntime.create({
+      channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+      dataBridge: macData.bridge,
+      deviceName: "Office Mac",
+      encryption: makeFakeEncryption(),
+      fetcher: server.fetcher,
+      file: join(dir, "mac.enc"),
+      getPaidLicence: async () =>
+        makePaid("11111111-1111-4111-8111-111111111111"),
+      now: () => nowMs,
+      platform: "macos",
+    });
+    const setup = await macRuntime.setupNewVault();
+
+    // Verify encrypted conversation_delta pushed to Cloud Sync carries BOTH taint flags AND zero data:image!
+    const { decryptSyncRecord, deriveSyncKeys } =
+      await import("@teyrin/cloud-sync");
+    const syncKeys = deriveSyncKeys(setup.recoveryKey);
+    const decryptedEnvelopes = server.envelopes.map((entry) =>
+      decryptSyncRecord(
+        syncKeys,
+        entry.envelope as unknown as Parameters<typeof decryptSyncRecord>[1],
+      ),
+    );
+    const convDelta = decryptedEnvelopes.find(
+      (rec) =>
+        rec.kind === "conversation_delta" && rec.id === "conv_payroll_mail",
+    );
+    assert.ok(convDelta, "Expected exported conversation_delta record");
+    assert.equal(convDelta.payload["hasPrivateConnectorData"], true);
+    assert.equal(convDelta.payload["hasUntrustedExternalContent"], true);
+    const serialized = JSON.stringify(convDelta.payload);
+    assert.equal(
+      serialized.includes("data:image"),
+      false,
+      "Synced conversation_delta must NEVER contain base64 data:image blobs",
+    );
+    assert.equal(
+      serialized.includes(
+        "https://upload.wikimedia.org/wikipedia/commons/a/a1/Alnwick_Castle.jpg",
+      ),
+      true,
+      "Validated HTTPS Wikimedia URL must remain intact",
+    );
+
+    // 2. Second computer pulls -> receives BOTH taint flags monotonically!
+    const pcData = makeFakeDataBridge();
+    const pcRuntime = await CloudSyncRuntime.create({
+      channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+      dataBridge: pcData.bridge,
+      deviceName: "Home PC",
+      encryption: makeFakeEncryption(),
+      fetcher: server.fetcher,
+      file: join(dir, "pc.enc"),
+      getPaidLicence: async () =>
+        makePaid("22222222-2222-4222-8222-222222222222"),
+      now: () => nowMs + 1_000,
+      platform: "windows",
+    });
+    await pcRuntime.connectExistingVault(setup.recoveryKey);
+    const pulledConv = pcData.conversations.get("conv_payroll_mail");
+    assert.ok(pulledConv);
+    assert.equal(pulledConv.hasPrivateConnectorData, true);
+    assert.equal(pulledConv.hasUntrustedExternalContent, true);
+    assert.equal(
+      JSON.stringify(pulledConv.messages).includes("data:image"),
+      false,
+    );
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }

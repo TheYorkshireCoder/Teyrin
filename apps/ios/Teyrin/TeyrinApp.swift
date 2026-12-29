@@ -3,7 +3,9 @@ import TeyrinCore
 
 @main
 struct TeyrinApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = AppStore(appVersion: AppInfo.version)
+    @State private var storeKitManager = StoreKitSubscriptionManager()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("theme") private var theme = Theme.system
 
@@ -11,9 +13,15 @@ struct TeyrinApp: App {
         WindowGroup {
             RootView()
                 .environment(store)
+                .environment(storeKitManager)
                 .tint(.accentColor)
                 .preferredColorScheme(theme.colorScheme)
+                .onOpenURL { url in
+                    store.handleDeepLink(url)
+                }
                 .task {
+                    appDelegate.attach(store: store)
+                    TeyrinIntentBridge.shared.attach(store: store)
                     store.locationProvider = { await IOSLocationService.shared.readApproximateLocation() }
                     store.onCloudReplyReady = { convId in
                         await IOSNotificationService.shared.notifyCloudReplyReady(conversationId: convId)
@@ -21,15 +29,43 @@ struct TeyrinApp: App {
                     store.onApprovalsUpdated = { approvals in
                         await IOSNotificationService.shared.notifyApprovalsPending(count: approvals.count)
                     }
+                    if store.notificationsEnabled {
+                        UIApplication.shared.registerForRemoteNotifications()
+                    }
+                    // Codex #14c & Claude #10: Own ONE StoreKit 2 listener for the entire app
+                    // lifetime, started immediately at launch (never only when the plans sheet
+                    // opens), recovering unfinished transactions and finishing ONLY AFTER
+                    // confirmed server verification.
+                    storeKitManager.startAppLifetimeObserver { jws, productId in
+                        await store.completeAppleStorePurchaseWithOutcome(
+                            signedTransactionInfo: jws,
+                            productId: productId,
+                            isBackgroundUpdate: true
+                        )
+                    }
                 }
                 // The app switcher keeps a picture of the last screen.
                 .overlay { if scenePhase == .background { Cover() } }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
-            case .active: store.activate()
+            case .active:
+                store.activate()
+                Task { await storeKitManager.recoverUnfinishedTransactions() }
             case .background: leave()
             default: break
+            }
+        }
+        .onChange(of: store.needsStoreAccountSecretSync) { _, needsSync in
+            guard needsSync else { return }
+            Task {
+                let jwsList = await storeKitManager.collectCurrentEntitlementJws()
+                if let first = jwsList.first {
+                    _ = await store.completeAppleStorePurchaseWithOutcome(
+                        signedTransactionInfo: first,
+                        isBackgroundUpdate: true
+                    )
+                }
             }
         }
     }

@@ -1,9 +1,15 @@
 package com.teyrin.companion.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.WaterDrop
 import com.teyrin.companion.data.ToolStepDto
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RichAnswerCardsTest {
@@ -84,6 +90,48 @@ class RichAnswerCardsTest {
     }
 
     @Test
+    fun computesEditorialBentoLayoutAndOverflowBadgeCount() {
+        val single = computeGalleryBentoLayout(1)
+        assertEquals(GalleryBentoMode.SINGLE, single.mode)
+        assertEquals(0, single.overflowCount)
+
+        val twoUp = computeGalleryBentoLayout(2)
+        assertEquals(GalleryBentoMode.TWO_UP, twoUp.mode)
+        assertEquals(0, twoUp.overflowCount)
+
+        val threeBento = computeGalleryBentoLayout(3)
+        assertEquals(GalleryBentoMode.EDITORIAL_BENTO, threeBento.mode)
+        assertEquals(3, threeBento.visibleCount)
+        assertEquals(0, threeBento.overflowCount)
+
+        val fiveBento = computeGalleryBentoLayout(5)
+        assertEquals(GalleryBentoMode.EDITORIAL_BENTO, fiveBento.mode)
+        assertEquals(3, fiveBento.visibleCount)
+        assertEquals(2, fiveBento.overflowCount)
+    }
+
+    @Test
+    fun parsesGalleryCardWithFiveWikimediaPhotosForOverflowBadge() {
+        val raw = """
+            {
+              "schemaVersion": 1,
+              "title": "Alnwick Castle",
+              "images": [
+                {"url": "https://upload.wikimedia.org/1.jpg", "alt": "Hero"},
+                {"url": "https://upload.wikimedia.org/2.jpg", "alt": "Gardens"},
+                {"url": "https://upload.wikimedia.org/3.jpg", "alt": "Courtyard"},
+                {"url": "https://upload.wikimedia.org/4.jpg", "alt": "Gatehouse"},
+                {"url": "https://upload.wikimedia.org/5.jpg", "alt": "Tower"}
+              ]
+            }
+        """.trimIndent()
+        val card = parseGalleryCard(raw)
+        assertNotNull(card)
+        assertEquals(5, card!!.images.size)
+        assertEquals(2, computeGalleryBentoLayout(card.images.size).overflowCount)
+    }
+
+    @Test
     fun summarizesWeatherStepNaturally() {
         val summary = summarizeActivity(
             listOf(
@@ -92,5 +140,38 @@ class RichAnswerCardsTest {
             ),
         )
         assertEquals("Checked the weather, searched the web", summary)
+    }
+
+    @Test
+    fun normalizesSub20PercentRainWeatherCardToCloudIconAndMostlyDryHeading() {
+        val raw = """
+            {
+              "schemaVersion": 1,
+              "location": "Alnwick, England",
+              "dateLabel": "Tomorrow · Tue 29 Dec",
+              "tempRangeC": "6–9°C",
+              "summary": "Rain · up to 11% rain chance",
+              "bestWindow": "Mostly dry through the day",
+              "hourly": [
+                {"time": "09:00", "tempC": 6, "rainPct": 0, "icon": "rain"},
+                {"time": "11:00", "tempC": 8, "rainPct": 11, "icon": "drizzle"},
+                {"time": "13:00", "tempC": 9, "rainPct": 5, "icon": "partly_cloudy"}
+              ]
+            }
+        """.trimIndent()
+
+        val card = parseWeatherCard(raw)
+        assertNotNull(card)
+        assertTrue("Heading must lead with Mostly dry, got: ${card!!.summary}", card.summary.startsWith("Mostly dry"))
+        assertFalse("Heading must not contradict with 'Rain ·'", card.summary.contains("Rain ·"))
+        assertEquals("cloud", card.hourly[0].icon)
+        assertEquals("cloud", card.hourly[1].icon)
+        assertEquals("partly_cloudy", card.hourly[2].icon)
+        assertNotEquals(Icons.Rounded.WaterDrop, weatherIconFor("rain", rainPct = 0))
+        assertNotEquals(Icons.Rounded.WaterDrop, weatherIconFor("drizzle", rainPct = 11))
+        assertEquals(Icons.Rounded.Cloud, weatherIconFor("rain", rainPct = 0))
+        assertEquals(Icons.Rounded.Cloud, weatherIconFor("drizzle", rainPct = 11))
+        // Positive control: >= 20% rain still renders a raindrop icon
+        assertEquals(Icons.Rounded.WaterDrop, weatherIconFor("rain", rainPct = 49))
     }
 }

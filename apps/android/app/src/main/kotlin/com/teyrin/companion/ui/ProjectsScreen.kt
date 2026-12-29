@@ -4,7 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -12,12 +14,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,18 +41,30 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ProjectSummaryDto
+import com.teyrin.companion.data.StandaloneProjectV1
 
 @Composable
 fun ProjectsScreen(
     state: CompanionUiState,
     onSelectProject: (String) -> Unit,
     onSelectCodeWorkspace: (String?) -> Unit = {},
+    onCreateProject: (name: String, instructions: String) -> Unit = { _, _ -> },
+    onUpdateProject: (projectId: String, name: String, instructions: String) -> Unit = { _, _, _ -> },
+    onDeleteProject: (projectId: String) -> Unit = {},
     onRefresh: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val hierarchy = remember(state.projects) {
         organizeProjectsHierarchy(state.projects)
     }
+    val standaloneById = remember(state.standaloneProjects) {
+        state.standaloneProjects.associateBy { it.projectId }
+    }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var editingProject by remember { mutableStateOf<StandaloneProjectV1?>(null) }
+    var deletingProject by remember { mutableStateOf<StandaloneProjectV1?>(null) }
+    var dialogName by remember { mutableStateOf("") }
+    var dialogInstructions by remember { mutableStateOf("") }
     // Projects inside another one stay tucked away until that one is opened,
     // as on the computer. The one in use is never hidden.
     val activeParent = state.projects.firstOrNull { it.id == state.activeProjectId }?.parentProjectId
@@ -64,7 +86,21 @@ fun ProjectsScreen(
             hostName = state.hostName,
             isDemoMode = state.isDemoMode,
             lastUpdatedAt = state.lastUpdatedAt,
-        )
+            cloudChatActive = state.cloudChatActive || state.freeStarterEnabled || state.configuredDirectProviders.isNotEmpty(),
+        ) {
+            if (!state.isDemoMode) {
+                CircleIconButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "New project",
+                    onClick = {
+                        dialogName = ""
+                        dialogInstructions = ""
+                        editingProject = null
+                        showCreateDialog = true
+                    },
+                )
+            }
+        }
 
         val syncBanner = state.syncWarning ?: state.errorMessage
         if (!syncBanner.isNullOrBlank()) {
@@ -90,38 +126,66 @@ fun ProjectsScreen(
                     for (item in visibleHierarchy) {
                         val project = item.project
                         val collapsed = project.id !in openParents
+                        val standalone = standaloneById[project.id]
+                        val baseSubtitle = projectSubtitle(
+                            project.conversationCount,
+                            foldersByProject[project.id]?.firstOrNull()?.name,
+                            projectCount = if (item.isChild) 0 else item.childCount,
+                        )
+                        val instructionsNote = standalone?.instructions?.takeIf { it.isNotBlank() }?.let { "Custom instructions" }
+                        val combinedSubtitle = listOfNotNull(baseSubtitle.takeIf { it.isNotBlank() }, instructionsNote)
+                            .joinToString(" · ")
                         GroupRow(
                             title = project.name,
                             leading = { ProjectTile(project) },
-                            subtitle = projectSubtitle(
-                                project.conversationCount,
-                                foldersByProject[project.id]?.firstOrNull()?.name,
-                                projectCount = if (item.isChild) 0 else item.childCount,
-                            ),
+                            subtitle = combinedSubtitle,
                             selected = state.activeProjectId == project.id,
                             modifier = Modifier.padding(start = if (item.isChild) 26.dp else 0.dp),
-                            trailing = if (!item.isChild && item.childCount > 0) {
-                                {
-                                    CircleIconButton(
-                                        icon = if (collapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
-                                        contentDescription = if (collapsed) {
-                                            "Show projects inside ${project.name}"
-                                        } else {
-                                            "Hide projects inside ${project.name}"
-                                        },
-                                        onClick = {
-                                            openParents = if (collapsed) {
-                                                openParents + project.id
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (standalone != null) {
+                                        CircleIconButton(
+                                            icon = Icons.Outlined.Edit,
+                                            contentDescription = "Edit ${project.name}",
+                                            onClick = {
+                                                editingProject = standalone
+                                                dialogName = standalone.name
+                                                dialogInstructions = standalone.instructions
+                                                showCreateDialog = true
+                                            },
+                                            container = Color.Transparent,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            iconSize = 18.dp,
+                                        )
+                                        CircleIconButton(
+                                            icon = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Delete ${project.name}",
+                                            onClick = { deletingProject = standalone },
+                                            container = Color.Transparent,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            iconSize = 18.dp,
+                                        )
+                                    }
+                                    if (!item.isChild && item.childCount > 0) {
+                                        CircleIconButton(
+                                            icon = if (collapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                                            contentDescription = if (collapsed) {
+                                                "Show projects inside ${project.name}"
                                             } else {
-                                                openParents - project.id
-                                            }
-                                        },
-                                        container = Color.Transparent,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                                "Hide projects inside ${project.name}"
+                                            },
+                                            onClick = {
+                                                openParents = if (collapsed) {
+                                                    openParents + project.id
+                                                } else {
+                                                    openParents - project.id
+                                                }
+                                            },
+                                            container = Color.Transparent,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
-                            } else {
-                                null
                             },
                             onClick = { onSelectProject(project.id) },
                         )
@@ -161,9 +225,83 @@ fun ProjectsScreen(
                         }
                     }
                 }
-                if (state.projects.isEmpty()) Hint("Projects you make on your computer appear here.")
+                if (state.projects.isEmpty()) {
+                    Hint("Tap + to create a project with custom instructions (synced end-to-end across your devices), or pair your computer.")
+                }
             }
         }
+    }
+
+    if (showCreateDialog) {
+        val editing = editingProject
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            title = { Text(if (editing == null) "New project" else "Edit project") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = dialogName,
+                        onValueChange = { dialogName = it },
+                        label = { Text("Project name") },
+                        placeholder = { Text("e.g. House Move or Product Launch") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = dialogInstructions,
+                        onValueChange = { dialogInstructions = it },
+                        label = { Text("Custom instructions (optional)") },
+                        placeholder = { Text("Applied automatically in standalone chats in this project (never used in Incognito or Google-isolated chats).") },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = dialogName.trim().isNotEmpty(),
+                    onClick = {
+                        val name = dialogName.trim()
+                        val instructions = dialogInstructions.trim()
+                        showCreateDialog = false
+                        if (editing == null) {
+                            onCreateProject(name, instructions)
+                        } else {
+                            onUpdateProject(editing.projectId, name, instructions)
+                        }
+                    },
+                ) { Text(if (editing == null) "Create" else "Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    deletingProject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingProject = null },
+            title = { Text("Delete “${target.name}”?") },
+            text = {
+                Text("Chats inside this project are kept, but the project and its custom instructions will be removed across synced devices.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deletingProject = null
+                        onDeleteProject(target.projectId)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingProject = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 

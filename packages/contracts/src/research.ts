@@ -11,7 +11,7 @@ export const RESEARCH_CONTRACT_VERSION = "2026-08-13" as const;
 
 export type ResearchMode = "deep" | "grounded" | "search";
 export type ResearchProviderKind =
-  "duckduckgo" | "firecrawl" | "openrouter" | "perplexity" | "tavily";
+  "brave" | "duckduckgo" | "firecrawl" | "openrouter" | "perplexity" | "tavily";
 
 /** Renderer-safe request: scope, credential and profile authority are main-owned. */
 export interface ResearchRequest {

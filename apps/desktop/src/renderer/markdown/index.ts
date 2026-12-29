@@ -17,8 +17,18 @@ export type {
   MermaidSequenceMessage,
   MermaidSequenceParticipant,
 } from "./mermaid-parser";
-export { parseInline, parseMarkdown, sanitizeLinkUrl } from "./parser";
+export {
+  formatCitationDomain,
+  formatCitationPillSourceLabel,
+  groupInlineCitations,
+  parseInline,
+  parseMarkdown,
+  sanitizeLinkUrl,
+} from "./parser";
 export type {
+  CitationGroupSource,
+  CitationPresentationLookup,
+  GroupedInlineNode,
   InlineNode,
   ListItemNode,
   MarkdownBlock,

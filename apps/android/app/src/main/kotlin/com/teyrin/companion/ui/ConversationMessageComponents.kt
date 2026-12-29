@@ -10,6 +10,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,10 +39,13 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +71,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.teyrin.companion.data.ArtifactRefDto
 import com.teyrin.companion.data.ChatMessageDto
+import com.teyrin.companion.data.CitationDto
+import com.teyrin.companion.data.DetectedMobileArtifact
+import com.teyrin.companion.data.MobileDocumentExporter
 import com.teyrin.companion.data.OrchestrationStepDto
 import com.teyrin.companion.data.OrchestrationSummaryDto
 import com.teyrin.companion.data.ToolStepDto
@@ -79,6 +86,8 @@ import kotlinx.coroutines.delay
 internal fun UserMessageBubble(
     message: ChatMessageDto,
     onEditQueued: () -> Unit = {},
+    canEditAndResend: Boolean = false,
+    onEditAndResend: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -164,6 +173,28 @@ internal fun UserMessageBubble(
                 color = LocalTeyrinColors.current.warning,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
+        } else if (canEditAndResend) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClickLabel = "Edit and resend message", role = Role.Button, onClick = onEditAndResend)
+                    .heightIn(min = 36.dp)
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = "Edit & resend",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -174,11 +205,22 @@ internal fun AssistantMessageBlock(
     isStreaming: Boolean,
     isStopping: Boolean = false,
     isWaitingForApproval: Boolean = false,
+    canRegenerate: Boolean = false,
+    onRegenerate: () -> Unit = {},
+    onOpenAsDocument: (DetectedMobileArtifact) -> Unit = {},
     onArtifactClick: (ArtifactRefDto) -> Unit,
     onReport: SendReplyReport,
 ) {
     val uriHandler = LocalUriHandler.current
     var showActivity by remember(message.id) { mutableStateOf(false) }
+    var showSources by remember(message.id) { mutableStateOf(false) }
+    val uniqueCitations = remember(message.citations) {
+        message.citations.distinctBy { it.locator.trim().ifEmpty { it.id } }
+    }
+    val detectedDocument = remember(message.id, message.content, isStreaming) {
+        if (isStreaming || message.content.isBlank()) null
+        else MobileDocumentExporter.detectDocumentArtifact(message.content)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -198,7 +240,12 @@ internal fun AssistantMessageBlock(
 
         if (message.content.isNotBlank()) {
             SelectionContainer {
-                MarkdownContent(text = message.content, citations = message.citations)
+                MarkdownContent(
+                    text = message.content,
+                    citations = message.citations,
+                    isStreaming = isStreaming,
+                    onOpenSources = if (uniqueCitations.isNotEmpty()) { { showSources = true } } else null,
+                )
             }
         }
 
@@ -243,29 +290,75 @@ internal fun AssistantMessageBlock(
             }
         }
 
-        if (message.citations.isNotEmpty()) {
+        if (detectedDocument != null) {
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .clickable(onClickLabel = "Open as document", role = Role.Button) {
+                        onOpenAsDocument(detectedDocument)
+                    }
+                    .heightIn(min = 42.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                message.citations.forEachIndexed { index, cite ->
-                    val opens = cite.locator.startsWith("https://") || cite.locator.startsWith("http://")
-                    Text(
-                        text = "${index + 1}  ${cite.title.ifBlank { cite.locator }}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .widthIn(max = 220.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .clickable(enabled = opens, onClickLabel = "Open source") {
-                                runCatching { uriHandler.openUri(cite.locator) }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Open as document",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                Text(
+                    text = "· ${detectedDocument.kindLabel}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                )
+            }
+        }
+
+        if (uniqueCitations.isNotEmpty()) {
+            val sem = LocalTeyrinColors.current
+            val primaryDomain = remember(uniqueCitations) { shortCitationDomain(uniqueCitations.first()) }
+            val countLabel = if (uniqueCitations.size == 1) {
+                primaryDomain
+            } else {
+                "$primaryDomain +${uniqueCitations.size - 1}"
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, sem.border, RoundedCornerShape(999.dp))
+                    .clickable(onClickLabel = "View sources", role = Role.Button) { showSources = true }
+                    .heightIn(min = 38.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Language,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Sources",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = countLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
@@ -285,12 +378,80 @@ internal fun AssistantMessageBlock(
                 },
             )
         } else if (message.content.isNotBlank()) {
-            ReplyFooter(message, onReport)
+            ReplyFooter(
+                message = message,
+                onReport = onReport,
+                canRegenerate = canRegenerate,
+                onRegenerate = onRegenerate,
+            )
         }
     }
 
     if (showActivity) {
         ActivitySheet(message = message, isStreaming = isStreaming, onDismiss = { showActivity = false })
+    }
+    if (showSources && uniqueCitations.isNotEmpty()) {
+        SourcesSheet(
+            citations = uniqueCitations,
+            onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
+            onDismiss = { showSources = false },
+        )
+    }
+}
+
+@Composable
+private fun SourcesSheet(
+    citations: List<CitationDto>,
+    onOpenUrl: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    TeyrinSheet(title = "Sources", onDismiss = onDismiss) {
+        GroupPanel {
+            Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                for (cite in citations) {
+                    val domain = shortCitationDomain(cite)
+                    val opens = cite.locator.startsWith("https://") || cite.locator.startsWith("http://")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = opens, onClickLabel = "Open $domain") {
+                                onOpenUrl(cite.locator)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = domain,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = cite.title.ifBlank { cite.locator },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (opens) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -405,9 +566,14 @@ internal fun PulsingDots() {
     }
 }
 
-/** Copy, and which model answered. Cost and the routing reason appear on request. */
+/** Copy, regenerate (standalone), report, and which model answered. Cost and routing reason appear on request. */
 @Composable
-private fun ReplyFooter(message: ChatMessageDto, onReport: SendReplyReport) {
+private fun ReplyFooter(
+    message: ChatMessageDto,
+    onReport: SendReplyReport,
+    canRegenerate: Boolean = false,
+    onRegenerate: () -> Unit = {},
+) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var copied by remember(message.id) { mutableStateOf(false) }
@@ -446,6 +612,22 @@ private fun ReplyFooter(message: ChatMessageDto, onReport: SendReplyReport) {
                     modifier = Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            if (canRegenerate) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onRegenerate),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Regenerate reply",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             Box(
                 modifier = Modifier

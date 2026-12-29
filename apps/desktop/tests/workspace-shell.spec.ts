@@ -1573,10 +1573,13 @@ test("dismisses slash menu on Escape without mutating input, renders clean web c
   await expect(slashMenu).toHaveCount(0);
   await expect(box).toHaveValue("/");
 
-  // 2. Web search citation chip renders as "[1]" (never raw "web_bf41f587...") and tool step uses past tense.
+  // 2. Web search citation chip renders as clean domain pill ("bbc.co.uk", never raw "web_bf41f587...") after sentence punctuation, and tool step uses past tense.
   await box.fill("What is the weather in Leeds?");
   await page.getByRole("button", { name: "Send message" }).click();
-  await expect(page.locator(".md-cite-chip")).toHaveText("[1]");
+  await expect(page.locator(".md-cite-chip")).toHaveText("bbc.co.uk");
+  await expect(page.locator(".md-paragraph").first()).toContainText(
+    "in Leeds.",
+  );
   await expect(page.getByText(/web_bf41/i)).toHaveCount(0);
   await expect(page.getByText("Searched public sources")).toBeVisible();
   await page.locator(".md-cite-chip").click();

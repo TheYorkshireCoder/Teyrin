@@ -368,9 +368,11 @@ export function computeProactiveSourceCoverage(input: {
     }
     if (!config) {
       return {
-        detail: "Background monitor is not active.",
+        detail: requiresAccount
+          ? "Background monitor is not active."
+          : offDetail,
         source: targetSource,
-        status: "never_checked",
+        status: requiresAccount ? "never_checked" : "off",
       };
     }
     if (!enabledFlag) {
@@ -431,9 +433,10 @@ export function computeProactiveSourceCoverage(input: {
         ...(windowLabel ? { windowLabel } : {}),
       };
     }
+    const checkedCount = matching.reduce((sum, o) => sum + o.itemCount, 0);
     return {
       checkedAt: newest.completedAt,
-      detail: `${matching.reduce((sum, o) => sum + o.itemCount, 0)} item(s) checked`,
+      detail: `${plural(checkedCount, "item")} checked`,
       source: targetSource,
       status: "fresh",
       ...(windowLabel ? { windowLabel } : {}),
@@ -1756,14 +1759,16 @@ export class PersistentAgentsServiceV1 {
     }
     if (blockedCount > 0) {
       prioritiesRaw.push(
-        `Review ${blockedCount} recent blocked or failed specialist run(s) in the activity log.`,
+        `Review ${plural(blockedCount, "recent blocked or failed specialist run")} in the activity log.`,
       );
     }
     if (prioritiesRaw.length === 0) {
       prioritiesRaw.push(
-        specialists.length > 0
-          ? `All ${specialists.length} active specialist(s) are ready for owner-directed tasks.`
-          : "No active specialists yet — create a specialist from a starter template when ready.",
+        specialists.length === 1
+          ? "1 active specialist is ready for owner-directed tasks."
+          : specialists.length > 1
+            ? `All ${plural(specialists.length, "active specialist")} are ready for owner-directed tasks.`
+            : "No active specialists yet — create a specialist from a starter template when ready.",
       );
     }
     const priorities = [...dedupeStrings(prioritiesRaw)];
@@ -1824,9 +1829,13 @@ export class PersistentAgentsServiceV1 {
       calendarCov?.status === "unavailable" ||
       calendarCov?.status === "partial";
     const calendarOffWhileConnected = calendarCov?.status === "off";
+    const hasConnectedMailbox =
+      Boolean(this.#hasGoogleWorkspaceConnected?.()) ||
+      Boolean(this.#hasMicrosoftWorkspaceConnected?.());
     const hasIncompleteCoverage = coverage.some(
       (entry) =>
         entry.source !== "specialists" &&
+        !(entry.source === "commitments" && entry.status === "off") &&
         (entry.status === "paused" ||
           entry.status === "never_checked" ||
           entry.status === "stale" ||
@@ -1839,12 +1848,37 @@ export class PersistentAgentsServiceV1 {
       calendarFailed ||
       inboxCov?.status === "failed" ||
       inboxCov?.status === "unavailable";
+    const hasActiveMonitoringSource = coverage.some(
+      (entry) =>
+        entry.source !== "specialists" &&
+        entry.status !== "not_connected" &&
+        !(entry.source === "commitments" && entry.status === "off"),
+    );
+    const isFreshIdle =
+      specialists.length === 0 &&
+      pendingInboxCount === 0 &&
+      pendingApprovalCount === 0 &&
+      inboxItems.length === 0 &&
+      recentActivity.length === 0 &&
+      spentTodayUsdCents === 0 &&
+      !hasConnectedMailbox &&
+      !hasActiveMonitoringSource;
 
-    const deterministicSummary =
-      `${specialists.length} active specialist(s) across ${projectIds.size} assigned project(s); ` +
-      `${pendingInboxCount} unread inbox item(s)` +
-      `${pendingApprovalCount > 0 ? `; ${pendingApprovalCount} approval(s) waiting` : ""}; ` +
-      `$${(spentTodayUsdCents / 100).toFixed(2)} spent today.`;
+    const summaryParts: string[] = [
+      `${plural(specialists.length, "active specialist")} across ${plural(projectIds.size, "assigned project")}`,
+      `${plural(pendingInboxCount, "unread inbox item")}`,
+    ];
+    if (pendingApprovalCount > 0) {
+      summaryParts.push(`${plural(pendingApprovalCount, "approval")} waiting`);
+    }
+    if (spentTodayUsdCents > 0) {
+      summaryParts.push(
+        `$${(spentTodayUsdCents / 100).toFixed(2)} spent today`,
+      );
+    }
+    const deterministicSummary = isFreshIdle
+      ? "Tap Brief me for an overview, or add a scheduled briefing with +."
+      : `${summaryParts.join("; ")}.`;
 
     // Structured Dots/Duet-style sections (deterministic fallback when offline).
     const todayItems = dedupeStrings(
@@ -1909,11 +1943,11 @@ export class PersistentAgentsServiceV1 {
     let headline: string;
     if (pendingApprovalCount > 0 && pendingInboxCount > 0) {
       const total = pendingApprovalCount + pendingInboxCount;
-      headline = `${total} items waiting for your review.`;
+      headline = `${plural(total, "item")} waiting for your review.`;
     } else if (pendingApprovalCount > 0) {
-      headline = `${pendingApprovalCount} decision${pendingApprovalCount === 1 ? "" : "s"} waiting for you.`;
+      headline = `${plural(pendingApprovalCount, "decision")} waiting for you.`;
     } else if (pendingInboxCount > 0) {
-      headline = `${pendingInboxCount} item${pendingInboxCount === 1 ? "" : "s"} waiting for your review.`;
+      headline = `${plural(pendingInboxCount, "item")} waiting for your review.`;
     } else if (calendarFailed) {
       headline = "Calendar unavailable. Meeting preparation may be incomplete.";
     } else if (calendarOffWhileConnected) {
@@ -1923,6 +1957,8 @@ export class PersistentAgentsServiceV1 {
       headline = "Some sources could not be checked.";
     } else if (hasIncompleteCoverage) {
       headline = "Checks have not run recently — brief may be incomplete.";
+    } else if (isFreshIdle) {
+      headline = "Ready when you are.";
     } else {
       headline = "No waiting items in the checked window.";
     }
@@ -1992,7 +2028,7 @@ export class PersistentAgentsServiceV1 {
       agentName: chief?.name ?? "Chief of Staff",
       kind: "briefing",
       status: "completed",
-      summary: `Briefing generated (${proposals.length} proposal(s) awaiting owner approval).`,
+      summary: `Briefing generated (${plural(proposals.length, "proposal")} awaiting owner approval).`,
       costUsdCents: 0,
     });
 
@@ -2648,15 +2684,19 @@ export class PersistentAgentsServiceV1 {
   }
 }
 
+function plural(count: number, singular: string, pluralForm?: string): string {
+  return `${count} ${count === 1 ? singular : (pluralForm ?? `${singular}s`)}`;
+}
+
 function defaultExecutionFallback(
   context: PersistentAgentExecutionContextV1,
 ): PersistentAgentExecutionResponseV1 {
   const memoryNote =
     context.memories.length > 0
-      ? ` Referenced ${context.memories.length} scoped memory item(s).`
+      ? ` Referenced ${plural(context.memories.length, "scoped memory item")}.`
       : "";
   return {
-    outputText: `${context.agent.name} completed objective within ${context.effectiveApprovedTools.length} approved tool(s).${memoryNote}`,
+    outputText: `${context.agent.name} completed objective within ${plural(context.effectiveApprovedTools.length, "approved tool")}.${memoryNote}`,
     costUsdCents: 0,
     status: "completed",
   };

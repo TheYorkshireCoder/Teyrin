@@ -551,7 +551,7 @@ const ACTIVE_CODING_DOCUMENTS_RE =
 const ACTIVE_CODING_MAIL_RE =
   /\b(?:mail\.(?:list_accounts|search|read|send)|gmail\.|outlook\.|(?:check|search|read|list)\s+(?:my\s+)?(?:emails?|mail|inbox)|(?:send|draft|compose|reply\s+to|forward)\s+(?:an?\s+|the\s+|my\s+)?emails?|my\s+(?:emails?|inbox|gmail|outlook))\b/iu;
 const ACTIVE_CODING_CALENDAR_RE =
-  /\b(?:calendar\.(?:list_accounts|list_all_events|create_event)|(?:check|list|show|read)\s+(?:my\s+)?calendar|my\s+calendar|upcoming\s+(?:meetings?|calendar\s+events?)|calendar\s+events?)\b/iu;
+  /\b(?:calendar\.(?:list_accounts|list_all_events|create_event)|(?:check|list|show|read)\s+(?:my\s+)?(?:calendar|schedule|agenda|diary)|(?:on\s+)?my\s+(?:calendar|schedule|agenda|diary)|upcoming\s+(?:meetings?|calendar\s+events?|appointments?)|calendar\s+events?)\b/iu;
 const ACTIVE_CODING_WEATHER_RE =
   /\b(?:weather\.forecast|weather\s+forecast|what(?:'s|\s+is)\s+the\s+weather|check\s+(?:the\s+)?weather)\b/iu;
 const ACTIVE_CODING_MEDIA_RE =
@@ -932,7 +932,7 @@ export function hasComplexPriorUserTurnV1(
 }
 
 const MCP_OR_CONNECTOR_INTENT_RE =
-  /\b(?:mcp|ahrefs|airtable|amplitude|apify|asana|attio|canva|clickup|close\b|cloudflare|confluence|context7|discord|dropbox|figma|fireflies|gamma|github|gitlab|gmail|google\s+drive|granola|hubspot|hugging\s*face|intercom|jira|linear|microsoft\s*365|m365|miro|mixpanel|neon\b|netlify|notion|onedrive|outlook|paypal|pipedrive|postgres|postgresql|posthog|salesforce|sentry|sharepoint|slack|stripe|supabase|teams|todoist|vercel|webflow|wix|zapier|zoom|database|sql\b|calendar|email|inbox|ticket|pull\s+request|repo|repository|deploy|connector|integration|workspace|server|create\s+(?:a\s+)?task|find\s+(?:my\s+|the\s+)?file|what(?:'s|’s|\s+is)\s+due|what\s+did\s+\w+\s+say)\b/iu;
+  /\b(?:mcp|ahrefs|airtable|amplitude|apify|asana|attio|canva|clickup|close\b|cloudflare|confluence|context7|discord|dropbox|figma|fireflies|gamma|github|gitlab|gmail|google\s+drive|granola|hubspot|hugging\s*face|intercom|jira|linear|microsoft\s*365|m365|miro|mixpanel|neon\b|netlify|notion|onedrive|outlook|paypal|pipedrive|postgres|postgresql|posthog|salesforce|sentry|sharepoint|slack|stripe|supabase|teams|todoist|vercel|webflow|wix|zapier|zoom|database|sql\b|calendar|schedule|scheduled|agenda|diary|appointments?|meetings?|events?|availability|free\s+(?:slots?|time)|mail|emails?|e-mails?|inbox|unread|reminders?|to-?do|ticket|pull\s+request|repo|repository|deploy|connector|integration|workspace|server|create\s+(?:a\s+)?task|find\s+(?:my\s+|the\s+)?file|what(?:'s|’s|\s+is)\s+due|what\s+did\s+\w+\s+say)\b/iu;
 
 const BROWSER_BOOKING_OR_ACTION_RE =
   /\b(?:book\s+(?:a\s+)?(?:table|flight|hotel|room|ticket|tickets|slot|appointment)|reserve\s+(?:a\s+)?(?:table|room|ticket|spot)|make\s+a\s+reservation|fill\s+(?:in|out)\s+(?:the\s+)?form|submit\s+(?:the\s+)?form|sign\s+in\s+to|log\s+in\s+to|open\s+(?:the\s+)?(?:site|website|page|link))\b/iu;

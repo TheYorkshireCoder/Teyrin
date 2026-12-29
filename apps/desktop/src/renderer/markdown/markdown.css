@@ -73,26 +73,52 @@
   font-size: 0.875em;
 }
 .md-cite-chip {
+  box-sizing: border-box;
   display: inline-flex;
-  align-items: center;
-  margin: 0 0.15em;
-  padding: 0.06em 0.45em;
-  border: var(--teyrin-border-width) solid var(--teyrin-accent-border);
+  align-items: baseline;
+  max-width: min(18rem, calc(100% - 0.5em));
+  margin: 0 0.14em 0 0.32em;
+  padding: 0.1em 0.52em;
+  border: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
   border-radius: var(--teyrin-radius-pill);
-  background: var(--teyrin-accent-soft);
-  color: var(--teyrin-accent);
+  background: var(--teyrin-badge-bg);
+  color: var(--teyrin-muted);
+  font-family: var(--teyrin-font-ui);
   font-size: var(--teyrin-text-xs);
   font-weight: 500;
-  line-height: 1.4;
-  vertical-align: 0.08em;
+  line-height: 1.35;
+  letter-spacing: var(--teyrin-tracking-tight);
+  vertical-align: 0.06em;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background var(--teyrin-motion-short) var(--teyrin-ease),
-    border-color var(--teyrin-motion-short) var(--teyrin-ease);
+    border-color var(--teyrin-motion-short) var(--teyrin-ease),
+    color var(--teyrin-motion-short) var(--teyrin-ease);
+}
+.md-cite-chip__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md-cite-chip__extra {
+  flex: none;
+  margin-left: 0.28em;
+  color: var(--teyrin-badge-ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .md-cite-chip:hover {
-  border-color: var(--teyrin-accent);
-  background: var(--teyrin-fill-hover);
+  border-color: var(--teyrin-border-strong);
+  background: var(--teyrin-fill-active);
+  color: var(--teyrin-ink);
+}
+.md-cite-chip:hover .md-cite-chip__extra {
+  color: var(--teyrin-ink);
+}
+.md-cite-chip:focus-visible {
+  outline: var(--teyrin-focus-width) solid var(--teyrin-focus);
+  outline-offset: 2px;
 }
 
 /* Blockquotes & lists */
@@ -197,6 +223,7 @@
   align-items: center;
   border-bottom: var(--teyrin-border-width) solid var(--teyrin-border-subtle);
   display: flex;
+  flex-wrap: wrap;
   gap: var(--teyrin-space-2);
   justify-content: space-between;
   padding: 0.3rem 0.5rem 0.3rem 0.85rem;
@@ -279,6 +306,23 @@
 }
 .md-table .md-align--right .md-table-sort {
   flex-direction: row-reverse;
+}
+
+@media (max-width: 520px) {
+  .md-table th,
+  .md-table td {
+    padding: 0.48em 0.62em;
+  }
+
+  .md-table th {
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+
+  .md-table td {
+    min-width: 68px;
+    overflow-wrap: anywhere;
+  }
 }
 
 /* Code blocks & syntax highlighting */

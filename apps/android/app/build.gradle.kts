@@ -6,6 +6,11 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
 }
 
+val hasGoogleServices = file("google-services.json").exists()
+if (hasGoogleServices) {
+  apply(plugin = "com.google.gms.google-services")
+}
+
 val sideBySidePreview = providers.gradleProperty("teyrinSideBySidePreview")
     .map { it.toBooleanStrict() }
     .orElse(false)
@@ -17,9 +22,10 @@ android {
     applicationId = "com.teyrin.companion"
     minSdk = 28
     targetSdk = 36
-    versionCode = 25
-    versionName = "1.5.11"
+    versionCode = 26
+    versionName = "1.5.12"
     manifestPlaceholders["launcherLabel"] = "@string/app_name"
+    buildConfigField("boolean", "CLOUD_PUSH_CONFIGURED", hasGoogleServices.toString())
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -122,4 +128,6 @@ dependencies {
   implementation(libs.play.services.code.scanner)
   implementation(libs.androidx.biometric)
   implementation(libs.androidx.fragment.ktx)
+  implementation(libs.play.billing.ktx)
+  implementation(libs.firebase.messaging)
 }

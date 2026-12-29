@@ -614,13 +614,42 @@ test("extractPlaceGallerySubjectV1 and fetchPublicPlaceGalleryV1 skip private vi
     );
   }
 
-  // Explicit public landmark noun in the prompt succeeds cleanly:
+  // Explicit public landmark nouns in varied prompt phrasings succeed cleanly (Codex #14f):
   assert.equal(
     extractPlaceGallerySubjectV1({
       prompt: "Thinking of visiting Alnwick Castle tomorrow with the dog",
     }),
     "Alnwick Castle",
   );
+  assert.equal(
+    extractPlaceGallerySubjectV1({
+      prompt: "What is Alnwick Castle like for a day out?",
+    }),
+    "Alnwick Castle",
+  );
+  assert.equal(
+    extractPlaceGallerySubjectV1({
+      prompt: "Things to do at Beamish Museum tomorrow",
+    }),
+    "Beamish Museum",
+  );
+  assert.equal(
+    extractPlaceGallerySubjectV1({
+      prompt: "Visiting Gibside National Trust tomorrow",
+    }),
+    "Gibside National Trust",
+  );
+  // Generic attraction words without a named landmark MUST still return undefined:
+  for (const genericPrompt of [
+    "Any good castles near Hexham?",
+    "Is there a museum open tomorrow?",
+  ]) {
+    assert.equal(
+      extractPlaceGallerySubjectV1({ prompt: genericPrompt }),
+      undefined,
+      `Generic prompt "${genericPrompt}" must not query Wikipedia`,
+    );
+  }
 
   // Confirmed public attraction via allowlisted attraction site result title matching prompt:
   const subject = extractPlaceGallerySubjectV1({
@@ -849,10 +878,9 @@ test("extractPlaceGallerySubjectV1 and fetchPublicPlaceGalleryV1 skip private vi
         (img.url.startsWith("https://upload.wikimedia.org/") ||
           img.url.startsWith("https://thumb.wikimedia.org/")) &&
         !img.url.includes("?") &&
-        typeof img.dataUrl === "string" &&
-        img.dataUrl.startsWith("data:image/png;base64,"),
+        img.dataUrl === undefined,
     ),
-    "Desktop CSP gallery must carry inline dataUrl thumbnails fetched in main process from upload/thumb.wikimedia.org without query params",
+    "Gallery cards must keep ONLY validated HTTPS Wikimedia URLs (never inline base64 data:image thumbnails)",
   );
 });
 
@@ -865,6 +893,8 @@ test("Deep review Findings 3, 4, 12 & Follow-up B: multi-slot family memories, a
   const kidsSlot = inferCanonicalMemorySlot(
     "Your daughters are Clara and Ruby.",
   );
+  const daughterMaeveSlot = inferCanonicalMemorySlot("Your daughter is Maeve");
+  const sonTomSlot = inferCanonicalMemorySlot("Your son is Tom");
   const bookshopSlot = inferCanonicalMemorySlot(
     "You run a children's bookshop.",
   );
@@ -880,14 +910,21 @@ test("Deep review Findings 3, 4, 12 & Follow-up B: multi-slot family memories, a
   assert.equal(dogRenameSlot.predicate, "user.family.pet.dog");
   assert.equal(catSlot.predicate, "user.family.pet.cat");
   assert.notEqual(dogSlot.predicate, catSlot.predicate);
-  assert.equal(kidsSlot.predicate, "user.family.children");
+  assert.equal(kidsSlot.predicate, "user.family.daughters");
+  assert.equal(daughterMaeveSlot.predicate, "user.family.daughter.maeve");
+  assert.equal(sonTomSlot.predicate, "user.family.son.tom");
+  assert.notEqual(daughterMaeveSlot.predicate, sonTomSlot.predicate);
   assert.notEqual(bookshopSlot.predicate, kidsSlot.predicate);
   assert.equal(wifeSlot.predicate, "user.family.partner");
   assert.notEqual(businessPartnerSlot.predicate, wifeSlot.predicate);
   assert.ok(catCommandSlot.predicate.startsWith("founder.memory."));
 
-  // Finding 4: work/task prompts, 22 previously missed services, custom connected services & bookings keep add-ons & browser tools:
+  // Finding 4: work/task/schedule/mail prompts, 22 previously missed services, custom connected services & bookings keep add-ons & browser tools:
   for (const servicePrompt of [
+    "What's on my schedule this weekend?",
+    "Do I have any meetings or appointments tomorrow?",
+    "Check my mail for the train tickets tomorrow",
+    "What's on my agenda this weekend?",
     "Create a task in Asana to pack the samples",
     "Find my file about the park tender in Dropbox",
     "What did Sarah say in Teams about the trip?",
@@ -1192,4 +1229,157 @@ test("createTeyrinCloudSearchAdapter and built-in cloudSearch failover work clea
     if (ev.type === "research.source") hitCount += 1;
   }
   assert.equal(hitCount, 1);
+});
+
+test("Wave 7 Addendum (#154/#162): conversational typo/comparison correction ('Gemini carbon over Gemini nano' -> 'Soz I meant neon' -> 'No you sausage carbon or neon') replaces phonetic near-miss 'nano', drops 'nano' completely, and decontaminates huge prior assistant drafts", () => {
+  const hugeContaminatedTurn1 = `${"Gemini Carbon is much stronger than Gemini Nano for reasoning, so I would use Carbon over Nano when accuracy matters. ".repeat(10)}`;
+  const hugeContaminatedTurn2 = `${"Gemini Neon is a fast model compared with Gemini Nano, so I would pick Neon over Nano for general tasks. ".repeat(10)}`;
+
+  // Turn 2: "Soz I meant neon"
+  const turn2Req = applyHouseAnswerStyleAndLocalMemoryGuard(
+    {
+      contractVersion: "2026-08-30",
+      id: "req_corr_t2",
+      messages: [
+        {
+          content: [{ text: "Base system policy.", type: "text" as const }],
+          id: "sys_1",
+          role: "system" as const,
+          sourceTrust: "verified" as const,
+        },
+        {
+          content: [
+            {
+              text: "Would you ever use Gemini carbon over Gemini nano",
+              type: "text" as const,
+            },
+          ],
+          id: "u_1",
+          role: "user" as const,
+          sourceTrust: "user" as const,
+        },
+        {
+          content: [{ text: hugeContaminatedTurn1, type: "text" as const }],
+          id: "a_1",
+          role: "assistant" as const,
+          sourceTrust: "verified" as const,
+        },
+        {
+          content: [{ text: "Soz I meant neon", type: "text" as const }],
+          id: "u_2",
+          role: "user" as const,
+          sourceTrust: "user" as const,
+        },
+      ],
+      model: "mistral-5-flash",
+      requirements: {
+        dataClassifications: ["internal" as const],
+        effectiveDataClassification: "internal" as const,
+      },
+      role: "reasoner" as const,
+      taskId: "task_corr_1",
+    },
+    {
+      everydayPersonalChat: false,
+      isLocalProvider: false,
+      localOnlyTexts: new Set(),
+    },
+  );
+  const turn2System = turn2Req.messages[0]!.content.map((b) =>
+    b.type === "text" ? b.text : "",
+  ).join("\n");
+  assert.match(turn2System, /replaced "nano" with "neon"/iu);
+  assert.match(
+    turn2System,
+    /Compare ONLY "Gemini carbon" vs "Gemini neon" directly head-to-head/iu,
+  );
+  assert.match(
+    turn2System,
+    /never carry "nano" into your summary or verdict/iu,
+  );
+  const turn2PriorAssistant = turn2Req.messages[2]!.content.map((b) =>
+    b.type === "text" ? b.text : "",
+  ).join("\n");
+  assert.match(turn2PriorAssistant, /Superseded earlier assistant draft/u);
+  assert.equal(turn2PriorAssistant.includes("Carbon over Nano"), false);
+
+  // Turn 3: "No you sausage carbon or neon"
+  const turn3Req = applyHouseAnswerStyleAndLocalMemoryGuard(
+    {
+      contractVersion: "2026-08-30",
+      id: "req_corr_t3",
+      messages: [
+        {
+          content: [{ text: "Base system policy.", type: "text" as const }],
+          id: "sys_1",
+          role: "system" as const,
+          sourceTrust: "verified" as const,
+        },
+        {
+          content: [
+            {
+              text: "Would you ever use Gemini carbon over Gemini nano",
+              type: "text" as const,
+            },
+          ],
+          id: "u_1",
+          role: "user" as const,
+          sourceTrust: "user" as const,
+        },
+        {
+          content: [{ text: hugeContaminatedTurn1, type: "text" as const }],
+          id: "a_1",
+          role: "assistant" as const,
+          sourceTrust: "verified" as const,
+        },
+        {
+          content: [{ text: "Soz I meant neon", type: "text" as const }],
+          id: "u_2",
+          role: "user" as const,
+          sourceTrust: "user" as const,
+        },
+        {
+          content: [{ text: hugeContaminatedTurn2, type: "text" as const }],
+          id: "a_2",
+          role: "assistant" as const,
+          sourceTrust: "verified" as const,
+        },
+        {
+          content: [
+            { text: "No you sausage carbon or neon", type: "text" as const },
+          ],
+          id: "u_3",
+          role: "user" as const,
+          sourceTrust: "user" as const,
+        },
+      ],
+      model: "mistral-5-flash",
+      requirements: {
+        dataClassifications: ["internal" as const],
+        effectiveDataClassification: "internal" as const,
+      },
+      role: "reasoner" as const,
+      taskId: "task_corr_2",
+    },
+    {
+      everydayPersonalChat: false,
+      isLocalProvider: false,
+      localOnlyTexts: new Set(),
+    },
+  );
+  const turn3System = turn3Req.messages[0]!.content.map((b) =>
+    b.type === "text" ? b.text : "",
+  ).join("\n");
+  assert.match(
+    turn3System,
+    /Compare ONLY "carbon" vs "neon" directly head-to-head/iu,
+  );
+  assert.match(turn3System, /drop "nano" completely/iu);
+  for (const idx of [2, 4]) {
+    const priorAsst = turn3Req.messages[idx]!.content.map((b) =>
+      b.type === "text" ? b.text : "",
+    ).join("\n");
+    assert.match(priorAsst, /Superseded earlier assistant draft/u);
+    assert.equal(priorAsst.includes("over Nano"), false);
+  }
 });

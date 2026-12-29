@@ -13,12 +13,8 @@ import { MermaidBlock } from "./mermaid-block";
 import { BarsCard } from "./BarsCard";
 import { GalleryCard } from "./GalleryCard";
 import { WeatherCard } from "./WeatherCard";
-import {
-  collapseRepeatedCitations,
-  formatCitationChip,
-  parseMarkdown,
-  sanitizeLinkUrl,
-} from "./parser";
+import { groupInlineCitations, parseMarkdown, sanitizeLinkUrl } from "./parser";
+import { sanitizeUnverifiedSourceTagsOutsideCodeV1 } from "./inline-parser";
 import type { InlineNode, ListItemNode, MarkdownBlock } from "./parser";
 import { tokenizeCode } from "./syntax-highlight";
 
@@ -31,6 +27,7 @@ export interface MarkdownContentProps {
   readonly streaming?: boolean;
   readonly className?: string;
   readonly citationLabels?: Readonly<Record<string, string>>;
+  readonly citationLocators?: Readonly<Record<string, string>>;
   readonly citationTitles?: Readonly<Record<string, string>>;
   readonly onCitationClick?: (citeId: string) => void;
   readonly onOpenLink?: (url: string) => void;
@@ -41,6 +38,7 @@ export interface MarkdownContentProps {
 
 interface RenderCallbacks {
   readonly citationLabels?: Readonly<Record<string, string>>;
+  readonly citationLocators?: Readonly<Record<string, string>>;
   readonly citationTitles?: Readonly<Record<string, string>>;
   readonly onCitationClick?: (citeId: string) => void;
   readonly onOpenLink?: (url: string) => void;
@@ -54,10 +52,7 @@ function renderInlines(
   cb: RenderCallbacks,
   prefix: string,
 ): ReactNode[] {
-  const visible = collapseRepeatedCitations(
-    nodes,
-    (citeId) => cb.citationLabels?.[citeId] ?? formatCitationChip(citeId),
-  );
+  const visible = groupInlineCitations(nodes, cb);
   return visible.map((node, index) => {
     const key = `${prefix}-${index}`;
     switch (node.kind) {
@@ -117,19 +112,26 @@ function renderInlines(
           </a>
         );
       }
-      case "citation": {
-        const mappedLabel = cb.citationLabels?.[node.citeId];
-        const shortLabel = mappedLabel ?? formatCitationChip(node.citeId);
-        const sourceTitle = cb.citationTitles?.[node.citeId] ?? mappedLabel;
+      case "citation_group": {
+        const primaryId = node.sources[0]?.citeId ?? "";
         return (
           <button
             key={key}
             type="button"
             className="md-cite-chip"
-            title={sourceTitle ? `View source: ${sourceTitle}` : "View source"}
-            onClick={() => cb.onCitationClick?.(node.citeId)}
+            aria-label={node.accessibleLabel}
+            data-cite-count={node.sources.length}
+            data-cite-ids={node.sources.map((s) => s.citeId).join(",")}
+            title={node.accessibleLabel}
+            onClick={() => cb.onCitationClick?.(primaryId)}
           >
-            {shortLabel}
+            <span className="md-cite-chip__label">{node.primaryLabel}</span>
+            {node.extraCount > 0 && (
+              <>
+                {" "}
+                <span className="md-cite-chip__extra">+{node.extraCount}</span>
+              </>
+            )}
           </button>
         );
       }
@@ -1767,6 +1769,7 @@ const MarkdownBlockView = memo(
     prev.blockIndex === next.blockIndex &&
     prev.isActiveStreaming === next.isActiveStreaming &&
     prev.callbacks.citationLabels === next.callbacks.citationLabels &&
+    prev.callbacks.citationLocators === next.callbacks.citationLocators &&
     prev.callbacks.citationTitles === next.callbacks.citationTitles &&
     prev.callbacks.onCitationClick === next.callbacks.onCitationClick &&
     prev.callbacks.onOpenLink === next.callbacks.onOpenLink &&
@@ -1780,6 +1783,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   streaming = false,
   className,
   citationLabels,
+  citationLocators,
   citationTitles,
   onCitationClick,
   onOpenLink,
@@ -1787,13 +1791,45 @@ export const MarkdownContent = memo(function MarkdownContent({
   onOpenArtifact,
   onAskAboutSelection,
 }: MarkdownContentProps) {
+  const validCitationSourceIds = useMemo(() => {
+    if (!citationLabels && !citationLocators && !citationTitles) {
+      return undefined;
+    }
+    const ids = new Set<string>();
+    for (const map of [citationLabels, citationLocators, citationTitles]) {
+      if (!map) continue;
+      for (const key of Object.keys(map)) {
+        if (key.trim()) ids.add(key.trim());
+      }
+    }
+    return ids;
+  }, [citationLabels, citationLocators, citationTitles]);
+
+  const sanitizedContent = useMemo(
+    () =>
+      sanitizeUnverifiedSourceTagsOutsideCodeV1(content, {
+        enforceValidCiteIds:
+          validCitationSourceIds !== undefined &&
+          validCitationSourceIds.size > 0,
+        ...(validCitationSourceIds
+          ? { validSourceIds: validCitationSourceIds }
+          : {}),
+      }),
+    [content, validCitationSourceIds],
+  );
+
   const blocks = useMemo(
-    () => parseMarkdown(content, streaming ? { streaming: true } : undefined),
-    [content, streaming],
+    () =>
+      parseMarkdown(
+        sanitizedContent,
+        streaming ? { streaming: true } : undefined,
+      ),
+    [sanitizedContent, streaming],
   );
   const callbacks = useMemo<RenderCallbacks>(
     () => ({
       citationLabels,
+      citationLocators,
       citationTitles,
       onCitationClick,
       onOpenLink,
@@ -1803,6 +1839,7 @@ export const MarkdownContent = memo(function MarkdownContent({
     }),
     [
       citationLabels,
+      citationLocators,
       citationTitles,
       onAskAboutSelection,
       onCitationClick,

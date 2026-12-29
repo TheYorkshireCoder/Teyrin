@@ -82,6 +82,25 @@ public struct PendingRouteSwitchPrompt: Equatable, Sendable {
     }
 }
 
+public struct PendingVisionModelSwitchPrompt: Equatable, Sendable {
+    public let prompt: String
+    public let currentModelLabel: String
+    public let visionModelValue: String
+    public let visionModelLabel: String
+
+    public init(
+        prompt: String,
+        currentModelLabel: String,
+        visionModelValue: String,
+        visionModelLabel: String
+    ) {
+        self.prompt = prompt
+        self.currentModelLabel = currentModelLabel
+        self.visionModelValue = visionModelValue
+        self.visionModelLabel = visionModelLabel
+    }
+}
+
 public enum CloudDeleteScope: Equatable, Sendable {
     case localOnly
     case everywhere
@@ -159,6 +178,34 @@ public struct ArtifactRef: Codable, Equatable, Identifiable, Sendable {
     public var id: String { "\(artifactId)/\(versionId)" }
 }
 
+public struct GeneratedImageAttachment: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var prompt: String
+    public var model: String
+    public var mimeType: String
+    public var width: Int
+    public var height: Int
+    public var localFileName: String
+
+    public init(
+        id: String,
+        prompt: String,
+        model: String,
+        mimeType: String,
+        width: Int,
+        height: Int,
+        localFileName: String
+    ) {
+        self.id = id
+        self.prompt = prompt
+        self.model = model
+        self.mimeType = mimeType
+        self.width = width
+        self.height = height
+        self.localFileName = localFileName
+    }
+}
+
 public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var role: String
@@ -172,11 +219,13 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     @Lenient public var citations: [Citation]
     @Lenient public var artifacts: [ArtifactRef]
     @Lenient public var attachedNames: [String]
+    @Lenient public var generatedImages: [GeneratedImageAttachment]
 
     public init(
         id: String, role: String, content: String, createdAt: String = Date.now.iso8601,
         thinking: String? = nil, modelLabel: String? = nil, costUsd: Double? = nil,
-        toolSteps: [ToolStep] = [], citations: [Citation] = [], attachedNames: [String] = []
+        toolSteps: [ToolStep] = [], citations: [Citation] = [], attachedNames: [String] = [],
+        generatedImages: [GeneratedImageAttachment] = []
     ) {
         self.id = id
         self.role = role
@@ -189,6 +238,7 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
         self.citations = citations
         self.artifacts = []
         self.attachedNames = attachedNames
+        self.generatedImages = generatedImages
     }
 }
 
@@ -440,6 +490,155 @@ public struct ChiefOfStaffBriefing: Codable, Equatable, Sendable {
     @Lenient public var dismissedProposalIds: [String]
     @Lenient public var usedAiSynthesis: Bool
     @Lenient public var coverage: [ChiefOfStaffSourceCoverage]
+}
+
+/// Polished, plain-English presentation for a `ChiefOfStaffBriefing` (including graceful
+/// fallback formatting when an older desktop sends legacy `"specialist(s)"`, `"$0.00 spent today"`,
+/// `"Checks have not run recently"`, or `"Commitments: off"` copy).
+public struct ChiefOfStaffBriefingPresentation: Equatable, Sendable {
+    public let headline: String
+    public let summary: String
+    /// Non-nil ONLY for genuine source failures (`failed`, `error`, `unavailable`, `partial`)
+    /// so error red is NEVER used for `"Commitments: off"` or idle/unconfigured sources.
+    public let errorMessage: String?
+    /// Soft secondary status line (omitted when idle/empty with no active checks).
+    public let mutedStatusMessage: String?
+    public let isIdle: Bool
+
+    public init(
+        headline: String,
+        summary: String,
+        errorMessage: String?,
+        mutedStatusMessage: String?,
+        isIdle: Bool
+    ) {
+        self.headline = headline
+        self.summary = summary
+        self.errorMessage = errorMessage
+        self.mutedStatusMessage = mutedStatusMessage
+        self.isIdle = isIdle
+    }
+}
+
+public extension ChiefOfStaffBriefing {
+    func formattedPresentation(hasAutomations: Bool = false) -> ChiefOfStaffBriefingPresentation {
+        let hasSections = sections.contains { !$0.items.isEmpty }
+        let hasVisibleProposals = proposals.contains { !dismissedProposalIds.contains($0.id) }
+        let desktopHasNoActivity = activeSpecialistCount == 0
+            && activeProjectCount == 0
+            && pendingInboxCount == 0
+            && spentTodayUsdCents == 0
+            && !hasSections
+            && !hasVisibleProposals
+            && priorities.isEmpty
+        let isIdleEmpty = desktopHasNoActivity && !hasAutomations
+
+        let rawHeadline = (headline ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerHeadline = rawHeadline.lowercased()
+        let lowerSummary = rawSummary.lowercased()
+
+        let looksLikeIdleStaleWarning = lowerHeadline.contains("checks have not run recently")
+            || lowerHeadline.contains("brief may be incomplete")
+            || lowerSummary.contains("0 active specialist(s)")
+            || lowerSummary.contains("0 active specialists across 0")
+
+        let finalHeadline: String
+        let finalSummary: String
+        if (isIdleEmpty && rawHeadline.isEmpty) || (desktopHasNoActivity && looksLikeIdleStaleWarning) {
+            finalHeadline = "Ready when you are"
+            finalSummary = "Tap Brief me for an overview, or add a scheduled briefing with +."
+        } else {
+            let cleanedHeadline = Self.cleanLegacyCopy(rawHeadline, stripZeroSpend: spentTodayUsdCents == 0)
+            let cleanedSummary = Self.cleanLegacyCopy(rawSummary, stripZeroSpend: spentTodayUsdCents == 0)
+            finalHeadline = cleanedHeadline.isEmpty ? "Daily brief" : cleanedHeadline
+            finalSummary = cleanedSummary
+        }
+
+        // Separate real failures (red) from calm informational/off statuses (muted secondary text).
+        let failureStatuses: Set<String> = ["error", "failed", "unavailable", "partial"]
+        var realFailures: [String] = []
+        var mutedNotes: [String] = []
+        var freshItems: [String] = []
+
+        for item in coverage where item.source != "specialists" {
+            let st = item.status.lowercased()
+            if failureStatuses.contains(st) {
+                if item.source == "calendar" && st == "partial" {
+                    realFailures.append("Calendar check was partial (\(item.detail ?? "one account failed")).")
+                } else if item.source == "calendar" {
+                    realFailures.append("Calendar unavailable. Meeting preparation may be incomplete.")
+                } else {
+                    realFailures.append("\(item.source.capitalized): \(st.replacingOccurrences(of: "_", with: " "))")
+                }
+            } else if st == "fresh" || st == "ok" || st == "demo" {
+                freshItems.append("\(item.source.capitalized): \(st.replacingOccurrences(of: "_", with: " "))")
+            } else if st == "not_connected" {
+                continue
+            } else {
+                // Soft/informational states (`off`, `paused`, `never_checked`, `stale`):
+                // NEVER render in red, and omit completely when the desktop Chief of Staff has no activity!
+                if !desktopHasNoActivity {
+                    mutedNotes.append("\(item.source.capitalized): \(st.replacingOccurrences(of: "_", with: " "))")
+                }
+            }
+        }
+
+        let errorText = realFailures.isEmpty ? nil : realFailures.joined(separator: " · ")
+        let mutedText: String?
+        if !mutedNotes.isEmpty {
+            mutedText = mutedNotes.joined(separator: " · ")
+        } else if !freshItems.isEmpty && !desktopHasNoActivity {
+            mutedText = "Checked — \(freshItems.joined(separator: " · "))"
+        } else {
+            mutedText = nil
+        }
+
+        return ChiefOfStaffBriefingPresentation(
+            headline: finalHeadline,
+            summary: finalSummary,
+            errorMessage: errorText,
+            mutedStatusMessage: mutedText,
+            isIdle: desktopHasNoActivity
+        )
+    }
+
+    private static func cleanLegacyCopy(_ text: String, stripZeroSpend: Bool) -> String {
+        var out = text
+        // Fix awkward "(s)" pluralisation like "0 active specialist(s)", "1 unread inbox item(s)".
+        if let regex = try? NSRegularExpression(pattern: #"(\d+)((?:\s+[A-Za-z-]+)*\s+)([A-Za-z-]+)\(s\)"#) {
+            let ns = out as NSString
+            let matches = regex.matches(in: out, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                var rebuilt = ""
+                var cursor = 0
+                for m in matches {
+                    rebuilt += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                    let numStr = ns.substring(with: m.range(at: 1))
+                    let middle = ns.substring(with: m.range(at: 2))
+                    let noun = ns.substring(with: m.range(at: 3))
+                    let count = Int(numStr) ?? 0
+                    rebuilt += "\(numStr)\(middle)\(count == 1 ? noun : "\(noun)s")"
+                    cursor = m.range.location + m.range.length
+                }
+                rebuilt += ns.substring(from: cursor)
+                out = rebuilt
+            }
+        }
+        if stripZeroSpend {
+            out = out.replacingOccurrences(
+                of: #"(?:\s*[;·•-]\s*)?[$£€]0\.00\s+spent\s+today\.?"#,
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            out = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if out.hasSuffix(";") {
+                out.removeLast()
+                out = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return out
+    }
 }
 
 public struct ChiefOfStaffResponse: Codable, Equatable, Sendable {

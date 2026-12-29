@@ -83,12 +83,14 @@ export function isStripeSignatureValid(input: {
 }
 
 export interface SubscriptionChangeV1 {
+  readonly cancelAtPeriodEnd?: boolean;
   readonly claimHash?: string;
   readonly customerId: string;
   /** Sortable as text, because events can arrive out of order. */
   readonly eventAt: string;
   readonly id: string;
   readonly paidThrough: number;
+  readonly periodEnd?: number;
   readonly periodStart?: number;
   readonly plan: PaidPlanIdV1;
   readonly priceId?: string;
@@ -268,8 +270,10 @@ export function readSubscriptionEvent(
     throw new Error("The subscription event has no usable billing period.");
   }
 
+  const cancelAtPeriodEnd = data["cancel_at_period_end"] === true;
   const claim = metadata?.["teyrin_claim"];
   return {
+    ...(cancelAtPeriodEnd ? { cancelAtPeriodEnd: true } : {}),
     ...(typeof claim === "string" && /^[0-9a-f]{64}$/u.test(claim)
       ? { claimHash: claim }
       : {}),
@@ -277,6 +281,7 @@ export function readSubscriptionEvent(
     eventAt: sortableEventTime(created),
     id,
     paidThrough,
+    ...(periodEnd !== undefined ? { periodEnd: periodEnd * 1_000 } : {}),
     ...(periodStart !== undefined ? { periodStart: periodStart * 1_000 } : {}),
     plan,
     ...(priceId ? { priceId } : {}),

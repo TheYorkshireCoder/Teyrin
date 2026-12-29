@@ -1163,6 +1163,18 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
     },
   );
   secureHandle(
+    "teyrin:provider:configure-research-brave",
+    "provider.configure",
+    () =>
+      openSecureKeyEntry(
+        { label: "Brave Search", target: "brave" },
+        async (apiKey) => {
+          await requireFounderRuntime().configureResearchBrave(apiKey);
+          return { configured: true };
+        },
+      ),
+  );
+  secureHandle(
     "teyrin:provider:configure-research-perplexity",
     "provider.configure",
     () =>

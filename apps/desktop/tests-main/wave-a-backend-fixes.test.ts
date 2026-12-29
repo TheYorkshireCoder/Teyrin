@@ -536,7 +536,7 @@ test("Wave A Bug #2: Codex CLI live web query populates tool progress, [1] citat
     for await (const ev of runtime.streamChat(
       {
         conversationId: "conv_codex_leeds",
-        prompt: "What's the weather like in Leeds today?",
+        prompt: "What's the weather outlook in Leeds this week?",
         routeId: "codex-cli",
       },
       undefined,

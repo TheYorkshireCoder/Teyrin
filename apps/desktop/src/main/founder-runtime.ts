@@ -336,6 +336,11 @@ export type { FounderClaudeCliMcpStatusV1 } from "./founder-runtime-providers.js
 
 export class FounderDesktopRuntime {
   #ctx: FounderRuntimeContext;
+  #mobilePushNotifier?: (event: {
+    readonly kind: "approval_needed" | "task_finished";
+    readonly targetId?: string;
+  }) => void;
+  #unsubscribeOrchestrationPush?: () => void;
   readonly #principalState:
     FounderStateModule.FounderPrincipalStateStore | undefined;
   public readonly persistentAgents: PersistentAgentsServiceV1;
@@ -393,6 +398,7 @@ export class FounderDesktopRuntime {
       ToolCallStreamFilter: typeof ModelFabricModule.ToolCallStreamFilter;
       usesCustomOllamaDiscovery?: boolean;
       usesCustomOllamaProbe?: boolean;
+      createBraveAdapter: typeof ResearchFabricModule.createBraveAdapter;
       createDuckDuckGoAdapter: typeof ResearchFabricModule.createDuckDuckGoAdapter;
       createFirecrawlAdapter: typeof ResearchFabricModule.createFirecrawlAdapter;
       createOpenRouterResearchAdapter: typeof ResearchFabricModule.createOpenRouterResearchAdapter;
@@ -629,6 +635,7 @@ export class FounderDesktopRuntime {
       localResourcesManager = createLocalResourcesManager(null);
     }
     ctx.state.localResources = localResourcesManager;
+    ctx.state.createBraveAdapter = dependencies.createBraveAdapter;
     ctx.state.createDuckDuckGoAdapter = dependencies.createDuckDuckGoAdapter;
     ctx.state.createFirecrawlAdapter = dependencies.createFirecrawlAdapter;
     ctx.state.createOpenRouterResearchAdapter =
@@ -1095,6 +1102,7 @@ export class FounderDesktopRuntime {
         validateExternalStoragePath,
       },
       {
+        createBraveAdapter,
         createDuckDuckGoAdapter,
         createFirecrawlAdapter,
         createOpenRouterResearchAdapter,
@@ -1263,6 +1271,7 @@ export class FounderDesktopRuntime {
         usesCustomOllamaDiscovery: options?.discoverOllamaModels !== undefined,
         usesCustomOllamaProbe:
           options?.probeOllamaModelCapabilities !== undefined,
+        createBraveAdapter: options?.createBraveAdapter ?? createBraveAdapter,
         createDuckDuckGoAdapter:
           options?.createDuckDuckGoAdapter ?? createDuckDuckGoAdapter,
         createFirecrawlAdapter,
@@ -1348,6 +1357,9 @@ export class FounderDesktopRuntime {
   public close(): void {
     if (this.#ctx.state.closed) return;
     this.#ctx.state.closed = true;
+    this.#unsubscribeOrchestrationPush?.();
+    this.#unsubscribeOrchestrationPush = undefined;
+    this.#mobilePushNotifier = undefined;
     this.#ctx.state.shutdownController?.abort();
     if (this.#ctx.state.catalogueTimer)
       clearInterval(this.#ctx.state.catalogueTimer);
@@ -1386,6 +1398,9 @@ export class FounderDesktopRuntime {
   public async dispose(): Promise<void> {
     if (this.#ctx.state.closed) return;
     this.#ctx.state.closed = true;
+    this.#unsubscribeOrchestrationPush?.();
+    this.#unsubscribeOrchestrationPush = undefined;
+    this.#mobilePushNotifier = undefined;
     this.#ctx.state.shutdownController?.abort();
     if (this.#ctx.state.catalogueTimer)
       clearInterval(this.#ctx.state.catalogueTimer);
@@ -1732,6 +1747,17 @@ export class FounderDesktopRuntime {
     return executionOps.applyCloudSyncConversation(this.#ctx, record, options);
   }
 
+  public exportCloudSyncMemories(): readonly executionOps.CloudSyncMemoryRecordV1[] {
+    return executionOps.exportCloudSyncMemories(this.#ctx);
+  }
+
+  public applyCloudSyncMemory(
+    record: executionOps.CloudSyncMemoryRecordV1,
+    options?: executionOps.CloudSyncApplyMemoryOptionsV1,
+  ): executionOps.CloudSyncApplyMemoryResultV1 {
+    return executionOps.applyCloudSyncMemory(this.#ctx, record, options);
+  }
+
   public exportCloudSyncProviderKeys(): Promise<
     readonly providerOps.CloudSyncProviderKeyRecordV1[]
   > {
@@ -2070,6 +2096,10 @@ export class FounderDesktopRuntime {
     apiKey: unknown,
   ): Promise<FounderProviderState> {
     return providerOps.configureProvider(this.#ctx, providerId, apiKey);
+  }
+
+  public async configureResearchBrave(apiKey: unknown): Promise<void> {
+    return providerOps.configureResearchBrave(this.#ctx, apiKey);
   }
 
   public async configureResearchPerplexity(apiKey: unknown): Promise<void> {
@@ -2543,6 +2573,46 @@ export class FounderDesktopRuntime {
         }
       },
     );
+  }
+
+  /**
+   * Wires a best-effort zero-content mobile push wake notifier for Orchestrate
+   * completion / merge approval and Chief of Staff automation completions.
+   */
+  public setMobilePushNotifier(
+    notifier?: (event: {
+      readonly kind: "approval_needed" | "task_finished";
+      readonly targetId?: string;
+    }) => void,
+  ): void {
+    this.#unsubscribeOrchestrationPush?.();
+    this.#unsubscribeOrchestrationPush = undefined;
+    this.#mobilePushNotifier = notifier;
+    if (!notifier) return;
+    this.#unsubscribeOrchestrationPush =
+      this.#ctx.state.orchestratorRuntime.onGoalStateUpdated(
+        (state, orchestration) => {
+          const targetId = state.runId || orchestration.goalRunId;
+          if (orchestration.status === "awaiting_merge_approval") {
+            this.#mobilePushNotifier?.({
+              kind: "approval_needed",
+              ...(targetId ? { targetId } : {}),
+            });
+          } else if (orchestration.status === "completed") {
+            this.#mobilePushNotifier?.({
+              kind: "task_finished",
+              ...(targetId ? { targetId } : {}),
+            });
+          }
+        },
+      );
+  }
+
+  public notifyMobileTaskFinished(targetId?: string): void {
+    this.#mobilePushNotifier?.({
+      kind: "task_finished",
+      ...(targetId ? { targetId } : {}),
+    });
   }
 
   public onCodeChanged(listener: (workspaceId: string) => void): () => void {
@@ -3031,6 +3101,24 @@ export class FounderDesktopRuntime {
 
   public async testMcpServer(id: unknown): Promise<readonly McpServerViewV1[]> {
     return integrationOps.testMcpServer(this.#ctx, id);
+  }
+
+  public async exportMcpCloudConnectorCredential(serverIdOrSlug: string) {
+    return integrationOps.exportMcpCloudConnectorCredential(
+      this.#ctx,
+      serverIdOrSlug,
+    );
+  }
+
+  public async importMcpHandedBackOAuthBundle(
+    serverIdOrSlug: string,
+    bundle: Parameters<typeof integrationOps.importMcpHandedBackOAuthBundle>[2],
+  ): Promise<boolean> {
+    return integrationOps.importMcpHandedBackOAuthBundle(
+      this.#ctx,
+      serverIdOrSlug,
+      bundle,
+    );
   }
 
   public async readVoiceProviderCredential(

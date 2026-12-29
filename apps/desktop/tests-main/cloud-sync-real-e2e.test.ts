@@ -7,11 +7,18 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { generateSyncRecoveryKey } from "@teyrin/cloud-sync";
+import {
+  decryptSyncRecord,
+  deriveSyncKeys,
+  encryptSyncRecord,
+  generateSyncRecoveryKey,
+  type EncryptedSyncEnvelopeV1,
+} from "@teyrin/cloud-sync";
 import {
   CONTROL_PLANE_SESSION_CONTRACT_VERSION,
   type AuthenticatedControlPlaneSessionV2,
 } from "@teyrin/contracts";
+import { FounderStateRepository } from "@teyrin/founder-state";
 import { signLicence, verifyLicence } from "@teyrin/licensing";
 
 import {
@@ -24,6 +31,7 @@ import {
   type CloudSyncProjectRecordV1,
   type CloudSyncSkillRecordV1,
 } from "../src/main/cloud-sync-runtime.js";
+import { canonicalSyncMemoryId } from "../src/main/founder-runtime-executions.js";
 import { FounderDesktopRuntime } from "../src/main/founder-runtime.js";
 
 /**
@@ -540,6 +548,9 @@ async function createRealComputer(options: {
     applyConversation(record, applyOpts) {
       return runtime.applyCloudSyncConversation(record, applyOpts);
     },
+    applyMemory(record, applyOpts) {
+      return runtime.applyCloudSyncMemory(record, applyOpts);
+    },
     applyProject(record: CloudSyncProjectRecordV1) {
       const existing = [...projects.values()].find(
         (p) =>
@@ -575,6 +586,9 @@ async function createRealComputer(options: {
     },
     exportConversations(projectIds) {
       return runtime.exportCloudSyncConversations(projectIds);
+    },
+    exportMemories() {
+      return runtime.exportCloudSyncMemories();
     },
     exportProviderKeys() {
       return runtime.exportCloudSyncProviderKeys();
@@ -1669,6 +1683,557 @@ test("Opt-in Encrypted API Key Sync: off by default, Mac->Windows key sync, rota
       macLocalKeysAfterRemove.find((k) => k.providerId === "mistral")?.apiKey,
       syntheticMistral2,
       "Removing synced keys from cloud must leave local keys on this computer untouched",
+    );
+  } finally {
+    mac.close();
+    pc.close();
+    server.close();
+    rmSync(dir, { force: true, maxRetries: 5, recursive: true });
+  }
+});
+
+test("Phase S2.5: standalone mobile web-search citations round-trip into Desktop E2EE sync cleanly", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-s25-cite-sync-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const nowMs = Date.UTC(2026, 11, 29, 15, 0, 0);
+  const dayMs = 24 * 60 * 60 * 1_000;
+  const server = await createRealSyncServer({
+    getNow: () => nowMs,
+    publicKey,
+  });
+  const mac = await createRealComputer({
+    baseDir: dir,
+    deviceId: randomUUID(),
+    deviceName: "Office Mac",
+    fetcher: server.fetcher,
+    getNow: () => nowMs,
+    plan: "pro",
+    platform: "macos",
+    privateKey,
+  });
+  try {
+    const enabled = await mac.sync.setupNewVault();
+    const keys = deriveSyncKeys(enabled.recoveryKey);
+    const mobileLic = signLicence(
+      {
+        deviceId: randomUUID(),
+        expiresAt: nowMs + 7 * dayMs,
+        issuedAt: nowMs,
+        paidThrough: nowMs + 30 * dayMs,
+        plan: "pro",
+        seats: 1,
+        subscriptionId: "sub_real_e2e_owner",
+        v: 1,
+      },
+      privateKey,
+    );
+
+    const mobileEnvelope = encryptSyncRecord(keys, {
+      id: "cloud_mobile_web_1",
+      kind: "conversation_delta",
+      payload: {
+        archived: false,
+        messages: [
+          { content: "When does Beamish open?", role: "user" },
+          {
+            citations: [
+              {
+                id: "c1",
+                locator: "https://www.beamish.org.uk/visit/",
+                title: "Beamish Museum",
+              },
+            ],
+            content: "Beamish opens at 10am daily [[cite:c1]].",
+            role: "assistant",
+          },
+        ],
+        pinned: false,
+        projectId: null,
+        title: "Beamish visit",
+      },
+      revision: 1,
+      updatedAt: new Date(nowMs).toISOString(),
+    });
+
+    const pushRes = await server.fetcher(
+      "https://sync.teyrin.app/v1/sync/push",
+      {
+        body: JSON.stringify({
+          envelopes: [mobileEnvelope],
+          namespaceId: keys.namespaceId,
+        }),
+        headers: {
+          Authorization: `Bearer ${mobileLic}`,
+          "Content-Type": "application/json",
+          "X-Teyrin-Device-Name": "Pixel 9",
+          "X-Teyrin-Platform": "android",
+        },
+        method: "POST",
+      },
+    );
+    assert.equal(pushRes.status, 200);
+
+    await mac.sync.syncNow();
+    const exported = mac.runtime.exportCloudSyncConversations([]);
+    const imported = exported.conversations.find(
+      (c) => c.id === "cloud_mobile_web_1",
+    );
+    assert.ok(imported, "Desktop must import standalone mobile conversation");
+    const assistant = imported.messages.find((m) => m.role === "assistant");
+    assert.ok(assistant);
+    assert.equal(assistant.citations?.length, 1);
+    assert.equal(assistant.citations?.[0]?.id, "c1");
+    assert.equal(
+      assistant.citations?.[0]?.locator,
+      "https://www.beamish.org.uk/visit/",
+    );
+  } finally {
+    mac.close();
+    server.close();
+    rmSync(dir, { force: true, maxRetries: 5, recursive: true });
+  }
+});
+
+test("Phase A: E2EE Personal Memory Sync exports safe slots, excludes local-only/Google/secrets/repo diagnostics, and merges mobile updates + deletions idempotently", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-phase-a-memory-sync-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const nowMs = Date.UTC(2026, 11, 29, 16, 0, 0);
+  const dayMs = 24 * 60 * 60 * 1_000;
+  const server = await createRealSyncServer({
+    getNow: () => nowMs,
+    publicKey,
+  });
+  const mac = await createRealComputer({
+    baseDir: dir,
+    deviceId: randomUUID(),
+    deviceName: "Office Mac",
+    fetcher: server.fetcher,
+    getNow: () => nowMs,
+    plan: "pro",
+    platform: "macos",
+    privateKey,
+  });
+  const pc = await createRealComputer({
+    baseDir: dir,
+    deviceId: randomUUID(),
+    deviceName: "Home PC",
+    fetcher: server.fetcher,
+    getNow: () => nowMs,
+    plan: "pro",
+    platform: "windows",
+    privateKey,
+  });
+
+  try {
+    // 1. Seed Mac with safe personal memories (profile, preference, separate child slots, project)
+    mac.runtime.remember({
+      category: "fact",
+      text: "You live in York, UK.",
+    });
+    mac.runtime.remember({
+      category: "preference",
+      text: "You prefer British English spelling.",
+    });
+    mac.runtime.remember({
+      category: "fact",
+      text: "Your daughter is Maeve.",
+    });
+    mac.runtime.remember({
+      category: "fact",
+      text: "Your son is Tom.",
+    });
+    mac.runtime.remember({
+      category: "fact",
+      text: "Your current project is launching FieldRadar v2.",
+    });
+
+    // 2. Seed Mac with memories that MUST NEVER leave the computer:
+    //    - Local-only memory
+    mac.runtime.remember({
+      category: "fact",
+      localOnly: true,
+      text: "Local-only tax advisor phone note.",
+    });
+    //    - Secret-looking memory
+    mac.runtime.remember({
+      category: "fact",
+      text: `Backup token ${["sk", "live", "1234567890abcdef"].join("_")}`,
+    });
+    //    - Repo-specific coding diagnostic with local path / compiler error
+    mac.runtime.remember({
+      category: "fact",
+      text: "Build failed with TS2304: Cannot find name in /Users/dev/teyrin/src/main.ts",
+    });
+    //    - Google Workspace isolated memory (provenance referencing Gmail / Google Workspace)
+    const macFounderState = new FounderStateRepository(
+      mac.runtime.getLocalState(),
+      {
+        tenantId: "tenant_sync_real",
+        userId: "user_sync_real",
+        workspaceId: "ws_sync_real",
+      },
+    );
+    //    - Google Workspace isolated memory (from a Google Workspace isolated conversation & Gmail provenance)
+    macFounderState.markConversationGoogleWorkspaceIsolated(
+      "conv_google_iso_1",
+    );
+    const googleMemEngine = macFounderState.loadMemory();
+    googleMemEngine.remember({
+      access: {
+        teamIds: [],
+        tenantId: "tenant_sync_real",
+        userId: "user_sync_real",
+        workspaceId: "ws_sync_real",
+      },
+      candidate: {
+        category: "fact",
+        confidence: 1,
+        createdBy: "user",
+        naturalLanguage: "Gmail thread says flight lands at 18:45.",
+        object: "Gmail thread says flight lands at 18:45.",
+        observedAt: new Date(nowMs).toISOString(),
+        predicate: "user.context.travel_gmail",
+        provenance: [
+          {
+            evidenceId: "gmail_msg_991",
+            observedAt: new Date(nowMs).toISOString(),
+            sourceId: "conv_google_iso_1",
+            sourceType: "message",
+            trust: "user_confirmed",
+          },
+        ],
+        scope: {
+          ownerUserId: "user_sync_real",
+          scopeId: "user_sync_real",
+          type: "user_private",
+        },
+        sensitivity: "confidential",
+      },
+      contractVersion: "2026-08-11",
+      mode: "explicit_remember",
+    });
+    //    - Restricted sensitivity memory
+    googleMemEngine.remember({
+      access: {
+        teamIds: [],
+        tenantId: "tenant_sync_real",
+        userId: "user_sync_real",
+        workspaceId: "ws_sync_real",
+      },
+      candidate: {
+        category: "fact",
+        confidence: 1,
+        createdBy: "user",
+        naturalLanguage: "Strictly confidential medical note.",
+        object: "Strictly confidential medical note.",
+        observedAt: new Date(nowMs).toISOString(),
+        predicate: "user.private.medical",
+        provenance: [
+          {
+            evidenceId: "restricted_ev_1",
+            observedAt: new Date(nowMs).toISOString(),
+            sourceType: "user_statement",
+            trust: "explicit_user",
+          },
+        ],
+        scope: {
+          ownerUserId: "user_sync_real",
+          scopeId: "user_sync_real",
+          type: "user_private",
+        },
+        sensitivity: "restricted",
+      },
+      contractVersion: "2026-08-11",
+      mode: "explicit_remember",
+    });
+    macFounderState.saveMemory(googleMemEngine);
+
+    // 3. Setup vault on Mac and connect PC: verify E2EE records on server match exact mobile contract
+    const setup = await mac.sync.setupNewVault();
+    const keys = deriveSyncKeys(setup.recoveryKey);
+    const mobileLic = signLicence(
+      {
+        deviceId: randomUUID(),
+        expiresAt: nowMs + 7 * dayMs,
+        issuedAt: nowMs,
+        paidThrough: nowMs + 30 * dayMs,
+        plan: "pro",
+        seats: 1,
+        subscriptionId: "sub_real_e2e_owner",
+        v: 1,
+      },
+      privateKey,
+    );
+
+    const pullRes = await server.fetcher(
+      `https://sync.teyrin.app/v1/sync/pull?namespaceId=${encodeURIComponent(keys.namespaceId)}&cursor=0&limit=200`,
+      {
+        headers: {
+          Authorization: `Bearer ${mobileLic}`,
+          "X-Teyrin-Device-Name": "Pixel 9",
+          "X-Teyrin-Platform": "android",
+        },
+        method: "GET",
+      },
+    );
+    assert.equal(pullRes.status, 200);
+    const pulledBody = (await pullRes.json()) as {
+      readonly envelopes: readonly EncryptedSyncEnvelopeV1[];
+    };
+    const memoryRecords = pulledBody.envelopes
+      .filter((env) => env.kind === "memory")
+      .map((env) => decryptSyncRecord(keys, env));
+
+    const exportedBySlot = new Map(
+      memoryRecords.map((rec) => [
+        String(rec.payload["slot"]),
+        String(rec.payload["category"]),
+      ]),
+    );
+    assert.equal(exportedBySlot.get("user.profile.region"), "profile");
+    assert.equal(exportedBySlot.get("user.preference.language"), "preferences");
+    assert.equal(exportedBySlot.get("user.family.daughter.maeve"), "family");
+    assert.equal(exportedBySlot.get("user.family.son.tom"), "family");
+    const portableCategories = new Set([
+      "profile",
+      "preferences",
+      "family",
+      "projects",
+      "general",
+    ]);
+    assert.equal(
+      memoryRecords.every(
+        (rec) =>
+          rec.id.startsWith("mem_") &&
+          typeof rec.payload["slot"] === "string" &&
+          portableCategories.has(String(rec.payload["category"])) &&
+          typeof rec.payload["text"] === "string" &&
+          typeof rec.payload["updatedAt"] === "string",
+      ),
+      true,
+      "Every synced memory record must follow mem_<hash> + portable { slot, category, text, updatedAt }",
+    );
+
+    // Verify NONE of the excluded categories leaked into E2EE sync:
+    const allSyncedText = memoryRecords
+      .map((rec) => String(rec.payload["text"]))
+      .join("\n");
+    assert.doesNotMatch(allSyncedText, /Local-only tax advisor/iu);
+    assert.doesNotMatch(allSyncedText, /sk_live_/u);
+    assert.doesNotMatch(allSyncedText, /TS2304|\/Users\/dev/u);
+    assert.doesNotMatch(allSyncedText, /Gmail thread/iu);
+    assert.doesNotMatch(allSyncedText, /medical note/iu);
+
+    // 4. Connect Home PC -> PC receives all safe personal memories including BOTH Maeve and Tom
+    await pc.sync.connectExistingVault(setup.recoveryKey);
+    const pcTexts = pc.runtime.getMemoryState().items.map((item) => item.text);
+    assert.ok(pcTexts.includes("You live in York, UK."));
+    assert.ok(pcTexts.includes("Your daughter is Maeve."));
+    assert.ok(pcTexts.includes("Your son is Tom."));
+    assert.ok(pcTexts.includes("You prefer British English spelling."));
+
+    // 5. Idempotency check: second sync on PC pushes ZERO ping-pong duplicates
+    const secondPcSync = await pc.sync.syncNow();
+    assert.equal(secondPcSync.pushed, 0);
+    assert.equal(secondPcSync.pulled, 0);
+
+    // 6. Phone pushes all portable categories (`preferences`, `family`, `profile`, `projects`)
+    //    AND a stale (older) overwrite for region:
+    const phoneNewSlot = "user.preference.verbosity";
+    const phoneNewUpdatedAt = new Date(Date.now() + 60_000).toISOString();
+    const staleRegionUpdatedAt = new Date(
+      Date.UTC(2020, 0, 1, 0, 0, 0),
+    ).toISOString();
+    const phoneEnvelopes = [
+      encryptSyncRecord(keys, {
+        id: canonicalSyncMemoryId(phoneNewSlot),
+        kind: "memory",
+        payload: {
+          category: "preferences",
+          slot: phoneNewSlot,
+          text: "You prefer concise bullet-point summaries.",
+          updatedAt: phoneNewUpdatedAt,
+        },
+        revision: 1,
+        updatedAt: phoneNewUpdatedAt,
+      }),
+      encryptSyncRecord(keys, {
+        id: canonicalSyncMemoryId("user.family.pet.dog"),
+        kind: "memory",
+        payload: {
+          category: "family",
+          slot: "user.family.pet.dog",
+          text: "Your dog is called Mylo.",
+          updatedAt: phoneNewUpdatedAt,
+        },
+        revision: 1,
+        updatedAt: phoneNewUpdatedAt,
+      }),
+      encryptSyncRecord(keys, {
+        id: canonicalSyncMemoryId("user.profile.role"),
+        kind: "memory",
+        payload: {
+          category: "profile",
+          slot: "user.profile.role",
+          text: "Your role is product founder.",
+          updatedAt: phoneNewUpdatedAt,
+        },
+        revision: 1,
+        updatedAt: phoneNewUpdatedAt,
+      }),
+      encryptSyncRecord(keys, {
+        id: canonicalSyncMemoryId("user.project.teyrin_mobile"),
+        kind: "memory",
+        payload: {
+          category: "projects",
+          slot: "user.project.teyrin_mobile",
+          text: "Shipping standalone iOS and Android parity.",
+          updatedAt: phoneNewUpdatedAt,
+        },
+        revision: 1,
+        updatedAt: phoneNewUpdatedAt,
+      }),
+      encryptSyncRecord(keys, {
+        id: canonicalSyncMemoryId("user.profile.region"),
+        kind: "memory",
+        payload: {
+          category: "profile",
+          slot: "user.profile.region",
+          text: "You live in Old Town (stale).",
+          updatedAt: staleRegionUpdatedAt,
+        },
+        revision: 99,
+        updatedAt: staleRegionUpdatedAt,
+      }),
+    ];
+    const phonePush = await server.fetcher(
+      "https://sync.teyrin.app/v1/sync/push",
+      {
+        body: JSON.stringify({
+          envelopes: phoneEnvelopes,
+          namespaceId: keys.namespaceId,
+        }),
+        headers: {
+          Authorization: `Bearer ${mobileLic}`,
+          "Content-Type": "application/json",
+          "X-Teyrin-Device-Name": "Pixel 9",
+          "X-Teyrin-Platform": "android",
+        },
+        method: "POST",
+      },
+    );
+    assert.equal(phonePush.status, 200);
+
+    // Mac pulls phone's portable-category memories cleanly AND refuses to overwrite newer local York region:
+    const macPullPhone = await mac.sync.syncNow();
+    assert.equal(
+      macPullPhone.pulled,
+      4,
+      "Desktop must apply all 4 new portable-category memories from mobile",
+    );
+    // Run TWO subsequent syncs and assert ZERO ping-pong pushes & portable categories preserved:
+    const macSubsequent1 = await mac.sync.syncNow();
+    assert.equal(
+      macSubsequent1.pushed,
+      0,
+      "Pulling mobile portable categories must cause 0 ping-pong pushes on sync #1",
+    );
+    const macSubsequent2 = await mac.sync.syncNow();
+    assert.equal(
+      macSubsequent2.pushed,
+      0,
+      "Pulling mobile portable categories must cause 0 ping-pong pushes on sync #2",
+    );
+    assert.equal(macSubsequent2.pulled, 0);
+
+    const macExportedAfterPhone = new Map(
+      mac.runtime.exportCloudSyncMemories().map((m) => [m.slot, m.category]),
+    );
+    assert.equal(macExportedAfterPhone.get(phoneNewSlot), "preferences");
+    assert.equal(macExportedAfterPhone.get("user.family.pet.dog"), "family");
+    assert.equal(macExportedAfterPhone.get("user.profile.role"), "profile");
+    assert.equal(
+      macExportedAfterPhone.get("user.project.teyrin_mobile"),
+      "projects",
+    );
+
+    const macItemsAfterPhone = mac.runtime.getMemoryState().items;
+    assert.ok(
+      macItemsAfterPhone.some(
+        (item) =>
+          item.text === "You prefer concise bullet-point summaries." &&
+          item.category === "preference",
+      ),
+      "Desktop must map portable 'preferences' to Desktop 'preference'",
+    );
+    assert.ok(
+      macItemsAfterPhone.some(
+        (item) =>
+          item.text === "Your dog is called Mylo." &&
+          item.category === "relationship",
+      ),
+      "Desktop must map portable 'family' to Desktop 'relationship'",
+    );
+    assert.ok(
+      macItemsAfterPhone.some(
+        (item) =>
+          item.text === "Shipping standalone iOS and Android parity." &&
+          item.category === "decision",
+      ),
+      "Desktop must map portable 'projects' to Desktop 'decision'",
+    );
+    assert.ok(
+      macItemsAfterPhone.some((item) => item.text === "You live in York, UK."),
+      "Stale remote memory must NEVER overwrite newer local slot",
+    );
+    assert.equal(
+      macItemsAfterPhone.some((item) => item.text.includes("Old Town")),
+      false,
+    );
+
+    // 7. Phone deletes the preference memory via a newer tombstone -> Desktop deletes it cleanly:
+    const phoneDeleteAt = new Date(Date.now() + 120_000).toISOString();
+    const deleteEnvelope = encryptSyncRecord(keys, {
+      deleted: true,
+      id: canonicalSyncMemoryId(phoneNewSlot),
+      kind: "memory",
+      payload: {
+        category: "preferences",
+        deleted: true,
+        slot: phoneNewSlot,
+        text: "",
+        updatedAt: phoneDeleteAt,
+      },
+      revision: 2,
+      updatedAt: phoneDeleteAt,
+    });
+    const delPush = await server.fetcher(
+      "https://sync.teyrin.app/v1/sync/push",
+      {
+        body: JSON.stringify({
+          envelopes: [deleteEnvelope],
+          namespaceId: keys.namespaceId,
+        }),
+        headers: {
+          Authorization: `Bearer ${mobileLic}`,
+          "Content-Type": "application/json",
+          "X-Teyrin-Device-Name": "Pixel 9",
+          "X-Teyrin-Platform": "android",
+        },
+        method: "POST",
+      },
+    );
+    assert.equal(delPush.status, 200);
+
+    await mac.sync.syncNow();
+    assert.equal(
+      mac.runtime
+        .getMemoryState()
+        .items.some(
+          (item) => item.text === "You prefer concise bullet-point summaries.",
+        ),
+      false,
+      "Remote deletion tombstone must remove matching synced memory on Desktop",
     );
   } finally {
     mac.close();

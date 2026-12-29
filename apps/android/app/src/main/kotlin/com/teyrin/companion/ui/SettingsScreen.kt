@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Cable
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Cloud
@@ -27,11 +28,16 @@ import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.LaptopMac
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.AlertDialog
@@ -42,26 +48,48 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import android.app.Activity
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.teyrin.companion.BuildConfig
 import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ConnectionState
+import com.teyrin.companion.data.GooglePlayBillingClient
+import com.teyrin.companion.data.MobileStoreCatalog
+import com.teyrin.companion.data.MobileStorePlanUi
 import com.teyrin.companion.data.OkHttpDirectAiClient
+import com.teyrin.companion.data.PlayPurchaseOutcome
 import com.teyrin.companion.ui.theme.ThemeMode
+import kotlinx.coroutines.launch
+
+internal fun shouldShowCloudPushControls(
+    cloudPushConfigured: Boolean = BuildConfig.CLOUD_PUSH_CONFIGURED,
+): Boolean = cloudPushConfigured
 
 @Composable
 fun SettingsScreen(
@@ -75,15 +103,38 @@ fun SettingsScreen(
     onBackgroundAlertsChange: (Boolean) -> Unit,
     onLocationSharingChange: (Boolean) -> Unit = {},
     onPreferCloudChatChange: (Boolean) -> Unit = {},
+    onCloudWebSearchChange: (Boolean) -> Unit = {},
+    onEnhancedCloudVoiceChange: (Boolean) -> Unit = {},
+    onUpdatePushPreferences: (
+        enabled: Boolean,
+        quietHoursEnabled: Boolean,
+        quietHoursStartHour: Int?,
+        quietHoursEndHour: Int?,
+    ) -> Unit = { _, _, _, _ -> },
     onStartFreeStarter: () -> Unit = {},
     onActivateCloudPlan: (String) -> Unit = {},
+    onCompleteGooglePlayPurchase: (String, String, String?) -> Unit = { _, _, _ -> },
+    onRestoreGooglePlayPurchases: (List<Pair<String, String>>, String?) -> Unit = { _, _ -> },
+    onReclaimPendingGooglePlayPurchase: () -> Unit = {},
+    onDismissPendingStoreReclaim: () -> Unit = {},
+    onIssueDesktopActivationCode: () -> Unit = {},
+    onDismissIssuedActivationCode: () -> Unit = {},
+    onIssueDeviceTransferCode: () -> Unit = {},
+    onDismissIssuedDeviceTransferCode: () -> Unit = {},
+    onDismissGeneratedRecoveryKey: () -> Unit = {},
     onConnectCloudSyncVault: (String) -> Unit = {},
+    onSetCloudSyncEnabled: (Boolean) -> Unit = {},
+    onDeleteAllSyncedCloudData: () -> Unit = {},
     onSyncCloudVaultNow: () -> Unit = {},
     onSetCloudSyncProviderKeys: (Boolean) -> Unit = {},
     onResolveImportedKeySyncConsent: (Boolean) -> Unit = {},
     onImportCloudFromComputer: () -> Unit = {},
     onSaveDirectProviderKey: (String, String) -> Unit = { _, _ -> },
     onRemoveDirectProviderKey: (String, Boolean) -> Unit = { _, _ -> },
+    onSavePersonalMemory: (String, String, String) -> Unit = { _, _, _ -> },
+    onConfirmMemorySuggestion: (String) -> Unit = {},
+    onDismissMemorySuggestion: (String) -> Unit = {},
+    onDeletePersonalMemory: (String) -> Unit = {},
     onSignOutCloudAccount: () -> Unit = {},
     onBypassPermissionsChange: (Boolean) -> Unit = {},
     onOpenConnections: () -> Unit = {},
@@ -97,10 +148,420 @@ fun SettingsScreen(
     var showRecoveryKeyDialog by remember { mutableStateOf(false) }
     var recoveryKeyInput by remember { mutableStateOf("") }
     var showApiKeysDialog by remember { mutableStateOf(false) }
+    var showPersonalMemoriesDialog by remember { mutableStateOf(false) }
+    var memoryCategoryInput by remember { mutableStateOf("profile") }
+    var memoryTextInput by remember { mutableStateOf("") }
     var selectedKeyProvider by remember { mutableStateOf("openai") }
     var apiKeyInput by remember { mutableStateOf("") }
     var showKeySyncConfirm by remember { mutableStateOf(false) }
+    var showDeleteCloudDataConfirm by remember { mutableStateOf(false) }
     var pendingRemoveKeyProvider by remember { mutableStateOf<String?>(null) }
+    var showStorePlansDialog by remember { mutableStateOf(false) }
+    var storeCatalog by remember { mutableStateOf(MobileStoreCatalog.defaultPlans) }
+    var storeNotice by remember { mutableStateOf<String?>(null) }
+    var storeBusy by remember { mutableStateOf(false) }
+    var transferCodeInput by remember { mutableStateOf("") }
+
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val clipboard = LocalClipboardManager.current
+    val uiScope = rememberCoroutineScope()
+    val billingGateway = remember(context) { GooglePlayBillingClient(context) }
+
+    DisposableEffect(billingGateway) {
+        onDispose { billingGateway.endConnection() }
+    }
+
+    LaunchedEffect(showStorePlansDialog) {
+        if (showStorePlansDialog) {
+            storeCatalog = runCatching { billingGateway.loadCatalog() }
+                .getOrDefault(MobileStoreCatalog.defaultPlans)
+        }
+    }
+
+    if (showStorePlansDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!storeBusy) showStorePlansDialog = false },
+            title = { Text("Teyrin Plans") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Subscribe via Google Play to use Teyrin standalone on your phone and unlock your computers with a one-time activation code.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    storeNotice?.let { msg ->
+                        Text(
+                            msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    storeCatalog.forEach { plan: MobileStorePlanUi ->
+                        val isCurrent = state.cloudPlanId == plan.planId
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(plan.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(plan.displayPrice, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                                Text(plan.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                plan.features.forEach { feat ->
+                                    Text("• $feat", style = MaterialTheme.typography.labelSmall)
+                                }
+                                val actionLabel = when {
+                                    isCurrent -> "Current plan"
+                                    state.cloudPlanId != null &&
+                                        MobileStoreCatalog.planTierRank(plan.productId) > MobileStoreCatalog.planTierRank(state.cloudPlanId) ->
+                                        "Upgrade · ${plan.displayPrice}"
+                                    state.cloudPlanId != null ->
+                                        "Switch plan · ${plan.displayPrice}"
+                                    else -> "Subscribe · ${plan.displayPrice}"
+                                }
+                                Button(
+                                    onClick = {
+                                        val activity = context as? Activity
+                                        if (activity == null) {
+                                            storeNotice = "Open Teyrin normally to complete checkout."
+                                            return@Button
+                                        }
+                                        storeBusy = true
+                                        storeNotice = null
+                                        uiScope.launch {
+                                            when (
+                                                val outcome = billingGateway.launchSubscriptionPurchase(
+                                                    activity = activity,
+                                                    productId = plan.productId,
+                                                    obfuscatedAccountId = state.storeAccountToken.takeIf { it.isNotBlank() },
+                                                )
+                                            ) {
+                                                is PlayPurchaseOutcome.Purchased -> {
+                                                    storeBusy = false
+                                                    showStorePlansDialog = false
+                                                    val code = transferCodeInput.trim().takeIf { it.isNotEmpty() }
+                                                    transferCodeInput = ""
+                                                    onCompleteGooglePlayPurchase(outcome.grant.purchaseToken, outcome.grant.productId, code)
+                                                }
+                                                PlayPurchaseOutcome.Pending -> {
+                                                    storeBusy = false
+                                                    storeNotice = "Purchase is pending Google Play approval."
+                                                }
+                                                PlayPurchaseOutcome.Cancelled -> {
+                                                    storeBusy = false
+                                                }
+                                                is PlayPurchaseOutcome.Error -> {
+                                                    storeBusy = false
+                                                    storeNotice = outcome.message
+                                                }
+                                            }
+                                        }
+                                    },
+                                    enabled = !storeBusy && !isCurrent,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                ) {
+                                    Text(actionLabel)
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = transferCodeInput,
+                        onValueChange = { transferCodeInput = it.uppercase().take(16) },
+                        label = { Text("Device transfer code (optional)") },
+                        placeholder = { Text("8-character code from your first phone") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                storeBusy = true
+                                storeNotice = null
+                                uiScope.launch {
+                                    val result = billingGateway.queryActiveSubscriptions()
+                                    storeBusy = false
+                                    result.onSuccess { grants ->
+                                        showStorePlansDialog = false
+                                        val code = transferCodeInput.trim().takeIf { it.isNotEmpty() }
+                                        transferCodeInput = ""
+                                        onRestoreGooglePlayPurchases(
+                                            grants.map { it.purchaseToken to it.productId },
+                                            code,
+                                        )
+                                    }.onFailure { err ->
+                                        storeNotice = err.message ?: "Could not restore purchases."
+                                    }
+                                }
+                            },
+                            enabled = !storeBusy,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Restore purchases")
+                        }
+                        OutlinedButton(
+                            onClick = { runCatching { uriHandler.openUri(MobileStoreCatalog.PLAY_SUBSCRIPTIONS_URL) } },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Manage")
+                        }
+                    }
+                    if (state.pendingStoreReclaim != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    "Plan linked to another phone",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "Reinstalled Teyrin or lost your previous phone? Moving your plan signs out the previous lost phone (capped at 3 moves per 30 days).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Button(
+                                    onClick = {
+                                        showStorePlansDialog = false
+                                        onReclaimPendingGooglePlayPurchase()
+                                    },
+                                    enabled = !storeBusy && !state.cloudSyncBusy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Move my plan to this phone")
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        "Subscriptions renew monthly through Google Play until cancelled in Google Play Subscriptions.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStorePlansDialog = false }, enabled = !storeBusy) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+
+    state.pendingStoreReclaim?.let { pendingReclaim ->
+        AlertDialog(
+            onDismissRequest = onDismissPendingStoreReclaim,
+            title = { Text("Move my plan to this phone?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        pendingReclaim.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "If you reinstalled Teyrin or lost your previous phone, tap \"Move my plan to this phone\" below. This signs out the previous lost phone and is capped at 3 moves per 30 days.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Adding a second phone instead? Tap \"Enter Recovery Key\" or use a transfer code from your other device.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = onReclaimPendingGooglePlayPurchase,
+                    enabled = !state.cloudSyncBusy,
+                ) {
+                    Text("Move my plan to this phone")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            onDismissPendingStoreReclaim()
+                            showRecoveryKeyDialog = true
+                        },
+                    ) { Text("Enter Recovery Key") }
+                    TextButton(onClick = onDismissPendingStoreReclaim) { Text("Cancel") }
+                }
+            },
+        )
+    }
+
+    if (showDeleteCloudDataConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteCloudDataConfirm = false },
+            title = { Text("Delete your synced cloud data?") },
+            text = {
+                Text(
+                    "This permanently deletes your encrypted chats, backups, cloud connectors, and briefings for this account. On a Team plan, only your own synced data is deleted — colleagues' data is untouched.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteCloudDataConfirm = false
+                        onDeleteAllSyncedCloudData()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) { Text("Delete my cloud data") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteCloudDataConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    state.issuedDesktopActivationCode?.let { code ->
+        AlertDialog(
+            onDismissRequest = onDismissIssuedActivationCode,
+            title = { Text("Add a computer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Open Teyrin Desktop on your Mac, Windows PC or Linux computer → Settings → Plans & Usage → Enter activation code:",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = code,
+                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        )
+                    }
+                    Text(
+                        "Single-use code valid for 24 hours. Your mobile subscription unlocks Desktop automatically.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    clipboard.setText(AnnotatedString(code))
+                    onDismissIssuedActivationCode()
+                }) {
+                    Text("Copy code")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissIssuedActivationCode) { Text("Done") }
+            },
+        )
+    }
+
+    state.issuedDeviceTransferCode?.let { transferCode ->
+        AlertDialog(
+            onDismissRequest = onDismissIssuedDeviceTransferCode,
+            title = { Text("Transfer subscription to another phone") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "On your second phone, open Teyrin → Settings → Subscribe or manage plan, enter this one-time transfer code, and tap Restore purchases:",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = transferCode,
+                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        )
+                    }
+                    Text(
+                        "Single-use code valid for 10 minutes. Keep this code private.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    clipboard.setText(AnnotatedString(transferCode))
+                    onDismissIssuedDeviceTransferCode()
+                }) {
+                    Text("Copy code")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissIssuedDeviceTransferCode) { Text("Done") }
+            },
+        )
+    }
+
+    state.generatedRecoveryKeyToBackup?.let { newKey ->
+        AlertDialog(
+            onDismissRequest = onDismissGeneratedRecoveryKey,
+            title = { Text("Save your Sync Recovery Key") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Teyrin created an end-to-end encrypted sync key on this phone. Save it in a password manager — you will enter this same key on your computer to sync chats privately.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = newKey,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    clipboard.setText(AnnotatedString(newKey))
+                    onDismissGeneratedRecoveryKey()
+                }) {
+                    Text("Copy & saved")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissGeneratedRecoveryKey) { Text("Later") }
+            },
+        )
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -112,6 +573,12 @@ fun SettingsScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         onBackgroundAlertsChange(granted)
+        onUpdatePushPreferences(
+            granted,
+            state.preferences.quietHoursEnabled,
+            state.preferences.quietHoursStartHour,
+            state.preferences.quietHoursEndHour,
+        )
     }
 
     if (showPlanCodeDialog) {
@@ -263,6 +730,145 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingRemoveKeyProvider = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showPersonalMemoriesDialog) {
+        val memoryCategories = listOf(
+            "profile" to "Profile",
+            "preferences" to "Preferences",
+            "family" to "Family",
+            "projects" to "Projects",
+            "general" to "General",
+        )
+        AlertDialog(
+            onDismissRequest = { showPersonalMemoriesDialog = false },
+            title = { Text("Personal memories") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "End-to-end encrypted with your Sync Recovery Key and synced across your devices. Excluded from Incognito, Local-only, and Google Workspace isolated chats.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        memoryCategories.forEach { (id, label) ->
+                            FilterChip(
+                                selected = memoryCategoryInput == id,
+                                onClick = { memoryCategoryInput = id },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = memoryTextInput,
+                        onValueChange = { memoryTextInput = it },
+                        label = { Text("Add a personal fact") },
+                        placeholder = { Text("e.g. Staying near Consett with dog Mylo") },
+                        singleLine = false,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            val cleanText = memoryTextInput.trim()
+                            if (cleanText.isNotEmpty()) {
+                                val slug = cleanText.lowercase()
+                                    .replace(Regex("[^a-z0-9]+"), "_")
+                                    .trim('_')
+                                    .take(28)
+                                    .ifBlank { "note" }
+                                onSavePersonalMemory("user.$memoryCategoryInput.$slug", memoryCategoryInput, cleanText)
+                                memoryTextInput = ""
+                            }
+                        },
+                        enabled = memoryTextInput.trim().length >= 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Save memory")
+                    }
+                    if (state.pendingMemorySuggestions.isNotEmpty()) {
+                        Text(
+                            "Suggested memories (inactive until saved)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        state.pendingMemorySuggestions.forEach { suggestion ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = suggestion.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = { onConfirmMemorySuggestion(suggestion.id) }) {
+                                            Text("Save")
+                                        }
+                                        TextButton(onClick = { onDismissMemorySuggestion(suggestion.id) }) {
+                                            Text("Dismiss")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (state.personalMemories.isEmpty()) {
+                        Text(
+                            "No personal memories saved yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        state.personalMemories.forEach { memory ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = memory.category.replaceFirstChar { it.uppercase() },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            text = memory.text,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeletePersonalMemory(memory.id) }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Delete memory",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPersonalMemoriesDialog = false }) { Text("Done") }
             },
         )
     }
@@ -452,15 +1058,57 @@ fun SettingsScreen(
                     }
                     GroupRow(
                         title = state.cloudPlanName?.let { "Teyrin $it active" }
-                            ?: if (state.freeStarterEnabled) "Teyrin Free Starter active" else "Activate Teyrin plan",
+                            ?: if (state.freeStarterEnabled) "Teyrin Free Starter active" else "Subscribe or manage plan",
                         subtitle = if (state.cloudPlanName != null) {
-                            "Chat directly on this phone even when every computer is off"
+                            "Manage your plan, restore purchases, or upgrade via Google Play"
                         } else {
-                            "Enter an activation code from Teyrin Desktop"
+                            "Cloud Sync (£7.99/mo), Plus (£13.99/mo) or Pro (£34.99/mo) on Google Play"
                         },
+                        icon = Icons.Outlined.ShoppingBag,
+                        showChevron = true,
+                        onClick = { showStorePlansDialog = true },
+                    )
+                    GroupRow(
+                        title = "Enter activation code",
+                        subtitle = "Already subscribed on desktop? Enter a one-time activation code",
                         icon = Icons.Outlined.Cloud,
                         showChevron = true,
                         onClick = { showPlanCodeDialog = true },
+                    )
+                    if (state.cloudPlanName != null) {
+                        GroupRow(
+                            title = "Add a computer (Get activation code)",
+                            subtitle = "Use this subscription on your Mac, Windows PC or Linux computer",
+                            icon = Icons.Outlined.LaptopMac,
+                            showChevron = true,
+                            onClick = onIssueDesktopActivationCode,
+                        )
+                        GroupRow(
+                            title = "Transfer subscription to another phone",
+                            subtitle = "Generate a 10-minute one-time code to restore this plan on your second phone",
+                            icon = Icons.Outlined.VpnKey,
+                            showChevron = true,
+                            onClick = onIssueDeviceTransferCode,
+                        )
+                    }
+                    SwitchRow(
+                        title = "Cloud Web Search in standalone chat",
+                        subtitle = "Search live web pages with verified clickable citations when your computer is off (always off in Incognito or Local-only chats).",
+                        icon = Icons.Outlined.Language,
+                        checked = state.cloudWebSearchEnabled,
+                        onCheckedChange = onCloudWebSearchChange,
+                    )
+                    SwitchRow(
+                        title = "Enhanced cloud voice",
+                        subtitle = if (state.enhancedCloudVoiceAvailable) {
+                            "Optional natural British neural voice in Voice mode. Automatically disabled in Incognito and falls back to on-device voice offline."
+                        } else {
+                            "Optional upgrade available on Plus, Pro, and Business plans. Free uses on-device speech and voice at zero cost."
+                        },
+                        icon = Icons.Outlined.GraphicEq,
+                        checked = state.preferences.enhancedCloudVoiceEnabled && state.enhancedCloudVoiceAvailable,
+                        enabled = state.enhancedCloudVoiceAvailable,
+                        onCheckedChange = onEnhancedCloudVoiceChange,
                     )
                     if (state.cloudPlanName == null && !state.freeStarterEnabled) {
                         GroupRow(
@@ -482,14 +1130,28 @@ fun SettingsScreen(
                             onCheckedChange = onPreferCloudChatChange,
                         )
                     }
-                    GroupRow(
-                        title = if (state.cloudSyncEnabled) "Direct Cloud Sync is on" else "Connect Cloud Sync vault",
+                    SwitchRow(
+                        title = "Direct Cloud Sync",
                         subtitle = if (state.cloudSyncEnabled) {
-                            "Synced ${formatLastUpdatedLabel(state.cloudSyncLastSyncedAt)} · Tap to sync now"
+                            "On · Synced ${formatLastUpdatedLabel(state.cloudSyncLastSyncedAt)}. Turning off pauses sync while keeping your connectors and briefings active."
+                        } else if (state.hasCloudRecoveryKey) {
+                            "Paused · Turn back on any time with your existing Recovery Key"
                         } else {
-                            "Enter your Sync Recovery Key to sync chats and projects directly on this phone"
+                            "Off · Encrypts and syncs chats across your devices and moves your connectors automatically"
                         },
                         icon = Icons.Outlined.Sync,
+                        checked = state.cloudSyncEnabled,
+                        enabled = !state.cloudSyncBusy,
+                        onCheckedChange = onSetCloudSyncEnabled,
+                    )
+                    GroupRow(
+                        title = if (state.cloudSyncEnabled) "Sync vault now" else "Enter existing Sync Recovery Key",
+                        subtitle = if (state.cloudSyncEnabled) {
+                            "Last synced ${formatLastUpdatedLabel(state.cloudSyncLastSyncedAt)}"
+                        } else {
+                            "Use a Sync Recovery Key from your computer or another phone"
+                        },
+                        icon = Icons.Outlined.VpnKey,
                         trailing = if (state.cloudSyncBusy) {
                             { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
                         } else {
@@ -499,6 +1161,15 @@ fun SettingsScreen(
                             if (state.cloudSyncEnabled) onSyncCloudVaultNow() else showRecoveryKeyDialog = true
                         },
                     )
+                    if (state.cloudPlanName != null) {
+                        GroupRow(
+                            title = "Delete my synced cloud data",
+                            subtitle = "Wipes only your own synced chats, connectors and briefings",
+                            icon = Icons.Outlined.DeleteOutline,
+                            titleColor = MaterialTheme.colorScheme.error,
+                            onClick = { showDeleteCloudDataConfirm = true },
+                        )
+                    }
                     if (state.cloudSyncEnabled) {
                         SwitchRow(
                             title = "Sync AI model API keys (optional)",
@@ -514,6 +1185,17 @@ fun SettingsScreen(
                             },
                         )
                     }
+                    GroupRow(
+                        title = "Personal memories",
+                        subtitle = if (state.personalMemories.isNotEmpty()) {
+                            "${state.personalMemories.size} saved · End-to-end encrypted & synced across devices"
+                        } else {
+                            "View or add facts Teyrin remembers (excluded in Incognito & Google-isolated chats)"
+                        },
+                        icon = Icons.Outlined.BookmarkBorder,
+                        showChevron = true,
+                        onClick = { showPersonalMemoriesDialog = true },
+                    )
                     GroupRow(
                         title = "Own AI model API keys",
                         subtitle = if (state.configuredDirectProviders.isNotEmpty()) {
@@ -612,19 +1294,97 @@ fun SettingsScreen(
                     checked = state.preferences.requireBiometricForApprovals,
                     onCheckedChange = onBiometricChange,
                 )
-                SwitchRow(
-                    title = "Notifications",
-                    subtitle = "Approvals, Cloud Chat replies and finished automations.",
-                    icon = Icons.Outlined.NotificationsNone,
-                    checked = state.preferences.backgroundAlertsEnabled,
-                    onCheckedChange = { next ->
-                        if (next && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                val showCloudPushControls = shouldShowCloudPushControls()
+                val hasPairedComputer = state.pairedComputers.isNotEmpty() || !state.isStandaloneCloudMode
+                if (showCloudPushControls || hasPairedComputer) {
+                    SwitchRow(
+                        title = if (showCloudPushControls) "Notifications" else "Computer connection alerts",
+                        subtitle = if (showCloudPushControls) {
+                            "Zero-content alerts for approvals, 24/7 briefings, and finished tasks. Private text is never placed in notifications."
                         } else {
-                            onBackgroundAlertsChange(next)
+                            "Local connection alerts while connected to your paired computer."
+                        },
+                        icon = Icons.Outlined.NotificationsNone,
+                        checked = state.preferences.backgroundAlertsEnabled,
+                        onCheckedChange = { next ->
+                            if (next && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                onBackgroundAlertsChange(next)
+                                if (showCloudPushControls) {
+                                    onUpdatePushPreferences(
+                                        next,
+                                        state.preferences.quietHoursEnabled,
+                                        state.preferences.quietHoursStartHour,
+                                        state.preferences.quietHoursEndHour,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+                if (showCloudPushControls) {
+                    SwitchRow(
+                        title = "Quiet hours",
+                        subtitle = if (state.preferences.quietHoursEnabled) {
+                            val start = state.preferences.quietHoursStartHour ?: 22
+                            val end = state.preferences.quietHoursEndHour ?: 7
+                            "Silence cloud wake alerts from %02d:00 to %02d:00 (%s).".format(
+                                start,
+                                end,
+                                java.util.TimeZone.getDefault().id,
+                            )
+                        } else {
+                            "Pause cloud push alerts overnight in your local timezone."
+                        },
+                        icon = Icons.Outlined.Bedtime,
+                        checked = state.preferences.quietHoursEnabled,
+                        enabled = state.preferences.backgroundAlertsEnabled,
+                        onCheckedChange = { nextQuiet ->
+                            onUpdatePushPreferences(
+                                state.preferences.backgroundAlertsEnabled,
+                                nextQuiet,
+                                state.preferences.quietHoursStartHour ?: 22,
+                                state.preferences.quietHoursEndHour ?: 7,
+                            )
+                        },
+                    )
+                    if (state.preferences.backgroundAlertsEnabled && state.preferences.quietHoursEnabled) {
+                        val qStart = state.preferences.quietHoursStartHour ?: 22
+                        val qEnd = state.preferences.quietHoursEndHour ?: 7
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        onUpdatePushPreferences(true, true, (qStart + 23) % 24, qEnd)
+                                    },
+                                ) { Text("Start %02d:00 -".format(qStart)) }
+                                TextButton(
+                                    onClick = {
+                                        onUpdatePushPreferences(true, true, (qStart + 1) % 24, qEnd)
+                                    },
+                                ) { Text("+") }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        onUpdatePushPreferences(true, true, qStart, (qEnd + 23) % 24)
+                                    },
+                                ) { Text("End %02d:00 -".format(qEnd)) }
+                                TextButton(
+                                    onClick = {
+                                        onUpdatePushPreferences(true, true, qStart, (qEnd + 1) % 24)
+                                    },
+                                ) { Text("+") }
+                            }
                         }
-                    },
-                )
+                    }
+                }
                 SwitchRow(
                     title = "Share approximate location in chats",
                     subtitle = if (state.preferences.locationSharingEnabled) {

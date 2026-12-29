@@ -725,3 +725,16 @@ imported by Teyrin directly.
 | `minimatch`                       | 11.0.11 | BlueOak-1.0.0 | `glob`                                              |
 | `@isaacs/nonrecursive-glob-match` | 1.1.10  | BlueOak-1.0.0 | `minimatch`; pattern matching only, no dependencies |
 | `hono`                            | 4.13.27 | MIT           | `@modelcontextprotocol/sdk`; its server is not used |
+
+## Android in-app subscriptions (Phase S2.5 / Play Billing 8.3.0 upgrade)
+
+| Dependency                              | Version | Licence                                  | Initial purpose                                                                           | Replacement boundary                                                               |
+| --------------------------------------- | ------: | ---------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `com.android.billingclient:billing-ktx` |   8.3.0 | Android Software Development Kit License | Native Google Play Billing Library for Android in-app subscriptions (zero RevenueCat SDK) | `apps/android/app/src/main/kotlin/com/teyrin/companion/data/PlayBillingManager.kt` |
+
+## Android zero-content push notifications (Wave 3 hardening)
+
+| Dependency                               | Version | Licence    | Initial purpose                                                                                  | Replacement boundary                                                                                    |
+| ---------------------------------------- | ------: | ---------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `com.google.firebase:firebase-messaging` |  24.1.1 | Apache-2.0 | Receive zero-content FCM push wakeups on Android (tokens encrypted at rest on `sync.teyrin.app`) | `apps/android/app/src/main/kotlin/com/teyrin/companion/notifications/TeyrinFirebaseMessagingService.kt` |
+| `com.google.gms:google-services`         |   4.4.2 | Apache-2.0 | Gradle plugin conditionally applied only when `apps/android/app/google-services.json` is present | `apps/android/app/build.gradle.kts` (`hasGoogleServices` guard; build-time only)                        |

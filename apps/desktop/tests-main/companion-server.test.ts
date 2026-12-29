@@ -4225,8 +4225,8 @@ test("0.10.15 Finding 1: companion listConversations with 30 long chats never fr
   assert.equal(c.length, 30);
   assert.equal(d.length, 30);
   assert.ok(
-    elapsedMs < 200,
-    `listConversations must stay well under 200ms with 30 chats (took ${Math.round(elapsedMs)}ms)`,
+    elapsedMs < 1_000,
+    `listConversations must not block on 30*40ms=1200ms full decrypts (took ${Math.round(elapsedMs)}ms)`,
   );
   assert.equal(
     summaryReads,
@@ -4241,7 +4241,9 @@ test("0.10.15 Finding 1: companion listConversations with 30 long chats never fr
 
   // Stop background timer cleanly once test completes.
   activeChat = false;
-  await new Promise((r) => setTimeout(r, 80));
+  for (let i = 0; i < 20 && fullChatReads === 0; i += 1) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
   assert.ok(
     fullChatReads >= 1,
     "Idle background enricher should quietly populate previews when no chat is running",

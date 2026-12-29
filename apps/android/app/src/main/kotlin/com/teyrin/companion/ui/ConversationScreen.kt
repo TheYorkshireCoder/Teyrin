@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +44,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -67,14 +70,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.teyrin.companion.data.ArtifactRefDto
 import com.teyrin.companion.data.ChatMessageDto
+import com.teyrin.companion.data.CloudConnectorApprovalDto
 import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ConnectionState
+import com.teyrin.companion.data.DetectedMobileArtifact
 import com.teyrin.companion.data.MAX_INCOGNITO_ATTACHMENT_BYTES
+import com.teyrin.companion.data.MobileDocumentExtractor
+import com.teyrin.companion.data.OkHttpCloudConnectorClient
+import com.teyrin.companion.data.OkHttpDirectAiClient
 import com.teyrin.companion.data.PendingAttachment
+import com.teyrin.companion.data.PendingExternalToolApproval
+import com.teyrin.companion.data.PersonalMemoryEntryV1
 import com.teyrin.companion.data.readAttachmentFromUri
 import com.teyrin.companion.ui.theme.LocalTeyrinColors
 import java.io.File
@@ -94,6 +107,10 @@ fun ConversationScreen(
     onSelectCodeWorkspace: (String?) -> Unit = {},
     onSetBypassPermissions: (Boolean) -> Unit = {},
     onSwitchToComputer: () -> Unit = {},
+    onResolveCloudConnectorApproval: (com.teyrin.companion.data.CloudConnectorApprovalDto, Boolean) -> Unit = { _, _ -> },
+    onResolveExternalToolApproval: (PendingExternalToolApproval, Boolean) -> Unit = { _, _ -> },
+    onConfirmMemorySuggestion: (String) -> Unit = {},
+    onDismissMemorySuggestion: (String) -> Unit = {},
     onStartObjective: (
         prompt: String,
         projectId: String?,
@@ -119,6 +136,14 @@ fun ConversationScreen(
     onDownloadArtifact: suspend (ArtifactRefDto) -> Result<File>,
     onReportReply: SendReplyReport,
     onVoiceInputClick: ((String) -> Unit) -> Unit,
+    isCloudVoiceEligible: () -> Boolean = { false },
+    onSynthesizeCloudVoice: suspend (String, String, String) -> ByteArray = { _, _, _ -> ByteArray(0) },
+    onEditAndResendLastUser: (String) -> Unit = {},
+    onRegenerateLastAssistant: () -> Unit = {},
+    onAssignConversationToProject: (String?, String) -> Unit = { _, _ -> },
+    autoStartVoiceConversation: Boolean = false,
+    autoStartCameraAsk: Boolean = false,
+    onConsumeAutoLaunchAction: () -> Unit = {},
     onDismissStatus: () -> Unit = {},
     onPairPc: () -> Unit = {},
     onResolveOfflineCodePrompt: (Boolean) -> Unit = {},
@@ -139,6 +164,9 @@ fun ConversationScreen(
     var showOptions by remember { mutableStateOf(false) }
     var showObjectiveSheet by remember { mutableStateOf(false) }
     var showBypassConfirm by remember { mutableStateOf(false) }
+    var showVoiceConversation by remember { mutableStateOf(false) }
+    var activeDocumentViewer by remember { mutableStateOf<Pair<DetectedMobileArtifact, List<com.teyrin.companion.data.CitationDto>>?>(null) }
+    var editLastUserDialogDraft by remember { mutableStateOf<String?>(null) }
     var pendingDismissDraftId by remember { mutableStateOf<String?>(null) }
     var localToast by remember { mutableStateOf<String?>(null) }
     var localToastIsError by remember { mutableStateOf(false) }
@@ -198,14 +226,20 @@ fun ConversationScreen(
 
     val routeSwitchPrompt = state.pendingRouteSwitchPrompt
     if (routeSwitchPrompt != null) {
+        val isVisionSwitch = routeSwitchPrompt.reason == "vision"
         AlertDialog(
             onDismissRequest = onDismissRouteSwitchPrompt,
-            title = { Text("Switch AI provider?") },
+            title = { Text(if (isVisionSwitch) "Switch to a vision model?" else "Switch AI provider?") },
             text = {
                 Text(
                     buildString {
-                        append("${routeSwitchPrompt.requestedModelLabel} isn't available for this Cloud Chat. ")
-                        append("Switch to ${routeSwitchPrompt.fallbackModelLabel} and send?")
+                        if (isVisionSwitch) {
+                            append("${routeSwitchPrompt.requestedModelLabel} can't view photos. ")
+                            append("Switch to ${routeSwitchPrompt.fallbackModelLabel} and send your photo?")
+                        } else {
+                            append("${routeSwitchPrompt.requestedModelLabel} isn't available for this Cloud Chat. ")
+                            append("Switch to ${routeSwitchPrompt.fallbackModelLabel} and send?")
+                        }
                         if (routeSwitchPrompt.hasPriorHistory) {
                             append("\n\nEarlier messages in this conversation will be sent to the new provider.")
                         }
@@ -214,7 +248,7 @@ fun ConversationScreen(
             },
             confirmButton = {
                 Button(onClick = { onResolveRouteSwitchPrompt(true) }) {
-                    Text("Switch & send")
+                    Text(if (isVisionSwitch) "Switch & send photo" else "Switch & send")
                 }
             },
             dismissButton = {
@@ -229,6 +263,22 @@ fun ConversationScreen(
     val relevantApprovals = remember(state.pendingApprovals, state.activeConversationId) {
         state.pendingApprovals.filter {
             it.conversationId == null || it.conversationId == state.activeConversationId
+        }
+    }
+    // Codex #8 & Claude #8: Strictly display cloud connector approvals ONLY in their originating conversation!
+    val relevantCloudApprovals = remember(state.pendingCloudApprovals, state.activeConversationId) {
+        state.pendingCloudApprovals.filter {
+            it.conversationId != null && it.conversationId == state.activeConversationId
+        }
+    }
+    val relevantExternalApprovals = remember(state.pendingExternalToolApprovals, state.activeConversationId) {
+        state.pendingExternalToolApprovals.filter {
+            it.conversationId == state.activeConversationId
+        }
+    }
+    val relevantMemorySuggestions = remember(state.pendingMemorySuggestions, state.activeConversationId) {
+        state.pendingMemorySuggestions.filter {
+            it.sourceConversationId == null || it.sourceConversationId == state.activeConversationId
         }
     }
     val dismissedDraftId = pendingDismissDraftId
@@ -275,12 +325,19 @@ fun ConversationScreen(
         }
     }
     val lastMessage = state.activeMessages.lastOrNull()
-    val itemCount = maxOf(state.activeMessages.size, 1) + relevantApprovals.size +
+    val itemCount = maxOf(state.activeMessages.size, 1) +
+        relevantApprovals.size +
+        relevantCloudApprovals.size +
+        relevantExternalApprovals.size +
+        relevantMemorySuggestions.size +
         (if (showStandaloneProgress) 1 else 0) + 1
     LaunchedEffect(
         state.activeConversationId,
         state.activeMessages.size,
         relevantApprovals.size,
+        relevantCloudApprovals.size,
+        relevantExternalApprovals.size,
+        relevantMemorySuggestions.size,
         lastMessage?.content?.length,
         lastMessage?.toolSteps?.size,
         lastMessage?.thinking?.length,
@@ -349,6 +406,28 @@ fun ConversationScreen(
             attachUris(listOf(savedUri), "Could not read photo.", deleteTempPath = tempPath)
         } else {
             tempPath?.let { runCatching { File(it).delete() } }
+        }
+    }
+
+    fun launchCameraCapture() {
+        val camDir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val photoFile = File(camDir, "capture_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+        cameraTempUriString = uri.toString()
+        cameraTempFilePath = photoFile.absolutePath
+        runCatching { cameraLauncher.launch(uri) }.onFailure {
+            localToastIsError = true
+            localToast = "No camera app is available."
+        }
+    }
+
+    LaunchedEffect(autoStartVoiceConversation, autoStartCameraAsk) {
+        if (autoStartVoiceConversation) {
+            showVoiceConversation = true
+            onConsumeAutoLaunchAction()
+        } else if (autoStartCameraAsk) {
+            onConsumeAutoLaunchAction()
+            launchCameraCapture()
         }
     }
 
@@ -459,15 +538,31 @@ fun ConversationScreen(
                             )
                         }
                     } else {
+                        val canEditOrRegenerate = !state.isDemoMode &&
+                            !state.isIncognito &&
+                            state.cloudChatActive &&
+                            state.activeRunId == null
+                        val lastUserMsgId = state.activeMessages.lastOrNull { it.role == "user" }?.id
+                        val lastAssistantMsgId = state.activeMessages.lastOrNull { it.role == "assistant" }?.id
                         items(state.activeMessages, key = { it.id }) { msg ->
                             if (msg.role == "user") {
-                                UserMessageBubble(msg, onEditQueued = { onEditQueuedMessage(msg.id) })
+                                UserMessageBubble(
+                                    message = msg,
+                                    onEditQueued = { onEditQueuedMessage(msg.id) },
+                                    canEditAndResend = canEditOrRegenerate && msg.id == lastUserMsgId && !msg.queuedForRun && !msg.pendingOffline,
+                                    onEditAndResend = { editLastUserDialogDraft = msg.content },
+                                )
                             } else {
                                 AssistantMessageBlock(
                                     message = msg,
                                     isStreaming = isStreamingMessage(msg),
                                     isStopping = state.stopPendingRunId != null,
                                     isWaitingForApproval = relevantApprovals.isNotEmpty(),
+                                    canRegenerate = canEditOrRegenerate && msg.id == lastAssistantMsgId && lastUserMsgId != null,
+                                    onRegenerate = onRegenerateLastAssistant,
+                                    onOpenAsDocument = { artifact ->
+                                        activeDocumentViewer = artifact to msg.citations
+                                    },
                                     onReport = onReportReply,
                                     onArtifactClick = { artifact ->
                                         scope.launch {
@@ -514,6 +609,47 @@ fun ConversationScreen(
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onDecideApproval(approval.approvalId, decision, approval.payloadDigest)
                                 }
+                            },
+                        )
+                    }
+
+                    items(relevantCloudApprovals, key = { "cc_${it.approvalId}" }) { cloudApproval ->
+                        CloudConnectorApprovalCard(
+                            approval = cloudApproval,
+                            busy = state.cloudConnectorBusy,
+                            onApprove = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onResolveCloudConnectorApproval(cloudApproval, true)
+                            },
+                            onDeny = {
+                                onResolveCloudConnectorApproval(cloudApproval, false)
+                            },
+                        )
+                    }
+
+                    items(relevantExternalApprovals, key = { "ext_${it.approvalId}" }) { externalApproval ->
+                        ExternalToolApprovalCard(
+                            approval = externalApproval,
+                            busy = state.externalToolApprovalBusy,
+                            onApprove = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onResolveExternalToolApproval(externalApproval, true)
+                            },
+                            onDeny = {
+                                onResolveExternalToolApproval(externalApproval, false)
+                            },
+                        )
+                    }
+
+                    items(relevantMemorySuggestions, key = { "memsug_${it.id}" }) { suggestion ->
+                        PendingMemorySuggestionCard(
+                            suggestion = suggestion,
+                            onSave = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onConfirmMemorySuggestion(suggestion.id)
+                            },
+                            onDismiss = {
+                                onDismissMemorySuggestion(suggestion.id)
                             },
                         )
                     }
@@ -589,6 +725,42 @@ fun ConversationScreen(
 
             // Only what differs from normal is worth a place above the message box.
             val sem = LocalTeyrinColors.current
+            val activeAttachments = if (state.isIncognito) {
+                state.ephemeralIncognitoAttachments
+            } else {
+                state.pendingAttachments
+            }
+            val isGoogleIsolatedChat = !state.isIncognito &&
+                state.activeConversationId != null &&
+                state.activeConversationId in state.googleWorkspaceIsolatedConversationIds
+            val visionSwitchSuggestion = remember(
+                state.cloudChatActive,
+                state.isIncognito,
+                state.selectedModelValue,
+                state.directModels,
+                activeAttachments,
+                isGoogleIsolatedChat,
+            ) {
+                if (state.isIncognito || !state.cloudChatActive) return@remember null
+                val hasImage = activeAttachments.any { MobileDocumentExtractor.isSupportedImage(it) }
+                if (!hasImage) return@remember null
+                val parsed = OkHttpDirectAiClient.parseDirectModelValue(state.selectedModelValue)
+                val currentSupportsImages = parsed?.let { (p, m) ->
+                    OkHttpDirectAiClient.directRouteCapabilities(p, m).supportsImages
+                } ?: state.directModels.firstOrNull()?.let { first ->
+                    OkHttpDirectAiClient.parseDirectModelValue(first.value)?.let { (p, m) ->
+                        OkHttpDirectAiClient.directRouteCapabilities(p, m).supportsImages
+                    }
+                } ?: true
+                if (currentSupportsImages) return@remember null
+                state.directModels.firstOrNull { opt ->
+                    val p = OkHttpDirectAiClient.parseDirectModelValue(opt.value) ?: return@firstOrNull false
+                    if (isGoogleIsolatedChat && !OkHttpCloudConnectorClient.isZdrSafeDirectProvider(p.first)) {
+                        return@firstOrNull false
+                    }
+                    OkHttpDirectAiClient.directRouteCapabilities(p.first, p.second).supportsImages
+                }
+            }
             val needsFolder = !state.isIncognito && activeWorkspace == null &&
                 state.preferences.selectedChatMode in setOf("build", "orchestrate")
             val showBypassOn = !state.isIncognito && state.bypassPermissionsEnabled
@@ -597,7 +769,12 @@ fun ConversationScreen(
                 state.cloudChatActive &&
                 state.connectionState == ConnectionState.CONNECTED &&
                 state.hostName.isNotBlank()
-            if (state.preferences.selectedChatMode != "auto" || showBypassOn || showSwitchToComputer) {
+            if (state.preferences.selectedChatMode != "auto" ||
+                showBypassOn ||
+                showSwitchToComputer ||
+                visionSwitchSuggestion != null ||
+                isGoogleIsolatedChat
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -605,6 +782,21 @@ fun ConversationScreen(
                         .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (visionSwitchSuggestion != null) {
+                        ActiveOptionChip(
+                            text = "Switch to ${visionSwitchSuggestion.label} for photos",
+                            ink = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fill = MaterialTheme.colorScheme.primaryContainer,
+                            onClick = { onSelectModel(visionSwitchSuggestion.value) },
+                        )
+                    }
+                    if (isGoogleIsolatedChat) {
+                        ActiveOptionChip(
+                            text = "Google Workspace ZDR · Teyrin models only",
+                            ink = MaterialTheme.colorScheme.onSecondaryContainer,
+                            fill = MaterialTheme.colorScheme.secondaryContainer,
+                        )
+                    }
                     if (showSwitchToComputer) {
                         ActiveOptionChip(
                             text = "Use ${state.hostName} for files & code",
@@ -642,11 +834,6 @@ fun ConversationScreen(
                 }
             }
 
-            val activeAttachments = if (state.isIncognito) {
-                state.ephemeralIncognitoAttachments
-            } else {
-                state.pendingAttachments
-            }
             ConversationComposer(
                 draft = draft,
                 onDraftChange = { draft = it },
@@ -664,6 +851,7 @@ fun ConversationScreen(
                         draft = if (draft.isBlank()) spoken else "$draft $spoken"
                     }
                 },
+                onStartVoiceConversation = { showVoiceConversation = true },
                 onStop = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onStop()
@@ -673,8 +861,6 @@ fun ConversationScreen(
                     if (!state.isDemoMode && state.preferences.selectedChatMode != "auto" && !state.supportsChatModes) {
                         localToastIsError = true
                         localToast = "Update Teyrin on your computer before using this chat mode."
-                    } else if (!state.isDemoMode && !state.isIncognito && state.cloudChatActive && activeAttachments.isNotEmpty()) {
-                        onSend(draft)
                     } else {
                         val outgoing = draft
                         draft = ""
@@ -700,15 +886,7 @@ fun ConversationScreen(
             },
             onTakePhoto = {
                 showOptions = false
-                val camDir = File(context.cacheDir, "camera").apply { mkdirs() }
-                val photoFile = File(camDir, "capture_${System.currentTimeMillis()}.jpg")
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
-                cameraTempUriString = uri.toString()
-                cameraTempFilePath = photoFile.absolutePath
-                runCatching { cameraLauncher.launch(uri) }.onFailure {
-                    localToastIsError = true
-                    localToast = "No camera app is available."
-                }
+                launchCameraCapture()
             },
             onPickDocument = {
                 showOptions = false
@@ -725,7 +903,13 @@ fun ConversationScreen(
             onRefreshModels = onRefreshModels,
             onSelectModel = onSelectModel,
             onSelectChatMode = onSelectChatMode,
-            onSelectProject = onSelectProject,
+            onSelectProject = { pid ->
+                if (state.isStandaloneCloudMode || (state.cloudChatActive && state.activeConversationId != null)) {
+                    onAssignConversationToProject(state.activeConversationId, pid)
+                } else {
+                    onSelectProject(pid)
+                }
+            },
             onSelectCodeWorkspace = onSelectCodeWorkspace,
             onBypassChange = { enabled ->
                 if (enabled) {
@@ -753,6 +937,299 @@ fun ConversationScreen(
             },
         )
     }
+
+    if (showVoiceConversation) {
+        VoiceConversationSheet(
+            state = state,
+            isCloudVoiceEligible = isCloudVoiceEligible,
+            onSynthesizeCloudVoice = onSynthesizeCloudVoice,
+            onSendVoicePrompt = { spoken ->
+                followLatest = true
+                onSend(spoken)
+            },
+            onDismiss = { showVoiceConversation = false },
+        )
+    }
+
+    val viewerTarget = activeDocumentViewer
+    if (viewerTarget != null) {
+        val (artifact, cites) = viewerTarget
+        ArtifactViewerSheet(
+            title = artifact.title,
+            markdownContent = artifact.markdownContent,
+            subtitle = "${artifact.kindLabel} · ${artifact.wordCount} words",
+            citations = cites,
+            onDismiss = { activeDocumentViewer = null },
+        )
+    }
+
+    val editDraft = editLastUserDialogDraft
+    if (editDraft != null) {
+        AlertDialog(
+            onDismissRequest = { editLastUserDialogDraft = null },
+            title = { Text("Edit & resend") },
+            text = {
+                OutlinedTextField(
+                    value = editDraft,
+                    onValueChange = { editLastUserDialogDraft = it },
+                    minLines = 2,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = editDraft.isNotBlank(),
+                    onClick = {
+                        val updated = editDraft.trim()
+                        editLastUserDialogDraft = null
+                        followLatest = true
+                        onEditAndResendLastUser(updated)
+                    },
+                ) { Text("Resend") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editLastUserDialogDraft = null }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun CloudConnectorApprovalCard(
+    approval: CloudConnectorApprovalDto,
+    busy: Boolean,
+    onApprove: () -> Unit,
+    onDeny: () -> Unit,
+) {
+    val fields = remember(approval) { approval.effectiveDisplayFields() }
+    val hasLongField = remember(fields) {
+        fields.any { it.value.length > 140 || it.value.contains('\n') }
+    }
+    var showFullDetails by remember(approval.approvalId) { mutableStateOf(!hasLongField) }
+    var showRawArgs by remember(approval.approvalId) { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = buildString {
+                    append("${approval.executionBadge} · Approval required")
+                    approval.connectorRevision?.let { append(" · rev $it") }
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "${approval.connectorName} · ${approval.toolName}",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (approval.summary.isNotBlank()) {
+                Text(
+                    text = approval.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (fields.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (field in fields) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = field.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = field.value,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = if (showFullDetails) Int.MAX_VALUE else 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            if (hasLongField || (approval.args != null && approval.args.isNotEmpty())) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (hasLongField) {
+                        TextButton(onClick = { showFullDetails = !showFullDetails }) {
+                            Text(if (showFullDetails) "Show less" else "Show full message & details")
+                        }
+                    }
+                    if (approval.args != null && approval.args.isNotEmpty()) {
+                        TextButton(onClick = { showRawArgs = !showRawArgs }) {
+                            Text(if (showRawArgs) "Hide raw payload" else "Inspect full payload")
+                        }
+                    }
+                }
+            }
+            if (showRawArgs && approval.args != null) {
+                Text(
+                    text = approval.args.toString(),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(LocalTeyrinColors.current.codeBackground)
+                        .padding(10.dp),
+                )
+            }
+            if (approval.zdrRequired) {
+                Text(
+                    text = "Google Workspace ZDR isolation active (Teyrin models only; excluded from Cloud Sync)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onApprove,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Approve") }
+                OutlinedButton(
+                    onClick = onDeny,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Deny") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ExternalToolApprovalCard(
+    approval: PendingExternalToolApproval,
+    busy: Boolean,
+    onApprove: () -> Unit,
+    onDeny: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, LocalTeyrinColors.current.warning.copy(alpha = 0.65f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "External action confirmation · ${approval.toolName}",
+                style = MaterialTheme.typography.labelMedium,
+                color = LocalTeyrinColors.current.warning,
+            )
+            Text(
+                text = approval.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = approval.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = approval.targetLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = approval.targetValue,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onApprove,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Approve") }
+                OutlinedButton(
+                    onClick = onDeny,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Deny") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PendingMemorySuggestionCard(
+    suggestion: PersonalMemoryEntryV1,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Memory suggestion · ${suggestion.category.replaceFirstChar { it.uppercase() }}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "Teyrin suggested remembering this. It stays inactive and unsynced unless you tap Save.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = suggestion.text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .padding(12.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onSave,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Save") }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Dismiss") }
+            }
+        }
+    }
 }
 
 /** A setting that is switched on for this chat, with one tap to switch it back off. */
@@ -765,13 +1242,16 @@ private fun ActiveOptionChip(
     onClear: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
+    val clickableAction = onClear ?: onClick
     Row(
         modifier = Modifier
             .heightIn(min = 48.dp)
             .padding(vertical = 5.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(fill)
-            .clickable(onClickLabel = clearLabel, role = Role.Button) { (onClear ?: onClick)?.invoke() }
+            .clickable(enabled = clickableAction != null, onClickLabel = clearLabel, role = Role.Button) {
+                clickableAction?.invoke()
+            }
             .padding(start = 14.dp, end = if (onClear != null) 10.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),

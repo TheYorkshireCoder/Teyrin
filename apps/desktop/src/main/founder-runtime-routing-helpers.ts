@@ -1366,6 +1366,16 @@ export function normalisePersistedExtendedChatRunMetadata(
   const orchestration = normalisePersistedOrchestrationSummary(
     value["orchestration"],
   );
+  const researchProviderId: PersistedExtendedChatRunMetadataV1["researchProviderId"] =
+    value["researchProviderId"] === "auto" ||
+    value["researchProviderId"] === "brave" ||
+    value["researchProviderId"] === "duckduckgo" ||
+    value["researchProviderId"] === "firecrawl" ||
+    value["researchProviderId"] === "openrouter" ||
+    value["researchProviderId"] === "perplexity" ||
+    value["researchProviderId"] === "tavily"
+      ? value["researchProviderId"]
+      : undefined;
   const routeDecision = normalisePersistedRouteDecision(value["routeDecision"]);
   const verificationStatus:
     ChatRuntimeModule.ChatLoopVerificationStatusV1 | undefined =
@@ -1382,6 +1392,7 @@ export function normalisePersistedExtendedChatRunMetadata(
     chatMode === undefined &&
     errorMessage === undefined &&
     orchestration === undefined &&
+    researchProviderId === undefined &&
     routeDecision === undefined &&
     verificationStatus === undefined &&
     verificationReason === undefined
@@ -1392,6 +1403,7 @@ export function normalisePersistedExtendedChatRunMetadata(
     ...(chatMode !== undefined ? { chatMode } : {}),
     ...(errorMessage !== undefined ? { errorMessage } : {}),
     ...(orchestration !== undefined ? { orchestration } : {}),
+    ...(researchProviderId !== undefined ? { researchProviderId } : {}),
     ...(routeDecision !== undefined ? { routeDecision } : {}),
     ...(verificationReason !== undefined ? { verificationReason } : {}),
     ...(verificationStatus !== undefined ? { verificationStatus } : {}),

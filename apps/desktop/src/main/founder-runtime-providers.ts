@@ -44,6 +44,7 @@ import {
   approvePreparedEvidencePlan,
   prepareEvidencePlan,
 } from "./evidence-planner.js";
+import { sanitizeModelRequestInlineDataImages } from "./rich-answer-cards.js";
 import {
   type ConfidentialOptInProviderId,
   LOCAL_CLI_PROVIDER_IDS,
@@ -1067,6 +1068,13 @@ export async function configureProvider(
   );
 }
 
+export async function configureResearchBrave(
+  ctx: FounderRuntimeContext,
+  apiKey: unknown,
+): Promise<void> {
+  await rtConfigureResearchProvider(ctx, "brave", apiKey);
+}
+
 export async function configureResearchPerplexity(
   ctx: FounderRuntimeContext,
   apiKey: unknown,
@@ -1475,10 +1483,13 @@ export function rtWebResearchSession(
   allowAutomaticWebSearch = false,
   allowConfidentialPublicQueries = false,
   allowParallelQueryFanOut = true,
+  sessionContext?: {
+    readonly isCodingSession?: boolean;
+  },
 ): WebResearchSessionV1 | undefined {
-  // A confidential coding chat may reach the public web, but only with
-  // outbound text that is itself public (the session checks every query).
-  // Restricted data never qualifies.
+  // A confidential coding chat or attached-image everyday chat may reach the
+  // public web ONLY with outbound text that is itself public (the session
+  // checks every query). Restricted data never qualifies.
   const confidentialPublicOk =
     allowConfidentialPublicQueries &&
     (classification === "public" ||
@@ -1508,9 +1519,16 @@ export function rtWebResearchSession(
   ) {
     return undefined;
   }
+  // Keep everyday chats (including everyday chats with attached screenshots
+  // or permitted confidential context) bounded to 4 searches and fast single-
+  // query execution; reserve the 8-search ceiling for explicit research and
+  // coding sessions.
+  const isCodingConfidentialSession =
+    sessionContext?.isCodingSession !== undefined
+      ? sessionContext.isCodingSession
+      : confidentialPublicOk && classification === "confidential";
   const isGeneralEverydayChat =
-    chat.intent !== "research" &&
-    !(confidentialPublicOk && classification === "confidential");
+    chat.intent !== "research" && !isCodingConfidentialSession;
   let reservedMilliUsd = 0;
   const session = new WebResearchSessionV1({
     allowConfidentialPublicQueries: confidentialPublicOk,
@@ -2778,6 +2796,7 @@ function formatRankedEvidenceContent(
 }
 
 const PAID_RESEARCH_PROVIDERS = new Set<ResearchProviderKind>([
+  "brave",
   "openrouter",
   "perplexity",
   "tavily",
@@ -2786,6 +2805,8 @@ const PAID_RESEARCH_PROVIDERS = new Set<ResearchProviderKind>([
 
 function researchUsageProviderName(providerId: ResearchProviderKind): string {
   switch (providerId) {
+    case "brave":
+      return "Brave Search";
     case "openrouter":
       return "OpenRouter web search";
     case "perplexity":
@@ -3280,6 +3301,7 @@ export function rtKnownResearchProfiles(
     readonly id: ResearchProviderKind;
     readonly provider: string;
   }[] = [
+    { id: "brave", provider: "Brave Search" },
     { id: "perplexity", provider: "Perplexity" },
     { id: "tavily", provider: "Tavily" },
     { id: "firecrawl", provider: "Firecrawl" },
@@ -3336,23 +3358,43 @@ export async function rtResearchAdapter(
   builtInOptions?: ResearchFabricModule.BuiltInSearchOptions,
 ) {
   switch (providerId) {
+    case "brave":
+      return ctx.state.createBraveAdapter(undefined, limits);
     case "duckduckgo": {
       let cloudSearch:
         | { readonly bearerToken: string; readonly serviceUrl: string }
         | undefined;
-      const plan = ctx.state.planModels?.current();
-      if (plan?.endpoint && ctx.state.planModels) {
+      if (typeof ctx.state.planModels?.cloudSearchAccess === "function") {
         try {
-          const origin = new URL(plan.endpoint).origin;
-          const bearerToken = await ctx.state.planModels.licence();
-          if (origin.startsWith("https://") && bearerToken.trim()) {
+          const access = await ctx.state.planModels.cloudSearchAccess();
+          if (
+            access &&
+            access.serviceUrl.startsWith("https://") &&
+            access.bearerToken.trim()
+          ) {
             cloudSearch = {
-              bearerToken: bearerToken.trim(),
-              serviceUrl: origin,
+              bearerToken: access.bearerToken.trim(),
+              serviceUrl: access.serviceUrl,
             };
           }
         } catch {
-          // Proceed directly with zero-key built-in search if licence unavailable.
+          // Proceed directly with zero-key built-in search if unavailable.
+        }
+      } else {
+        const plan = ctx.state.planModels?.current();
+        if (plan?.endpoint && ctx.state.planModels) {
+          try {
+            const origin = new URL(plan.endpoint).origin;
+            const bearerToken = await ctx.state.planModels.licence();
+            if (origin.startsWith("https://") && bearerToken.trim()) {
+              cloudSearch = {
+                bearerToken: bearerToken.trim(),
+                serviceUrl: origin,
+              };
+            }
+          } catch {
+            // Proceed directly with zero-key built-in search if unavailable.
+          }
         }
       }
       return ctx.state.createDuckDuckGoAdapter(undefined, limits, {
@@ -3960,6 +4002,7 @@ export async function* rtStreamOllamaRoute(
     readonly maxPromptTokens?: number;
     readonly maxWallClockMs?: number;
     readonly signal?: AbortSignal;
+    readonly thinkingStallTimeoutMs?: number;
   },
 ): AsyncIterable<ModelEvent> {
   const lease = await ctx.state.localResources.acquireModelLease({
@@ -4020,14 +4063,16 @@ export async function* rtStreamOllamaRoute(
       );
     }
 
+    const sanitizedRequest = sanitizeModelRequestInlineDataImages(request);
+
     if (
       nativeToolsSupported ||
-      !request.tools ||
-      request.tools.length === 0 ||
-      request.toolChoice === "none"
+      !sanitizedRequest.tools ||
+      sanitizedRequest.tools.length === 0 ||
+      sanitizedRequest.toolChoice === "none"
     ) {
       const fittedRequest = fitModelRequestToPromptTokenLimit(
-        request,
+        sanitizedRequest,
         effectiveMaxPromptTokens,
       );
       for await (const event of provider.stream(
@@ -4080,7 +4125,7 @@ export async function* rtStreamOllamaRoute(
     // output, and compact tool schemas) so the flattened CLI-style prompt fits
     // inside the clamped local context window cleanly.
     const fittedBaseRequest = fitModelRequestToPromptTokenLimit(
-      request,
+      sanitizedRequest,
       Math.max(512, Math.floor(effectiveMaxPromptTokens * 0.9)),
     );
     const compatRequest = buildCompatRequest(fittedBaseRequest);

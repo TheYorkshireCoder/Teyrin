@@ -48,6 +48,8 @@ import type {
   SupabaseDevelopmentRuntime as SupabaseDevelopmentRuntimeType,
 } from "@teyrin/supabase-connector" with { "resolution-mode": "import" };
 
+import type { CloudConnectorOAuthBundleV1 } from "./cloud-connector-promotion.js";
+import { getDesktopCloudConnectorTokenAuthority } from "./cloud-connector-token-vault.js";
 import {
   CloudflareCustody,
   GitHubCustody,
@@ -424,6 +426,7 @@ export class DeveloperDesktopRuntime {
         (options) => new EncryptedFileGitHubSecretBroker(options),
         "github",
       ),
+      getDesktopCloudConnectorTokenAuthority(),
     );
     const supabaseCustody = new SupabaseCustody(
       vault(
@@ -2532,6 +2535,129 @@ export class DeveloperDesktopRuntime {
    * The live connections the chat tools may use, each with its connector.
    * Credentials stay inside the connectors; nothing here exposes a token.
    */
+  /**
+   * Main-process-only helper for explicit Phase B cloud connector promotion.
+   * Reads the stored GitHub or Notion credential from custody so it can be
+   * posted directly to Teyrin Cloud. Never exposed to the renderer.
+   */
+  async exportCloudConnectorCredential(provider: "github" | "notion"): Promise<
+    | {
+        readonly displayName: string;
+        readonly oauthBundle: {
+          readonly accessToken: string;
+          readonly clientId?: string;
+          readonly expiresAt?: string;
+          readonly refreshToken?: string;
+          readonly tokenEndpoint?: string;
+        };
+      }
+    | undefined
+  > {
+    if (this.#closed) return undefined;
+    const connections = this.#repository
+      .listConnections()
+      .filter(
+        (connection) =>
+          connection.provider === provider &&
+          (connection.status === "connected" ||
+            connection.status === "degraded"),
+      )
+      .sort((a, b) => compareCodePoints(b.checkedAt, a.checkedAt));
+    const connection = connections[0];
+    if (!connection) return undefined;
+
+    if (provider === "github") {
+      const token = await this.#custody.github.issueGitHubDiscoveryAccessToken({
+        connectionId: connection.id,
+      });
+      const githubOAuthExchangeUrl =
+        "https://github.com/login/oauth/access_token";
+      return {
+        displayName: connection.displayIdentity
+          ? `GitHub (${connection.displayIdentity})`
+          : "GitHub",
+        oauthBundle: {
+          accessToken: token.accessToken,
+          ...(token.clientId ? { clientId: token.clientId } : {}),
+          ...(token.expiresAt ? { expiresAt: token.expiresAt } : {}),
+          ...(token.refreshToken
+            ? {
+                refreshToken: token.refreshToken,
+                tokenEndpoint: githubOAuthExchangeUrl,
+              }
+            : {}),
+        },
+      };
+    }
+
+    const token = await this.#custody.notion.issueNotionAccessToken({
+      connectionId: connection.id,
+    });
+    return {
+      displayName: connection.displayIdentity
+        ? `Notion (${connection.displayIdentity})`
+        : "Notion",
+      oauthBundle: {
+        accessToken: token.accessToken,
+      },
+    };
+  }
+
+  /**
+   * Main-process-only helper for Finding 4 `/demote` handback.
+   * Restores a rotated GitHub OAuth bundle returned by Teyrin Cloud into OS
+   * `safeStorage` BEFORE the promoted flag is cleared.
+   */
+  async importHandedBackGitHubOAuthBundle(
+    bundle: CloudConnectorOAuthBundleV1,
+  ): Promise<boolean> {
+    if (this.#closed) return false;
+    const connection = this.#repository
+      .listConnections()
+      .filter(
+        (candidate) =>
+          candidate.provider === "github" &&
+          (candidate.status === "connected" || candidate.status === "degraded"),
+      )
+      .sort((a, b) => compareCodePoints(b.checkedAt, a.checkedAt))[0];
+    if (!connection) return false;
+    const existing = await this.#custody.github
+      .readLocalAccountCredential(connection.id)
+      .catch(() => undefined);
+    const accessToken = bundle.accessToken.trim();
+    if (!accessToken) return false;
+    let expiresAt: string | undefined = existing?.expiresAt;
+    if (
+      typeof bundle.expiresAt === "number" &&
+      Number.isFinite(bundle.expiresAt)
+    ) {
+      expiresAt = new Date(bundle.expiresAt).toISOString();
+    } else if (
+      typeof bundle.expiresAt === "string" &&
+      bundle.expiresAt.trim() &&
+      Number.isFinite(Date.parse(bundle.expiresAt.trim()))
+    ) {
+      expiresAt = new Date(Date.parse(bundle.expiresAt.trim())).toISOString();
+    }
+    const clientId = bundle.clientId?.trim() || existing?.clientId;
+    const refreshToken = bundle.refreshToken?.trim() || existing?.refreshToken;
+    const credentialKind =
+      existing?.credentialKind ??
+      (refreshToken ? "device_access_token" : "fine_grained_pat");
+    await this.#custody.github.storeGitHubCredential({
+      accessToken,
+      ...(clientId ? { clientId } : {}),
+      connectionId: connection.id,
+      credentialKind,
+      ...(expiresAt ? { expiresAt } : {}),
+      ...(refreshToken ? { refreshToken } : {}),
+    });
+    if (await this.#custody.github.hasWorkspaceProjection(connection.id)) {
+      await this.#custody.github.projectToWorkspace(connection.id);
+    }
+    return true;
+  }
+
   liveConnections(): {
     readonly cloudflare?: {
       readonly accountId: string;

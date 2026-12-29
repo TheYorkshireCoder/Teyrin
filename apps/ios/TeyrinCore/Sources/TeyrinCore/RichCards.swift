@@ -25,13 +25,63 @@ public struct WeatherCardData: Equatable, Sendable {
     public let bestWindow: String?
     public let hourly: [WeatherHourlySlot]
 
+    private static let wetIconKinds: Set<String> = ["rain", "drizzle", "showers", "storm"]
+
+    /// Normalises an hourly weather icon against its precipitation probability.
+    /// Whenever `rainPct < 20`, never emit or render a rain/drizzle/storm icon —
+    /// use `"partly_cloudy"` (at 0%) or `"cloud"` (1–19%) instead.
+    public static func normalizedIcon(_ rawIcon: String, rainPct: Int) -> String {
+        let cleaned = rawIcon.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let icon = cleaned.isEmpty ? "partly_cloudy" : cleaned
+        if rainPct < 20 && wetIconKinds.contains(icon) {
+            return rainPct == 0 ? "partly_cloudy" : "cloud"
+        }
+        return icon
+    }
+
+    /// Normalises a weather card summary heading against hourly precipitation probabilities.
+    /// Whenever max hourly rain probability is `< 20%`, never allow a contradictory
+    /// `"Rain · up to 11% rain chance"` or `"Showers"` heading — lead with `"Mostly dry"`.
+    public static func normalizedSummary(_ rawSummary: String, hourly: [WeatherHourlySlot]) -> String {
+        let trimmed = rawSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hourly.isEmpty else { return trimmed }
+        let maxRain = hourly.map(\.rainPct).max() ?? 0
+        guard maxRain < 20 else { return trimmed }
+
+        let lower = trimmed.lowercased()
+        let alreadyLeadsDry = lower.hasPrefix("mostly dry") || lower.hasPrefix("mainly dry")
+        let mentionsPrecipitation = lower.range(
+            of: #"\b(?:rain|drizzle|showers?|thunderstorms?|storms?|wet)\b"#,
+            options: [.regularExpression]
+        ) != nil
+        guard !alreadyLeadsDry && mentionsPrecipitation else { return trimmed }
+
+        if maxRain > 0 {
+            return "Mostly dry · up to \(maxRain)% rain chance"
+        }
+        if hourly.allSatisfy({ $0.icon == "sun" }) {
+            return "Mostly dry · sunny"
+        }
+        if hourly.allSatisfy({ $0.icon == "sun" || $0.icon == "partly_cloudy" }) {
+            return "Mostly dry · partly cloudy"
+        }
+        return "Mostly dry · cloudy"
+    }
+
+    /// Representative header icon guaranteed never to contradict `< 20%` rain chances.
+    public var headerIcon: String {
+        let maxRain = hourly.map(\.rainPct).max() ?? 0
+        let raw = hourly.first?.icon ?? "partly_cloudy"
+        return Self.normalizedIcon(raw, rainPct: maxRain)
+    }
+
     public static func parse(_ raw: String) -> WeatherCardData? {
         guard let data = raw.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let location = (obj["location"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !location.isEmpty,
               let dateLabel = (obj["dateLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !dateLabel.isEmpty,
               let tempRangeC = (obj["tempRangeC"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !tempRangeC.isEmpty,
-              let summary = (obj["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty,
+              let rawSummary = (obj["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !rawSummary.isEmpty,
               let rawHourly = obj["hourly"] as? [[String: Any]]
         else { return nil }
 
@@ -40,17 +90,20 @@ public struct WeatherCardData: Equatable, Sendable {
                   let tempNum = entry["tempC"] as? NSNumber,
                   let rainNum = entry["rainPct"] as? NSNumber
             else { return nil }
-            let icon = ((entry["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "partly_cloudy"
+            let rainPct = max(0, min(100, Int(round(rainNum.doubleValue))))
+            let rawIcon = ((entry["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "partly_cloudy"
+            let icon = Self.normalizedIcon(rawIcon, rainPct: rainPct)
             let windKmh = (entry["windKmh"] as? NSNumber).map { Int(round($0.doubleValue)) }
             return WeatherHourlySlot(
                 time: time,
                 tempC: Int(round(tempNum.doubleValue)),
-                rainPct: max(0, min(100, Int(round(rainNum.doubleValue)))),
+                rainPct: rainPct,
                 icon: icon,
                 windKmh: windKmh
             )
         }
         guard !slots.isEmpty else { return nil }
+        let summary = Self.normalizedSummary(rawSummary, hourly: slots)
         let windSummary = (obj["windSummary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let bestWindow = (obj["bestWindow"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return WeatherCardData(
@@ -97,7 +150,7 @@ public struct GalleryCardData: Equatable, Sendable {
         var seen = Set<String>()
         var images: [GalleryImageItem] = []
         for entry in rawImages {
-            if images.count >= 4 { break }
+            if images.count >= 6 { break }
             guard let urlStr = (entry["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   let url = URL(string: urlStr),
                   url.scheme?.lowercased() == "https",

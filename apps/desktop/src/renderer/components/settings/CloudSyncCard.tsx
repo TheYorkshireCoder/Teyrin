@@ -24,12 +24,17 @@ interface CloudSyncStatus {
   readonly deviceName: string;
   readonly enabled: boolean;
   readonly hasPaidPlan: boolean;
+  readonly hasPendingSetupRecovery?: boolean;
   readonly lastAutoBackupAt?: string;
   readonly lastBackupAttemptAt?: string;
   readonly lastBackupError?: string;
   readonly lastBackupStatus?: "failed" | "ok" | "skipped";
   readonly lastError?: string;
   readonly lastSyncedAt?: string;
+  readonly leftBehindVaultSummary?: {
+    readonly briefingCount: number;
+    readonly connectorCount: number;
+  };
   readonly localCounts: {
     readonly conversations: number;
     readonly localOnlyExcluded?: number;
@@ -37,6 +42,8 @@ interface CloudSyncStatus {
     readonly skills: number;
   };
   readonly oldestRestorePointAt?: string;
+  readonly ownerScopeShared?: boolean;
+  readonly phoneWakeAlerts?: boolean;
   readonly planId?: "business" | "cloud_sync" | "pro" | "professional";
   readonly planName?: string;
   readonly serviceUrl?: string;
@@ -89,14 +96,23 @@ interface CloudSyncRestoreResult {
   readonly restoredSkills: number;
 }
 
+interface CloudSyncDeviceTransferCode {
+  readonly expiresAt: number;
+  readonly transferCode: string;
+}
+
 interface CloudSyncBridge {
-  readonly connectExisting: () => Promise<{
+  readonly checkSharedVaultBeforeSwitch?: () => Promise<CloudSyncStatus>;
+  readonly connectExisting: (input?: {
+    readonly migrateSharedConnectors?: boolean;
+  }) => Promise<{
     readonly status: CloudSyncStatus;
     readonly syncResult: CloudSyncRunResult;
   }>;
   readonly createBackup: (input?: {
     readonly label?: string;
   }) => Promise<CloudSyncSnapshot>;
+  readonly createDeviceTransferCode?: () => Promise<CloudSyncDeviceTransferCode>;
   readonly deleteBackup?: (input: {
     readonly snapshotId: string;
   }) => Promise<{ readonly deleted: boolean; readonly snapshotId: string }>;
@@ -104,6 +120,10 @@ interface CloudSyncBridge {
   readonly disable: () => Promise<CloudSyncStatus>;
   readonly listBackups: () => Promise<readonly CloudSyncSnapshot[]>;
   readonly listDevices: () => Promise<readonly CloudSyncDevice[]>;
+  readonly pausePreviousVaultBriefings?: () => Promise<{
+    readonly pausedCount: number;
+    readonly status: CloudSyncStatus;
+  }>;
   readonly removeSyncedProviderKeys?: () => Promise<CloudSyncStatus>;
   readonly restoreBackup: (input: {
     readonly snapshotId: string;
@@ -112,13 +132,18 @@ interface CloudSyncBridge {
   readonly revokeDevice: (input: {
     readonly deviceId: string;
   }) => Promise<readonly CloudSyncDevice[]>;
+  readonly setPhoneWakeAlerts?: (input: {
+    readonly enabled: boolean;
+  }) => Promise<CloudSyncStatus>;
   readonly setSyncDeletions?: (input: {
     readonly enabled: boolean;
   }) => Promise<CloudSyncStatus>;
   readonly setSyncProviderKeys?: (input: {
     readonly enabled: boolean;
   }) => Promise<CloudSyncStatus>;
-  readonly setupNew: () => Promise<{
+  readonly setupNew: (input?: {
+    readonly migrateSharedConnectors?: boolean;
+  }) => Promise<{
     readonly recoveryKey: string;
     readonly status: CloudSyncStatus;
     readonly syncResult: CloudSyncRunResult;
@@ -186,7 +211,15 @@ export function CloudSyncCard({
   const [backupLabel, setBackupLabel] = useState("");
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [transferCode, setTransferCode] =
+    useState<CloudSyncDeviceTransferCode | null>(null);
+  const [copiedTransferCode, setCopiedTransferCode] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [pendingSharedVaultAction, setPendingSharedVaultAction] = useState<
+    "connect_existing" | "setup_new" | null
+  >(null);
+  const [keptOldVaultNotice, setKeptOldVaultNotice] = useState(false);
+  const [pausedOldBriefingsDone, setPausedOldBriefingsDone] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -222,16 +255,22 @@ export function CloudSyncCard({
     void refreshAll();
   }, [refreshAll]);
 
-  async function handleSetupNew() {
+  async function executeSetupNew(migrateSharedConnectors: boolean) {
     if (!bridge) return;
+    setPendingSharedVaultAction(null);
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const result = await bridge.setupNew();
+      const wasShared = status?.ownerScopeShared === true;
+      const result = await bridge.setupNew(
+        migrateSharedConnectors ? { migrateSharedConnectors: true } : undefined,
+      );
       setStatus(result.status);
       setRecoveryKey(result.recoveryKey);
       setCopiedKey(false);
+      setKeptOldVaultNotice(wasShared && !migrateSharedConnectors);
+      setPausedOldBriefingsDone(false);
       await loadCloudLists(result.status);
       const { conflicts, pulled, pushed, skipped } = result.syncResult;
       setNotice(
@@ -244,15 +283,44 @@ export function CloudSyncCard({
     }
   }
 
-  async function handleConnectExisting() {
+  async function handleSetupNew() {
     if (!bridge) return;
+    let currentShared = status?.ownerScopeShared === true;
+    if (!currentShared) {
+      try {
+        const latest = bridge.checkSharedVaultBeforeSwitch
+          ? await bridge.checkSharedVaultBeforeSwitch()
+          : await bridge.status();
+        setStatus((prev) => (prev ? { ...prev, ...latest } : latest));
+        currentShared = latest.ownerScopeShared === true;
+      } catch {
+        // Proceed to setupNew which also enforces fail-closed membership check.
+      }
+    }
+    if (currentShared) {
+      setError(null);
+      setNotice(null);
+      setPendingSharedVaultAction("setup_new");
+      return;
+    }
+    await executeSetupNew(false);
+  }
+
+  async function executeConnectExisting(migrateSharedConnectors: boolean) {
+    if (!bridge) return;
+    setPendingSharedVaultAction(null);
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const result = await bridge.connectExisting();
+      const wasShared = status?.ownerScopeShared === true;
+      const result = await bridge.connectExisting(
+        migrateSharedConnectors ? { migrateSharedConnectors: true } : undefined,
+      );
       setStatus(result.status);
       setRecoveryKey(null);
+      setKeptOldVaultNotice(wasShared && !migrateSharedConnectors);
+      setPausedOldBriefingsDone(false);
       await loadCloudLists(result.status);
       const { conflicts, pulled, pushed, skipped } = result.syncResult;
       setNotice(
@@ -266,6 +334,55 @@ export function CloudSyncCard({
       if (!/cancel/iu.test(message)) {
         setError(message);
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConnectExisting() {
+    if (!bridge) return;
+    let currentShared = status?.ownerScopeShared === true;
+    if (!currentShared) {
+      try {
+        const latest = bridge.checkSharedVaultBeforeSwitch
+          ? await bridge.checkSharedVaultBeforeSwitch()
+          : await bridge.status();
+        setStatus((prev) => (prev ? { ...prev, ...latest } : latest));
+        currentShared = latest.ownerScopeShared === true;
+      } catch {
+        // Proceed to connectExisting which also enforces fail-closed membership check.
+      }
+    }
+    if (currentShared) {
+      setError(null);
+      setNotice(null);
+      setPendingSharedVaultAction("connect_existing");
+      return;
+    }
+    await executeConnectExisting(false);
+  }
+
+  async function handlePausePreviousVaultBriefings() {
+    if (!bridge?.pausePreviousVaultBriefings) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await bridge.pausePreviousVaultBriefings();
+      setStatus(result.status);
+      setPausedOldBriefingsDone(true);
+      setNotice(
+        result.pausedCount > 0
+          ? `Paused ${result.pausedCount} ${result.pausedCount === 1 ? "briefing" : "briefings"} on your previous vault.`
+          : "No active briefings were running on your previous vault.",
+      );
+    } catch (err) {
+      setError(
+        errorMessage(
+          err,
+          "Could not pause briefings on your previous vault. Try again.",
+        ),
+      );
     } finally {
       setBusy(false);
     }
@@ -309,6 +426,25 @@ export function CloudSyncCard({
       );
     } catch (err) {
       setError(errorMessage(err, "Could not update deletion sync preference."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTogglePhoneWakeAlerts(enabled: boolean) {
+    if (!bridge?.setPhoneWakeAlerts) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await bridge.setPhoneWakeAlerts({ enabled });
+      setStatus(next);
+      setNotice(
+        enabled
+          ? "Phone wake alerts are on. Your phone gets a content-free ping when an approval is needed or a long run finishes."
+          : "Phone wake alerts are off for this computer.",
+      );
+    } catch (err) {
+      setError(errorMessage(err, "Could not update phone wake alert setting."));
     } finally {
       setBusy(false);
     }
@@ -392,6 +528,39 @@ export function CloudSyncCard({
     } catch {
       setError(
         "Could not copy to clipboard — please select and copy the key manually.",
+      );
+    }
+  }
+
+  async function handleCreateTransferCode() {
+    if (!bridge?.createDeviceTransferCode) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const created = await bridge.createDeviceTransferCode();
+      setTransferCode(created);
+      setCopiedTransferCode(false);
+      setNotice(
+        "One-time phone transfer code created. Enter it in the Teyrin app on your phone before it expires.",
+      );
+    } catch (err) {
+      setError(
+        errorMessage(err, "Could not create a phone transfer code. Try again."),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopyTransferCode() {
+    if (!transferCode) return;
+    try {
+      await navigator.clipboard.writeText(transferCode.transferCode);
+      setCopiedTransferCode(true);
+    } catch {
+      setError(
+        "Could not copy to clipboard — please select and copy the code manually.",
       );
     }
   }
@@ -603,6 +772,71 @@ export function CloudSyncCard({
               </button>
             )}
           </div>
+          {pendingSharedVaultAction && (
+            <div
+              aria-label="Shared vault connectors confirmation"
+              className="backup-confirm-bar"
+              data-testid="cloud-sync-shared-vault-dialog"
+              role="dialog"
+            >
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.5rem",
+                  width: "100%",
+                }}
+              >
+                <strong>
+                  Move your connectors and briefings to the new vault? Your
+                  other devices will lose access to them.
+                </strong>
+                <span className="muted" style={{ fontSize: "0.85rem" }}>
+                  Choose &ldquo;Move to new vault&rdquo; to bring your cloud
+                  connectors and scheduled briefings with you, or &ldquo;Keep on
+                  old vault&rdquo; to leave them available for your other
+                  devices.
+                </span>
+                <div className="backup-actions-row">
+                  <button
+                    className="primary-button"
+                    data-testid="cloud-sync-confirm-move"
+                    disabled={busy}
+                    onClick={() =>
+                      void (pendingSharedVaultAction === "setup_new"
+                        ? executeSetupNew(true)
+                        : executeConnectExisting(true))
+                    }
+                    type="button"
+                  >
+                    Move to new vault
+                  </button>
+                  <button
+                    className="secondary-button"
+                    data-testid="cloud-sync-confirm-keep"
+                    disabled={busy}
+                    onClick={() =>
+                      void (pendingSharedVaultAction === "setup_new"
+                        ? executeSetupNew(false)
+                        : executeConnectExisting(false))
+                    }
+                    type="button"
+                  >
+                    Keep on old vault
+                  </button>
+                  <button
+                    className="text-button"
+                    data-testid="cloud-sync-confirm-cancel"
+                    disabled={busy}
+                    onClick={() => setPendingSharedVaultAction(null)}
+                    type="button"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
           {canDeleteCloud && (
             <p className="muted" style={{ fontSize: "0.82rem", margin: 0 }}>
               Previously synced data is also purged automatically 30 days after
@@ -612,6 +846,15 @@ export function CloudSyncCard({
         </div>
       ) : !status.enabled ? (
         <div className="backup-preview-box">
+          {status.hasPendingSetupRecovery && (
+            <div
+              className="conn-alert conn-alert--warn"
+              data-testid="cloud-sync-pending-recovery-banner"
+              role="alert"
+            >
+              Setup didn&apos;t finish. Try again to restore your connectors.
+            </div>
+          )}
           <div className="backup-preview-stats">
             <div className="backup-stat">
               <span className="backup-stat__label">Chats ready</span>
@@ -700,6 +943,17 @@ export function CloudSyncCard({
             >
               Connect existing vault
             </button>
+            {bridge.createDeviceTransferCode && (
+              <button
+                className="secondary-button"
+                data-testid="cloud-sync-create-transfer-code"
+                disabled={busy}
+                onClick={() => void handleCreateTransferCode()}
+                type="button"
+              >
+                Create phone transfer code
+              </button>
+            )}
             {canDeleteCloud && (
               <button
                 className="secondary-button"
@@ -712,9 +966,184 @@ export function CloudSyncCard({
               </button>
             )}
           </div>
+          {pendingSharedVaultAction && (
+            <div
+              aria-label="Shared vault connectors confirmation"
+              className="backup-confirm-bar"
+              data-testid="cloud-sync-shared-vault-dialog"
+              role="dialog"
+            >
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.5rem",
+                  width: "100%",
+                }}
+              >
+                <strong>
+                  Move your connectors and briefings to the new vault? Your
+                  other devices will lose access to them.
+                </strong>
+                <span className="muted" style={{ fontSize: "0.85rem" }}>
+                  Choose &ldquo;Move to new vault&rdquo; to bring your cloud
+                  connectors and scheduled briefings with you, or &ldquo;Keep on
+                  old vault&rdquo; to leave them available for your other
+                  devices.
+                </span>
+                <div className="backup-actions-row">
+                  <button
+                    className="primary-button"
+                    data-testid="cloud-sync-confirm-move"
+                    disabled={busy}
+                    onClick={() =>
+                      void (pendingSharedVaultAction === "setup_new"
+                        ? executeSetupNew(true)
+                        : executeConnectExisting(true))
+                    }
+                    type="button"
+                  >
+                    Move to new vault
+                  </button>
+                  <button
+                    className="secondary-button"
+                    data-testid="cloud-sync-confirm-keep"
+                    disabled={busy}
+                    onClick={() =>
+                      void (pendingSharedVaultAction === "setup_new"
+                        ? executeSetupNew(false)
+                        : executeConnectExisting(false))
+                    }
+                    type="button"
+                  >
+                    Keep on old vault
+                  </button>
+                  <button
+                    className="text-button"
+                    data-testid="cloud-sync-confirm-cancel"
+                    disabled={busy}
+                    onClick={() => setPendingSharedVaultAction(null)}
+                    type="button"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+          {transferCode && (
+            <div
+              aria-label="Phone transfer code"
+              className="backup-confirm-bar"
+              data-testid="cloud-sync-transfer-code-box"
+              role="region"
+            >
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.45rem",
+                  width: "100%",
+                }}
+              >
+                <strong>One-time phone transfer code</strong>
+                <span className="muted" style={{ fontSize: "0.85rem" }}>
+                  Enter this single-use code in the Teyrin app on your iPhone or
+                  Android phone to link your plan. Expires{" "}
+                  {formatDateTime(
+                    new Date(transferCode.expiresAt).toISOString(),
+                    "shortly",
+                  )}
+                  .
+                </span>
+                <div
+                  data-testid="cloud-sync-transfer-code-value"
+                  style={{
+                    background: "var(--teyrin-surface)",
+                    border: "1px solid var(--teyrin-border)",
+                    borderRadius: "8px",
+                    color: "var(--teyrin-ink)",
+                    fontFamily: "monospace",
+                    fontSize: "1.05rem",
+                    letterSpacing: "0.12em",
+                    padding: "0.6rem 0.75rem",
+                    userSelect: "all",
+                  }}
+                >
+                  {transferCode.transferCode}
+                </div>
+                <div className="backup-actions-row">
+                  <button
+                    className="primary-button"
+                    data-testid="cloud-sync-copy-transfer-code"
+                    onClick={() => void handleCopyTransferCode()}
+                    type="button"
+                  >
+                    {copiedTransferCode ? "Copied" : "Copy transfer code"}
+                  </button>
+                  <button
+                    className="text-button"
+                    data-testid="cloud-sync-dismiss-transfer-code"
+                    onClick={() => setTransferCode(null)}
+                    type="button"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <>
+          {(keptOldVaultNotice ||
+            (status.leftBehindVaultSummary &&
+              (status.leftBehindVaultSummary.connectorCount > 0 ||
+                status.leftBehindVaultSummary.briefingCount > 0))) && (
+            <div
+              className="conn-alert conn-alert--warn"
+              data-testid="cloud-sync-left-behind-notice"
+              role="status"
+            >
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.45rem",
+                  width: "100%",
+                }}
+              >
+                <strong>
+                  Your previous vault&apos;s connectors and briefings stayed
+                  behind for your other devices.
+                </strong>
+                <span>
+                  {status.leftBehindVaultSummary &&
+                  (status.leftBehindVaultSummary.connectorCount > 0 ||
+                    status.leftBehindVaultSummary.briefingCount > 0)
+                    ? `${status.leftBehindVaultSummary.connectorCount} ${status.leftBehindVaultSummary.connectorCount === 1 ? "connector" : "connectors"} and ${status.leftBehindVaultSummary.briefingCount} active ${status.leftBehindVaultSummary.briefingCount === 1 ? "briefing" : "briefings"} remain on your old vault.`
+                    : "Your connectors and any active briefings remain on your old vault for your other devices."}
+                  {pausedOldBriefingsDone
+                    ? " Briefings on the old vault have been paused for all devices connected to it."
+                    : " Pausing briefings on the old vault switches off scheduled briefings on that vault for all devices still connected to it."}
+                </span>
+                {bridge.pausePreviousVaultBriefings &&
+                  !pausedOldBriefingsDone && (
+                    <div className="backup-actions-row">
+                      <button
+                        className="secondary-button"
+                        data-testid="cloud-sync-pause-old-briefings"
+                        disabled={busy}
+                        onClick={() => void handlePausePreviousVaultBriefings()}
+                        type="button"
+                      >
+                        Pause briefings on old vault
+                      </button>
+                    </div>
+                  )}
+              </div>
+            </div>
+          )}
           {recoveryKey && (
             <div
               className="backup-confirm-bar"
@@ -856,6 +1285,30 @@ export function CloudSyncCard({
               </span>
             </label>
 
+            <label
+              className="conn-tool-toggle"
+              style={{
+                display: "inline-flex",
+                gap: "8px",
+                fontSize: "0.88rem",
+              }}
+            >
+              <input
+                checked={status.phoneWakeAlerts !== false}
+                data-testid="cloud-sync-phone-wake-toggle"
+                disabled={busy}
+                onChange={(event) =>
+                  void handleTogglePhoneWakeAlerts(event.target.checked)
+                }
+                type="checkbox"
+              />
+              <span>
+                Phone wake alerts for approvals &amp; finished runs (sends a
+                content-free ping to your phone — never prompts, files, or
+                message text)
+              </span>
+            </label>
+
             <div
               data-testid="cloud-sync-provider-keys-box"
               style={{
@@ -964,7 +1417,81 @@ export function CloudSyncCard({
               >
                 Show recovery key
               </button>
+              {bridge.createDeviceTransferCode && (
+                <button
+                  className="secondary-button"
+                  data-testid="cloud-sync-create-transfer-code"
+                  disabled={busy}
+                  onClick={() => void handleCreateTransferCode()}
+                  type="button"
+                >
+                  Create phone transfer code
+                </button>
+              )}
             </div>
+
+            {transferCode && (
+              <div
+                aria-label="Phone transfer code"
+                className="backup-confirm-bar"
+                data-testid="cloud-sync-transfer-code-box"
+                role="region"
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "0.45rem",
+                    width: "100%",
+                  }}
+                >
+                  <strong>One-time phone transfer code</strong>
+                  <span className="muted" style={{ fontSize: "0.85rem" }}>
+                    Enter this single-use code in the Teyrin app on your iPhone
+                    or Android phone to link your plan. Expires{" "}
+                    {formatDateTime(
+                      new Date(transferCode.expiresAt).toISOString(),
+                      "shortly",
+                    )}
+                    .
+                  </span>
+                  <div
+                    data-testid="cloud-sync-transfer-code-value"
+                    style={{
+                      background: "var(--teyrin-surface)",
+                      border: "1px solid var(--teyrin-border)",
+                      borderRadius: "8px",
+                      color: "var(--teyrin-ink)",
+                      fontFamily: "monospace",
+                      fontSize: "1.05rem",
+                      letterSpacing: "0.12em",
+                      padding: "0.6rem 0.75rem",
+                      userSelect: "all",
+                    }}
+                  >
+                    {transferCode.transferCode}
+                  </div>
+                  <div className="backup-actions-row">
+                    <button
+                      className="primary-button"
+                      data-testid="cloud-sync-copy-transfer-code"
+                      onClick={() => void handleCopyTransferCode()}
+                      type="button"
+                    >
+                      {copiedTransferCode ? "Copied" : "Copy transfer code"}
+                    </button>
+                    <button
+                      className="text-button"
+                      data-testid="cloud-sync-dismiss-transfer-code"
+                      onClick={() => setTransferCode(null)}
+                      type="button"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {status.skippedItems.length > 0 && (

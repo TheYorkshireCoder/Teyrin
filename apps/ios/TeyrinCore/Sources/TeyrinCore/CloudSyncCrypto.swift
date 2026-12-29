@@ -233,6 +233,7 @@ public enum CloudSyncCrypto {
         }
         let privacyMode = record.payload["privacyMode"]?.string
         let localOnly = record.payload["localOnly"]?.bool == true
+        let googleIsolated = record.payload["googleWorkspaceIsolated"]?.bool == true
         let hasRestricted = (record.payload["messages"]?.array ?? []).contains { entry in
             entry["sensitivity"]?.string == "restricted"
         }
@@ -242,11 +243,21 @@ public enum CloudSyncCrypto {
               privacyMode != "incognito",
               privacyMode != "vault",
               !localOnly,
+              !googleIsolated,
               !hasRestricted
         else {
-            throw PlainError("Sync refused: incognito, vault, and Local-only conversations never leave the device.")
+            throw PlainError("Sync refused: incognito, vault, Google Workspace isolated, and Local-only records never leave the device.")
         }
         try scanForForbiddenContent(.object(record.payload), depth: 0)
+    }
+
+    public static func containsForbiddenSecret(_ text: String) -> Bool {
+        for pattern in forbiddenSecretPatterns {
+            if text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil {
+                return true
+            }
+        }
+        return false
     }
 
     private static func assertValidProviderKeyVaultRecord(_ record: SyncPlaintextRecord) throws {

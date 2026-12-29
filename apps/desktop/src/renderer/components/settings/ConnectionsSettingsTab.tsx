@@ -11,6 +11,12 @@ import {
   type PersonalCalendarAccountView,
 } from "./CalendarAccountDrawer";
 import {
+  CloudConnectorOptInSwitch,
+  getCloudConnectorsBridge,
+  resolveCloudPromotionTarget,
+  type CloudConnectorsListStateView,
+} from "./CloudConnectorOptInSwitch";
+import {
   CONNECTOR_META,
   DIRECTORY_FILTERS,
   FALLBACK_CONNECTOR_DIRECTORY,
@@ -109,6 +115,8 @@ export function ConnectionsSettingsTab({
   >([]);
   const [deployStatus, setDeployStatus] =
     useState<DeployTargetStatusView | null>(null);
+  const [cloudConnectorsState, setCloudConnectorsState] =
+    useState<CloudConnectorsListStateView | null>(null);
 
   const [cachedSummary] = useState<ConnectionsSummaryCacheV1 | null>(() =>
     readConnectionsCache(),
@@ -308,6 +316,10 @@ export function ConnectionsSettingsTab({
         withProbeTimeout(mailBridge?.list?.(), timeoutMs),
         withProbeTimeout(calendarBridge?.list?.(), timeoutMs),
         withProbeTimeout(deployBridge?.status?.(), timeoutMs),
+        withProbeTimeout(
+          getCloudConnectorsBridge()?.listCloudConnectors?.(),
+          timeoutMs,
+        ),
       ]);
       if (generation !== refreshGenerationRef.current) return;
 
@@ -330,6 +342,7 @@ export function ConnectionsSettingsTab({
       const mailList = settledValue<readonly PersonalMailAccountView[]>(9);
       const calList = settledValue<readonly PersonalCalendarAccountView[]>(10);
       const depStat = settledValue<DeployTargetStatusView | null>(11);
+      const cloudConns = settledValue<CloudConnectorsListStateView | null>(12);
 
       if (dir !== undefined) {
         setDirectory(mergeDirectoryWithAvailability(dir));
@@ -345,6 +358,7 @@ export function ConnectionsSettingsTab({
       if (mailList !== undefined) setPersonalMailAccounts(mailList);
       if (calList !== undefined) setPersonalCalendars(calList);
       if (depStat !== undefined) setDeployStatus(depStat);
+      if (cloudConns !== undefined) setCloudConnectorsState(cloudConns);
       setLiveHydrated(true);
     } finally {
       if (generation === refreshGenerationRef.current) {
@@ -914,6 +928,7 @@ export function ConnectionsSettingsTab({
       entry,
       isConnected,
       isDeployConfigured,
+      isGoogleConnected,
       mcpServer,
       meta,
       needsAttention,
@@ -921,6 +936,21 @@ export function ConnectionsSettingsTab({
       rowCalendars,
       rowMailAccounts,
     } = item;
+
+    const cloudPromotionTarget = isConnected
+      ? resolveCloudPromotionTarget({
+          entryId: entry.id,
+          entryName: entry.name,
+          isGoogleConnected,
+          ...(mcpServer ? { mcpServer } : {}),
+        })
+      : undefined;
+    const isPromotedToCloud = Boolean(
+      cloudPromotionTarget &&
+      cloudConnectorsState?.connectors.some(
+        (c) => c.connectorId === cloudPromotionTarget.connectorId && c.enabled,
+      ),
+    );
 
     const isOpen = openDrawerId === entry.id;
     const isMenuOpen = openMenuId === entry.id;
@@ -1125,6 +1155,14 @@ export function ConnectionsSettingsTab({
                 {accountIdentity && (
                   <span className="conn-account-chip" title={accountIdentity}>
                     {accountIdentity}
+                  </span>
+                )}
+                {isPromotedToCloud && (
+                  <span
+                    className="conn-account-chip"
+                    title="Also works on phone when PC is off (Via Teyrin Cloud)"
+                  >
+                    Via Teyrin Cloud
                   </span>
                 )}
 
@@ -1461,6 +1499,17 @@ export function ConnectionsSettingsTab({
             />
           </div>
         )}
+
+        {isOpen && isConnected && cloudPromotionTarget && (
+          <div className="conn-row__subpanel">
+            <CloudConnectorOptInSwitch
+              cloudState={cloudConnectorsState}
+              onCloudStateChanged={setCloudConnectorsState}
+              onStatusMessage={setStatus}
+              target={cloudPromotionTarget}
+            />
+          </div>
+        )}
       </article>
     );
   }
@@ -1553,6 +1602,20 @@ export function ConnectionsSettingsTab({
     const toolCountPart =
       server.tools.length > 0 ? ` · ${server.tools.length} tools` : "";
     const dotTone = server.status !== "ready" ? "warn" : "ok";
+    const customCloudTarget =
+      server.enabled && server.transport === "http"
+        ? resolveCloudPromotionTarget({
+            entryId: rowId,
+            entryName: server.name,
+            mcpServer: server,
+          })
+        : undefined;
+    const isCustomPromotedToCloud = Boolean(
+      customCloudTarget &&
+      cloudConnectorsState?.connectors.some(
+        (c) => c.connectorId === customCloudTarget.connectorId && c.enabled,
+      ),
+    );
 
     return (
       <article
@@ -1601,6 +1664,14 @@ export function ConnectionsSettingsTab({
                 {server.status !== "ready" ? "Needs attention" : "Connected"}
               </span>
             )}
+            {isCustomPromotedToCloud && (
+              <span
+                className="conn-account-chip"
+                title="Also works on phone when PC is off (Via Teyrin Cloud)"
+              >
+                Via Teyrin Cloud
+              </span>
+            )}
             <button
               className="conn-pill-btn"
               disabled={isRowBusy}
@@ -1644,6 +1715,14 @@ export function ConnectionsSettingsTab({
                 connectorName={server.name}
                 mcpServer={server}
               />
+              {customCloudTarget && (
+                <CloudConnectorOptInSwitch
+                  cloudState={cloudConnectorsState}
+                  onCloudStateChanged={setCloudConnectorsState}
+                  onStatusMessage={setStatus}
+                  target={customCloudTarget}
+                />
+              )}
               <div className="conn-drawer__actions">
                 <button
                   className="secondary-button"

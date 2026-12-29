@@ -2879,11 +2879,13 @@ function createRoutingRegressionContext(input: {
       nativeSessionProtocolFor: () => undefined,
       now: () => nowMs,
       ollamaLoadedModelsCache: {
-        atMs: nowMs,
+        at: nowMs,
         models: new Set(input.loadedLocalModels ?? []),
       },
       ollamaModelSizes: new Map<string, number>(),
+      resolveLoopbackOllamaOrigin: () => undefined,
       routeCooldowns,
+      usesCustomOllamaDiscovery: true,
     },
   } as unknown as FounderRuntimeContext;
 }
@@ -3399,6 +3401,47 @@ test("local Ollama models remain eligible for local_only, lowest_cost, restricte
     directFiltered.map((c) => c.model),
     ["qwen3.5:9b", "deepseek-flash"],
   );
+
+  // 7. Wave 7 Smaller Point #6: Verify createRoutingRegressionContext NEVER hits
+  //    real loopback 127.0.0.1:11434/api/ps even when cache TTL expires and a
+  //    simulated live Ollama daemon would report qwen3.5:9b loaded!
+  const originalFetch = globalThis.fetch;
+  let loopbackPsCalls = 0;
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.includes(":11434")) {
+      loopbackPsCalls += 1;
+      return Response.json({
+        models: [{ model: "qwen3.5:9b", name: "qwen3.5:9b" }],
+      });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+  try {
+    const expiredCacheCtx = createRoutingRegressionContext({
+      nowMs: Date.parse("2026-12-14T10:00:00.000Z"),
+      preset: "balanced",
+      routeTable: { coding: { model: "qwen3:8b", providerId: "ollama" } },
+    });
+    // Force cache age > 5s TTL so rtProbeLoadedOllamaModels runs its refresh path:
+    expiredCacheCtx.state.ollamaLoadedModelsCache = {
+      at: Date.parse("2026-12-14T09:59:00.000Z"),
+      models: new Set(),
+    };
+    const pinnedAfterExpiry = await rtOrderedAutoCandidates(
+      expiredCacheCtx,
+      "coding",
+      configured,
+      [],
+      new Set(),
+      { dataClassifications: ["internal"], heavyWorkflow: true },
+    );
+    assert.equal(loopbackPsCalls, 0);
+    assert.equal(pinnedAfterExpiry.candidates[0]?.providerId, "ollama");
+    assert.equal(pinnedAfterExpiry.candidates[0]?.model, "qwen3:8b");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("Stage 3 follow-up: Balanced coding keeps direct deepseek-flash #1 ahead of deepseek-chat, OpenRouter proxy ~deepseek, and :free variants while preserving failover and F01/mode semantics", async () => {

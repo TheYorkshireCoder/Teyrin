@@ -65,6 +65,7 @@
 -keep class com.teyrin.companion.MainActivity { *; }
 -keep class com.teyrin.companion.notifications.ApprovalActionReceiver { *; }
 -keep class com.teyrin.companion.notifications.CompanionSyncService { *; }
+-keep class com.teyrin.companion.notifications.TeyrinFirebaseMessagingService { *; }
 -keep class com.teyrin.companion.tile.TeyrinQuickCaptureTileService { *; }
 -keep class com.teyrin.companion.widget.TeyrinWidgetProvider { *; }
 

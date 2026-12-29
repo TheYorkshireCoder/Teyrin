@@ -533,7 +533,7 @@ export const CODING_RULES = `# Tools
 - Stay inside the project folder, and never print or read passwords, keys or tokens.`;
 
 /** The whole system policy for a coding turn, in place of the general one. */
-export const CODING_SYSTEM_POLICY = `You are Teyrin, working as a coding agent in the owner's project folder. Do the task with the tools you have, then say briefly in plain English what changed and what the checks showed. Sources are labelled [source:ID]: when your answer relies on one, cite it as [[cite:ID]].
+export const CODING_SYSTEM_POLICY = `You are Teyrin, working as a coding agent in the owner's project folder. Do the task with the tools you have, then say briefly in plain English what changed and what the checks showed. When a provided source carries a real identifier (such as web_1a2b) and your answer relies on it, cite that real identifier inline as [[cite:web_1a2b]] — never output placeholder tags.
 
 ${CODING_RULES}`;
 
@@ -1183,7 +1183,8 @@ export function codeTools(context: CodeToolContextV1): TrustedChatToolV1[] {
     background = false,
   ): Promise<TrustedChatToolResultV1 | string> {
     const shell = workspaces.hostCommandRunner.shell.label;
-    const folder = resolveWorkspaceHostRoot(workspace) ?? workspace.name;
+    const hostRoot = resolveWorkspaceHostRoot(workspace);
+    const folder = hostRoot ?? workspace.name;
     let output: string | TrustedChatToolResultV1 = "";
     const outcome = await gate.run(
       {
@@ -1198,7 +1199,11 @@ export function codeTools(context: CodeToolContextV1): TrustedChatToolV1[] {
           },
         ],
         kind: "code.host_run",
-        payload: { command, workspace: approvalFolderId(workspace) },
+        payload: {
+          command,
+          ...(hostRoot ? { cwd: hostRoot } : {}),
+          workspace: approvalFolderId(workspace),
+        },
         question: background
           ? "Start this background process on this computer?"
           : "Run this command on this computer?",
@@ -2509,7 +2514,8 @@ export function codeTools(context: CodeToolContextV1): TrustedChatToolV1[] {
             return runOnce();
           }
           const shell = workspaces.hostCommandRunner.shell.label;
-          const folder = resolveWorkspaceHostRoot(workspace) ?? workspace.name;
+          const hostRoot = resolveWorkspaceHostRoot(workspace);
+          const folder = hostRoot ?? workspace.name;
           let captured: Awaited<ReturnType<typeof runOnce>> | undefined;
           const outcome = await gate.run(
             {
@@ -2524,6 +2530,7 @@ export function codeTools(context: CodeToolContextV1): TrustedChatToolV1[] {
               kind: "code.host_run",
               payload: {
                 command: params.command,
+                ...(hostRoot ? { cwd: hostRoot } : {}),
                 workspace: approvalFolderId(workspace),
               },
               question: `Run verification gate "${params.gate}" on this computer?`,

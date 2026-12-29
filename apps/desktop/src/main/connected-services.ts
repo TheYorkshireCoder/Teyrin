@@ -2,6 +2,42 @@ import type * as FileExtractionModule from "@teyrin/file-extraction" with {
   "resolution-mode": "import",
 };
 
+export {
+  CLOUD_OWNER_ID_DOMAIN_PREFIX,
+  CloudOwnerMigrateError,
+  GOOGLE_CLOUD_CONNECTORS_FLAG_ENV,
+  deriveCloudOwnerId,
+  fetchCloudConnectorAccessToken,
+  isGoogleCloudConnectorsEnabled,
+  isValidCloudConnectorProviderKind,
+  listPromotedCloudConnectors,
+  migrateCloudOwner,
+  normalizeCloudConnectorId,
+  promoteConnectorToCloud,
+  revokeCloudConnector,
+  validateCloudOwnerId,
+  type CloudConnectorAccessTokenResultV1,
+  type CloudConnectorOAuthBundleV1,
+  type CloudConnectorProviderKindV1,
+  type CloudConnectorToolDescriptorV1,
+  type FetchCloudConnectorAccessTokenInputV1,
+  type ListPromotedCloudConnectorsInputV1,
+  type MigrateCloudOwnerInputV1,
+  type MigrateCloudOwnerResultV1,
+  type PromoteConnectorToCloudInputV1,
+  type PromoteConnectorToCloudResultV1,
+  type PromotedCloudConnectorViewV1,
+  type RevokeCloudConnectorInputV1,
+  type RevokeCloudConnectorResultV1,
+} from "./cloud-connector-promotion.js";
+export {
+  CLOUD_TOKEN_CACHE_SKEW_MS,
+  CloudConnectorTokenVaultClient,
+  type CloudConnectorTokenAuthorityV1,
+  type CloudConnectorTokenVaultClientOptionsV1,
+  type PromotedCloudConnectorBindingV1,
+} from "./cloud-connector-token-vault.js";
+
 import type { CodeGitHubShippingV1 } from "./code-tools.js";
 import type { CloudflareDeployServiceV1 } from "./deploy-tools.js";
 import type {

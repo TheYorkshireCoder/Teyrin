@@ -6,6 +6,7 @@ import type {
   ChatRunSourceLocatorV1,
   ConversationProjectionMessage,
   DataClassification,
+  MemoryCategory,
   PublicEvidenceReceiptSourceV1,
   SourceCitation,
   SourceTrust,
@@ -35,6 +36,7 @@ import {
   PrivateVaultLockedError,
   type PrivateVaultService,
 } from "./private-vault.js";
+import { stripInlineDataImagesFromText } from "./rich-answer-cards.js";
 import { classifyUserPrompt } from "./prompt-classification.js";
 import {
   ALLOWED_PASTED_IMAGE_MIME_TYPES,
@@ -50,12 +52,20 @@ import {
   highestDataClassification,
   isRecord,
   resolveProjectContext,
+  rtAccess,
   rtActiveSession,
   withoutChatRunRecordHash,
 } from "./founder-runtime-helpers.js";
 import { rtProjectSettingsStore } from "./founder-runtime-integrations.js";
 import { getActiveCodeWorkspace } from "./founder-runtime-workspaces.js";
-import { rtRememberAutomaticChatStatement } from "./founder-runtime-memory.js";
+import { embedLocalDeterministic } from "./local-embedder.js";
+import { looksLikePromptInjection } from "./memory-import-parsers.js";
+import {
+  rtLoadLocalOnlyMemoryIds,
+  rtLoadMemoryWithCachedEmbeddingsSync,
+  rtPersistMemoryAndVectorCacheSync,
+  rtRememberAutomaticChatStatement,
+} from "./founder-runtime-memory.js";
 import {
   extendedChatRunMetadataKey,
   normalisePersistedExtendedChatRunMetadata,
@@ -387,7 +397,7 @@ export function prepareChatExecution(
           promptDigest: createHash("sha256")
             .update(chat.prompt, "utf8")
             .digest("hex"),
-          ...(chat.researchProviderId
+          ...(chat.researchProviderId && chat.researchProviderId !== "brave"
             ? { researchProviderId: chat.researchProviderId }
             : {}),
         },
@@ -426,12 +436,22 @@ export function prepareChatExecution(
       taskId: execution.taskId,
       type: "task.created",
     });
-    if (chat.chatMode && chat.chatMode !== "auto") {
+    if (
+      (chat.chatMode && chat.chatMode !== "auto") ||
+      chat.researchProviderId === "brave"
+    ) {
       rtSaveExtendedChatRunMetadataInTransaction(
         targetCtx,
         transaction,
         execution.runId,
-        { chatMode: chat.chatMode },
+        {
+          ...(chat.chatMode && chat.chatMode !== "auto"
+            ? { chatMode: chat.chatMode }
+            : {}),
+          ...(chat.researchProviderId === "brave"
+            ? { researchProviderId: "brave" }
+            : {}),
+        },
       );
     }
     if (companionReceipt) {
@@ -573,9 +593,11 @@ export function prepareChatRetry(
       ...(current.request.modelId ? { modelId: current.request.modelId } : {}),
       prompt: anchored.message.content,
       routeId: retryRouteId(current.request.modelRoute),
-      ...(current.request.researchProviderId
-        ? { researchProviderId: current.request.researchProviderId }
-        : {}),
+      ...(priorExtendedMeta?.researchProviderId
+        ? { researchProviderId: priorExtendedMeta.researchProviderId }
+        : current.request.researchProviderId
+          ? { researchProviderId: current.request.researchProviderId }
+          : {}),
       ...(current.request.inputClassification === "public"
         ? {}
         : { sensitivity: current.request.inputClassification }),
@@ -3085,7 +3107,14 @@ export function rtRestoredCitations(
   });
 }
 
+export interface CloudSyncCitationV1 {
+  readonly id: string;
+  readonly locator: string;
+  readonly title: string;
+}
+
 export interface CloudSyncConversationMessageV1 {
+  readonly citations?: readonly CloudSyncCitationV1[];
   readonly content: string;
   readonly role: "assistant" | "user";
   readonly sensitivity?: DataClassification;
@@ -3096,6 +3125,8 @@ export interface CloudSyncConversationRecordV1 {
   readonly archived: boolean;
   readonly deleted?: boolean;
   readonly deletedAt?: string;
+  readonly hasPrivateConnectorData?: boolean;
+  readonly hasUntrustedExternalContent?: boolean;
   readonly id: string;
   readonly messages: readonly CloudSyncConversationMessageV1[];
   readonly metadataUpdatedAt?: string;
@@ -3167,13 +3198,46 @@ function resolveImportedSourceTrust(
   return msg.role === "user" ? "user" : "verified";
 }
 
+function resolveImportedSourcePointers(
+  msg: CloudSyncConversationMessageV1,
+): readonly { readonly locator: string; readonly sourceId: string }[] {
+  if (!Array.isArray(msg.citations)) return [];
+  const out: { readonly locator: string; readonly sourceId: string }[] = [];
+  const seen = new Set<string>();
+  for (const item of msg.citations.slice(0, 20)) {
+    if (!item || typeof item !== "object") continue;
+    const sourceId =
+      typeof item.id === "string" ? item.id.trim().slice(0, 80) : "";
+    const locator =
+      typeof item.locator === "string"
+        ? item.locator.trim().slice(0, 2_048)
+        : "";
+    if (!sourceId || !locator || seen.has(`${sourceId}|${locator}`)) continue;
+    seen.add(`${sourceId}|${locator}`);
+    out.push({ locator, sourceId });
+  }
+  return out;
+}
+
+function normalizeSyncMessageContentForComparison(
+  msg: Pick<CloudSyncConversationMessageV1, "content" | "role">,
+): string {
+  return msg.role === "assistant"
+    ? stripLegacyDataImagesForCloudSync(msg.content)
+    : msg.content;
+}
+
 function firstDivergentMessageIndex(
   a: readonly CloudSyncConversationMessageV1[],
   b: readonly CloudSyncConversationMessageV1[],
 ): number {
   const minLen = Math.min(a.length, b.length);
   for (let i = 0; i < minLen; i += 1) {
-    if (a[i]?.role !== b[i]?.role || a[i]?.content !== b[i]?.content) {
+    if (
+      a[i]?.role !== b[i]?.role ||
+      normalizeSyncMessageContentForComparison(a[i]!) !==
+        normalizeSyncMessageContentForComparison(b[i]!)
+    ) {
       return i;
     }
   }
@@ -3185,7 +3249,9 @@ function deterministicBranchKey(
   divIdx: number,
 ): string {
   const pivot = messages[divIdx];
-  const pivotText = pivot ? `${pivot.role}:${pivot.content}` : "";
+  const pivotText = pivot
+    ? `${pivot.role}:${normalizeSyncMessageContentForComparison(pivot)}`
+    : "";
   return createHash("sha256").update(pivotText, "utf8").digest("hex");
 }
 
@@ -3195,11 +3261,30 @@ function canonicalMessageHistoryHash(
   return createHash("sha256")
     .update(
       JSON.stringify(
-        messages.map((m) => ({ content: m.content, role: m.role })),
+        messages.map((m) => ({
+          content: normalizeSyncMessageContentForComparison(m),
+          role: m.role,
+        })),
       ),
       "utf8",
     )
     .digest("hex");
+}
+
+const PRIVATE_CONNECTOR_TOOL_NAME_RE =
+  /^(?:gmail|calendar|drive|outlook|sharepoint|microsoft|google|github|notion|sentry|mail|personal_mail|personal_calendar|imap|caldav|linear|stripe|mcp|cloud_connector|connector|slack|hubspot|salesforce|jira|confluence)[._:]/iu;
+const UNTRUSTED_EXTERNAL_TOOL_NAME_RE =
+  /^(?:web|browser|computer|http|fetch)[._:]/iu;
+const PRIVATE_CONNECTOR_SOURCE_ID_RE =
+  /^(?:gmail|calendar|drive|outlook|sharepoint|microsoft|google|github|notion|sentry|mail|linear|stripe|mcp|connector)[._:]/iu;
+
+/**
+ * Strips any legacy inline base64 `data:image` / `dataUrl` / `thumbDataUrl`
+ * blobs from message markdown before exporting to Cloud Sync so mobile devices
+ * and follow-up model turns never receive bloated inline image payloads.
+ */
+export function stripLegacyDataImagesForCloudSync(content: string): string {
+  return stripInlineDataImagesFromText(content);
 }
 
 /**
@@ -3249,17 +3334,16 @@ export function exportCloudSyncConversations(
       }
 
       // Finding #1: Local-only / restricted conversations NEVER leave this computer.
+      const chatRuns = targetCtx.state.founderState.listChatRuns(id);
       const hasRestrictedMessage = projected.some(
         (entry) => entry.message.sensitivity === "restricted",
       );
-      const hasLocalOnlyRun = targetCtx.state.founderState
-        .listChatRuns(id)
-        .some(
-          (run) =>
-            run.request.inputClassification === "restricted" ||
-            run.request.modelRoute === "local_only" ||
-            run.request.modelRoute === "auto:local",
-        );
+      const hasLocalOnlyRun = chatRuns.some(
+        (run) =>
+          run.request.inputClassification === "restricted" ||
+          run.request.modelRoute === "local_only" ||
+          run.request.modelRoute === "auto:local",
+      );
       const isGoogleWorkspaceIsolated =
         targetCtx.state.founderState.isConversationGoogleWorkspaceIsolated(id);
       if (
@@ -3271,15 +3355,84 @@ export function exportCloudSyncConversations(
         continue;
       }
 
+      // Finding 5: Detect private connector tool calls/results and untrusted
+      // external content so linked mobile devices preserve prompt-injection guards.
+      let hasPrivateConnectorData = false;
+      let hasUntrustedExternalContent = false;
+      for (const run of chatRuns) {
+        const meta = targetCtx.state.founderState.loadChatRunMetadata(
+          run.runId,
+        );
+        for (const step of meta?.toolSteps ?? []) {
+          if (PRIVATE_CONNECTOR_TOOL_NAME_RE.test(step.name)) {
+            hasPrivateConnectorData = true;
+            hasUntrustedExternalContent = true;
+          } else if (UNTRUSTED_EXTERNAL_TOOL_NAME_RE.test(step.name)) {
+            hasUntrustedExternalContent = true;
+          }
+        }
+        for (const attempt of run.attempts) {
+          for (const locator of attempt.sourceLocators) {
+            if (
+              serviceForSourceId(locator.sourceId) ||
+              PRIVATE_CONNECTOR_SOURCE_ID_RE.test(locator.sourceId) ||
+              locator.displayLocator.startsWith("teyrin-service://")
+            ) {
+              hasPrivateConnectorData = true;
+              hasUntrustedExternalContent = true;
+            } else if (/^https?:\/\//iu.test(locator.displayLocator)) {
+              hasUntrustedExternalContent = true;
+            }
+          }
+        }
+      }
+
       const messages: CloudSyncConversationMessageV1[] = [];
       for (const entry of projected) {
+        if (entry.message.sourceTrust === "external") {
+          hasUntrustedExternalContent = true;
+        }
+        for (const ptr of entry.message.sourcePointers ?? []) {
+          if (
+            serviceForSourceId(ptr.sourceId) ||
+            PRIVATE_CONNECTOR_SOURCE_ID_RE.test(ptr.sourceId) ||
+            ptr.locator.startsWith("teyrin-service://")
+          ) {
+            hasPrivateConnectorData = true;
+            hasUntrustedExternalContent = true;
+          } else if (/^https?:\/\//iu.test(ptr.locator)) {
+            hasUntrustedExternalContent = true;
+          }
+        }
         if (
           (entry.message.role === "user" ||
             entry.message.role === "assistant") &&
           typeof entry.message.content === "string"
         ) {
+          const citations: CloudSyncCitationV1[] = [];
+          for (const ptr of entry.message.sourcePointers ?? []) {
+            if (!ptr.sourceId || !ptr.locator) continue;
+            let title = ptr.sourceId;
+            try {
+              const parsedUrl = new URL(ptr.locator);
+              if (parsedUrl.protocol === "https:") {
+                title = parsedUrl.hostname.replace(/^www\./iu, "");
+              }
+            } catch {
+              // Non-URL locator keeps sourceId as title
+            }
+            citations.push({
+              id: ptr.sourceId,
+              locator: ptr.locator,
+              title,
+            });
+          }
           messages.push({
-            content: entry.message.content,
+            ...(citations.length > 0 ? { citations } : {}),
+            content:
+              entry.message.role === "assistant"
+                ? stripLegacyDataImagesForCloudSync(entry.message.content)
+                : entry.message.content,
             role: entry.message.role,
             sensitivity: entry.message.sensitivity,
             sourceTrust: entry.message.sourceTrust,
@@ -3289,6 +3442,10 @@ export function exportCloudSyncConversations(
       if (messages.length === 0) continue;
       conversations.push({
         archived: summary.archived === true,
+        ...(hasPrivateConnectorData ? { hasPrivateConnectorData: true } : {}),
+        ...(hasUntrustedExternalContent
+          ? { hasUntrustedExternalContent: true }
+          : {}),
         id,
         messages,
         metadataUpdatedAt: summary.metadataUpdatedAt ?? summary.updatedAt,
@@ -3330,7 +3487,8 @@ function messagesPrefixMatch(
   for (let i = 0; i < shorter.length; i += 1) {
     if (
       shorter[i]?.role !== longer[i]?.role ||
-      shorter[i]?.content !== longer[i]?.content
+      normalizeSyncMessageContentForComparison(shorter[i]!) !==
+        normalizeSyncMessageContentForComparison(longer[i]!)
     ) {
       return false;
     }
@@ -3421,7 +3579,7 @@ export function applyCloudSyncConversation(
         content: msg.content,
         role: msg.role,
         sensitivity: resolveImportedSensitivity(msg),
-        sourcePointers: [],
+        sourcePointers: resolveImportedSourcePointers(msg),
         sourceTrust: resolveImportedSourceTrust(msg),
       });
       attestationIds.push(event.id);
@@ -3579,7 +3737,7 @@ export function applyCloudSyncConversation(
           content: msg.content,
           role: msg.role,
           sensitivity: resolveImportedSensitivity(msg),
-          sourcePointers: [],
+          sourcePointers: resolveImportedSourcePointers(msg),
           sourceTrust: resolveImportedSourceTrust(msg),
         },
       );
@@ -3687,4 +3845,566 @@ export function applyCloudSyncConversation(
     conversationId: conflictId,
     keptLocalAsPrimary: false,
   };
+}
+
+export type CloudSyncPortableMemoryCategoryV1 =
+  "family" | "general" | "preferences" | "profile" | "projects";
+
+export interface CloudSyncMemoryRecordV1 {
+  readonly category: CloudSyncPortableMemoryCategoryV1 | MemoryCategory;
+  readonly deleted?: boolean;
+  readonly id: string;
+  readonly slot: string;
+  readonly text: string;
+  readonly updatedAt: string;
+}
+
+export interface CloudSyncApplyMemoryOptionsV1 {
+  readonly applyRemoteDeletions?: boolean;
+  readonly mode?: "restore" | "sync";
+}
+
+export interface CloudSyncApplyMemoryResultV1 {
+  readonly action:
+    "created" | "deleted" | "kept_local" | "unchanged" | "updated";
+  readonly changed: boolean;
+  readonly keptLocal?: boolean;
+  readonly slot: string;
+}
+
+const CLOUD_SYNC_MEMORY_META_TABLE = "memory.cloud_sync_timestamps.v1";
+const CLOUD_SYNC_MEMORY_META_RESOURCE_ID = "slots";
+
+const PORTABLE_SYNC_MEMORY_CATEGORIES: ReadonlySet<CloudSyncPortableMemoryCategoryV1> =
+  new Set(["family", "general", "preferences", "profile", "projects"]);
+
+/**
+ * Canonical cross-platform wire category for E2EE `kind: "memory"` records
+ * shared across Desktop, Android, and iOS (`profile | preferences | family |
+ * projects | general`). Also maps legacy Desktop `MemoryCategory` values cleanly
+ * so Desktop and Mobile converge with zero ping-pong pushes.
+ */
+export function toPortableSyncMemoryCategory(
+  rawCategory: unknown,
+  slot: string,
+): CloudSyncPortableMemoryCategoryV1 {
+  const lower =
+    typeof rawCategory === "string" ? rawCategory.trim().toLowerCase() : "";
+  if (lower === "profile") return "profile";
+  if (lower === "preferences" || lower === "preference") return "preferences";
+  if (lower === "family" || lower === "relationship") return "family";
+  if (lower === "projects" || lower === "decision" || lower === "open_item") {
+    return "projects";
+  }
+  if (lower === "general") return "general";
+
+  const lowerSlot = slot.trim().toLowerCase();
+  if (lowerSlot.startsWith("user.family.")) return "family";
+  if (
+    lowerSlot.startsWith("user.preference.") ||
+    lowerSlot.startsWith("user.diet.preference")
+  ) {
+    return "preferences";
+  }
+  if (
+    lowerSlot.startsWith("user.work.") ||
+    lowerSlot.startsWith("user.project.") ||
+    lowerSlot.startsWith("user.context.project") ||
+    lowerSlot.startsWith("project.")
+  ) {
+    return "projects";
+  }
+  if (
+    lowerSlot.startsWith("user.profile.") ||
+    lowerSlot.startsWith("user.identity.") ||
+    lowerSlot.startsWith("user.diet.") ||
+    lowerSlot.startsWith("user.home") ||
+    lowerSlot === "user.name"
+  ) {
+    return "profile";
+  }
+  return "general";
+}
+
+function fromSyncMemoryCategoryToDesktop(rawCategory: unknown): MemoryCategory {
+  const lower =
+    typeof rawCategory === "string" ? rawCategory.trim().toLowerCase() : "";
+  if (lower === "preferences" || lower === "preference") return "preference";
+  if (lower === "family" || lower === "relationship") return "relationship";
+  if (lower === "projects" || lower === "decision") return "decision";
+  if (lower === "open_item") return "open_item";
+  if (lower === "procedure") return "procedure";
+  return "fact";
+}
+
+const CLOUD_SYNC_MEMORY_SECRET_RE =
+  /(?:\bsk_(?:live|test)_[A-Za-z0-9]{12,}\b|\brk_(?:live|test)_[A-Za-z0-9]{12,}\b|\bwhsec_[A-Za-z0-9]{12,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bglpat-[A-Za-z0-9_-]{16,}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|\bsk-ant-[A-Za-z0-9_-]{16,}\b|\bsk-(?:proj|svcacct)-[A-Za-z0-9_-]{16,}\b|\bsk-[A-Za-z0-9]{20,}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}\b|\bGOCSPX-[A-Za-z0-9_-]{12,}\b|\bxox[baprs]-[0-9A-Za-z-]{10,}\b|-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----|\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^/\s@:]+:[^/\s@]+@|\b(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|password\s+is|private[_ -]?key|sort\s+code|card\s+number)\b)/iu;
+
+const GOOGLE_WORKSPACE_MEMORY_MARKER_RE =
+  /(?:^|[._:/\s-])(?:google(?:_workspace|_drive|_calendar)?|gmail|gdrive)(?:$|[._:/\s-])/iu;
+
+const REPO_DIAGNOSTIC_PREDICATE_PREFIXES = [
+  "code.",
+  "repo.",
+  "diagnostic.",
+  "diagnostics.",
+  "build.",
+  "test.",
+  "git.",
+  "terminal.",
+  "shell.",
+  "tool.",
+  "session.",
+  "proposed.",
+  "project.decision.suggested.",
+  "google.",
+  "connector.",
+] as const;
+
+const REPO_DIAGNOSTIC_TEXT_RE =
+  /(?:(?:^|[\s("'`])(?:\/Users\/|\/home\/|\/var\/folders\/|\/tmp\/|[A-Za-z]:\\Users\\|\.git\/worktrees\/)|\bTS\d{4}:|\b(?:ERR_MODULE_NOT_FOUND|ENOENT:|EACCES:|npm ERR!|pnpm ERR!|UnhandledPromiseRejection|Segmentation fault|exit code \d+|tsc --noEmit|stderr:|stdout:)\b|\bat\s+[A-Za-z0-9_$.]+\s+\(\/)/u;
+
+interface CloudSyncMemoryMetaEntryV1 {
+  readonly deleted?: boolean;
+  readonly syncedCategory?: CloudSyncPortableMemoryCategoryV1;
+  readonly syncedUpdatedAt: string;
+  readonly textHash: string;
+}
+
+function hashMemoryText(text: string): string {
+  return createHash("sha256").update(text.trim(), "utf8").digest("hex");
+}
+
+/** Deterministic E2EE sync record id for a canonical memory slot. */
+export function canonicalSyncMemoryId(slot: string): string {
+  const normalized = slot.trim().toLowerCase();
+  return `mem_${createHash("sha256").update(normalized, "utf8").digest("hex").slice(0, 24)}`;
+}
+
+function loadCloudSyncMemoryMeta(
+  ctx: FounderRuntimeContext,
+): Record<string, CloudSyncMemoryMetaEntryV1> {
+  try {
+    const stored = ctx.state.localState.readCurrent<unknown>(
+      CLOUD_SYNC_MEMORY_META_TABLE,
+      ctx.state.session.scope,
+      CLOUD_SYNC_MEMORY_META_RESOURCE_ID,
+    )?.payload;
+    if (isRecord(stored) && isRecord(stored["slots"])) {
+      const out: Record<string, CloudSyncMemoryMetaEntryV1> = {};
+      for (const [slot, entry] of Object.entries(stored["slots"])) {
+        if (
+          isRecord(entry) &&
+          typeof entry["syncedUpdatedAt"] === "string" &&
+          typeof entry["textHash"] === "string"
+        ) {
+          const syncedCategory =
+            typeof entry["syncedCategory"] === "string" &&
+            PORTABLE_SYNC_MEMORY_CATEGORIES.has(
+              entry["syncedCategory"] as CloudSyncPortableMemoryCategoryV1,
+            )
+              ? (entry["syncedCategory"] as CloudSyncPortableMemoryCategoryV1)
+              : undefined;
+          out[slot] = {
+            ...(entry["deleted"] === true ? { deleted: true } : {}),
+            ...(syncedCategory ? { syncedCategory } : {}),
+            syncedUpdatedAt: entry["syncedUpdatedAt"],
+            textHash: entry["textHash"],
+          };
+        }
+      }
+      return out;
+    }
+  } catch {
+    // Fresh store: no sync timestamp metadata yet.
+  }
+  return {};
+}
+
+function saveCloudSyncMemoryMeta(
+  ctx: FounderRuntimeContext,
+  slots: Readonly<Record<string, CloudSyncMemoryMetaEntryV1>>,
+): void {
+  ctx.state.localState.transaction((transaction) => {
+    transaction.replaceCurrent({
+      payload: { slots, version: 1 },
+      resourceId: CLOUD_SYNC_MEMORY_META_RESOURCE_ID,
+      scope: ctx.state.session.scope,
+      table: CLOUD_SYNC_MEMORY_META_TABLE,
+    });
+  });
+}
+
+function resolveExportedPortableMemoryCategory(
+  record: {
+    readonly category: MemoryCategory;
+    readonly naturalLanguage: string;
+    readonly status: string;
+  },
+  slot: string,
+  meta: CloudSyncMemoryMetaEntryV1 | undefined,
+): CloudSyncPortableMemoryCategoryV1 {
+  const isDeleted = record.status === "deleted";
+  const unchangedSinceSync =
+    meta !== undefined &&
+    (isDeleted
+      ? meta.deleted === true
+      : meta.deleted !== true &&
+        meta.textHash === hashMemoryText(record.naturalLanguage));
+  if (unchangedSinceSync && meta.syncedCategory) {
+    return meta.syncedCategory;
+  }
+  return toPortableSyncMemoryCategory(record.category, slot);
+}
+
+function isPersonalMemoryRecordSyncEligible(
+  ctx: FounderRuntimeContext,
+  record: ReturnType<
+    ReturnType<typeof rtLoadMemoryWithCachedEmbeddingsSync>["exportTenantState"]
+  >["records"][number],
+  localOnlyIds: ReadonlySet<string>,
+): boolean {
+  if (record.scope.ownerUserId !== ctx.state.session.scope.userId) {
+    return false;
+  }
+  if (
+    record.scope.type !== "user_private" &&
+    record.scope.type !== "workspace_private"
+  ) {
+    return false;
+  }
+  if (localOnlyIds.has(record.id)) return false;
+  if (record.sensitivity === "restricted") return false;
+  if (record.createdBy === "connector") return false;
+
+  const lowerPred = record.predicate.trim().toLowerCase();
+  if (!lowerPred || lowerPred.length > 160) return false;
+  if (
+    REPO_DIAGNOSTIC_PREDICATE_PREFIXES.some((prefix) =>
+      lowerPred.startsWith(prefix),
+    )
+  ) {
+    return false;
+  }
+  if (
+    record.scope.type === "workspace_private" &&
+    record.category === "procedure"
+  ) {
+    return false;
+  }
+
+  for (const evidence of record.provenance) {
+    const sourceId = evidence.sourceId?.trim() ?? "";
+    const evidenceId = evidence.evidenceId?.trim() ?? "";
+    if (
+      GOOGLE_WORKSPACE_MEMORY_MARKER_RE.test(sourceId) ||
+      GOOGLE_WORKSPACE_MEMORY_MARKER_RE.test(evidenceId)
+    ) {
+      return false;
+    }
+    if (sourceId) {
+      const candidateConvId = sourceId.startsWith("conversation:")
+        ? sourceId.slice("conversation:".length)
+        : sourceId;
+      if (
+        candidateConvId &&
+        ctx.state.founderState.isConversationGoogleWorkspaceIsolated(
+          candidateConvId,
+        )
+      ) {
+        return false;
+      }
+    }
+  }
+
+  const text = record.naturalLanguage.trim();
+  if (CLOUD_SYNC_MEMORY_SECRET_RE.test(text)) return false;
+  if (CLOUD_SYNC_MEMORY_SECRET_RE.test(lowerPred)) return false;
+  if (REPO_DIAGNOSTIC_TEXT_RE.test(text)) return false;
+  return true;
+}
+
+function effectiveMemoryUpdatedAt(
+  record: {
+    readonly naturalLanguage: string;
+    readonly status: string;
+    readonly updatedAt: string;
+  },
+  meta: CloudSyncMemoryMetaEntryV1 | undefined,
+): string {
+  if (!meta) return record.updatedAt;
+  const isDeleted = record.status === "deleted";
+  const textMatches = isDeleted
+    ? meta.deleted === true
+    : meta.deleted !== true &&
+      meta.textHash === hashMemoryText(record.naturalLanguage);
+  if (textMatches) {
+    return meta.syncedUpdatedAt;
+  }
+  const localMs = Date.parse(record.updatedAt) || 0;
+  const syncedMs = Date.parse(meta.syncedUpdatedAt) || 0;
+  if (localMs > syncedMs) {
+    return record.updatedAt;
+  }
+  return new Date(syncedMs + 1).toISOString();
+}
+
+/**
+ * Exports safe personal memories (profile, preferences, family, projects) as
+ * portable E2EE `kind: "memory"` records while strictly excluding Google
+ * Workspace isolated memories, restricted/local-only memories, secrets, and
+ * repo-specific coding diagnostics.
+ */
+export function exportCloudSyncMemories(
+  ctx: FounderRuntimeContext,
+): readonly CloudSyncMemoryRecordV1[] {
+  const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
+  const localOnlyIds = rtLoadLocalOnlyMemoryIds(ctx);
+  const metaMap = loadCloudSyncMemoryMeta(ctx);
+  const exported = memory.exportTenantState(ctx.state.session.scope.tenantId);
+
+  const bySlot = new Map<
+    string,
+    {
+      readonly record: CloudSyncMemoryRecordV1;
+      readonly updatedMs: number;
+    }
+  >();
+
+  for (const record of exported.records) {
+    if (record.status !== "active" && record.status !== "deleted") continue;
+    if (!isPersonalMemoryRecordSyncEligible(ctx, record, localOnlyIds)) {
+      continue;
+    }
+    const slot = record.predicate.trim();
+    const isDeleted = record.status === "deleted";
+    const text = isDeleted ? "" : record.naturalLanguage.trim();
+    if (!isDeleted && !text) continue;
+    const updatedAt = effectiveMemoryUpdatedAt(record, metaMap[slot]);
+    const updatedMs = Date.parse(updatedAt) || 0;
+    const prev = bySlot.get(slot);
+    if (prev) {
+      // Active record supersedes older deleted record (or newer timestamp wins).
+      if (prev.updatedMs > updatedMs) continue;
+      if (prev.updatedMs === updatedMs && !prev.record.deleted && isDeleted) {
+        continue;
+      }
+    }
+    bySlot.set(slot, {
+      record: {
+        category: resolveExportedPortableMemoryCategory(
+          record,
+          slot,
+          metaMap[slot],
+        ),
+        ...(isDeleted ? { deleted: true } : {}),
+        id: canonicalSyncMemoryId(slot),
+        slot,
+        text,
+        updatedAt,
+      },
+      updatedMs,
+    });
+  }
+
+  return [...bySlot.values()]
+    .map((entry) => entry.record)
+    .sort((left, right) => left.slot.localeCompare(right.slot));
+}
+
+/**
+ * Idempotently imports a decrypted `kind: "memory"` record from another synced
+ * computer or phone, respecting LWW timestamps (never overwriting newer local
+ * slots), local-only/restricted protection, and remote deletions.
+ */
+export function applyCloudSyncMemory(
+  ctx: FounderRuntimeContext,
+  record: CloudSyncMemoryRecordV1,
+  options?: CloudSyncApplyMemoryOptionsV1,
+): CloudSyncApplyMemoryResultV1 {
+  const slot = record.slot.trim();
+  const isDeleted = record.deleted === true;
+  const text = isDeleted ? "" : record.text.trim();
+  const remoteMs = Date.parse(record.updatedAt);
+  if (
+    !slot ||
+    slot.length > 160 ||
+    !Number.isFinite(remoteMs) ||
+    REPO_DIAGNOSTIC_PREDICATE_PREFIXES.some((prefix) =>
+      slot.toLowerCase().startsWith(prefix),
+    ) ||
+    CLOUD_SYNC_MEMORY_SECRET_RE.test(slot)
+  ) {
+    return { action: "unchanged", changed: false, slot };
+  }
+  if (!isDeleted) {
+    if (
+      !text ||
+      text.length > 1_000 ||
+      CLOUD_SYNC_MEMORY_SECRET_RE.test(text) ||
+      REPO_DIAGNOSTIC_TEXT_RE.test(text) ||
+      looksLikePromptInjection(text)
+    ) {
+      return { action: "unchanged", changed: false, slot };
+    }
+  }
+
+  const portableCategory = toPortableSyncMemoryCategory(record.category, slot);
+  const category = fromSyncMemoryCategoryToDesktop(record.category);
+  const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
+  const localOnlyIds = rtLoadLocalOnlyMemoryIds(ctx);
+  const metaMap = loadCloudSyncMemoryMeta(ctx);
+  const ownerId = ctx.state.session.scope.userId;
+  const matching = memory
+    .exportTenantState(ctx.state.session.scope.tenantId)
+    .records.filter(
+      (candidate) =>
+        candidate.scope.ownerUserId === ownerId &&
+        candidate.predicate.trim() === slot &&
+        (candidate.status === "active" || candidate.status === "deleted"),
+    );
+
+  // Never overwrite local-only, restricted, or Google-isolated local memories.
+  if (
+    matching.some(
+      (candidate) =>
+        candidate.status === "active" &&
+        (localOnlyIds.has(candidate.id) ||
+          candidate.sensitivity === "restricted" ||
+          !isPersonalMemoryRecordSyncEligible(ctx, candidate, localOnlyIds)),
+    )
+  ) {
+    return { action: "kept_local", changed: false, keptLocal: true, slot };
+  }
+
+  let newestLocal:
+    | {
+        readonly record: (typeof matching)[number];
+        readonly updatedMs: number;
+      }
+    | undefined;
+  for (const candidate of matching) {
+    const effMs =
+      Date.parse(effectiveMemoryUpdatedAt(candidate, metaMap[slot])) || 0;
+    if (!newestLocal || effMs > newestLocal.updatedMs) {
+      newestLocal = { record: candidate, updatedMs: effMs };
+    }
+  }
+
+  if (newestLocal && newestLocal.updatedMs > remoteMs) {
+    return { action: "kept_local", changed: false, keptLocal: true, slot };
+  }
+
+  const activeMatching = matching.filter((item) => item.status === "active");
+
+  if (isDeleted) {
+    if (
+      options?.mode === "restore" ||
+      options?.applyRemoteDeletions === false
+    ) {
+      return { action: "unchanged", changed: false, slot };
+    }
+    if (activeMatching.length === 0) {
+      metaMap[slot] = {
+        deleted: true,
+        syncedCategory: portableCategory,
+        syncedUpdatedAt: record.updatedAt,
+        textHash: "",
+      };
+      saveCloudSyncMemoryMeta(ctx, metaMap);
+      return { action: "unchanged", changed: false, slot };
+    }
+    for (const active of activeMatching) {
+      memory.forget(rtAccess(ctx), active.id, "Deleted via Cloud Sync.");
+    }
+    metaMap[slot] = {
+      deleted: true,
+      syncedCategory: portableCategory,
+      syncedUpdatedAt: record.updatedAt,
+      textHash: "",
+    };
+    saveCloudSyncMemoryMeta(ctx, metaMap);
+    rtPersistMemoryAndVectorCacheSync(ctx, memory);
+    return { action: "deleted", changed: true, slot };
+  }
+
+  const existingActive = activeMatching.sort(
+    (left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
+  )[0];
+  if (existingActive) {
+    const sameText = existingActive.naturalLanguage.trim() === text;
+    if (sameText) {
+      if (
+        metaMap[slot]?.syncedUpdatedAt !== record.updatedAt ||
+        metaMap[slot]?.syncedCategory !== portableCategory
+      ) {
+        metaMap[slot] = {
+          syncedCategory: portableCategory,
+          syncedUpdatedAt: record.updatedAt,
+          textHash: hashMemoryText(text),
+        };
+        saveCloudSyncMemoryMeta(ctx, metaMap);
+      }
+      return { action: "unchanged", changed: false, slot };
+    }
+    memory.edit(rtAccess(ctx), {
+      naturalLanguage: text,
+      recordId: existingActive.id,
+    });
+    metaMap[slot] = {
+      syncedCategory: portableCategory,
+      syncedUpdatedAt: record.updatedAt,
+      textHash: hashMemoryText(text),
+    };
+    saveCloudSyncMemoryMeta(ctx, metaMap);
+    rtPersistMemoryAndVectorCacheSync(ctx, memory);
+    return { action: "updated", changed: true, slot };
+  }
+
+  const candidateVector = embedLocalDeterministic(`${slot} ${text}`);
+  const result = memory.remember(
+    {
+      access: rtAccess(ctx),
+      candidate: {
+        category,
+        confidence: 1,
+        createdBy: "user",
+        naturalLanguage: text,
+        object: text,
+        observedAt: record.updatedAt,
+        predicate: slot,
+        provenance: [
+          {
+            evidenceId: `cloud_sync_mem_${randomUUID()}`,
+            observedAt: record.updatedAt,
+            sourceType: "user_statement",
+            trust: "explicit_user",
+          },
+        ],
+        scope: {
+          ownerUserId: ownerId,
+          scopeId: ownerId,
+          type: "user_private",
+        },
+        sensitivity: "internal",
+      },
+      contractVersion: "2026-08-11",
+      mode: "explicit_remember",
+    },
+    { candidateVector },
+  );
+  if (!result.record || result.record.status === "deleted") {
+    return { action: "unchanged", changed: false, slot };
+  }
+  if (result.record.status === "candidate") {
+    memory.confirm(rtAccess(ctx), result.record.id);
+  }
+  metaMap[slot] = {
+    syncedCategory: portableCategory,
+    syncedUpdatedAt: record.updatedAt,
+    textHash: hashMemoryText(text),
+  };
+  saveCloudSyncMemoryMeta(ctx, metaMap);
+  rtPersistMemoryAndVectorCacheSync(ctx, memory);
+  return { action: "created", changed: true, slot };
 }

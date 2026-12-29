@@ -24,6 +24,8 @@ export const BILLING_CHANNEL_FILE = join(
 );
 
 const REQUEST_TIMEOUT_MS = 20_000;
+export const CLOUD_SEARCH_PASS_TIMEOUT_MS = 1_500;
+export const CLOUD_SEARCH_PASS_FAILURE_COOLDOWN_MS = 10 * 60_000;
 const MAX_ANSWER_CHARS = 16_384;
 /** Renewing more often than this tells the billing service more than it needs. */
 const RENEW_AFTER_MS = 7 * 24 * 60 * 60_000;
@@ -93,6 +95,15 @@ export interface SubscriptionViewV1 {
 export interface PlanModelAccessV1 {
   /** True when this build was packaged with a billing service endpoint. */
   readonly available?: boolean;
+  /**
+   * Optional request-scoped Teyrin Cloud `/v1/search` bearer token (paid
+   * subscription licence or cached/minted free-pass token) when this build was
+   * packaged with a trusted HTTPS billing service URL. Never throws and makes
+   * zero network calls when no billing channel is configured.
+   */
+  cloudSearchAccess?(): Promise<
+    { readonly bearerToken: string; readonly serviceUrl: string } | undefined
+  >;
   /** Undefined without a current plan or opted-in free pass. Reads nothing from disk. */
   current():
     | { readonly endpoint: string; readonly models: readonly string[] }
@@ -181,6 +192,7 @@ interface SavedV1 {
 
 export interface SubscriptionOptions {
   readonly channel: BillingChannelV1 | undefined;
+  readonly cloudSearchPassTimeoutMs?: number;
   readonly encryption: {
     decryptString(value: Buffer): string;
     encryptString(value: string): Buffer;
@@ -201,6 +213,7 @@ class BillingAnswerError extends Error {
 }
 
 export class SubscriptionRuntime implements PlanModelAccessV1 {
+  readonly #cloudSearchPassTimeoutMs: number;
   readonly #options: SubscriptionOptions;
   readonly #licensing: typeof LicensingModule;
   readonly #now: () => number;
@@ -208,6 +221,8 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
   #latest: LicensingModule.LicenceV1 | undefined;
   /** Whether the owner opted into anonymous free starter models. */
   #freeModelsEnabled = false;
+  /** Cooldown expiry (ms) after a failed/stalled cloud-search free-pass mint. */
+  #cloudSearchPassFailureUntilMs: number | undefined;
   /** Optional explicit owner-authorised prepaid spending cap (never automatic). */
   #topUpConsent: TopUpConsentV1 | undefined;
   /** One change at a time, so two clicks can't overwrite each other. */
@@ -220,6 +235,12 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
     this.#options = options;
     this.#licensing = licensing;
     this.#now = options.now ?? Date.now;
+    this.#cloudSearchPassTimeoutMs =
+      typeof options.cloudSearchPassTimeoutMs === "number" &&
+      Number.isFinite(options.cloudSearchPassTimeoutMs) &&
+      options.cloudSearchPassTimeoutMs > 0
+        ? options.cloudSearchPassTimeoutMs
+        : CLOUD_SEARCH_PASS_TIMEOUT_MS;
   }
 
   static async create(
@@ -281,6 +302,119 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
       return next.freePass!;
     }
     throw new Error("This computer has no plan.");
+  }
+
+  /**
+   * Provides a valid paid licence or opted-in cached/minted free-pass bearer
+   * token for Teyrin Cloud commercial search (`POST /v1/search`) strictly on an
+   * opt-in basis:
+   * - Active paid plan -> returns paid licence immediately (0 network calls).
+   * - Free Starter NOT opted in (`saved.freeModelsEnabled !== true`) ->
+   *   returns `undefined` immediately with ZERO billing network calls.
+   * - Opted into Free Starter -> returns active cached `saved.freePass` (0
+   *   network calls), or checks the 10-minute failure cooldown, or mints a
+   *   free pass with a strict 1,500ms timeout (recording cooldown on failure).
+   */
+  async cloudSearchAccess(): Promise<
+    { readonly bearerToken: string; readonly serviceUrl: string } | undefined
+  > {
+    const { channel } = this.#options;
+    if (!channel) return undefined;
+    let serviceOrigin: string;
+    try {
+      const parsed = new URL(channel.serviceUrl);
+      if (parsed.protocol !== "https:") return undefined;
+      serviceOrigin = parsed.origin;
+    } catch {
+      return undefined;
+    }
+    try {
+      const saved = await this.#load();
+      const now = this.#now();
+      const { licence, token } = this.#licence(saved);
+      if (
+        licence &&
+        token &&
+        this.#licensing.licenceState(licence, now) !== "ended"
+      ) {
+        return { bearerToken: token, serviceUrl: serviceOrigin };
+      }
+      if (saved.freeModelsEnabled !== true) {
+        return undefined;
+      }
+      const existingPass = this.#freePass(saved);
+      if (
+        existingPass.pass &&
+        existingPass.token &&
+        this.#licensing.isFreePassActive(existingPass.pass, now)
+      ) {
+        return { bearerToken: existingPass.token, serviceUrl: serviceOrigin };
+      }
+      if (
+        this.#cloudSearchPassFailureUntilMs !== undefined &&
+        now < this.#cloudSearchPassFailureUntilMs
+      ) {
+        return undefined;
+      }
+      const minted = await this.#inTurn(async () => {
+        const latestSaved = await this.#load();
+        const turnNow = this.#now();
+        const latestLic = this.#licence(latestSaved);
+        if (
+          latestLic.licence &&
+          latestLic.token &&
+          this.#licensing.licenceState(latestLic.licence, turnNow) !== "ended"
+        ) {
+          return latestLic.token;
+        }
+        if (latestSaved.freeModelsEnabled !== true) {
+          return undefined;
+        }
+        const latestPass = this.#freePass(latestSaved);
+        if (
+          latestPass.pass &&
+          latestPass.token &&
+          this.#licensing.isFreePassActive(latestPass.pass, turnNow)
+        ) {
+          return latestPass.token;
+        }
+        if (
+          this.#cloudSearchPassFailureUntilMs !== undefined &&
+          turnNow < this.#cloudSearchPassFailureUntilMs
+        ) {
+          return undefined;
+        }
+        try {
+          const answer = await this.#ask(
+            "free-pass",
+            { deviceId: latestSaved.deviceId },
+            { timeoutMs: this.#cloudSearchPassTimeoutMs },
+          );
+          const next: SavedV1 = {
+            ...latestSaved,
+            freePass: String(answer["freePass"]),
+            schemaVersion: 1,
+          };
+          if (!this.#freePass(next).pass) {
+            this.#cloudSearchPassFailureUntilMs =
+              this.#now() + CLOUD_SEARCH_PASS_FAILURE_COOLDOWN_MS;
+            return undefined;
+          }
+          await this.#save(next);
+          this.#cloudSearchPassFailureUntilMs = undefined;
+          return next.freePass;
+        } catch {
+          this.#cloudSearchPassFailureUntilMs =
+            this.#now() + CLOUD_SEARCH_PASS_FAILURE_COOLDOWN_MS;
+          return undefined;
+        }
+      });
+      return minted?.trim()
+        ? { bearerToken: minted.trim(), serviceUrl: serviceOrigin }
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -363,6 +497,7 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
   /** Opts into or out of anonymous zero-retention free starter models. */
   setFreeModelsEnabled(enabled: boolean): Promise<SubscriptionViewV1> {
     return this.#inTurn(async () => {
+      this.#cloudSearchPassFailureUntilMs = undefined;
       const saved = await this.#load();
       if (!enabled) {
         const next: SavedV1 = {
@@ -820,6 +955,60 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
     });
   }
 
+  /**
+   * Mints a single-use phone transfer code (`POST /v1/store/device-transfer-code`)
+   * using this computer's active paid licence so a reinstalled or second phone
+   * can link to the subscription without being locked out (Finding 1).
+   */
+  createDeviceTransferCode(): Promise<{
+    readonly expiresAt: number;
+    readonly transferCode: string;
+  }> {
+    return this.#inTurn(async () => {
+      const token = this.#requireToken(await this.#load());
+      let answer: Response;
+      let text: string;
+      try {
+        answer = await (this.#options.fetcher ?? fetch)(
+          this.#url("v1/store/device-transfer-code"),
+          {
+            body: JSON.stringify({}),
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            method: "POST",
+            redirect: "error",
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          },
+        );
+        text = (await answer.text()).slice(0, MAX_ANSWER_CHARS);
+      } catch (error) {
+        throw new Error(
+          "Teyrin couldn't reach the billing service. Try again later.",
+          { cause: error },
+        );
+      }
+      const parsed = this.#parseResponse(answer, text);
+      const rawCode =
+        typeof parsed["transferCode"] === "string"
+          ? parsed["transferCode"].trim()
+          : "";
+      const expiresAt = parsed["expiresAt"];
+      if (
+        !/^[A-Z0-9-]{6,32}$/iu.test(rawCode) ||
+        typeof expiresAt !== "number" ||
+        !Number.isSafeInteger(expiresAt)
+      ) {
+        throw new Error("The billing service gave an answer Teyrin can't use.");
+      }
+      return {
+        expiresAt,
+        transferCode: rawCode.toUpperCase(),
+      };
+    });
+  }
+
   /** Stripe's own billing portal: card, invoices, plan changes and cancelling. */
   openBilling(): Promise<{ readonly opened: true }> {
     return this.#inTurn(async () => {
@@ -920,26 +1109,44 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
   async #ask(
     action: string,
     body: Record<string, unknown>,
+    options?: { readonly timeoutMs?: number },
   ): Promise<Record<string, unknown>> {
+    const timeoutMs = options?.timeoutMs ?? REQUEST_TIMEOUT_MS;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let answer: Response;
     let text: string;
     try {
-      answer = await (this.#options.fetcher ?? fetch)(
+      const fetchPromise = (this.#options.fetcher ?? fetch)(
         this.#url(`v1/${action}`),
         {
           body: JSON.stringify(body),
           headers: { "Content-Type": "application/json" },
           method: "POST",
           redirect: "error",
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          signal: controller.signal,
         },
       );
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(
+            new Error(
+              "Teyrin couldn't reach the billing service. Try again later.",
+            ),
+          );
+        }, timeoutMs);
+        timer.unref?.();
+      });
+      answer = await Promise.race([fetchPromise, timeoutPromise]);
       text = (await answer.text()).slice(0, MAX_ANSWER_CHARS);
     } catch (error) {
       throw new Error(
         "Teyrin couldn't reach the billing service. Try again later.",
         { cause: error },
       );
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     return this.#parseResponse(answer, text);
   }
@@ -992,6 +1199,7 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
       );
     }
     await this.#save(next);
+    this.#cloudSearchPassFailureUntilMs = undefined;
     return this.#view(next);
   }
 

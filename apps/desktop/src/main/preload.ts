@@ -728,6 +728,7 @@ contextBridge.exposeInMainWorld("teyrin", {
         readonly prompt: string;
         readonly researchProviderId?:
           | "auto"
+          | "brave"
           | "duckduckgo"
           | "firecrawl"
           | "openrouter"
@@ -1268,16 +1269,31 @@ contextBridge.exposeInMainWorld("teyrin", {
     usage: () => ipcRenderer.invoke("teyrin:subscription:usage"),
   },
   cloudSync: {
-    connectExisting: () =>
-      ipcRenderer.invoke("teyrin:cloud-sync:connect-existing"),
+    connectExisting: (input?: { readonly migrateSharedConnectors?: boolean }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:connect-existing", input ?? {}),
     createBackup: (input?: { readonly label?: string }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:create-backup", input ?? {}),
+    createDeviceTransferCode: () =>
+      ipcRenderer.invoke("teyrin:cloud-sync:create-device-transfer-code"),
     deleteBackup: (input: { readonly snapshotId: string }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:delete-backup", input),
+    deleteCloudBriefing: (input: { readonly id: string }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:delete-cloud-briefing", {
+        id: input.id,
+      }),
     deleteCloudData: () =>
       ipcRenderer.invoke("teyrin:cloud-sync:delete-cloud-data"),
     disable: () => ipcRenderer.invoke("teyrin:cloud-sync:disable"),
     listBackups: () => ipcRenderer.invoke("teyrin:cloud-sync:list-backups"),
+    listCloudBriefingRuns: (input?: { readonly limit?: number }) =>
+      ipcRenderer.invoke(
+        "teyrin:cloud-sync:list-cloud-briefing-runs",
+        input?.limit !== undefined ? { limit: input.limit } : {},
+      ),
+    listCloudBriefings: () =>
+      ipcRenderer.invoke("teyrin:cloud-sync:list-cloud-briefings"),
+    listCloudConnectors: () =>
+      ipcRenderer.invoke("teyrin:cloud-sync:list-cloud-connectors"),
     listDevices: () => ipcRenderer.invoke("teyrin:cloud-sync:list-devices"),
     onUpdated: (
       listener: (payload: { readonly updatedAt: string }) => void,
@@ -1291,18 +1307,88 @@ contextBridge.exposeInMainWorld("teyrin", {
         ipcRenderer.removeListener("teyrin:cloud-sync:updated", wrapped);
       };
     },
+    pausePreviousVaultBriefings: () =>
+      ipcRenderer.invoke("teyrin:cloud-sync:pause-previous-briefings"),
+    promoteConnector: (input: {
+      readonly connectorId: string;
+      readonly displayName?: string;
+      readonly explicitOptIn: true;
+      readonly mcpServerId?: string;
+      readonly providerKind: string;
+    }) => ipcRenderer.invoke("teyrin:cloud-sync:promote-connector", input),
     removeSyncedProviderKeys: () =>
       ipcRenderer.invoke("teyrin:cloud-sync:remove-synced-provider-keys"),
     restoreBackup: (input: { readonly snapshotId: string }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:restore-backup", input),
     revealKey: () => ipcRenderer.invoke("teyrin:cloud-sync:reveal-key"),
+    revokeCloudConnector: (input: { readonly connectorId: string }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:revoke-cloud-connector", input),
     revokeDevice: (input: { readonly deviceId: string }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:revoke-device", input),
+    runCloudBriefingNow: (input: { readonly id: string }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:run-cloud-briefing-now", {
+        id: input.id,
+      }),
+    saveCloudBriefing: (input: {
+      readonly dayOfWeek?: number | null;
+      readonly enabled?: boolean;
+      readonly hourUtc?: number;
+      readonly id?: string;
+      readonly includeConnectorIds?: readonly string[];
+      readonly includeWeather?: boolean;
+      readonly localHour?: number;
+      readonly localMinute?: number;
+      readonly minuteUtc?: number;
+      readonly promptTemplate?: string | null;
+      readonly scheduleKind: "daily" | "weekdays" | "weekly";
+      readonly timezone?: string;
+      readonly title: string;
+      readonly weatherLocation?: string | null;
+    }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:save-cloud-briefing", {
+        ...(input.dayOfWeek !== undefined
+          ? { dayOfWeek: input.dayOfWeek }
+          : {}),
+        ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        ...(input.hourUtc !== undefined ? { hourUtc: input.hourUtc } : {}),
+        ...(input.id !== undefined ? { id: input.id } : {}),
+        ...(input.includeConnectorIds !== undefined
+          ? { includeConnectorIds: [...input.includeConnectorIds] }
+          : {}),
+        ...(input.includeWeather !== undefined
+          ? { includeWeather: input.includeWeather }
+          : {}),
+        ...(input.localHour !== undefined
+          ? { localHour: input.localHour }
+          : {}),
+        ...(input.localMinute !== undefined
+          ? { localMinute: input.localMinute }
+          : {}),
+        ...(input.minuteUtc !== undefined
+          ? { minuteUtc: input.minuteUtc }
+          : {}),
+        ...(input.promptTemplate !== undefined
+          ? { promptTemplate: input.promptTemplate }
+          : {}),
+        scheduleKind: input.scheduleKind,
+        ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
+        title: input.title,
+        ...(input.weatherLocation !== undefined
+          ? { weatherLocation: input.weatherLocation }
+          : {}),
+      }),
+    setPhoneWakeAlerts: (input: { readonly enabled: boolean }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:set-phone-wake-alerts", {
+        enabled: input.enabled,
+      }),
     setSyncDeletions: (input: { readonly enabled: boolean }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:set-sync-deletions", input),
     setSyncProviderKeys: (input: { readonly enabled: boolean }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:set-sync-provider-keys", input),
-    setupNew: () => ipcRenderer.invoke("teyrin:cloud-sync:setup-new"),
+    setupNew: (input?: { readonly migrateSharedConnectors?: boolean }) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:setup-new", input ?? {}),
+    checkSharedVaultBeforeSwitch: () =>
+      ipcRenderer.invoke("teyrin:cloud-sync:check-shared-before-switch"),
     status: () => ipcRenderer.invoke("teyrin:cloud-sync:status"),
     syncNow: () => ipcRenderer.invoke("teyrin:cloud-sync:sync-now"),
   },
@@ -1732,6 +1818,8 @@ contextBridge.exposeInMainWorld("teyrin", {
       ipcRenderer.invoke("teyrin:provider:configure-generic", input),
     configureOpenRouter: () =>
       ipcRenderer.invoke("teyrin:provider:configure-openrouter"),
+    configureResearchBrave: () =>
+      ipcRenderer.invoke("teyrin:provider:configure-research-brave"),
     configureResearchPerplexity: () =>
       ipcRenderer.invoke("teyrin:provider:configure-research-perplexity"),
     configureResearchTavily: () =>

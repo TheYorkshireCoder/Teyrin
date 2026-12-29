@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { PaidPlanIdV1 } from "@teyrin/licensing";
 
 import type { SubscriptionChangeV1 } from "./stripe.js";
@@ -58,18 +60,167 @@ export type FreeReserveResult =
   | { readonly ok: true; readonly reserved: number }
   | { readonly ok: false; readonly reason?: string };
 
+export type ReclaimMobileDeviceResult = "in_progress" | "limit_reached" | "ok";
+
 export interface FreeSpendingGuard {
   readonly dayKey: number;
   readonly maxBudget: number;
   readonly maxRequests: number;
   readonly minReserve?: number;
   readonly reason?: string;
+  readonly recordDailyTotal?: boolean;
   readonly reserve: number;
   readonly subjectHash: string;
 }
 
+export interface InternalBillingStatsV1 {
+  readonly activeDevices: {
+    readonly computer: number;
+    readonly mobile: number;
+    readonly total: number;
+  };
+  readonly activeSubscriptionsByPlanAndStore: Readonly<
+    Record<
+      PaidPlanIdV1,
+      {
+        readonly apple: number;
+        readonly google: number;
+        readonly stripe: number;
+        readonly total: number;
+      }
+    >
+  >;
+  readonly freeTierRequests7d: number;
+  readonly freeTierUniqueSubjects7d: number;
+  readonly generatedAt: string;
+  readonly totalActiveSeats: number;
+}
+
 const COLUMNS =
   "id, customer_id, plan, seats, status, paid_through, cycle_anchor, price_id, allowance_micro_usd";
+
+const FREE_DAILY_TOTALS_RETENTION_DAYS = 30;
+const OWNER_ALERT_RETENTION_MS = 90 * 24 * 60 * 60_000;
+
+const FREE_DAILY_TOTALS_DDL = `CREATE TABLE IF NOT EXISTS free_daily_totals (
+  day_key INTEGER PRIMARY KEY,
+  requests INTEGER NOT NULL DEFAULT 0,
+  unique_subjects INTEGER NOT NULL DEFAULT 0
+)`;
+
+const OWNER_ALERT_EVENTS_DDL = `CREATE TABLE IF NOT EXISTS owner_alert_events (
+  dedup_key TEXT PRIMARY KEY,
+  sent_at INTEGER NOT NULL
+)`;
+
+const STORE_RECLAIM_LEASES_DDL = `CREATE TABLE IF NOT EXISTS store_reclaim_leases (
+  subscription_id TEXT PRIMARY KEY,
+  holder_device_id TEXT NOT NULL,
+  lease_token TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+)`;
+
+const STORE_DEVICE_RECLAIMS_TOKEN_INDEX_DDL = `CREATE INDEX IF NOT EXISTS store_device_reclaims_token
+  ON store_device_reclaims (subscription_id, reclaim_token)`;
+
+const RECLAIM_LEASE_TTL_MS = 10_000;
+const MAX_SAME_DEVICE_LEASE_POLLS = 100;
+const SAME_DEVICE_LEASE_POLL_MS = 2;
+
+interface InFlightReclaim {
+  readonly deviceId: string;
+  readonly done: Promise<void>;
+}
+
+/**
+ * Per-database in-flight mobile reclaim ownership map.
+ * - Same `deviceId` arriving while its own reclaim is in flight waits for the
+ *   active reclaim to finish and then resolves idempotently (0 extra moves).
+ * - A different `deviceId` arriving while another device's reclaim is in flight
+ *   is rejected immediately with `"in_progress"` (0 moves burned).
+ */
+const inFlightReclaimsByDb = new WeakMap<
+  SqlDatabase,
+  Map<string, InFlightReclaim>
+>();
+
+function getInFlightReclaimsMap(db: SqlDatabase): Map<string, InFlightReclaim> {
+  let map = inFlightReclaimsByDb.get(db);
+  if (!map) {
+    map = new Map<string, InFlightReclaim>();
+    inFlightReclaimsByDb.set(db, map);
+  }
+  return map;
+}
+
+const ensuredTablesByDb = new WeakMap<
+  SqlDatabase,
+  Map<string, Promise<void>>
+>();
+
+async function ensureTable(
+  db: SqlDatabase,
+  tableName: string,
+  createSql: string,
+): Promise<void> {
+  let tableMap = ensuredTablesByDb.get(db);
+  if (!tableMap) {
+    tableMap = new Map<string, Promise<void>>();
+    ensuredTablesByDb.set(db, tableMap);
+  }
+  let ready = tableMap.get(tableName);
+  if (!ready) {
+    ready = db
+      .prepare(createSql)
+      .run()
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          if (tableMap.get(tableName) === ready) {
+            tableMap.delete(tableName);
+          }
+          throw error;
+        },
+      );
+    tableMap.set(tableName, ready);
+  }
+  await ready;
+}
+
+async function ensureStoreReclaimSchema(db: SqlDatabase): Promise<void> {
+  await ensureTable(db, "store_reclaim_leases", STORE_RECLAIM_LEASES_DDL);
+  let tableMap = ensuredTablesByDb.get(db);
+  if (!tableMap) {
+    tableMap = new Map<string, Promise<void>>();
+    ensuredTablesByDb.set(db, tableMap);
+  }
+  const migrationKey = "store_device_reclaims.reclaim_token";
+  let ready = tableMap.get(migrationKey);
+  if (!ready) {
+    ready = (async () => {
+      try {
+        await db
+          .prepare(
+            "ALTER TABLE store_device_reclaims ADD COLUMN reclaim_token TEXT",
+          )
+          .run();
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (!/duplicate column name/iu.test(msg)) {
+          throw error;
+        }
+      }
+      await db.prepare(STORE_DEVICE_RECLAIMS_TOKEN_INDEX_DDL).run();
+    })().catch((error: unknown) => {
+      if (tableMap.get(migrationKey) === ready) {
+        tableMap.delete(migrationKey);
+      }
+      throw error;
+    });
+    tableMap.set(migrationKey, ready);
+  }
+  await ready;
+}
 
 export class BillingStore {
   readonly #db: SqlDatabase;
@@ -89,7 +240,7 @@ export class BillingStore {
       readonly allowanceMicroUsd?: number;
       readonly now?: number;
     },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const revoked = await this.#db
       .prepare(
         "SELECT revoked_through FROM revoked_subscriptions WHERE subscription_id = ?",
@@ -103,7 +254,7 @@ export class BillingStore {
           change.status === "trialing" ||
           change.status === "past_due")
       ) {
-        return;
+        return false;
       }
       if (
         change.paidThrough > revoked.revoked_through &&
@@ -117,7 +268,7 @@ export class BillingStore {
           .run();
       }
     }
-    await this.#db
+    const { meta } = await this.#db
       .prepare(
         `INSERT INTO subscriptions
            (id, claim_hash, customer_id, plan, seats, status, paid_through, event_at, cycle_anchor, price_id, allowance_micro_usd)
@@ -150,13 +301,14 @@ export class BillingStore {
         options?.allowanceMicroUsd ?? null,
       )
       .run();
-    if (change.status === "active") {
+    if (meta.changes > 0 && change.status === "active") {
       await this.reconcileCustomerTopUpCarryover(
         change.id,
         change.customerId,
         options?.now ?? Date.now(),
       );
     }
+    return meta.changes > 0;
   }
 
   /**
@@ -469,10 +621,16 @@ export class BillingStore {
   async reconcilePendingRefundsForSubscriptionCharge(
     keys: readonly (string | undefined)[],
     now: number,
-  ): Promise<void> {
+  ): Promise<
+    readonly { readonly adjustmentId: string; readonly row: SubscriptionRow }[]
+  > {
     const valid = keys.filter((key): key is string => Boolean(key));
-    if (valid.length === 0) return;
+    if (valid.length === 0) return [];
     const seen = new Set<string>();
+    const newlyRevoked = new Map<
+      string,
+      { readonly adjustmentId: string; readonly row: SubscriptionRow }
+    >();
     for (const key of valid) {
       const { results } = await this.#db
         .prepare(
@@ -488,7 +646,27 @@ export class BillingStore {
         if (seen.has(pending.adjustment_id)) continue;
         seen.add(pending.adjustment_id);
         if (pending.refund_type === "full") {
-          await this.revokeSubscriptionByCharge({
+          const linked = await this.findLinkedSubscriptionCharges({
+            ...(pending.charge_id ? { chargeId: pending.charge_id } : {}),
+            ...(pending.payment_intent
+              ? { paymentIntent: pending.payment_intent }
+              : {}),
+          });
+          const preRevokeRows = new Map<string, SubscriptionRow>();
+          for (const entry of linked) {
+            const existingRow = await this.byId(entry.subscriptionId);
+            if (
+              existingRow &&
+              !(await this.isSubscriptionRevoked(
+                existingRow.id,
+                existingRow.paid_through,
+                now,
+              ))
+            ) {
+              preRevokeRows.set(existingRow.id, existingRow);
+            }
+          }
+          const revokedIds = await this.revokeSubscriptionByCharge({
             ...(pending.charge_id ? { chargeId: pending.charge_id } : {}),
             ...(pending.customer_id ? { customerId: pending.customer_id } : {}),
             eventAt: pending.event_at,
@@ -498,6 +676,15 @@ export class BillingStore {
               : {}),
             reason: pending.adjustment_id,
           });
+          for (const subId of revokedIds) {
+            const preRow = preRevokeRows.get(subId);
+            if (preRow && !newlyRevoked.has(subId)) {
+              newlyRevoked.set(subId, {
+                adjustmentId: pending.adjustment_id,
+                row: preRow,
+              });
+            }
+          }
         }
         await this.#db
           .prepare("DELETE FROM pending_refunds WHERE adjustment_id = ?")
@@ -505,6 +692,7 @@ export class BillingStore {
           .run();
       }
     }
+    return [...newlyRevoked.values()];
   }
 
   /**
@@ -676,6 +864,72 @@ export class BillingStore {
       .first<SubscriptionRow>();
   }
 
+  /** True if the subscription has an active revocation covering this period or time. */
+  async isSubscriptionRevoked(
+    subscriptionId: string,
+    paidThrough: number,
+    now: number,
+  ): Promise<boolean> {
+    const row = await this.#db
+      .prepare(
+        "SELECT revoked_through FROM revoked_subscriptions WHERE subscription_id = ?",
+      )
+      .bind(subscriptionId)
+      .first<{ revoked_through: number }>();
+    if (!row) return false;
+    return paidThrough <= row.revoked_through || now <= row.revoked_through;
+  }
+
+  /** True if the subscription is backed by a sandbox mobile store receipt. */
+  async hasSandboxStoreRecord(subscriptionId: string): Promise<boolean> {
+    const row = await this.#db
+      .prepare(
+        "SELECT 1 AS found FROM store_subscriptions WHERE subscription_id = ? AND environment = 'sandbox' LIMIT 1",
+      )
+      .bind(subscriptionId)
+      .first<{ found: number }>();
+    return row !== null;
+  }
+
+  /** Atomically consumes one hourly media rate-limit slot if under `maxRequests`. */
+  async reserveMediaRateLimit(input: {
+    readonly hourKey: number;
+    readonly maxRequests: number;
+    readonly subjectHash: string;
+  }): Promise<boolean> {
+    if (input.maxRequests < 1) return false;
+    await this.#db
+      .prepare("DELETE FROM media_rate_limits WHERE hour_key < ?")
+      .bind(input.hourKey - 24)
+      .run();
+    const { meta } = await this.#db
+      .prepare(
+        `INSERT INTO media_rate_limits (subject_hash, hour_key, requests)
+         VALUES (?, ?, 1)
+         ON CONFLICT (subject_hash, hour_key) DO UPDATE SET
+           requests = requests + 1
+         WHERE requests + 1 <= ?`,
+      )
+      .bind(input.subjectHash, input.hourKey, input.maxRequests)
+      .run();
+    return meta.changes > 0;
+  }
+
+  /** Releases an hourly media rate-limit slot when an upstream call fails. */
+  async releaseMediaRateLimit(input: {
+    readonly hourKey: number;
+    readonly subjectHash: string;
+  }): Promise<void> {
+    await this.#db
+      .prepare(
+        `UPDATE media_rate_limits
+         SET requests = MAX(0, requests - 1)
+         WHERE subject_hash = ? AND hour_key = ?`,
+      )
+      .bind(input.subjectHash, input.hourKey)
+      .run();
+  }
+
   byClaim(claimHash: string): Promise<SubscriptionRow | null> {
     return this.#db
       .prepare(
@@ -691,6 +945,16 @@ export class BillingStore {
         "SELECT 1 AS found FROM devices WHERE subscription_id = ? AND device_id = ?",
       )
       .bind(subscriptionId, deviceId)
+      .first<{ found: number }>();
+    return row !== null;
+  }
+
+  async hasAnyDevice(subscriptionId: string): Promise<boolean> {
+    const row = await this.#db
+      .prepare(
+        "SELECT 1 AS found FROM devices WHERE subscription_id = ? LIMIT 1",
+      )
+      .bind(subscriptionId)
       .first<{ found: number }>();
     return row !== null;
   }
@@ -1572,9 +1836,55 @@ export class BillingStore {
     return breakdown.settled + breakdown.held;
   }
 
-  async reserveFreeSpending(
-    input: FreeSpendingGuard,
-  ): Promise<FreeReserveResult> {
+  async #ensureFreeDailyTotalsTable(): Promise<void> {
+    await ensureTable(this.#db, "free_daily_totals", FREE_DAILY_TOTALS_DDL);
+  }
+
+  async #ensureOwnerAlertEventsTable(): Promise<void> {
+    await ensureTable(this.#db, "owner_alert_events", OWNER_ALERT_EVENTS_DDL);
+  }
+
+  async #recordFreeDailyTotal(
+    dayKey: number,
+    isNewSubject: boolean,
+  ): Promise<void> {
+    await this.#ensureFreeDailyTotalsTable();
+    await this.#db.batch([
+      this.#db
+        .prepare("DELETE FROM free_daily_totals WHERE day_key < ?")
+        .bind(dayKey - FREE_DAILY_TOTALS_RETENTION_DAYS),
+      this.#db
+        .prepare(
+          `INSERT INTO free_daily_totals (day_key, requests, unique_subjects)
+           VALUES (?, 1, ?)
+           ON CONFLICT (day_key) DO UPDATE SET
+             requests = requests + 1,
+             unique_subjects = unique_subjects + excluded.unique_subjects`,
+        )
+        .bind(dayKey, isNewSubject ? 1 : 0),
+    ]);
+  }
+
+  async refundFreeDailyTotal(dayKey: number): Promise<void> {
+    await this.#ensureFreeDailyTotalsTable();
+    await this.#db
+      .prepare(
+        `UPDATE free_daily_totals
+         SET requests = MAX(0, requests - 1)
+         WHERE day_key = ?`,
+      )
+      .bind(dayKey)
+      .run();
+  }
+
+  async #reserveFreeSpendingSingle(input: FreeSpendingGuard): Promise<
+    | {
+        readonly createdNew: boolean;
+        readonly ok: true;
+        readonly reserved: number;
+      }
+    | { readonly ok: false }
+  > {
     await this.#db
       .prepare("DELETE FROM free_spending WHERE day_key < ?")
       .bind(input.dayKey - 2)
@@ -1583,48 +1893,88 @@ export class BillingStore {
     if (input.maxRequests < 1 || input.maxBudget < minReserve) {
       return { ok: false };
     }
-    const tryReserve = async (amount: number): Promise<boolean> => {
-      if (amount <= 0 || amount > input.maxBudget) return false;
-      const { meta } = await this.#db
+    const tryReserve = async (
+      amount: number,
+    ): Promise<{ readonly createdNew: boolean; readonly ok: boolean }> => {
+      if (amount <= 0 || amount > input.maxBudget) {
+        return { createdNew: false, ok: false };
+      }
+      const inserted = await this.#db
         .prepare(
-          `INSERT INTO free_spending (subject_hash, day_key, used, requests)
-           VALUES (?, ?, ?, 1)
-           ON CONFLICT (subject_hash, day_key) DO UPDATE SET
-             used = used + excluded.used,
-             requests = requests + 1
-           WHERE requests + 1 <= ? AND used + excluded.used <= ?`,
+          `INSERT OR IGNORE INTO free_spending (subject_hash, day_key, used, requests)
+           VALUES (?, ?, ?, 1)`,
+        )
+        .bind(input.subjectHash, input.dayKey, amount)
+        .run();
+      if (inserted.meta.changes > 0) {
+        return { createdNew: true, ok: true };
+      }
+      const updated = await this.#db
+        .prepare(
+          `UPDATE free_spending
+           SET used = used + ?,
+               requests = requests + 1
+           WHERE subject_hash = ? AND day_key = ?
+             AND requests + 1 <= ? AND used + ? <= ?`,
         )
         .bind(
+          amount,
           input.subjectHash,
           input.dayKey,
-          amount,
           input.maxRequests,
+          amount,
           input.maxBudget,
         )
         .run();
-      return meta.changes > 0;
+      return { createdNew: false, ok: updated.meta.changes > 0 };
     };
 
-    if (await tryReserve(input.reserve)) {
-      return { ok: true, reserved: input.reserve };
+    const primaryAttempt = await tryReserve(input.reserve);
+    if (primaryAttempt.ok) {
+      return {
+        createdNew: primaryAttempt.createdNew,
+        ok: true,
+        reserved: input.reserve,
+      };
     }
     const current = await this.freeSpending(input.subjectHash, input.dayKey);
     if (current.requests >= input.maxRequests) return { ok: false };
     const remaining = input.maxBudget - current.used;
-    if (remaining >= minReserve && (await tryReserve(remaining))) {
-      return { ok: true, reserved: remaining };
+    if (remaining >= minReserve) {
+      const clampedAttempt = await tryReserve(remaining);
+      if (clampedAttempt.ok) {
+        return {
+          createdNew: clampedAttempt.createdNew,
+          ok: true,
+          reserved: remaining,
+        };
+      }
     }
     return { ok: false };
   }
 
+  async reserveFreeSpending(
+    input: FreeSpendingGuard,
+  ): Promise<FreeReserveResult> {
+    const result = await this.#reserveFreeSpendingSingle(input);
+    if (!result.ok) return { ok: false };
+    if (input.recordDailyTotal !== false) {
+      await this.#recordFreeDailyTotal(input.dayKey, result.createdNew);
+    }
+    return { ok: true, reserved: result.reserved };
+  }
+
   /**
    * Reserves against multiple free-tier guards (e.g. device, IP and global
-   * daily cap), rolling back earlier guards if a later one refuses.
+   * daily cap), rolling back earlier guards if a later one refuses, and
+   * recording strictly ONE hash-free daily aggregate entry per accepted request.
    */
   async reserveFreeSpendingMulti(
     guards: readonly FreeSpendingGuard[],
+    options?: { readonly recordDailyTotal?: boolean },
   ): Promise<FreeReserveResult> {
     const applied: {
+      readonly createdNew: boolean;
       readonly dayKey: number;
       readonly reserved: number;
       readonly subjectHash: string;
@@ -1635,7 +1985,7 @@ export class BillingStore {
         effectiveReserve === undefined
           ? guard.reserve
           : Math.min(guard.reserve, effectiveReserve);
-      const result = await this.reserveFreeSpending({
+      const result = await this.#reserveFreeSpendingSingle({
         ...guard,
         reserve: target,
       });
@@ -1648,6 +1998,16 @@ export class BillingStore {
             reserved: prev.reserved,
             subjectHash: prev.subjectHash,
           });
+          if (prev.createdNew) {
+            await this.#db
+              .prepare(
+                `DELETE FROM free_spending
+                 WHERE subject_hash = ? AND day_key = ?
+                   AND requests <= 0 AND used <= 0`,
+              )
+              .bind(prev.subjectHash, prev.dayKey)
+              .run();
+          }
         }
         return {
           ok: false,
@@ -1655,6 +2015,7 @@ export class BillingStore {
         };
       }
       applied.push({
+        createdNew: result.createdNew,
         dayKey: guard.dayKey,
         reserved: result.reserved,
         subjectHash: guard.subjectHash,
@@ -1674,6 +2035,12 @@ export class BillingStore {
           subjectHash: prev.subjectHash,
         });
       }
+    }
+    if (options?.recordDailyTotal !== false && applied.length > 0) {
+      await this.#recordFreeDailyTotal(
+        applied[0]!.dayKey,
+        applied[0]!.createdNew,
+      );
     }
     return { ok: true, reserved: finalReserved };
   }
@@ -1713,5 +2080,1244 @@ export class BillingStore {
       .bind(subjectHash, dayKey)
       .first<{ requests: number; used: number }>();
     return { requests: row?.requests ?? 0, used: row?.used ?? 0 };
+  }
+
+  async upsertStoreSubscription(input: {
+    readonly accountSecretHash?: string;
+    readonly appAccountToken?: string;
+    readonly consumptionConsent?: boolean;
+    readonly environment: "production" | "sandbox";
+    readonly externalId: string;
+    readonly latestTransactionId?: string;
+    readonly now: number;
+    readonly productId: string;
+    readonly purchaseToken?: string;
+    readonly replaceAccountSecret?: boolean;
+    readonly replaceAppAccountToken?: boolean;
+    readonly store: "apple" | "google";
+    readonly subscriptionId: string;
+  }): Promise<void> {
+    const consentValue = input.consumptionConsent === true ? 1 : 0;
+    const normalizedAccountToken = input.appAccountToken
+      ? input.appAccountToken.trim().toLowerCase()
+      : null;
+    const normalizedSecretHash = input.accountSecretHash
+      ? input.accountSecretHash.trim().toLowerCase()
+      : null;
+    const replaceTokenFlag = input.replaceAppAccountToken ? 1 : 0;
+    const replaceSecretFlag = input.replaceAccountSecret ? 1 : 0;
+    const upsertStmt = this.#db
+      .prepare(
+        `INSERT INTO store_subscriptions (
+           store, external_id, subscription_id, product_id, environment,
+           purchase_token, latest_transaction_id, consumption_consent,
+           app_account_token, account_secret_hash, retired_at, replaced_by_external_id,
+           created_at, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+         ON CONFLICT (store, external_id) DO UPDATE SET
+           subscription_id = excluded.subscription_id,
+           product_id = excluded.product_id,
+           environment = excluded.environment,
+           purchase_token = COALESCE(excluded.purchase_token, store_subscriptions.purchase_token),
+           latest_transaction_id = COALESCE(excluded.latest_transaction_id, store_subscriptions.latest_transaction_id),
+           consumption_consent = CASE
+             WHEN ? IS NOT NULL THEN ?
+             ELSE store_subscriptions.consumption_consent
+           END,
+           app_account_token = CASE
+             WHEN ? = 1 AND excluded.app_account_token IS NOT NULL THEN excluded.app_account_token
+             ELSE COALESCE(store_subscriptions.app_account_token, excluded.app_account_token)
+           END,
+           account_secret_hash = CASE
+             WHEN ? = 1 THEN excluded.account_secret_hash
+             ELSE COALESCE(store_subscriptions.account_secret_hash, excluded.account_secret_hash)
+           END,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(
+        input.store,
+        input.externalId,
+        input.subscriptionId,
+        input.productId,
+        input.environment,
+        input.purchaseToken ?? null,
+        input.latestTransactionId ?? null,
+        consentValue,
+        normalizedAccountToken,
+        normalizedSecretHash,
+        input.now,
+        input.now,
+        input.consumptionConsent === undefined ? null : consentValue,
+        consentValue,
+        replaceTokenFlag,
+        replaceSecretFlag,
+      );
+
+    const statements: SqlStatement[] = [upsertStmt];
+    if (input.replaceAccountSecret) {
+      statements.push(
+        this.#db
+          .prepare(
+            `UPDATE store_subscriptions
+             SET account_secret_hash = ?, updated_at = ?
+             WHERE subscription_id = ?`,
+          )
+          .bind(normalizedSecretHash, input.now, input.subscriptionId),
+      );
+    }
+    if (input.replaceAppAccountToken && normalizedAccountToken !== null) {
+      statements.push(
+        this.#db
+          .prepare(
+            `UPDATE store_subscriptions
+             SET app_account_token = ?, updated_at = ?
+             WHERE subscription_id = ?`,
+          )
+          .bind(normalizedAccountToken, input.now, input.subscriptionId),
+      );
+    }
+    if (statements.length === 1) {
+      await statements[0]!.run();
+    } else {
+      await this.#db.batch(statements);
+    }
+  }
+
+  /**
+   * Marks an old store purchase token as retired after an upgrade/downgrade
+   * (`linkedPurchaseToken`), keeping its mapping to the canonical subscriptionId
+   * while clearing the old token so it cannot be replayed or overwrite the new plan.
+   */
+  async retireStoreSubscriptionToken(input: {
+    readonly accountSecretHash?: string;
+    readonly appAccountToken?: string;
+    readonly environment: "production" | "sandbox";
+    readonly now: number;
+    readonly oldExternalId: string;
+    readonly productId: string;
+    readonly replaceAccountSecret?: boolean;
+    readonly replaceAppAccountToken?: boolean;
+    readonly replacedByExternalId: string;
+    readonly store: "apple" | "google";
+    readonly subscriptionId: string;
+  }): Promise<void> {
+    const normalizedAccountToken = input.appAccountToken
+      ? input.appAccountToken.trim().toLowerCase()
+      : null;
+    const normalizedSecretHash = input.accountSecretHash
+      ? input.accountSecretHash.trim().toLowerCase()
+      : null;
+    const replaceTokenFlag = input.replaceAppAccountToken ? 1 : 0;
+    const replaceSecretFlag = input.replaceAccountSecret ? 1 : 0;
+    await this.#db
+      .prepare(
+        `INSERT INTO store_subscriptions (
+           store, external_id, subscription_id, product_id, environment,
+           purchase_token, latest_transaction_id, consumption_consent,
+           app_account_token, account_secret_hash, retired_at, replaced_by_external_id,
+           created_at, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (store, external_id) DO UPDATE SET
+           purchase_token = NULL,
+           retired_at = COALESCE(store_subscriptions.retired_at, excluded.retired_at),
+           replaced_by_external_id = COALESCE(store_subscriptions.replaced_by_external_id, excluded.replaced_by_external_id),
+           app_account_token = CASE
+             WHEN ? = 1 AND excluded.app_account_token IS NOT NULL THEN excluded.app_account_token
+             ELSE COALESCE(store_subscriptions.app_account_token, excluded.app_account_token)
+           END,
+           account_secret_hash = CASE
+             WHEN ? = 1 THEN excluded.account_secret_hash
+             ELSE COALESCE(store_subscriptions.account_secret_hash, excluded.account_secret_hash)
+           END,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(
+        input.store,
+        input.oldExternalId,
+        input.subscriptionId,
+        input.productId,
+        input.environment,
+        normalizedAccountToken,
+        normalizedSecretHash,
+        input.now,
+        input.replacedByExternalId,
+        input.now,
+        input.now,
+        replaceTokenFlag,
+        replaceSecretFlag,
+      )
+      .run();
+  }
+
+  async findStoreSubscription(
+    store: "apple" | "google",
+    externalId: string,
+  ): Promise<{
+    readonly accountSecretHash?: string;
+    readonly appAccountToken?: string;
+    readonly consumptionConsent: boolean;
+    readonly createdAt: number;
+    readonly environment: "production" | "sandbox";
+    readonly externalId: string;
+    readonly latestTransactionId?: string;
+    readonly productId: string;
+    readonly purchaseToken?: string;
+    readonly replacedByExternalId?: string;
+    readonly retiredAt?: number;
+    readonly store: "apple" | "google";
+    readonly subscriptionId: string;
+    readonly updatedAt: number;
+  } | null> {
+    const row = await this.#db
+      .prepare(
+        `SELECT store, external_id, subscription_id, product_id, environment,
+                purchase_token, latest_transaction_id, consumption_consent,
+                app_account_token, account_secret_hash, retired_at,
+                replaced_by_external_id, created_at, updated_at
+         FROM store_subscriptions
+         WHERE store = ? AND external_id = ?`,
+      )
+      .bind(store, externalId)
+      .first<{
+        account_secret_hash: string | null;
+        app_account_token: string | null;
+        consumption_consent: number;
+        created_at: number;
+        environment: string;
+        external_id: string;
+        latest_transaction_id: string | null;
+        product_id: string;
+        purchase_token: string | null;
+        replaced_by_external_id: string | null;
+        retired_at: number | null;
+        store: string;
+        subscription_id: string;
+        updated_at: number;
+      }>();
+    if (!row) return null;
+    return {
+      ...(row.account_secret_hash
+        ? { accountSecretHash: row.account_secret_hash }
+        : {}),
+      ...(row.app_account_token
+        ? { appAccountToken: row.app_account_token }
+        : {}),
+      consumptionConsent: row.consumption_consent === 1,
+      createdAt: row.created_at,
+      environment: row.environment === "sandbox" ? "sandbox" : "production",
+      externalId: row.external_id,
+      ...(row.latest_transaction_id
+        ? { latestTransactionId: row.latest_transaction_id }
+        : {}),
+      productId: row.product_id,
+      ...(row.purchase_token ? { purchaseToken: row.purchase_token } : {}),
+      ...(row.replaced_by_external_id
+        ? { replacedByExternalId: row.replaced_by_external_id }
+        : {}),
+      ...(row.retired_at !== null ? { retiredAt: row.retired_at } : {}),
+      store: row.store === "google" ? "google" : "apple",
+      subscriptionId: row.subscription_id,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async findStoreAccountSecretHashBySubscription(
+    subscriptionId: string,
+  ): Promise<string | undefined> {
+    const row = await this.#db
+      .prepare(
+        `SELECT account_secret_hash FROM store_subscriptions
+         WHERE subscription_id = ? AND account_secret_hash IS NOT NULL
+         LIMIT 1`,
+      )
+      .bind(subscriptionId)
+      .first<{ account_secret_hash: string }>();
+    return row?.account_secret_hash;
+  }
+
+  async saveStoreTransferCode(input: {
+    readonly codeHash: string;
+    readonly createdByDeviceId: string;
+    readonly expiresAt: number;
+    readonly now: number;
+    readonly subscriptionId: string;
+  }): Promise<void> {
+    await this.#db
+      .prepare("DELETE FROM store_transfer_codes WHERE expires_at <= ?")
+      .bind(input.now)
+      .run();
+    await this.#db
+      .prepare(
+        `INSERT INTO store_transfer_codes
+           (code_hash, subscription_id, created_by_device_id, created_at, expires_at, consumed_at)
+         VALUES (?, ?, ?, ?, ?, NULL)`,
+      )
+      .bind(
+        input.codeHash,
+        input.subscriptionId,
+        input.createdByDeviceId,
+        input.now,
+        input.expiresAt,
+      )
+      .run();
+  }
+
+  async hasValidStoreTransferCode(input: {
+    readonly codeHash: string;
+    readonly now: number;
+    readonly subscriptionId: string;
+  }): Promise<boolean> {
+    const row = await this.#db
+      .prepare(
+        `SELECT 1 AS found FROM store_transfer_codes
+         WHERE code_hash = ? AND subscription_id = ?
+           AND consumed_at IS NULL AND expires_at > ?`,
+      )
+      .bind(input.codeHash, input.subscriptionId, input.now)
+      .first<{ found: number }>();
+    return row !== null;
+  }
+
+  async consumeStoreTransferCode(input: {
+    readonly codeHash: string;
+    readonly now: number;
+    readonly subscriptionId: string;
+  }): Promise<boolean> {
+    const { meta } = await this.#db
+      .prepare(
+        `UPDATE store_transfer_codes
+         SET consumed_at = ?
+         WHERE code_hash = ? AND subscription_id = ?
+           AND consumed_at IS NULL AND expires_at > ?`,
+      )
+      .bind(input.now, input.codeHash, input.subscriptionId, input.now)
+      .run();
+    return meta.changes > 0;
+  }
+
+  async countRecentFailedStoreTransferAttempts(input: {
+    readonly now: number;
+    readonly subscriptionId: string;
+    readonly windowMs: number;
+  }): Promise<number> {
+    const cutoff = input.now - input.windowMs;
+    const row = await this.#db
+      .prepare(
+        `SELECT COUNT(*) AS attempts FROM store_transfer_code_attempts
+         WHERE subscription_id = ? AND attempted_at > ?`,
+      )
+      .bind(input.subscriptionId, cutoff)
+      .first<{ attempts: number }>();
+    return row?.attempts ?? 0;
+  }
+
+  async recordFailedStoreTransferAttempt(input: {
+    readonly now: number;
+    readonly subscriptionId: string;
+    readonly windowMs: number;
+  }): Promise<number> {
+    const cutoff = input.now - input.windowMs;
+    await this.#db.batch([
+      this.#db
+        .prepare(
+          `DELETE FROM store_transfer_code_attempts
+           WHERE attempted_at <= ?`,
+        )
+        .bind(cutoff),
+      this.#db
+        .prepare(
+          `INSERT INTO store_transfer_code_attempts
+             (subscription_id, attempted_at)
+           VALUES (?, ?)`,
+        )
+        .bind(input.subscriptionId, input.now),
+    ]);
+    return this.countRecentFailedStoreTransferAttempts(input);
+  }
+
+  async invalidateStoreTransferCodes(
+    subscriptionId: string,
+    now: number,
+  ): Promise<void> {
+    await this.#db
+      .prepare(
+        `UPDATE store_transfer_codes
+         SET consumed_at = ?
+         WHERE subscription_id = ? AND consumed_at IS NULL`,
+      )
+      .bind(now, subscriptionId)
+      .run();
+  }
+
+  /**
+   * Atomically moves a mobile subscription to a reinstalled device across
+   * concurrent requests and independent Worker isolates / DB handles:
+   * - Cross-worker D1 lease (`store_reclaim_leases`): rejects concurrent
+   *   different-phone reclaims immediately with `"in_progress"` (0 moves burned)
+   *   while serialising concurrent retries from the same `newDeviceId`.
+   * - Single atomic SQL batch (`reclaim_token`): decides sole-mobile ownership
+   *   and quota inside one transaction so same-phone retries consume strictly
+   *   0 extra moves (even when 0 remaining moves are left), while real moves
+   *   count 1 move and atomically replace credentials.
+   */
+  async reclaimMobileDevice(input: {
+    readonly accountSecretHash?: string;
+    readonly appAccountToken?: string;
+    readonly maxReclaims: number;
+    readonly newDeviceId: string;
+    readonly now: number;
+    readonly replaceAppAccountToken?: boolean;
+    readonly subscriptionId: string;
+    readonly windowMs: number;
+  }): Promise<ReclaimMobileDeviceResult> {
+    const inFlightMap = getInFlightReclaimsMap(this.#db);
+    for (;;) {
+      const active = inFlightMap.get(input.subscriptionId);
+      if (!active) break;
+      if (active.deviceId !== input.newDeviceId) {
+        return "in_progress";
+      }
+      await active.done;
+    }
+
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const claim: InFlightReclaim = { deviceId: input.newDeviceId, done };
+    inFlightMap.set(input.subscriptionId, claim);
+
+    const leaseToken = randomUUID();
+    let leaseAcquired = false;
+
+    const tryInsertLease = async () => {
+      const leaseExpiresAt = input.now + RECLAIM_LEASE_TTL_MS;
+      try {
+        return await this.#db
+          .prepare(
+            `INSERT INTO store_reclaim_leases
+               (subscription_id, holder_device_id, lease_token, expires_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (subscription_id) DO UPDATE SET
+               holder_device_id = excluded.holder_device_id,
+               lease_token = excluded.lease_token,
+               expires_at = excluded.expires_at
+             WHERE store_reclaim_leases.expires_at <= ?`,
+          )
+          .bind(
+            input.subscriptionId,
+            input.newDeviceId,
+            leaseToken,
+            leaseExpiresAt,
+            input.now,
+          )
+          .run();
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (!/no such table:\s*store_reclaim_leases/iu.test(msg)) {
+          throw error;
+        }
+        await ensureStoreReclaimSchema(this.#db);
+        return this.#db
+          .prepare(
+            `INSERT INTO store_reclaim_leases
+               (subscription_id, holder_device_id, lease_token, expires_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (subscription_id) DO UPDATE SET
+               holder_device_id = excluded.holder_device_id,
+               lease_token = excluded.lease_token,
+               expires_at = excluded.expires_at
+             WHERE store_reclaim_leases.expires_at <= ?`,
+          )
+          .bind(
+            input.subscriptionId,
+            input.newDeviceId,
+            leaseToken,
+            leaseExpiresAt,
+            input.now,
+          )
+          .run();
+      }
+    };
+
+    try {
+      for (let poll = 0; poll < MAX_SAME_DEVICE_LEASE_POLLS; poll += 1) {
+        const leaseAttempt = await tryInsertLease();
+        if (leaseAttempt.meta.changes > 0) {
+          leaseAcquired = true;
+          break;
+        }
+
+        const existingLease = await this.#db
+          .prepare(
+            `SELECT holder_device_id, expires_at
+             FROM store_reclaim_leases
+             WHERE subscription_id = ?`,
+          )
+          .bind(input.subscriptionId)
+          .first<{ expires_at: number; holder_device_id: string }>();
+
+        if (existingLease) {
+          if (
+            existingLease.expires_at > input.now &&
+            existingLease.holder_device_id !== input.newDeviceId
+          ) {
+            return "in_progress";
+          }
+          if (
+            existingLease.expires_at > input.now &&
+            existingLease.holder_device_id === input.newDeviceId
+          ) {
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, SAME_DEVICE_LEASE_POLL_MS);
+            });
+            continue;
+          }
+          continue;
+        }
+
+        // The competing lease holder released its row between INSERT and SELECT.
+        // If `newDeviceId` is now the sole mobile device, it was a same-phone
+        // request that just finished; otherwise another phone held the lease.
+        const { results: currentMobiles } = await this.#db
+          .prepare(
+            `SELECT device_id FROM devices
+             WHERE subscription_id = ? AND device_kind = 'mobile'`,
+          )
+          .bind(input.subscriptionId)
+          .all<{ device_id: string }>();
+        if (
+          currentMobiles.length === 1 &&
+          currentMobiles[0]!.device_id === input.newDeviceId
+        ) {
+          continue;
+        }
+        return "in_progress";
+      }
+
+      if (!leaseAcquired) {
+        return "in_progress";
+      }
+
+      const normalizedSecretHash = input.accountSecretHash
+        ? input.accountSecretHash.trim().toLowerCase()
+        : null;
+      const normalizedAccountToken = input.appAccountToken
+        ? input.appAccountToken.trim().toLowerCase()
+        : null;
+      const replaceTokenFlag = input.replaceAppAccountToken ? 1 : 0;
+      const cutoff = input.now - input.windowMs;
+      const reclaimToken = randomUUID();
+
+      const buildReclaimBatch = () => [
+        this.#db
+          .prepare(
+            `INSERT INTO store_device_reclaims
+               (subscription_id, new_device_id, reclaimed_at, reclaim_token)
+             SELECT ?, ?, ?, ?
+             WHERE ? >= 1
+               AND NOT (
+                 (SELECT COUNT(*) FROM devices WHERE subscription_id = ? AND device_kind = 'mobile') = 1
+                 AND EXISTS (
+                   SELECT 1 FROM devices
+                   WHERE subscription_id = ? AND device_kind = 'mobile' AND device_id = ?
+                 )
+               )
+               AND (
+                 SELECT COUNT(*) FROM store_device_reclaims
+                 WHERE subscription_id = ? AND reclaimed_at >= ?
+               ) < ?`,
+          )
+          .bind(
+            input.subscriptionId,
+            input.newDeviceId,
+            input.now,
+            reclaimToken,
+            input.maxReclaims,
+            input.subscriptionId,
+            input.subscriptionId,
+            input.newDeviceId,
+            input.subscriptionId,
+            cutoff,
+            input.maxReclaims,
+          ),
+        this.#db
+          .prepare(
+            `DELETE FROM devices
+             WHERE subscription_id = ?
+               AND device_kind = 'mobile'
+               AND device_id <> ?
+               AND (
+                 EXISTS (
+                   SELECT 1 FROM store_device_reclaims
+                   WHERE subscription_id = ? AND reclaim_token = ?
+                 )
+                 OR (
+                   (SELECT COUNT(*) FROM devices WHERE subscription_id = ? AND device_kind = 'mobile') = 1
+                   AND EXISTS (
+                     SELECT 1 FROM devices
+                     WHERE subscription_id = ? AND device_kind = 'mobile' AND device_id = ?
+                   )
+                 )
+               )`,
+          )
+          .bind(
+            input.subscriptionId,
+            input.newDeviceId,
+            input.subscriptionId,
+            reclaimToken,
+            input.subscriptionId,
+            input.subscriptionId,
+            input.newDeviceId,
+          ),
+        this.#db
+          .prepare(
+            `INSERT INTO devices (subscription_id, device_id, added_at, device_kind)
+             SELECT ?, ?, ?, 'mobile'
+             WHERE (
+               EXISTS (
+                 SELECT 1 FROM store_device_reclaims
+                 WHERE subscription_id = ? AND reclaim_token = ?
+               )
+               OR (
+                 (SELECT COUNT(*) FROM devices WHERE subscription_id = ? AND device_kind = 'mobile') = 1
+                 AND EXISTS (
+                   SELECT 1 FROM devices
+                   WHERE subscription_id = ? AND device_kind = 'mobile' AND device_id = ?
+                 )
+               )
+             )
+             ON CONFLICT (subscription_id, device_id) DO UPDATE SET
+               added_at = CASE
+                 WHEN EXISTS (
+                   SELECT 1 FROM store_device_reclaims
+                   WHERE subscription_id = ? AND reclaim_token = ?
+                 ) THEN excluded.added_at
+                 ELSE devices.added_at
+               END,
+               device_kind = 'mobile'`,
+          )
+          .bind(
+            input.subscriptionId,
+            input.newDeviceId,
+            input.now,
+            input.subscriptionId,
+            reclaimToken,
+            input.subscriptionId,
+            input.subscriptionId,
+            input.newDeviceId,
+            input.subscriptionId,
+            reclaimToken,
+          ),
+        this.#db
+          .prepare(
+            `UPDATE store_subscriptions
+             SET account_secret_hash = CASE
+                   WHEN EXISTS (
+                     SELECT 1 FROM store_device_reclaims
+                     WHERE subscription_id = ? AND reclaim_token = ?
+                   ) THEN ?
+                   ELSE COALESCE(?, account_secret_hash)
+                 END,
+                 app_account_token = CASE
+                   WHEN ? = 1 AND ? IS NOT NULL THEN ?
+                   WHEN EXISTS (
+                     SELECT 1 FROM store_device_reclaims
+                     WHERE subscription_id = ? AND reclaim_token = ?
+                   ) THEN app_account_token
+                   ELSE COALESCE(app_account_token, ?)
+                 END,
+                 updated_at = CASE
+                   WHEN EXISTS (
+                     SELECT 1 FROM store_device_reclaims
+                     WHERE subscription_id = ? AND reclaim_token = ?
+                   ) OR ? IS NOT NULL OR ? IS NOT NULL
+                     THEN ?
+                   ELSE updated_at
+                 END
+             WHERE subscription_id = ?
+               AND (
+                 EXISTS (
+                   SELECT 1 FROM store_device_reclaims
+                   WHERE subscription_id = ? AND reclaim_token = ?
+                 )
+                 OR (
+                   (SELECT COUNT(*) FROM devices WHERE subscription_id = ? AND device_kind = 'mobile') = 1
+                   AND EXISTS (
+                     SELECT 1 FROM devices
+                     WHERE subscription_id = ? AND device_kind = 'mobile' AND device_id = ?
+                   )
+                 )
+               )`,
+          )
+          .bind(
+            input.subscriptionId,
+            reclaimToken,
+            normalizedSecretHash,
+            normalizedSecretHash,
+            replaceTokenFlag,
+            normalizedAccountToken,
+            normalizedAccountToken,
+            input.subscriptionId,
+            reclaimToken,
+            normalizedAccountToken,
+            input.subscriptionId,
+            reclaimToken,
+            normalizedSecretHash,
+            normalizedAccountToken,
+            input.now,
+            input.subscriptionId,
+            input.subscriptionId,
+            reclaimToken,
+            input.subscriptionId,
+            input.subscriptionId,
+            input.newDeviceId,
+          ),
+      ];
+
+      let batchResults: readonly {
+        readonly meta: { readonly changes: number };
+      }[];
+      try {
+        batchResults = await this.#db.batch(buildReclaimBatch());
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (
+          !/(?:no column named|no such column:)\s*reclaim_token/iu.test(msg)
+        ) {
+          throw error;
+        }
+        await ensureStoreReclaimSchema(this.#db);
+        batchResults = await this.#db.batch(buildReclaimBatch());
+      }
+
+      return batchResults[0]?.meta.changes === 1 ||
+        (batchResults[2]?.meta.changes ?? 0) >= 1
+        ? "ok"
+        : "limit_reached";
+    } finally {
+      if (leaseAcquired) {
+        await this.#db
+          .prepare(
+            `DELETE FROM store_reclaim_leases
+             WHERE (subscription_id = ? AND lease_token = ?)
+                OR expires_at <= ?`,
+          )
+          .bind(input.subscriptionId, leaseToken, input.now)
+          .run()
+          .catch(() => undefined);
+      }
+      if (inFlightMap.get(input.subscriptionId) === claim) {
+        inFlightMap.delete(input.subscriptionId);
+      }
+      release();
+    }
+  }
+
+  /**
+   * Atomically claims an owner subscription alert deduplication key so
+   * concurrent or retried webhook deliveries emit strictly one alert, while
+   * pruning entries older than 90 days.
+   */
+  async claimOwnerAlertEvent(
+    dedupKey: string,
+    nowMs: number,
+  ): Promise<boolean> {
+    await this.#ensureOwnerAlertEventsTable();
+    const cutoff = nowMs - OWNER_ALERT_RETENTION_MS;
+    await this.#db
+      .prepare("DELETE FROM owner_alert_events WHERE sent_at < ?")
+      .bind(cutoff)
+      .run();
+    const { meta } = await this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO owner_alert_events (dedup_key, sent_at)
+         VALUES (?, ?)`,
+      )
+      .bind(dedupKey, nowMs)
+      .run();
+    return meta.changes === 1;
+  }
+
+  /**
+   * Clears a previously recorded owner subscription alert deduplication key
+   * (for example when a subscriber re-enables renewal after cancelling within
+   * the same billing period, so a subsequent second cancellation alerts again).
+   */
+  async clearOwnerAlertEvent(dedupKey: string): Promise<void> {
+    await this.#ensureOwnerAlertEventsTable();
+    await this.#db
+      .prepare("DELETE FROM owner_alert_events WHERE dedup_key = ?")
+      .bind(dedupKey)
+      .run();
+  }
+
+  /**
+   * Returns strictly aggregate non-PII adoption metrics across Stripe, Apple
+   * App Store, and Google Play (excluding sandbox mobile store records).
+   * 7-day free-tier stats are read exclusively from the hash-free
+   * `free_daily_totals` table so hashed IP/device counters never persist past 2 days.
+   */
+  async internalStats(input: {
+    readonly globalFreeHash?: string;
+    readonly globalSearchHash?: string;
+    readonly latePaymentMs: number;
+    readonly nowMs: number;
+  }): Promise<InternalBillingStatsV1> {
+    const DAY_MS = 24 * 60 * 60_000;
+    const minDayKey = Math.floor(input.nowMs / DAY_MS) - 6;
+
+    await this.#ensureFreeDailyTotalsTable();
+
+    const [subRows, deviceRows, freeTotalsRow] = await Promise.all([
+      this.#db
+        .prepare(
+          `SELECT
+             s.plan AS plan,
+             CASE
+               WHEN EXISTS (
+                 SELECT 1 FROM store_subscriptions ss
+                 WHERE ss.subscription_id = s.id AND ss.store = 'apple'
+               ) OR s.id LIKE 'apple\\_%' ESCAPE '\\'
+                 THEN 'apple'
+               WHEN EXISTS (
+                 SELECT 1 FROM store_subscriptions ss
+                 WHERE ss.subscription_id = s.id AND ss.store = 'google'
+               ) OR s.id LIKE 'google\\_%' ESCAPE '\\'
+                 THEN 'google'
+               ELSE 'stripe'
+             END AS store,
+             COUNT(*) AS count,
+             COALESCE(SUM(s.seats), 0) AS seats
+           FROM subscriptions s
+           WHERE s.status IN ('active', 'trialing', 'past_due')
+             AND s.paid_through + ? > ?
+             AND NOT (
+               s.id LIKE 'apple\\_sandbox\\_%' ESCAPE '\\'
+               OR s.customer_id LIKE 'apple\\_sandbox:%' ESCAPE '\\'
+               OR EXISTS (
+                 SELECT 1 FROM store_subscriptions ss
+                 WHERE ss.subscription_id = s.id AND ss.environment = 'sandbox'
+               )
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM revoked_subscriptions r
+               WHERE r.subscription_id = s.id
+                 AND (s.paid_through <= r.revoked_through OR ? <= r.revoked_through)
+             )
+           GROUP BY s.plan, store`,
+        )
+        .bind(input.latePaymentMs, input.nowMs, input.nowMs)
+        .all<{
+          count: number;
+          plan: string;
+          seats: number;
+          store: string;
+        }>(),
+      this.#db
+        .prepare(
+          `SELECT
+             COALESCE(d.device_kind, 'computer') AS kind,
+             COUNT(*) AS count
+           FROM devices d
+           INNER JOIN subscriptions s ON s.id = d.subscription_id
+           WHERE s.status IN ('active', 'trialing', 'past_due')
+             AND s.paid_through + ? > ?
+             AND NOT (
+               s.id LIKE 'apple\\_sandbox\\_%' ESCAPE '\\'
+               OR s.customer_id LIKE 'apple\\_sandbox:%' ESCAPE '\\'
+               OR EXISTS (
+                 SELECT 1 FROM store_subscriptions ss
+                 WHERE ss.subscription_id = s.id AND ss.environment = 'sandbox'
+               )
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM revoked_subscriptions r
+               WHERE r.subscription_id = s.id
+                 AND (s.paid_through <= r.revoked_through OR ? <= r.revoked_through)
+             )
+           GROUP BY COALESCE(d.device_kind, 'computer')`,
+        )
+        .bind(input.latePaymentMs, input.nowMs, input.nowMs)
+        .all<{ count: number; kind: string }>(),
+      this.#db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(requests), 0) AS requests,
+             COALESCE(SUM(unique_subjects), 0) AS unique_subjects
+           FROM free_daily_totals
+           WHERE day_key >= ?`,
+        )
+        .bind(minDayKey)
+        .first<{ requests: number; unique_subjects: number }>(),
+    ]);
+
+    const byPlan: Record<
+      PaidPlanIdV1,
+      { apple: number; google: number; stripe: number; total: number }
+    > = {
+      business: { apple: 0, google: 0, stripe: 0, total: 0 },
+      cloud_sync: { apple: 0, google: 0, stripe: 0, total: 0 },
+      pro: { apple: 0, google: 0, stripe: 0, total: 0 },
+      professional: { apple: 0, google: 0, stripe: 0, total: 0 },
+    };
+
+    let totalActiveSeats = 0;
+    for (const row of subRows.results) {
+      const count = Number(row.count ?? 0);
+      const seats = Number(row.seats ?? 0);
+      totalActiveSeats += seats;
+      if (Object.hasOwn(byPlan, row.plan)) {
+        const bucket = byPlan[row.plan as PaidPlanIdV1];
+        if (row.store === "apple") {
+          bucket.apple += count;
+        } else if (row.store === "google") {
+          bucket.google += count;
+        } else {
+          bucket.stripe += count;
+        }
+        bucket.total += count;
+      }
+    }
+
+    let computerDevices = 0;
+    let mobileDevices = 0;
+    for (const row of deviceRows.results) {
+      const count = Number(row.count ?? 0);
+      if (row.kind === "mobile") {
+        mobileDevices += count;
+      } else {
+        computerDevices += count;
+      }
+    }
+
+    return {
+      activeDevices: {
+        computer: computerDevices,
+        mobile: mobileDevices,
+        total: computerDevices + mobileDevices,
+      },
+      activeSubscriptionsByPlanAndStore: byPlan,
+      freeTierRequests7d: Number(freeTotalsRow?.requests ?? 0),
+      freeTierUniqueSubjects7d: Number(freeTotalsRow?.unique_subjects ?? 0),
+      generatedAt: new Date(input.nowMs).toISOString(),
+      totalActiveSeats,
+    };
+  }
+
+  async recordStoreRefundHistory(input: {
+    readonly expiresDate?: number;
+    readonly externalId: string;
+    readonly id: string;
+    readonly reason: string;
+    readonly recordedAt: number;
+    readonly revoked: boolean;
+    readonly store: "apple" | "google";
+    readonly subscriptionId: string;
+    readonly transactionId?: string;
+  }): Promise<void> {
+    await this.#db
+      .prepare(
+        `INSERT INTO store_refund_history (
+           id, store, subscription_id, external_id, transaction_id,
+           expires_date, reason, revoked, recorded_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO NOTHING`,
+      )
+      .bind(
+        input.id,
+        input.store,
+        input.subscriptionId,
+        input.externalId,
+        input.transactionId ?? null,
+        input.expiresDate ?? null,
+        input.reason,
+        input.revoked ? 1 : 0,
+        input.recordedAt,
+      )
+      .run();
+  }
+
+  async listStoreRefundHistory(subscriptionId: string): Promise<
+    readonly {
+      readonly expiresDate?: number;
+      readonly externalId: string;
+      readonly id: string;
+      readonly reason: string;
+      readonly recordedAt: number;
+      readonly revoked: boolean;
+      readonly store: "apple" | "google";
+      readonly subscriptionId: string;
+      readonly transactionId?: string;
+    }[]
+  > {
+    const { results } = await this.#db
+      .prepare(
+        `SELECT id, store, subscription_id, external_id, transaction_id,
+                expires_date, reason, revoked, recorded_at
+         FROM store_refund_history
+         WHERE subscription_id = ?
+         ORDER BY recorded_at ASC, id ASC`,
+      )
+      .bind(subscriptionId)
+      .all<{
+        expires_date: number | null;
+        external_id: string;
+        id: string;
+        reason: string;
+        recorded_at: number;
+        revoked: number;
+        store: string;
+        subscription_id: string;
+        transaction_id: string | null;
+      }>();
+    return results.map((row) => ({
+      ...(row.expires_date !== null ? { expiresDate: row.expires_date } : {}),
+      externalId: row.external_id,
+      id: row.id,
+      reason: row.reason,
+      recordedAt: row.recorded_at,
+      revoked: row.revoked === 1,
+      store: row.store === "google" ? "google" : "apple",
+      subscriptionId: row.subscription_id,
+      ...(row.transaction_id ? { transactionId: row.transaction_id } : {}),
+    }));
+  }
+
+  async updateStoreConsumptionConsent(input: {
+    readonly consumptionConsent: boolean;
+    readonly now: number;
+    readonly store: "apple" | "google";
+    readonly subscriptionId: string;
+  }): Promise<boolean> {
+    const { meta } = await this.#db
+      .prepare(
+        `UPDATE store_subscriptions
+         SET consumption_consent = ?, updated_at = ?
+         WHERE store = ? AND subscription_id = ?`,
+      )
+      .bind(
+        input.consumptionConsent ? 1 : 0,
+        input.now,
+        input.store,
+        input.subscriptionId,
+      )
+      .run();
+    return meta.changes > 0;
+  }
+
+  /**
+   * Claims a store webhook event for exclusive processing (`in_progress`).
+   * - `"claimed"`: caller owns processing and MUST call either
+   *   `completeStoreWebhookEvent` on success or `releaseStoreWebhookEvent` on failure.
+   * - `"completed"`: already finished earlier (safe idempotent duplicate).
+   * - `"in_progress"`: another worker currently holds a fresh lease; caller
+   *   should return a retryable error (503) rather than acknowledging early.
+   */
+  async beginStoreWebhookEvent(
+    store: "apple" | "google",
+    eventId: string,
+    nowMs: number,
+    leaseMs = 60_000,
+  ): Promise<"claimed" | "completed" | "in_progress"> {
+    const inserted = await this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO store_webhook_events
+           (store, event_id, status, received_at, updated_at)
+         VALUES (?, ?, 'in_progress', ?, ?)`,
+      )
+      .bind(store, eventId, nowMs, nowMs)
+      .run();
+    if (inserted.meta.changes > 0) return "claimed";
+
+    const existing = await this.#db
+      .prepare(
+        `SELECT status, updated_at FROM store_webhook_events
+         WHERE store = ? AND event_id = ?`,
+      )
+      .bind(store, eventId)
+      .first<{ status: string; updated_at: number }>();
+    if (!existing) {
+      // Deleted concurrently after a failure; retry claim once.
+      const retry = await this.#db
+        .prepare(
+          `INSERT OR IGNORE INTO store_webhook_events
+             (store, event_id, status, received_at, updated_at)
+           VALUES (?, ?, 'in_progress', ?, ?)`,
+        )
+        .bind(store, eventId, nowMs, nowMs)
+        .run();
+      return retry.meta.changes > 0 ? "claimed" : "in_progress";
+    }
+    if (existing.status === "completed") return "completed";
+    if (existing.updated_at + leaseMs <= nowMs) {
+      const reclaimed = await this.#db
+        .prepare(
+          `UPDATE store_webhook_events
+           SET updated_at = ?
+           WHERE store = ? AND event_id = ?
+             AND status = 'in_progress'
+             AND updated_at = ?`,
+        )
+        .bind(nowMs, store, eventId, existing.updated_at)
+        .run();
+      if (reclaimed.meta.changes > 0) return "claimed";
+    }
+    return "in_progress";
+  }
+
+  async completeStoreWebhookEvent(
+    store: "apple" | "google",
+    eventId: string,
+    completedAt: number,
+  ): Promise<void> {
+    await this.#db
+      .prepare(
+        `UPDATE store_webhook_events
+         SET status = 'completed', updated_at = ?
+         WHERE store = ? AND event_id = ?`,
+      )
+      .bind(completedAt, store, eventId)
+      .run();
+  }
+
+  async releaseStoreWebhookEvent(
+    store: "apple" | "google",
+    eventId: string,
+  ): Promise<void> {
+    await this.#db
+      .prepare(
+        `DELETE FROM store_webhook_events
+         WHERE store = ? AND event_id = ? AND status = 'in_progress'`,
+      )
+      .bind(store, eventId)
+      .run();
+  }
+
+  async revokeStoreSubscription(input: {
+    readonly eventAt?: string;
+    readonly now: number;
+    readonly reason: string;
+    readonly revokedThrough: number;
+    readonly subscriptionId: string;
+  }): Promise<void> {
+    const eventIso = input.eventAt ?? new Date(input.now).toISOString();
+    await this.#db.batch([
+      this.#db
+        .prepare(
+          `INSERT INTO revoked_subscriptions (subscription_id, revoked_through, reason, revoked_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT (subscription_id) DO UPDATE SET
+             revoked_through = MAX(revoked_subscriptions.revoked_through, excluded.revoked_through),
+             reason = excluded.reason,
+             revoked_at = excluded.revoked_at`,
+        )
+        .bind(
+          input.subscriptionId,
+          input.revokedThrough,
+          input.reason,
+          input.now,
+        ),
+      this.#db
+        .prepare(
+          `UPDATE subscriptions
+           SET status = 'canceled',
+               paid_through = MIN(paid_through, ?),
+               event_at = CASE WHEN ? > event_at THEN ? ELSE event_at END
+           WHERE id = ?`,
+        )
+        .bind(input.now, eventIso, eventIso, input.subscriptionId),
+    ]);
+  }
+
+  /**
+   * Handles Apple `REFUND_REVERSED`: clears the revocation for the reversed
+   * period and restores active access if `expiresDate > now`.
+   */
+  async restoreReversedStoreRefund(input: {
+    readonly allowanceMicroUsd?: number;
+    readonly customerId: string;
+    readonly eventAt: string;
+    readonly expiresDate: number;
+    readonly now: number;
+    readonly plan: PaidPlanIdV1;
+    readonly priceId: string;
+    readonly subscriptionId: string;
+  }): Promise<boolean> {
+    const existingSub = await this.#db
+      .prepare("SELECT event_at FROM subscriptions WHERE id = ?")
+      .bind(input.subscriptionId)
+      .first<{ event_at: string }>();
+    // Never let an out-of-order older REFUND_REVERSED undo a newer REFUND or update.
+    if (existingSub && input.eventAt < existingSub.event_at) {
+      return false;
+    }
+
+    const revoked = await this.#db
+      .prepare(
+        "SELECT revoked_through FROM revoked_subscriptions WHERE subscription_id = ?",
+      )
+      .bind(input.subscriptionId)
+      .first<{ revoked_through: number }>();
+
+    // Never clear a revocation belonging to a strictly newer future period.
+    if (
+      revoked &&
+      revoked.revoked_through > Math.max(input.expiresDate, input.now) + 60_000
+    ) {
+      return false;
+    }
+
+    const shouldRestoreAccess = input.expiresDate > input.now;
+    const statements: SqlStatement[] = [];
+    if (revoked) {
+      statements.push(
+        this.#db
+          .prepare(
+            "DELETE FROM revoked_subscriptions WHERE subscription_id = ?",
+          )
+          .bind(input.subscriptionId),
+      );
+    }
+    if (shouldRestoreAccess) {
+      statements.push(
+        this.#db
+          .prepare(
+            `INSERT INTO subscriptions
+               (id, claim_hash, customer_id, plan, seats, status, paid_through, event_at, cycle_anchor, price_id, allowance_micro_usd)
+             VALUES (?, NULL, ?, ?, 1, 'active', ?, ?, NULL, ?, ?)
+             ON CONFLICT (id) DO UPDATE SET
+               customer_id = excluded.customer_id,
+               plan = excluded.plan,
+               seats = excluded.seats,
+               status = 'active',
+               paid_through = MAX(subscriptions.paid_through, excluded.paid_through),
+               event_at = excluded.event_at,
+               price_id = COALESCE(excluded.price_id, subscriptions.price_id),
+               allowance_micro_usd = CASE
+                 WHEN excluded.plan <> subscriptions.plan OR excluded.seats <> subscriptions.seats
+                   THEN excluded.allowance_micro_usd
+                 ELSE COALESCE(subscriptions.allowance_micro_usd, excluded.allowance_micro_usd)
+               END
+             WHERE excluded.event_at >= subscriptions.event_at`,
+          )
+          .bind(
+            input.subscriptionId,
+            input.customerId,
+            input.plan,
+            input.expiresDate,
+            input.eventAt,
+            input.priceId,
+            input.allowanceMicroUsd ?? null,
+          ),
+      );
+    }
+    if (statements.length > 0) {
+      await this.#db.batch(statements);
+    }
+    return shouldRestoreAccess;
   }
 }

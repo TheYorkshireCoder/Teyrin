@@ -777,7 +777,7 @@ test("free pass enforces IP mint limit, IP spend cap, global daily cap, and outp
   assert.equal(globalBlocked.status, 429);
   assert.equal(await refusal(globalBlocked), "free_shared_pool_exhausted");
 
-  // Insert a stale row from 3 days earlier and confirm a paying subscriber's overflow request succeeds AND prunes it.
+  // Insert a stale row from 3 days earlier (beyond the 2-day IP-hash retention limit) and confirm a paying subscriber's overflow request succeeds AND prunes it.
   const staleHash = createHash("sha256")
     .update("ip:stale-test", "utf8")
     .digest("hex");
@@ -1121,4 +1121,183 @@ test("E09: non-retryable 4xx on lone supplier stops at 1 attempt and partial SSE
   await resStream.text().catch(() => undefined);
   await partialStream.settled();
   assert.equal(streamCalls, 1);
+});
+
+test("POST /v1/chat/completions cleanly passes OpenAI tool-calling loops and vision image_url parts for deepseek-v4.1-flash and kimi-k3.1-pro", async () => {
+  const sampleTools = [
+    {
+      function: {
+        description: "Search public web pages with a short sanitised query.",
+        name: "web_search",
+        parameters: {
+          properties: { query: { type: "string" } },
+          required: ["query"],
+          type: "object",
+        },
+      },
+      type: "function",
+    },
+    {
+      function: {
+        description: "Check weather forecast for a named place.",
+        name: "weather_check",
+        parameters: {
+          properties: {
+            location: { type: "string" },
+            tomorrow: { type: "boolean" },
+          },
+          required: ["location"],
+          type: "object",
+        },
+      },
+      type: "function",
+    },
+  ];
+  const jpegDataUrl = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/";
+
+  for (const model of ["deepseek-v4.1-flash", "kimi-k3.1-pro"] as const) {
+    const toolCallStream = () =>
+      sse(
+        {
+          choices: [
+            {
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    function: {
+                      arguments: '{"location":"Gibside","tomorrow":true}',
+                      name: "weather_check",
+                    },
+                    id: "call_weather_1",
+                    index: 0,
+                    type: "function",
+                  },
+                ],
+              },
+              finish_reason: null,
+              index: 0,
+            },
+          ],
+        },
+        {
+          choices: [{ delta: {}, finish_reason: "tool_calls", index: 0 }],
+          usage: { completion_tokens: 40, prompt_tokens: 500 },
+        },
+      );
+
+    const { ask, sent, settled, used } = setUp({
+      answer: toolCallStream,
+      withFireworksMock: true,
+    });
+
+    const multiStepMessages = [
+      { content: "You are a helpful mobile assistant.", role: "system" },
+      {
+        content: [
+          {
+            text: "What is in this screenshot and what is the weather?",
+            type: "text",
+          },
+          {
+            image_url: { detail: "high", url: jpegDataUrl },
+            type: "image_url",
+          },
+        ],
+        role: "user",
+      },
+      {
+        content: null,
+        role: "assistant",
+        tool_calls: [
+          {
+            function: {
+              arguments: '{"query":"Back Market MacBook Air M2 price UK"}',
+              name: "web_search",
+            },
+            id: "call_search_1",
+            type: "function",
+          },
+        ],
+      },
+      {
+        content: JSON.stringify({
+          results: [{ snippet: "£629 refurbished", title: "MacBook Air M2" }],
+        }),
+        name: "web_search",
+        role: "tool",
+        tool_call_id: "call_search_1",
+      },
+    ];
+
+    const res = await ask({
+      messages: multiStepMessages,
+      model,
+      parallel_tool_calls: true,
+      tool_choice: "auto",
+      tools: sampleTools,
+    });
+    assert.equal(res.status, 200, model);
+    const bodyText = await res.text();
+    assert.match(bodyText, /call_weather_1/u);
+    assert.match(bodyText, /weather_check/u);
+    assert.match(bodyText, /"finish_reason":"tool_calls"/u);
+    await settled();
+    assert.ok(used() > 0, `${model} should settle usage cost`);
+
+    const forwarded = sent[0]!.input;
+    assert.deepEqual(forwarded["tools"], sampleTools);
+    assert.equal(forwarded["tool_choice"], "auto");
+    assert.equal(forwarded["parallel_tool_calls"], true);
+    assert.deepEqual(forwarded["messages"], multiStepMessages);
+
+    // Function-specific object tool_choice is also preserved intact.
+    const forcedChoice = {
+      function: { name: "weather_check" },
+      type: "function",
+    };
+    const resForced = await ask({
+      messages: multiStepMessages,
+      model,
+      tool_choice: forcedChoice,
+      tools: sampleTools,
+    });
+    assert.equal(resForced.status, 200, `${model} forced tool_choice`);
+    await resForced.text();
+    await settled();
+    assert.deepEqual(sent[1]!.input["tool_choice"], forcedChoice);
+  }
+
+  // Validation rejects malformed tool messages, invalid tool specs, and empty image data URLs.
+  const { ask, refusal } = setUp({ withFireworksMock: true });
+  const missingToolCallId = await ask({
+    messages: [
+      { content: "hi", role: "user" },
+      { content: "result", role: "tool" },
+    ],
+    model: FLASH,
+    tools: sampleTools,
+  });
+  assert.equal(missingToolCallId.status, 400);
+  assert.equal(await refusal(missingToolCallId), "bad_request");
+
+  const badTools = await ask({
+    messages: [{ content: "hi", role: "user" }],
+    model: FLASH,
+    tools: ["not-an-object"],
+  });
+  assert.equal(badTools.status, 400);
+
+  const emptyBase64Img = await ask({
+    messages: [
+      {
+        content: [
+          { image_url: { url: "data:image/png;base64," }, type: "image_url" },
+        ],
+        role: "user",
+      },
+    ],
+    model: FLASH,
+  });
+  assert.equal(emptyBase64Img.status, 400);
 });

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new_chat"
+        android:shortcutShortLabel="@string/shortcut_new_chat_short"
+        android:shortcutLongLabel="@string/shortcut_new_chat_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="teyrin://new-chat"
+            android:targetPackage="com.teyrin.companion"
+            android:targetClass="com.teyrin.companion.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="voice_chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_voice"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="teyrin://voice"
+            android:targetPackage="com.teyrin.companion"
+            android:targetClass="com.teyrin.companion.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="camera_ask"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_camera"
+        android:shortcutShortLabel="@string/shortcut_camera_short"
+        android:shortcutLongLabel="@string/shortcut_camera_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="teyrin://camera"
+            android:targetPackage="com.teyrin.companion"
+            android:targetClass="com.teyrin.companion.MainActivity" />
+    </shortcut>
+</shortcuts>

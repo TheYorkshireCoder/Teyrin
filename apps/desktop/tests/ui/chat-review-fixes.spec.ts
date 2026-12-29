@@ -1031,3 +1031,64 @@ test("Chat starts in General, links a folder explicitly, and starts or opens pro
     )
     .toBe(null);
 });
+
+test("Smaller Point #6 UI: WeatherCard replaces rain icons below 20% rain chance with cloud icons and leads with Mostly dry", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const conv = {
+      id: "conv-dry-weather",
+      title: "Alnwick Weather",
+      pinned: false,
+      updatedAt: "2026-12-29T15:00:00.000Z",
+      messages: [
+        { id: "u-1", role: "user", content: "What's the weather in Alnwick?" },
+        {
+          id: "a-1",
+          role: "assistant",
+          content: [
+            "Mostly dry through the day in Alnwick.",
+            "",
+            "```teyrin-weather",
+            JSON.stringify({
+              bestWindow: "Mostly dry through the day",
+              dateLabel: "Tomorrow · Wed 30 Dec",
+              hourly: [
+                { icon: "rain", rainPct: 0, tempC: 6, time: "09:00" },
+                { icon: "rain", rainPct: 11, tempC: 7, time: "10:00" },
+              ],
+              location: "Alnwick, England",
+              summary: "Rain · up to 11% rain chance",
+              tempRangeC: "3–8°C",
+              windSummary: "Wind ~14 km/h",
+            }),
+            "```",
+          ].join("\n"),
+        },
+      ],
+      runs: [],
+    };
+    Object.defineProperty(window, "teyrin", {
+      configurable: true,
+      value: {
+        chat: {
+          getConversation: async () => conv,
+          listConversations: async () => [conv],
+        },
+      },
+    });
+  });
+
+  await page.goto("/");
+  await page
+    .getByRole("button", { exact: true, name: "Alnwick Weather" })
+    .click();
+
+  const card = page.locator(".weather-card");
+  await expect(card).toBeVisible();
+  await expect(card.locator(".weather-card__summary")).toHaveText(
+    "Mostly dry · up to 11% rain chance",
+  );
+  await expect(card.locator(".weather-card__svg--rain")).toHaveCount(0);
+  await expect(card.locator(".weather-card__svg--cloud")).toHaveCount(3);
+});

@@ -346,9 +346,9 @@ export function localCliDefaultModelFor(id: LocalCliProviderId): string {
 }
 
 /**
- * Returns the fastest curated model for a subscription-backed CLI provider,
- * strictly driven by metadata (`tier === "fast"`) with zero brand preference.
- * Never alters `opencode-cli` or non-subscription engines.
+ * Returns the fastest curated or discovered model for a subscription-backed
+ * CLI provider, strictly driven by metadata (`tier === "fast"`) with zero
+ * brand preference. Never alters `opencode-cli` or non-subscription engines.
  */
 export function localCliFastModelFor(
   id: LocalCliProviderId,
@@ -360,7 +360,46 @@ export function localCliFastModelFor(
       entry.tier === "fast" &&
       (!permittedModels || permittedModels.includes(entry.id)),
   );
-  return candidate?.id;
+  if (candidate) return candidate.id;
+  if (!permittedModels) return undefined;
+  const defaultSentinel = LOCAL_CLI_META[id].defaultModel;
+  return permittedModels.find(
+    (modelId) =>
+      modelId !== defaultSentinel &&
+      inferModelTier({
+        isSubscription: true,
+        model: modelId,
+        providerId: id,
+      }) === "fast",
+  );
+}
+
+/**
+ * True when `modelId` belongs to the fast tier for `providerId` (covering both
+ * curated CLI slugs such as `haiku` and resolved versioned model IDs such as
+ * `claude-haiku-4-5-20251001` or `gemini-2.5-flash`).
+ */
+export function isFastTierModelV1(
+  providerId: string,
+  modelId: string,
+): boolean {
+  const curated = localCliModelSpecFor(providerId, modelId);
+  if (curated) return curated.tier === "fast";
+  return (
+    inferModelTier({
+      isSubscription: isSubscriptionBackedCliProvider(providerId),
+      model: modelId,
+      providerId,
+    }) === "fast"
+  );
+}
+
+/** Non-sensitive 2-bucket model tier for timing telemetry (`"fast" | "strong"`). */
+export function classifyModelTierForTelemetry(
+  providerId: string,
+  modelId: string,
+): "fast" | "strong" {
+  return isFastTierModelV1(providerId, modelId) ? "fast" : "strong";
 }
 
 export function localCliModelsFor(

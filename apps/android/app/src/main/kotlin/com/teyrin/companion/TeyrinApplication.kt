@@ -1,6 +1,7 @@
 package com.teyrin.companion
 
 import android.app.Application
+import com.google.firebase.messaging.FirebaseMessaging
 import com.teyrin.companion.data.AndroidLocationContextProvider
 import com.teyrin.companion.data.ApprovalItemDto
 import com.teyrin.companion.data.BriefingSummaryDto
@@ -72,6 +73,17 @@ class TeyrinApplication : Application() {
             locationSource = AndroidLocationContextProvider(this),
         )
         repository.start()
+
+        if (BuildConfig.CLOUD_PUSH_CONFIGURED) {
+            runCatching {
+                FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                    val clean = token?.trim().orEmpty()
+                    if (clean.isNotEmpty()) {
+                        repository.registerPushDeviceToken(clean)
+                    }
+                }
+            }
+        }
 
         appScope.launch {
             repository.uiState

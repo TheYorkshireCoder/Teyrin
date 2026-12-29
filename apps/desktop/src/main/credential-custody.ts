@@ -1,3 +1,5 @@
+import type { CloudConnectorTokenAuthorityV1 } from "./cloud-connector-token-vault.js";
+
 /**
  * Connect once, re-wrap per grant.
  *
@@ -129,7 +131,16 @@ export class GitHubCustody
   extends DualVaultCustody<GitHubCredentialVaultLike>
   implements GitHubBrokerLike
 {
+  readonly #cloudTokenAuthority?: CloudConnectorTokenAuthorityV1;
   readonly #kinds = new Map<string, GitHubKind>();
+
+  constructor(
+    vaults: CredentialVaultPair<GitHubCredentialVaultLike>,
+    cloudTokenAuthority?: CloudConnectorTokenAuthorityV1,
+  ) {
+    super(vaults);
+    this.#cloudTokenAuthority = cloudTokenAuthority;
+  }
 
   async storeGitHubCredential(input: GitHubStoreInput): Promise<void> {
     this.#kinds.set(input.connectionId, input.credentialKind);
@@ -146,6 +157,20 @@ export class GitHubCustody
     // the older projected token is what previously forced an unnecessary sign
     // in every eight hours.
     await this.vaults.workspace.issueGitHubAccessToken(input);
+    const promotedId =
+      await this.#cloudTokenAuthority?.resolvePromotedConnectorId({
+        connectorId: "github",
+      });
+    if (promotedId && this.#cloudTokenAuthority) {
+      const cloud = await this.#cloudTokenAuthority.getAccessToken(promotedId);
+      // Omit `refreshToken` so GitHubConnector never calls GitHub's refresh
+      // endpoint locally with a stale local refresh token while promoted.
+      return {
+        accessToken: cloud.accessToken,
+        credentialKind: "device_access_token",
+        expiresAt: cloud.expiresAt,
+      };
+    }
     return this.vaults.account.issueGitHubAccessToken(input);
   }
 
@@ -157,10 +182,27 @@ export class GitHubCustody
    * discovery; content reads continue through `issueGitHubAccessToken`, which
    * first requires this workspace's cryptographic projection.
    */
-  issueGitHubDiscoveryAccessToken(input: {
+  async issueGitHubDiscoveryAccessToken(input: {
     readonly connectionId: string;
   }): Promise<GitHubTokenRecord> {
+    const promotedId =
+      await this.#cloudTokenAuthority?.resolvePromotedConnectorId({
+        connectorId: "github",
+      });
+    if (promotedId && this.#cloudTokenAuthority) {
+      const cloud = await this.#cloudTokenAuthority.getAccessToken(promotedId);
+      return {
+        accessToken: cloud.accessToken,
+        credentialKind: "device_access_token",
+        expiresAt: cloud.expiresAt,
+      };
+    }
     return this.vaults.account.issueGitHubAccessToken(input);
+  }
+
+  /** Reads the raw local account credential without cloud redirection (for handback/metadata). */
+  readLocalAccountCredential(connectionId: string): Promise<GitHubTokenRecord> {
+    return this.vaults.account.issueGitHubAccessToken({ connectionId });
   }
 
   async revokeGitHubCredential(connectionId: string): Promise<void> {

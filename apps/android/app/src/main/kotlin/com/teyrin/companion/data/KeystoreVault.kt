@@ -36,6 +36,43 @@ data class ScopedPendingSyncRecordV1(
 )
 
 @Serializable
+data class ConversationSecurityStateV1(
+    val hasUntrustedExternalContent: Boolean = false,
+    val hasPrivateConnectorData: Boolean = false,
+    val allowedFetchUrls: Set<String> = emptySet(),
+)
+
+@Serializable
+data class PersonalMemoryEntryV1(
+    val id: String,
+    val slot: String,
+    val category: String = "profile",
+    val text: String,
+    val updatedAt: String,
+    val deleted: Boolean = false,
+    val status: String = STATUS_ACTIVE,
+    val sourceConversationId: String? = null,
+) {
+    val isActive: Boolean get() = !deleted && status == STATUS_ACTIVE
+    val isPendingConfirmation: Boolean get() = !deleted && status == STATUS_PENDING_CONFIRMATION
+
+    companion object {
+        const val STATUS_ACTIVE = "active"
+        const val STATUS_PENDING_CONFIRMATION = "pending_confirmation"
+    }
+}
+
+@Serializable
+data class StandaloneProjectV1(
+    val projectId: String,
+    val name: String,
+    val instructions: String = "",
+    val conversationIds: List<String> = emptyList(),
+    val updatedAt: String,
+    val deleted: Boolean = false,
+)
+
+@Serializable
 data class CloudAccountVaultV1(
     val deviceId: String = UUID.randomUUID().toString(),
     val billingUrl: String = OkHttpDirectAiClient.DEFAULT_BILLING_URL,
@@ -47,6 +84,7 @@ data class CloudAccountVaultV1(
     val freePassToken: String? = null,
     val freePassEnabled: Boolean = false,
     val recoveryKey: String? = null,
+    val recoveryKeySharedWithOtherDevices: Boolean = false,
     val syncEnabled: Boolean = false,
     val syncCursor: Long = 0L,
     val lastSyncedAt: String? = null,
@@ -59,11 +97,74 @@ data class CloudAccountVaultV1(
     val pendingSyncRecords: List<SyncPlaintextRecordDto> = emptyList(),
     val pendingSyncByVault: Map<String, List<ScopedPendingSyncRecordV1>> = emptyMap(),
     val preferCloudChat: Boolean = false,
+    val cloudWebSearchEnabled: Boolean = true,
+    val storeSubscriptionOrigin: String? = null,
+    val storeProductId: String? = null,
+    val lastGooglePurchaseToken: String? = null,
+    val consumptionConsent: Boolean = false,
+    val googleWorkspaceIsolatedConversationIds: Set<String> = emptySet(),
+    val conversationSecurityStates: Map<String, ConversationSecurityStateV1> = emptyMap(),
+    val personalMemories: List<PersonalMemoryEntryV1> = emptyList(),
+    val standaloneProjects: List<StandaloneProjectV1> = emptyList(),
+    val pushDeviceToken: String? = null,
+    val personalOwnerSecret: String = CloudSyncCrypto.generateRandomHexSecret(32),
+    val storeAccountToken: String = UUID.randomUUID().toString().lowercase(),
+    val storeAccountSecret: String = CloudSyncCrypto.generateRandomHexSecret(32),
 ) {
     fun hasAnyDirectAi(): Boolean =
         !licenceToken.isNullOrBlank() ||
             (freePassEnabled && !freePassToken.isNullOrBlank()) ||
             providerApiKeys.isNotEmpty()
+
+    fun ensureSecuritySecrets(): CloudAccountVaultV1 {
+        val ownerSecret = personalOwnerSecret.trim().ifEmpty { CloudSyncCrypto.generateRandomHexSecret(32) }
+        val accountToken = storeAccountToken.trim().lowercase().ifEmpty { UUID.randomUUID().toString().lowercase() }
+        val accountSecret = storeAccountSecret.trim().ifEmpty { CloudSyncCrypto.generateRandomHexSecret(32) }
+        return if (
+            ownerSecret == personalOwnerSecret &&
+            accountToken == storeAccountToken &&
+            accountSecret == storeAccountSecret
+        ) {
+            this
+        } else {
+            copy(
+                personalOwnerSecret = ownerSecret,
+                storeAccountToken = accountToken,
+                storeAccountSecret = accountSecret,
+            )
+        }
+    }
+
+    fun resolvedOwnerId(): String =
+        CloudSyncCrypto.deriveOwnerId(
+            recoveryKey = recoveryKey,
+            personalOwnerSecret = personalOwnerSecret.ifBlank { deviceId },
+        )
+
+    fun resolvedStoreAccountSecret(): String =
+        CloudSyncCrypto.deriveStoreAccountSecret(
+            recoveryKey = recoveryKey,
+            persistedStoreAccountSecret = storeAccountSecret,
+        )
+
+    /**
+     * Ensures a Recovery Key exists BEFORE Google Play purchase verification or device reclaim so
+     * the very first `accountSecret` sent to billing ALREADY matches the Recovery Key (preventing
+     * second-phone restore `403 account_mismatch`). Returns the updated vault and the newly
+     * generated Recovery Key (or null if one already existed).
+     */
+    fun ensureRecoveryKeyForStorePurchase(): Pair<CloudAccountVaultV1, String?> {
+        val ensured = ensureSecuritySecrets()
+        return if (ensured.recoveryKey.isNullOrBlank()) {
+            val generated = CloudSyncCrypto.generateRecoveryKey()
+            ensured.copy(
+                recoveryKey = generated,
+                recoveryKeySharedWithOtherDevices = false,
+            ) to generated
+        } else {
+            ensured to null
+        }
+    }
 }
 
 interface CompanionCredentialStore {
@@ -200,9 +301,15 @@ class KeystoreVault(context: Context) : CompanionCredentialStore {
         if (blob != null) {
             runCatching {
                 json.decodeFromString<CloudAccountVaultV1>(decrypt(blob))
-            }.getOrNull()?.let { return it }
+            }.getOrNull()?.let { loaded ->
+                val ensured = loaded.ensureSecuritySecrets()
+                if (ensured != loaded) {
+                    saveCloudAccount(ensured)
+                }
+                return ensured
+            }
         }
-        val initial = CloudAccountVaultV1()
+        val initial = CloudAccountVaultV1().ensureSecuritySecrets()
         saveCloudAccount(initial)
         return initial
     }

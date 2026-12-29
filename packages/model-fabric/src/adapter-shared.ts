@@ -42,6 +42,18 @@ export interface ProviderInvocationOptionsV1 {
   readonly maxPromptTokens?: number;
   readonly maxWallClockMs?: number;
   readonly signal?: AbortSignal;
+  /**
+   * Optional per-request thinking-only stall timeout in milliseconds for
+   * local Ollama Qwen 3 / Qwen 3.5 models.
+   * - Pass `0` to disable thinking-stall abort/retry for coding, research,
+   *   or thorough turns where extended thinking is expected.
+   * - Pass a positive safe integer to override the stall timeout for a
+   *   single quick turn.
+   * - When omitted, high-effort turns (`reasoningEffort === "high"`) do
+   *   NOT arm the 20s thinking-stall abort; other turns use the adapter's
+   *   configured timeout.
+   */
+  readonly thinkingStallTimeoutMs?: number;
 }
 
 export interface ProviderRoute {
@@ -266,6 +278,15 @@ export function effectiveInvocationLimits(
         "Provider invocation " + name + " must be a positive integer.",
       );
     }
+  }
+  if (
+    options?.thinkingStallTimeoutMs !== undefined &&
+    (!Number.isSafeInteger(options.thinkingStallTimeoutMs) ||
+      options.thinkingStallTimeoutMs < 0)
+  ) {
+    throw new TypeError(
+      "Provider invocation thinkingStallTimeoutMs must be a non-negative integer.",
+    );
   }
   return {
     ...policyLimits,

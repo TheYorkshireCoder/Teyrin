@@ -383,14 +383,15 @@ export function ModelsSettingsTab({
   }
 
   async function configureResearch(
-    kind: "tavily" | "perplexity" | "firecrawl",
+    kind: "brave" | "tavily" | "perplexity" | "firecrawl",
   ) {
     const api = window.teyrin?.provider;
     if (!api) return;
     setSaving(true);
     setStatus(null);
     try {
-      if (kind === "tavily") await api.configureResearchTavily();
+      if (kind === "brave") await api.configureResearchBrave();
+      else if (kind === "tavily") await api.configureResearchTavily();
       else if (kind === "perplexity") await api.configureResearchPerplexity();
       else await api.configureResearchFirecrawl();
       const next = await api.getState();
@@ -973,6 +974,7 @@ export function ModelsSettingsTab({
               <ul aria-label="Web search keys" className="setting-items">
                 {(
                   [
+                    ["brave", "Brave Search"],
                     ["tavily", "Tavily"],
                     ["perplexity", "Perplexity"],
                     ["firecrawl", "Firecrawl"],

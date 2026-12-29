@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -52,6 +53,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,10 +61,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.teyrin.companion.data.CloudConnectorDto
 import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ConnectionItemDto
+import com.teyrin.companion.data.OkHttpCloudConnectorClient
 
 internal val CONNECTION_FILTERS = listOf(
     "all" to "All",
@@ -129,6 +135,10 @@ fun ConnectionsScreen(
     onTestConnection: (String) -> Unit,
     onRemoveConnection: (String) -> Unit,
     onOpenConnectionOnComputer: (String, String) -> Unit = { _, _ -> },
+    onRefreshCloudConnectors: () -> Unit = {},
+    onSaveCloudConnector: (String, String, String, String?, String?, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    onTestCloudConnector: (String) -> Unit = {},
+    onDeleteCloudConnector: (String) -> Unit = {},
     onDismissStatus: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -136,6 +146,17 @@ fun ConnectionsScreen(
     var activeFilter by remember { mutableStateOf("all") }
     var selectedConnectionId by remember { mutableStateOf<String?>(null) }
     var removeTarget by remember { mutableStateOf<ConnectionItemDto?>(null) }
+    var showAddCloudConnector by remember { mutableStateOf(false) }
+    var cloudKind by remember { mutableStateOf("github") }
+    var cloudName by remember { mutableStateOf("GitHub") }
+    var cloudEndpoint by remember { mutableStateOf("") }
+    var cloudSecret by remember { mutableStateOf("") }
+
+    LaunchedEffect(state.cloudPlanName) {
+        if (state.cloudPlanName != null) {
+            onRefreshCloudConnectors()
+        }
+    }
 
     val filtered = remember(state.connections, searchQuery, activeFilter) {
         filterConnections(state.connections, searchQuery, activeFilter)
@@ -242,6 +263,118 @@ fun ConnectionsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (!state.isDemoMode) {
+                    item(key = "cloud-connectors-section") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Cloud Connectors (Opt-In)",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Via Teyrin Cloud · Works when computers are off. Desktop tokens are never uploaded automatically.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (state.cloudPlanName != null) {
+                                        FilledTonalButton(
+                                            onClick = { showAddCloudConnector = true },
+                                            enabled = !state.cloudConnectorBusy,
+                                        ) {
+                                            Text("Add")
+                                        }
+                                    }
+                                }
+                                if (state.cloudPlanName == null) {
+                                    Text(
+                                        text = "Subscribe or activate a Teyrin plan in Settings to turn on opt-in Cloud Connectors.",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else if (state.cloudConnectors.isEmpty()) {
+                                    Text(
+                                        text = "No cloud connectors opted in yet. Add GitHub, Notion, Linear, Microsoft 365, Stripe, or a Remote HTTPS MCP server. Google Workspace stays Desktop-only until CASA Tier 2 clears.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    state.cloudConnectors.forEach { cc: CloudConnectorDto ->
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(cc.displayName, style = MaterialTheme.typography.titleSmall)
+                                                        Text(
+                                                            text = buildString {
+                                                                append(cc.executionBadge)
+                                                                if (cc.zdrRequired) append(" · ZDR models only")
+                                                                append(" · ${cc.tools.size} tools")
+                                                            },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                        )
+                                                    }
+                                                    Switch(
+                                                        checked = cc.enabled,
+                                                        onCheckedChange = { next ->
+                                                            onSaveCloudConnector(
+                                                                cc.connectorId,
+                                                                cc.providerKind,
+                                                                cc.displayName,
+                                                                cc.endpointUrl,
+                                                                null,
+                                                                next,
+                                                            )
+                                                        },
+                                                    )
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    OutlinedButton(
+                                                        onClick = { onTestCloudConnector(cc.connectorId) },
+                                                        enabled = !state.cloudConnectorBusy,
+                                                    ) { Text("Test") }
+                                                    TextButton(
+                                                        onClick = { onDeleteCloudConnector(cc.connectorId) },
+                                                        enabled = !state.cloudConnectorBusy,
+                                                    ) {
+                                                        Text("Remove", color = MaterialTheme.colorScheme.error)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (filtered.isEmpty()) {
                     item(key = "empty-connections") {
                         if (state.connectionState == com.teyrin.companion.data.ConnectionState.UNPAIRED && state.connections.isEmpty() && !state.isConnectionsLoading) {
@@ -291,6 +424,95 @@ fun ConnectionsScreen(
                 }
             }
         }
+    }
+
+    if (showAddCloudConnector) {
+        AlertDialog(
+            onDismissRequest = { showAddCloudConnector = false },
+            title = { Text("Add opt-in Cloud Connector") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Credentials are stored encrypted on Teyrin Cloud only for connectors you explicitly enable here. Write, send, and delete actions always require one-tap approval.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OkHttpCloudConnectorClient.AVAILABLE_CLOUD_PROVIDERS.forEach { option ->
+                            FilterChip(
+                                selected = cloudKind == option.kind,
+                                enabled = option.enabledForCloudOptIn,
+                                onClick = {
+                                    if (option.enabledForCloudOptIn) {
+                                        cloudKind = option.kind
+                                        cloudName = option.label.substringBefore(" (")
+                                    }
+                                },
+                                label = { Text(option.label.substringBefore(" (")) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = OkHttpCloudConnectorClient.GOOGLE_WORKSPACE_CASA_NOTICE,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = cloudName,
+                        onValueChange = { cloudName = it },
+                        label = { Text("Display name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (cloudKind == "remote_mcp") {
+                        OutlinedTextField(
+                            value = cloudEndpoint,
+                            onValueChange = { cloudEndpoint = it },
+                            label = { Text("Public HTTPS MCP URL") },
+                            placeholder = { Text("https://mcp.example.com/rpc") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = cloudSecret,
+                        onValueChange = { cloudSecret = it },
+                        label = { Text(if (cloudKind == "remote_mcp") "Bearer token (optional)" else "Access token") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val slug = cloudName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { cloudKind }
+                        onSaveCloudConnector(
+                            slug,
+                            cloudKind,
+                            cloudName.trim(),
+                            if (cloudKind == "remote_mcp") cloudEndpoint.trim() else null,
+                            cloudSecret.trim().takeIf { it.isNotBlank() },
+                            true,
+                        )
+                        cloudSecret = ""
+                        cloudEndpoint = ""
+                        showAddCloudConnector = false
+                    },
+                    enabled = cloudName.isNotBlank() &&
+                        (cloudKind != "remote_mcp" || cloudEndpoint.trim().startsWith("https://")),
+                ) {
+                    Text("Enable Via Teyrin Cloud")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddCloudConnector = false }) { Text("Cancel") }
+            },
+        )
     }
 
     if (selectedConnection != null) {

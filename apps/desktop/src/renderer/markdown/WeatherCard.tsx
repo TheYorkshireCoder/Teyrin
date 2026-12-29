@@ -63,6 +63,44 @@ function isWeatherIcon(value: unknown): value is WeatherIconKind {
   );
 }
 
+const LOW_RAIN_PROBABILITY_THRESHOLD_PCT = 20;
+const LEADING_RAIN_SUMMARY_RE =
+  /^(?:light\s+drizzle|heavy\s+drizzle|freezing\s+drizzle|drizzle|rain\s+showers?|light\s+rain|heavy\s+rain|freezing\s+rain|showers?|rain)\b/iu;
+
+function normalizeSlotIcon(
+  icon: WeatherIconKind,
+  rainPct: number,
+): WeatherIconKind {
+  return rainPct < LOW_RAIN_PROBABILITY_THRESHOLD_PCT && icon === "rain"
+    ? "cloud"
+    : icon;
+}
+
+function normalizeSummaryText(
+  summary: string,
+  maxHourlyRainPct: number,
+): string {
+  const trimmed = summary.trim();
+  if (!trimmed || maxHourlyRainPct >= LOW_RAIN_PROBABILITY_THRESHOLD_PCT) {
+    return trimmed;
+  }
+  if (!LEADING_RAIN_SUMMARY_RE.test(trimmed)) {
+    return trimmed;
+  }
+  const mentionedPcts = [...trimmed.matchAll(/(\d{1,3})\s*%/gu)].map((m) =>
+    Number.parseInt(m[1]!, 10),
+  );
+  if (
+    mentionedPcts.some(
+      (pct) =>
+        Number.isFinite(pct) && pct >= LOW_RAIN_PROBABILITY_THRESHOLD_PCT,
+    )
+  ) {
+    return trimmed;
+  }
+  return trimmed.replace(LEADING_RAIN_SUMMARY_RE, "Mostly dry");
+}
+
 function parseWeatherCardData(raw: string): WeatherCardData | null {
   try {
     const parsed = JSON.parse(raw.trim()) as unknown;
@@ -94,9 +132,13 @@ function parseWeatherCardData(raw: string): WeatherCardData | null {
       ) {
         return null;
       }
+      const rainPct = Math.max(0, Math.min(100, Math.round(slot["rainPct"])));
+      const rawIcon = isWeatherIcon(slot["icon"])
+        ? slot["icon"]
+        : "partly_cloudy";
       hourly.push({
-        icon: isWeatherIcon(slot["icon"]) ? slot["icon"] : "partly_cloudy",
-        rainPct: Math.max(0, Math.min(100, Math.round(slot["rainPct"]))),
+        icon: normalizeSlotIcon(rawIcon, rainPct),
+        rainPct,
         tempC: Math.round(slot["tempC"]),
         time: slot["time"],
         ...(typeof slot["windKmh"] === "number" &&
@@ -110,6 +152,10 @@ function parseWeatherCardData(raw: string): WeatherCardData | null {
       });
     }
     if (hourly.length === 0) return null;
+    const maxHourlyRainPct = hourly.reduce(
+      (max, slot) => Math.max(max, slot.rainPct),
+      0,
+    );
     return {
       ...(typeof obj["bestWindow"] === "string" && obj["bestWindow"].trim()
         ? { bestWindow: obj["bestWindow"].trim() }
@@ -117,7 +163,7 @@ function parseWeatherCardData(raw: string): WeatherCardData | null {
       dateLabel: obj["dateLabel"],
       hourly,
       location: obj["location"],
-      summary: obj["summary"],
+      summary: normalizeSummaryText(obj["summary"], maxHourlyRainPct),
       tempRangeC: formatTemperatureRange(obj["tempRangeC"]),
       ...(typeof obj["windSummary"] === "string" && obj["windSummary"].trim()
         ? { windSummary: formatWindSummary(obj["windSummary"]) }

@@ -193,6 +193,29 @@ export async function connectMcpServer(
           redirect: "error",
         });
         if (response.status === 401) {
+          if (authOptions?.forceRefreshOAuthAccessToken) {
+            let refreshedToken: string | undefined;
+            try {
+              refreshedToken = await authOptions.forceRefreshOAuthAccessToken(
+                config.id,
+              );
+            } catch {
+              refreshedToken = undefined;
+            }
+            if (refreshedToken && refreshedToken !== accessToken) {
+              await response.body?.cancel().catch(() => undefined);
+              const retryHeaders = new Headers(init?.headers);
+              retryHeaders.set("Authorization", `Bearer ${refreshedToken}`);
+              const retryResponse = await baseFetch(input, {
+                ...init,
+                headers: retryHeaders,
+                redirect: "error",
+              });
+              if (retryResponse.status !== 401) {
+                return retryResponse;
+              }
+            }
+          }
           authOptions?.onUnauthorized?.(config.id);
           throw new McpOAuthReauthError(
             "The MCP server rejected your session. Sign in again to reconnect.",

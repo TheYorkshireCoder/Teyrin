@@ -19,7 +19,7 @@ internal const val MAX_INCOGNITO_ATTACHMENT_BYTES = 8 * 1024 * 1024
 // Allow room for compressible photos while bounding the provider's input stream.
 private const val MAX_SOURCE_BYTES = 32 * 1024 * 1024
 private const val TARGET_VISION_BYTES = 2_000_000
-private const val MAX_IMAGE_DIMENSION = 1600
+private const val MAX_IMAGE_DIMENSION = 1568
 private const val MAX_ANIMATED_GIF_BYTES = 4 * 1024 * 1024
 
 private val KNOWN_IMAGE_EXTENSIONS = setOf(
@@ -269,7 +269,7 @@ private fun decodeWithBitmapFactory(rawBytes: ByteArray): Bitmap? = runCatching 
 
 private fun encodeJpegUnderBudget(bitmap: Bitmap): ByteArray {
     var best = ByteArray(0)
-    for (quality in intArrayOf(86, 75, 62)) {
+    for (quality in intArrayOf(82, 72, 60)) {
         val out = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
         best = out.toByteArray()

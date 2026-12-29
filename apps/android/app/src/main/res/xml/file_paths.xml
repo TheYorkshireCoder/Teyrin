@@ -6,4 +6,10 @@
     <cache-path
         name="camera"
         path="camera/" />
+    <cache-path
+        name="generated_images"
+        path="generated_images/" />
+    <cache-path
+        name="exports"
+        path="exports/" />
 </paths>

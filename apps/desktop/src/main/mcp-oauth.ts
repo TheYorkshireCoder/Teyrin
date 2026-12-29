@@ -13,6 +13,8 @@ import { join } from "node:path";
 
 import type { SafeStorage } from "electron";
 
+import type { CloudConnectorOAuthBundleV1 } from "./cloud-connector-promotion.js";
+import type { CloudConnectorTokenAuthorityV1 } from "./cloud-connector-token-vault.js";
 import { startLoopbackOAuthReceiver } from "./oauth-callback.js";
 
 /**
@@ -90,6 +92,7 @@ export interface McpOAuthConnectInputV1 {
 
 export interface McpOAuthManagerOptionsV1 {
   readonly clientMetadataDocumentUrl?: string;
+  readonly cloudTokenAuthority?: CloudConnectorTokenAuthorityV1;
   readonly dnsLookup?: McpOAuthDnsLookupV1;
   readonly encryption?: McpOAuthEncryptionV1;
   readonly env?: NodeJS.ProcessEnv;
@@ -533,6 +536,7 @@ export async function registerDynamicMcpClient(input: {
  */
 export class McpOAuthManager {
   readonly #clientMetadataDocumentUrl?: string;
+  #cloudTokenAuthority?: CloudConnectorTokenAuthorityV1;
   readonly #dnsLookup?: McpOAuthDnsLookupV1;
   #encryption: McpOAuthEncryptionV1 | undefined;
   readonly #env?: NodeJS.ProcessEnv;
@@ -555,6 +559,7 @@ export class McpOAuthManager {
       options.clientMetadataDocumentUrl,
       options.env ?? process.env,
     );
+    this.#cloudTokenAuthority = options.cloudTokenAuthority;
     this.#dnsLookup = options.dnsLookup;
     this.#encryption = options.encryption;
     this.#fetchImplementation = options.fetchImplementation;
@@ -759,18 +764,59 @@ export class McpOAuthManager {
   }
 
   /**
-   * Returns a valid access token for an MCP server, transparently refreshing
-   * expiring tokens when a refresh token is stored. Marks the server
-   * `needs_reauth` cleanly if no token exists or refresh fails.
+   * Updates or injects the Single-Authority Cloud Token Vault handle used when
+   * an MCP OAuth server is promoted to Teyrin Cloud.
    */
-  async getValidAccessToken(serverId: string): Promise<string> {
+  setCloudTokenAuthority(
+    authority: CloudConnectorTokenAuthorityV1 | undefined,
+  ): void {
+    this.#cloudTokenAuthority = authority;
+  }
+
+  /**
+   * Returns a valid access token for an MCP server.
+   * - When promoted to Teyrin Cloud, fetches a short-lived access token
+   *   strictly via `POST /v1/cloud-connectors/:id/access-token` (cached until
+   *   60s before `expiresAt`, or forced via `forceRefresh: true` on HTTP 401)
+   *   and NEVER calls the upstream OAuth provider with a stale local refresh
+   *   token!
+   * - When not promoted, transparently refreshes expiring local tokens via the
+   *   stored OS-encrypted refresh token.
+   */
+  async getValidAccessToken(
+    serverId: string,
+    options?: { readonly forceRefresh?: boolean },
+  ): Promise<string> {
     const id = assertServerId(serverId);
+    const promotedConnectorId =
+      await this.#cloudTokenAuthority?.resolvePromotedConnectorId({
+        mcpServerId: id,
+      });
+    if (promotedConnectorId && this.#cloudTokenAuthority) {
+      try {
+        const cloudToken = await this.#cloudTokenAuthority.getAccessToken(
+          promotedConnectorId,
+          options,
+        );
+        this.#statuses.set(id, "connected");
+        return cloudToken.accessToken;
+      } catch {
+        this.#statuses.set(id, "needs_reauth");
+        throw new McpOAuthReauthError(
+          "Your cloud-connected MCP session could not be refreshed. Sign in again to reconnect.",
+        );
+      }
+    }
+
     const stored = await this.#loadTokens(id);
     if (!stored) {
       this.#statuses.set(id, "needs_reauth");
       throw new McpOAuthReauthError("Sign in to this MCP server to connect.");
     }
-    if (!isTokenExpiring(stored.expiresAt, this.#now())) {
+    if (
+      options?.forceRefresh !== true &&
+      !isTokenExpiring(stored.expiresAt, this.#now())
+    ) {
       this.#statuses.set(id, "connected");
       return stored.accessToken;
     }
@@ -789,6 +835,101 @@ export class McpOAuthManager {
     });
     this.#refreshInFlight.set(id, refreshPromise);
     return refreshPromise;
+  }
+
+  /**
+   * Main-process-only helper for Finding 4 `/demote` handback.
+   * Persists the latest rotated OAuth bundle handed back by Teyrin Cloud into
+   * OS `safeStorage` BEFORE the promoted flag is cleared so Desktop resumes
+   * local token refreshes seamlessly.
+   */
+  async importHandedBackOAuthBundle(
+    serverId: string,
+    bundle: CloudConnectorOAuthBundleV1,
+  ): Promise<boolean> {
+    const id = assertServerId(serverId);
+    const existing = await this.#loadTokens(id);
+    const accessToken = assertSecretToken(
+      bundle.accessToken.trim(),
+      "access token",
+    );
+    const clientId = bundle.clientId?.trim()
+      ? assertClientId(bundle.clientId.trim())
+      : existing?.clientId;
+    const tokenEndpoint = bundle.tokenEndpoint?.trim()
+      ? assertPublicHttpsUrlSync(
+          bundle.tokenEndpoint.trim(),
+          "Token endpoint",
+        ).toString()
+      : existing?.tokenEndpoint;
+    if (!clientId || !tokenEndpoint) {
+      return false;
+    }
+    const refreshToken = bundle.refreshToken?.trim()
+      ? assertSecretToken(bundle.refreshToken.trim(), "refresh token")
+      : existing?.refreshToken;
+    let expiresAt: string | undefined = existing?.expiresAt;
+    if (
+      typeof bundle.expiresAt === "number" &&
+      Number.isFinite(bundle.expiresAt)
+    ) {
+      expiresAt = new Date(bundle.expiresAt).toISOString();
+    } else if (
+      typeof bundle.expiresAt === "string" &&
+      bundle.expiresAt.trim() &&
+      Number.isFinite(Date.parse(bundle.expiresAt.trim()))
+    ) {
+      expiresAt = new Date(Date.parse(bundle.expiresAt.trim())).toISOString();
+    }
+    const scope = bundle.scope?.trim() || existing?.scope;
+    await this.#saveTokens(id, {
+      accessToken,
+      clientId,
+      ...(existing?.clientSecret
+        ? { clientSecret: existing.clientSecret }
+        : {}),
+      ...(expiresAt ? { expiresAt } : {}),
+      ...(refreshToken ? { refreshToken } : {}),
+      ...(scope ? { scope } : {}),
+      serverId: id,
+      tokenEndpoint,
+      ...(existing?.tokenEndpointAuthMethod
+        ? { tokenEndpointAuthMethod: existing.tokenEndpointAuthMethod }
+        : {}),
+    });
+    this.#statuses.set(id, "connected");
+    return true;
+  }
+
+  /**
+   * Main-process-only helper for explicit Phase B cloud connector promotion.
+   * Ensures the access token is fresh and returns the stored OAuth bundle for
+   * upload to Teyrin Cloud's Single-Authority Token Vault. Never exposed to the
+   * renderer.
+   */
+  async exportStoredOAuthBundle(serverId: string): Promise<
+    | {
+        readonly accessToken: string;
+        readonly clientId?: string;
+        readonly expiresAt?: string;
+        readonly refreshToken?: string;
+        readonly scope?: string;
+        readonly tokenEndpoint?: string;
+      }
+    | undefined
+  > {
+    const id = assertServerId(serverId);
+    const accessToken = await this.getValidAccessToken(id);
+    const stored = await this.#loadTokens(id);
+    if (!stored) return undefined;
+    return {
+      accessToken,
+      clientId: stored.clientId,
+      ...(stored.expiresAt ? { expiresAt: stored.expiresAt } : {}),
+      ...(stored.refreshToken ? { refreshToken: stored.refreshToken } : {}),
+      ...(stored.scope ? { scope: stored.scope } : {}),
+      tokenEndpoint: stored.tokenEndpoint,
+    };
   }
 
   /** Wipes stored OAuth tokens cleanly when a server is removed or disconnected. */

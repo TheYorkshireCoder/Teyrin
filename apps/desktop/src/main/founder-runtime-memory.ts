@@ -42,7 +42,10 @@ import {
 import { classifyUserPrompt } from "./prompt-classification.js";
 import {
   buildSandboxProjectInstructionsBundle,
+  classifyPersonalChatContextV1,
   highestDataClassification,
+  isHomeLocationOrStayMemoryRecord,
+  isHouseholdOrFamilyMemoryRecord,
   isMemoryRelevantToPrompt,
   isRecord,
   parseMemoryEditInput,
@@ -2043,6 +2046,72 @@ export function rtLoadLocalOnlyMemoryTexts(
   return texts;
 }
 
+const CORE_OWNER_PROFILE_PREDICATE_PREFIXES = [
+  "user.identity.",
+  "user.family.",
+  "user.household.",
+  "user.pet.",
+  "user.relationship.",
+  "user.profile.",
+  "user.preference.",
+  "user.diet.",
+  "user.allergy.",
+  "user.constraint.",
+  "user.work.",
+] as const;
+
+const OWNER_PROFILE_DEFAULT_MAX_CHARS = 1_800;
+const OWNER_PROFILE_MAX_RECORDS = 18;
+
+function hasCoreOwnerProfilePredicate(predicate: string): boolean {
+  const lower = predicate.toLowerCase();
+  return CORE_OWNER_PROFILE_PREDICATE_PREFIXES.some((prefix) =>
+    lower.startsWith(prefix),
+  );
+}
+
+function defaultOwnerProfilePriority(predicate: string): number {
+  const lower = predicate.toLowerCase();
+  if (lower.startsWith("user.identity.")) return 0;
+  if (
+    lower.startsWith("user.family.") ||
+    lower.startsWith("user.household.") ||
+    lower.startsWith("user.pet.") ||
+    lower.startsWith("user.relationship.")
+  ) {
+    return 1;
+  }
+  if (
+    lower === "user.profile.region" ||
+    lower.startsWith("user.profile.location") ||
+    lower.startsWith("user.profile.current_stay")
+  ) {
+    return 2;
+  }
+  if (lower.startsWith("user.diet.") || lower.startsWith("user.allergy.")) {
+    return 3;
+  }
+  if (lower.startsWith("user.constraint.")) return 4;
+  if (lower.startsWith("user.profile.")) return 5;
+  if (lower.startsWith("user.preference.")) return 6;
+  if (lower.startsWith("user.work.")) return 7;
+  return 8;
+}
+
+function everydayOwnerProfilePriority(record: {
+  readonly naturalLanguage: string;
+  readonly predicate: string;
+}): number {
+  if (isHouseholdOrFamilyMemoryRecord(record)) return 0;
+  if (isHomeLocationOrStayMemoryRecord(record)) return 1;
+  const lower = record.predicate.toLowerCase();
+  if (lower.startsWith("user.diet.") || lower.startsWith("user.allergy.")) {
+    return 2;
+  }
+  if (lower.startsWith("user.constraint.")) return 3;
+  return 4 + defaultOwnerProfilePriority(record.predicate);
+}
+
 export async function rtLoadRelevanceGatedMemoryForTurn(
   ctx: FounderRuntimeContext,
   options: {
@@ -2067,6 +2136,21 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
     (recordedHint !== undefined &&
       recordedHint.prompt === options.prompt &&
       recordedHint.withholdPersonalMemories === true);
+  const personalContextKind = classifyPersonalChatContextV1(
+    options.prompt,
+    options.recentMessages,
+    {
+      ...(options.activeCodeWorkspace !== undefined
+        ? { activeCodeWorkspace: options.activeCodeWorkspace }
+        : {}),
+      ...(options.codingSessionActive !== undefined
+        ? { codingSessionActive: options.codingSessionActive }
+        : {}),
+      ...(options.hasAttachedImages !== undefined
+        ? { hasAttachedImages: options.hasAttachedImages }
+        : {}),
+    },
+  );
 
   const recordPassesGate = (
     record: {
@@ -2211,28 +2295,145 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
             FounderMemoryEngine["synthesizeOwnerProfile"]
           >[2],
         ) => {
-          const card = target.synthesizeOwnerProfile(
+          // Validate access context and trigger temporal expiry inside the engine first.
+          const baseCard = target.synthesizeOwnerProfile(
             access,
             asOf,
             maxCharacters,
           );
-          if (!card) return undefined;
-          const relevantRecords = card.records.filter((record) =>
+          if (withholdPersonalMemories) return undefined;
+
+          const baseCardIds = new Set(
+            (baseCard?.records ?? []).map((record) => record.id),
+          );
+          const allTenantRecords =
+            typeof target.indexableRecords === "function"
+              ? target.indexableRecords(access.tenantId)
+              : typeof target.exportTenantState === "function"
+                ? target.exportTenantState(access.tenantId).records
+                : (baseCard?.records ?? []);
+
+          const asOfMs = Date.parse(asOf);
+          const isEverydayLifeTurn = personalContextKind === "everyday_life";
+
+          // Pull the full active, accessible, non-confidential candidate set BEFORE
+          // gating or length capping so imported work/coding memories cannot crowd
+          // out household, family, pet, or home-location memories.
+          const fullCandidates = allTenantRecords.filter((record) => {
+            if (record.tenantId !== access.tenantId) return false;
+            if (record.status !== "active") return false;
+            if (
+              record.scope.type !== "user_private" ||
+              record.scope.scopeId !== access.userId ||
+              record.scope.ownerUserId !== access.userId
+            ) {
+              return false;
+            }
+            // Never downgrade confidential/restricted records into the internal profile card (F01).
+            if (
+              record.sensitivity !== "public" &&
+              record.sensitivity !== "internal"
+            ) {
+              return false;
+            }
+            if (
+              !record.provenance.every(
+                (evidence) => evidence.permissionStatus !== "revoked",
+              )
+            ) {
+              return false;
+            }
+            if (
+              Number.isFinite(asOfMs) &&
+              ((record.validFrom && Date.parse(record.validFrom) > asOfMs) ||
+                (record.validTo && Date.parse(record.validTo) < asOfMs) ||
+                (record.expiresAt && Date.parse(record.expiresAt) <= asOfMs))
+            ) {
+              return false;
+            }
+
+            if (isEverydayLifeTurn) {
+              return (
+                isHouseholdOrFamilyMemoryRecord(record) ||
+                isHomeLocationOrStayMemoryRecord(record) ||
+                record.pinned === true ||
+                baseCardIds.has(record.id) ||
+                (hasCoreOwnerProfilePredicate(record.predicate) &&
+                  record.confidence >= 0.75)
+              );
+            }
+            return (
+              record.pinned === true ||
+              baseCardIds.has(record.id) ||
+              ((hasCoreOwnerProfilePredicate(record.predicate) ||
+                isHouseholdOrFamilyMemoryRecord(record) ||
+                isHomeLocationOrStayMemoryRecord(record)) &&
+                record.confidence >= 0.75)
+            );
+          });
+
+          const relevantRecords = fullCandidates.filter((record) =>
             recordPassesGate(record, options.prompt),
           );
           if (relevantRecords.length === 0) return undefined;
+
+          const ordered = [...relevantRecords].sort((left, right) => {
+            if (isEverydayLifeTurn) {
+              const priorityDiff =
+                everydayOwnerProfilePriority(left) -
+                everydayOwnerProfilePriority(right);
+              if (priorityDiff !== 0) return priorityDiff;
+            }
+            const pinDiff =
+              Number(right.pinned === true) - Number(left.pinned === true);
+            if (pinDiff !== 0) return pinDiff;
+            if (!isEverydayLifeTurn) {
+              const priorityDiff =
+                defaultOwnerProfilePriority(left.predicate) -
+                defaultOwnerProfilePriority(right.predicate);
+              if (priorityDiff !== 0) return priorityDiff;
+            }
+            if (right.confidence !== left.confidence) {
+              return right.confidence - left.confidence;
+            }
+            return (
+              right.updatedAt.localeCompare(left.updatedAt) ||
+              left.id.localeCompare(right.id)
+            );
+          });
+
+          const charBudget =
+            typeof maxCharacters === "number" &&
+            Number.isFinite(maxCharacters) &&
+            maxCharacters > 0
+              ? maxCharacters
+              : OWNER_PROFILE_DEFAULT_MAX_CHARS;
           const header =
             "Core Owner Profile (remembered facts about the person you are helping, not about you):";
-          const lines = [
-            header,
-            ...relevantRecords.map((record) => {
-              const prefix = record.pinned === true ? "- [Pinned] " : "- ";
-              const text = record.naturalLanguage.replace(/\s+/gu, " ").trim();
-              return `${prefix}${text}`;
-            }),
-          ];
+          const lines: string[] = [header];
+          const selected: typeof ordered = [];
+          let usedChars = header.length;
+
+          for (const record of ordered) {
+            const prefix = record.pinned === true ? "- [Pinned] " : "- ";
+            const text = record.naturalLanguage.replace(/\s+/gu, " ").trim();
+            if (!text) continue;
+            const line = `${prefix}${text}`;
+            if (
+              selected.length > 0 &&
+              usedChars + 1 + line.length > charBudget
+            ) {
+              continue;
+            }
+            lines.push(line);
+            selected.push(record);
+            usedChars += 1 + line.length;
+            if (selected.length >= OWNER_PROFILE_MAX_RECORDS) break;
+          }
+
+          if (selected.length === 0) return undefined;
           return {
-            records: relevantRecords,
+            records: selected,
             summary: lines.join("\n"),
           };
         };

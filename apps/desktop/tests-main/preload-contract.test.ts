@@ -685,4 +685,61 @@ test("Track 1 Goal Engine: Run-until-complete & Pause/Resume/Stop IPC contracts 
     mainSource,
     /secureHandle\(\s*"teyrin:orchestrate:steer",\s*"chat\.stream"/,
   );
+
+  // Wave 2 Phase D: zero-content phone wake alerts & 24/7 Cloud Briefings IPC
+  const cloudSyncIpcSource = await readFile(
+    resolve(process.cwd(), "src", "main", "main-ipc-cloud-sync.ts"),
+    "utf8",
+  );
+  for (const [methodName, channelName, capability] of [
+    [
+      "createDeviceTransferCode",
+      "teyrin:cloud-sync:create-device-transfer-code",
+      "workspace.configure",
+    ],
+    [
+      "setPhoneWakeAlerts",
+      "teyrin:cloud-sync:set-phone-wake-alerts",
+      "workspace.configure",
+    ],
+    [
+      "listCloudBriefings",
+      "teyrin:cloud-sync:list-cloud-briefings",
+      "workspace.read",
+    ],
+    [
+      "saveCloudBriefing",
+      "teyrin:cloud-sync:save-cloud-briefing",
+      "workspace.configure",
+    ],
+    [
+      "deleteCloudBriefing",
+      "teyrin:cloud-sync:delete-cloud-briefing",
+      "workspace.configure",
+    ],
+    [
+      "listCloudBriefingRuns",
+      "teyrin:cloud-sync:list-cloud-briefing-runs",
+      "workspace.read",
+    ],
+    [
+      "runCloudBriefingNow",
+      "teyrin:cloud-sync:run-cloud-briefing-now",
+      "workspace.configure",
+    ],
+    [
+      "pausePreviousVaultBriefings",
+      "teyrin:cloud-sync:pause-previous-briefings",
+      "workspace.configure",
+    ],
+  ] as const) {
+    assert.match(preloadSource, new RegExp(`${methodName}:`));
+    assert.match(preloadSource, new RegExp(channelName));
+    assert.match(
+      cloudSyncIpcSource,
+      new RegExp(
+        `secureHandle\\(\\s*"${channelName}",\\s*"${capability.replace(".", "\\.")}"`,
+      ),
+    );
+  }
 });

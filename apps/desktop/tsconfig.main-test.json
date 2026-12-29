@@ -397,12 +397,25 @@
     "tests-main/undo-and-git-hardening.test.ts",
     "tests-main/step-timing.test.ts",
     "src/main/cloud-sync-runtime.ts",
+    "src/main/cloud-connector-promotion.ts",
+    "src/main/cloud-connector-token-vault.ts",
+    "src/main/microsoft-cloud-token-broker.ts",
+    "src/main/cloud-push-client.ts",
+    "src/main/cloud-briefings-client.ts",
     "tests-main/cloud-sync-runtime.test.ts",
     "tests-main/cloud-sync-real-e2e.test.ts",
+    "tests-main/cloud-connector-promotion.test.ts",
+    "tests-main/cloud-connector-single-authority-e2e.test.ts",
+    "tests-main/cloud-push-client.test.ts",
+    "tests-main/cloud-briefings-client.test.ts",
+    "tests-main/cloud-sync-project-e2ee.test.ts",
     "src/renderer/hooks/main-shell-chrome-helpers.ts",
     "tests-main/main-shell-chrome.test.ts",
     "src/main/rich-answer-cards.ts",
     "src/main/place-images.ts",
-    "tests-main/everyday-chat-personal-intelligence.test.ts"
+    "tests-main/everyday-chat-personal-intelligence.test.ts",
+    "tests-main/everyday-household-memory-recall.test.ts",
+    "tests-main/everyday-speed-and-photos.test.ts",
+    "tests-main/messy-human-multiturn-stress.test.ts"
   ]
 }

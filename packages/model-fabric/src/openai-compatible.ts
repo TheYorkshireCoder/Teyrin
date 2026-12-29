@@ -42,7 +42,15 @@ import {
   type ProviderRoute,
   type WireToolNameCodec,
 } from "./adapter-shared.js";
-import { createOllamaChatFetch } from "./ollama-native-chat.js";
+import {
+  DEFAULT_OLLAMA_THINKING_STALL_TIMEOUT_MS,
+  OllamaThinkingStallError,
+  createOllamaChatFetch,
+  createThinkingStallGuard,
+  isOllamaQwen3ThinkingModel,
+  resolveRequestThinkingStallTimeoutMs,
+  resolveThinkingStallTimeoutMs,
+} from "./ollama-native-chat.js";
 import { createDirectAnthropicAdapter } from "./anthropic.js";
 import { createDirectGeminiAdapter } from "./gemini.js";
 import {
@@ -52,6 +60,7 @@ import {
 import { attachProviderReportedCostUsd } from "./usage-ledger.js";
 
 export {
+  DEFAULT_OLLAMA_THINKING_STALL_TIMEOUT_MS,
   estimateRequestTokens,
   estimateTextTokens,
   type BoundedProviderAdapterOptions,
@@ -122,6 +131,15 @@ export interface OpenAiCompatibleBoundedAdapterOptions extends BoundedProviderAd
   readonly extraHeaders?: () => Readonly<Record<string, string>> | undefined;
   /** For a local Ollama: how many tokens a model should hold for a chat. */
   readonly ollamaContextTokensFor?: (model: string) => number;
+  /**
+   * Optional thinking-only stall timeout in milliseconds for local Ollama
+   * Qwen 3 / Qwen 3.5 models. Defaults to 20,000 ms; when exceeded with zero
+   * answer content and zero tool calls on a quick/default turn, the stream
+   * aborts and retries once with thinking disabled (`reasoning_effort: "none"`
+   * / `think: false`). Pass `0` to disable; high-effort (`"high"`) turns and
+   * per-request `thinkingStallTimeoutMs: 0` invocations do not arm the abort.
+   */
+  readonly thinkingStallTimeoutMs?: number;
 }
 
 const GENERIC_LIMITS: ModelExecutionPolicyV2["limits"] = {
@@ -440,12 +458,40 @@ function providerToolOptions(
   };
 }
 
+function shouldDisableQwen3OllamaThinking(
+  request: ModelRequest,
+  endpoint: URL,
+  routeId: string,
+  forceDisableThinking = false,
+): boolean {
+  // Qwen 3 / Qwen 3.5 on Ollama defaults to thinking on. Disable thinking on:
+  // - tool turns (so small local contexts do not exhaust output tokens on
+  //   reasoning before emitting tool calls or the final answer),
+  // - quick everyday turns requesting lighter reasoning (`reasoningEffort: "low"`),
+  //   because Ollama's native `think` control is binary (`true` / `false`),
+  // - an automatic stall retry after a thinking-only stall timeout.
+  // Coding, research and thorough turns without tools (`reasoningEffort`
+  // omitted or `"high"`) preserve thinking.
+  if (
+    !isOllamaOpenAiCompatibleRoute(endpoint, routeId) ||
+    !isOllamaQwen3ThinkingModel(request.model)
+  ) {
+    return false;
+  }
+  return (
+    forceDisableThinking ||
+    Boolean(request.tools?.length) ||
+    request.reasoningEffort === "low"
+  );
+}
+
 function providerRequestBody(
   request: ModelRequest,
   extensions: Record<string, unknown>,
   endpoint: URL,
   routeId: string,
   codec: WireToolNameCodec,
+  options?: { readonly forceDisableThinking?: boolean },
 ): Record<string, unknown> {
   const cacheEnabled = request.promptCache?.enabled === true;
   const useCacheBreakpoints =
@@ -490,14 +536,22 @@ function providerRequestBody(
     cacheEnabled && takesPromptCacheKey(endpoint, routeId)
       ? { prompt_cache_key: request.promptCache?.key ?? request.taskId }
       : {};
-  // The Qwen3 tool loop needs output tokens for tool calls and the final
-  // answer. With thinking enabled, a small local context can spend them all
-  // producing reasoning and end without either, and Qwen3.5 can write its whole
-  // answer as reasoning and leave the reply empty.
-  const isQwen3OllamaToolTurn =
-    Boolean(request.tools?.length) &&
-    /^qwen3(?:\.\d+)?(?::|$)/iu.test(request.model) &&
-    isOllamaOpenAiCompatibleRoute(endpoint, routeId);
+  const disableQwen3OllamaThinking = shouldDisableQwen3OllamaThinking(
+    request,
+    endpoint,
+    routeId,
+    options?.forceDisableThinking === true,
+  );
+  const ollamaReasoningEffortExtension: Record<string, unknown> =
+    disableQwen3OllamaThinking
+      ? { reasoning_effort: "none" }
+      : isOllamaOpenAiCompatibleRoute(endpoint, routeId) &&
+          isOllamaQwen3ThinkingModel(request.model) &&
+          request.reasoningEffort === "high" &&
+          options?.forceDisableThinking !== true &&
+          !("reasoning_effort" in extensions)
+        ? { reasoning_effort: "high" }
+        : {};
 
   const isMistral =
     routeId === "mistral" ||
@@ -507,7 +561,7 @@ function providerRequestBody(
     messages,
     ...promptCacheExtensions,
     ...extensions,
-    ...(isQwen3OllamaToolTurn ? { reasoning_effort: "none" } : {}),
+    ...ollamaReasoningEffortExtension,
     ...openAiReasoning(endpoint, request),
     model: request.model,
     ...providerToolOptions(request, useCacheBreakpoints, codec),
@@ -1667,9 +1721,14 @@ async function assertNotJsonErrorResponse(
 function createAdapter(
   route: ProviderRoute,
   fetchImplementation: FetchImplementation,
+  adapterOptions?: { readonly thinkingStallTimeoutMs?: number },
 ): ProviderAdapter {
   const endpointUrl = ensureEndpoint(route.endpoint);
   const endpoint = endpointUrl.toString();
+  const configuredThinkingStallTimeoutMs = resolveThinkingStallTimeoutMs(
+    adapterOptions?.thinkingStallTimeoutMs,
+  );
+  const isOllamaRoute = isOllamaOpenAiCompatibleRoute(endpointUrl, route.id);
 
   return {
     route: { ...route, endpoint },
@@ -1680,6 +1739,12 @@ function createAdapter(
           "A request-scoped provider credential is required.",
         );
       }
+      const requestThinkingStallTimeoutMs =
+        resolveRequestThinkingStallTimeoutMs({
+          configuredTimeoutMs: configuredThinkingStallTimeoutMs,
+          invocationTimeoutMs: options?.thinkingStallTimeoutMs,
+          reasoningEffort: request.reasoningEffort,
+        });
 
       const codec = createWireToolNameCodec(request.tools, request.messages);
       const tokenLimitExtension: Record<string, unknown> =
@@ -1696,184 +1761,271 @@ function createAdapter(
                 : { max_tokens: capped };
             })()
           : {};
+      const isQwen3OllamaThinkingEnabled =
+        isOllamaRoute &&
+        isOllamaQwen3ThinkingModel(request.model) &&
+        !shouldDisableQwen3OllamaThinking(request, endpointUrl, route.id);
+      let startedEmitted = false;
 
-      const response = await fetchImplementation(endpoint, {
-        body: JSON.stringify(
-          providerRequestBody(
-            request,
-            tokenLimitExtension,
-            endpointUrl,
-            route.id,
-            codec,
-          ),
-        ),
-        headers: {
-          Authorization: "Bearer " + credentials.apiKey,
-          "Content-Type": "application/json",
-        },
-        method: "POST",
-        signal: options?.signal,
-      });
-      if (!response.ok) {
-        throw await createProviderHttpError(response, options?.signal);
-      }
-      if (!response.body) {
-        throw new Error("Provider returned an empty streaming response.");
-      }
-      await assertNotJsonErrorResponse(
-        response,
-        GENERIC_LIMITS.maxEventBytes,
-        options?.signal,
-      );
-
-      const started = {
-        model: request.model,
-        occurredAt: new Date().toISOString(),
-        provider: route.id,
-        requestId: request.id,
-        type: "response.started" as const,
-      };
-      assertModelEvent(started);
-      yield started;
-
-      const accumulator = new OpenAiToolCallAccumulator(request, codec, {
-        allowMissingToolCallId: isOllamaOpenAiCompatibleRoute(
-          endpointUrl,
-          route.id,
-        ),
-      });
-      const strictToolProtocol = request.tools !== undefined;
-      let chunks = 0;
-      let sawDone = false;
-      let providerReportedCostUsd: number | undefined;
-      let usage: ModelUsage = {
-        completionTokens: 0,
-        promptTokens: 0,
-        totalTokens: 0,
-      };
-      for await (const frame of readSseEvents(
-        response.body,
-        GENERIC_LIMITS,
-        options?.signal,
-      )) {
-        if (isErrorSseFrame(frame.event)) {
-          throw providerStreamFrameError(frame.data);
-        }
-        const payload = frame.data;
-        chunks += 1;
-        if (chunks > GENERIC_LIMITS.maxChunks) {
-          throw new Error("Provider stream exceeds approved limits.");
-        }
-        if (isKeepaliveSseFrame(frame.event, payload)) continue;
-        if (payload === "[DONE]") {
-          if (!strictToolProtocol) {
-            sawDone = true;
-            break;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const forceDisableThinking = attempt > 0;
+        const canRetryThinkingStall =
+          attempt === 0 &&
+          isQwen3OllamaThinkingEnabled &&
+          requestThinkingStallTimeoutMs > 0;
+        const attemptController = canRetryThinkingStall
+          ? new AbortController()
+          : undefined;
+        const forwardUserAbort = () => {
+          attemptController?.abort(
+            options?.signal?.reason ??
+              new Error("Provider stream was cancelled."),
+          );
+        };
+        if (attemptController && options?.signal) {
+          if (options.signal.aborted) {
+            forwardUserAbort();
+          } else {
+            options.signal.addEventListener("abort", forwardUserAbort, {
+              once: true,
+            });
           }
-          if (sawDone) {
-            if (accumulator.finishReason !== "unknown") continue;
-            throw new Error(
-              "Provider emitted multiple stream terminal markers.",
-            );
-          }
-          sawDone = true;
-          continue;
         }
-        let parsed: unknown;
+        const effectiveSignal = attemptController?.signal ?? options?.signal;
+        const thinkingStallGuard = createThinkingStallGuard({
+          abortAttempt: (reason) => attemptController?.abort(reason),
+          enabled: canRetryThinkingStall,
+          isParentAborted: () => options?.signal?.aborted === true,
+          timeoutMs: requestThinkingStallTimeoutMs,
+        });
+
         try {
-          parsed = JSON.parse(payload) as unknown;
-        } catch {
-          if (strictToolProtocol && sawDone) {
-            throw new Error(
-              "Provider emitted output after a stream terminal marker.",
-            );
+          const fetchPromise = fetchImplementation(endpoint, {
+            body: JSON.stringify(
+              providerRequestBody(
+                request,
+                tokenLimitExtension,
+                endpointUrl,
+                route.id,
+                codec,
+                { forceDisableThinking },
+              ),
+            ),
+            headers: {
+              Authorization: "Bearer " + credentials.apiKey,
+              "Content-Type": "application/json",
+            },
+            method: "POST",
+            signal: effectiveSignal,
+          });
+          const response = effectiveSignal
+            ? await awaitProviderAbort(fetchPromise, effectiveSignal)
+            : await fetchPromise;
+          if (!response.ok) {
+            throw await createProviderHttpError(response, effectiveSignal);
           }
-          throw new Error("Provider emitted an invalid streaming event.");
-        }
-        assertNoProviderStreamError(parsed);
-        if (!isOpenAiChunk(parsed, strictToolProtocol)) {
-          if (strictToolProtocol && sawDone) {
-            throw new Error(
-              "Provider emitted output after a stream terminal marker.",
-            );
+          if (!response.body) {
+            throw new Error("Provider returned an empty streaming response.");
           }
-          throw new Error("Provider emitted an invalid streaming event.");
-        }
-        const chunk = parsed;
-        if (strictToolProtocol && sawDone) {
-          if (chunkHasPostDoneOutput(chunk)) {
-            throw new Error(
-              "Provider emitted output after a stream terminal marker.",
-            );
+          await assertNotJsonErrorResponse(
+            response,
+            GENERIC_LIMITS.maxEventBytes,
+            effectiveSignal,
+          );
+
+          if (!startedEmitted) {
+            const started = {
+              model: request.model,
+              occurredAt: new Date().toISOString(),
+              provider: route.id,
+              requestId: request.id,
+              type: "response.started" as const,
+            };
+            assertModelEvent(started);
+            startedEmitted = true;
+            yield started;
           }
-          if (chunk.usage) {
-            usage = mergeUsage(usage, chunk.usage);
-            if (!isOllamaOpenAiCompatibleRoute(endpointUrl, route.id)) {
-              const reported = extractProviderReportedCostUsd(chunk.usage);
-              if (reported !== undefined) providerReportedCostUsd = reported;
+
+          const accumulator = new OpenAiToolCallAccumulator(request, codec, {
+            allowMissingToolCallId: isOllamaRoute,
+          });
+          const strictToolProtocol = request.tools !== undefined;
+          let chunks = 0;
+          let sawDone = false;
+          let providerReportedCostUsd: number | undefined;
+          let usage: ModelUsage = {
+            completionTokens: 0,
+            promptTokens: 0,
+            totalTokens: 0,
+          };
+          for await (const frame of readSseEvents(
+            response.body,
+            GENERIC_LIMITS,
+            effectiveSignal,
+          )) {
+            if (isErrorSseFrame(frame.event)) {
+              throw providerStreamFrameError(frame.data);
+            }
+            const payload = frame.data;
+            chunks += 1;
+            if (chunks > GENERIC_LIMITS.maxChunks) {
+              throw new Error("Provider stream exceeds approved limits.");
+            }
+            if (isKeepaliveSseFrame(frame.event, payload)) continue;
+            if (payload === "[DONE]") {
+              thinkingStallGuard.clear();
+              if (!strictToolProtocol) {
+                sawDone = true;
+                break;
+              }
+              if (sawDone) {
+                if (accumulator.finishReason !== "unknown") continue;
+                throw new Error(
+                  "Provider emitted multiple stream terminal markers.",
+                );
+              }
+              sawDone = true;
+              continue;
+            }
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(payload) as unknown;
+            } catch {
+              if (strictToolProtocol && sawDone) {
+                throw new Error(
+                  "Provider emitted output after a stream terminal marker.",
+                );
+              }
+              throw new Error("Provider emitted an invalid streaming event.");
+            }
+            assertNoProviderStreamError(parsed);
+            if (!isOpenAiChunk(parsed, strictToolProtocol)) {
+              if (strictToolProtocol && sawDone) {
+                throw new Error(
+                  "Provider emitted output after a stream terminal marker.",
+                );
+              }
+              throw new Error("Provider emitted an invalid streaming event.");
+            }
+            const chunk = parsed;
+            if (strictToolProtocol && sawDone) {
+              if (chunkHasPostDoneOutput(chunk)) {
+                throw new Error(
+                  "Provider emitted output after a stream terminal marker.",
+                );
+              }
+              if (chunk.usage) {
+                usage = mergeUsage(usage, chunk.usage);
+                if (!isOllamaRoute) {
+                  const reported = extractProviderReportedCostUsd(chunk.usage);
+                  if (reported !== undefined)
+                    providerReportedCostUsd = reported;
+                }
+              }
+              continue;
+            }
+            const observed = accumulator.observe(chunk);
+            const hasAnswerOrTool =
+              observed.text !== undefined ||
+              observed.events.some(
+                (event) => event.type !== "thinking_delta",
+              ) ||
+              hasMeaningfulToolCallDeltas(
+                chunk.choices?.[0]?.delta?.tool_calls,
+              );
+            if (hasAnswerOrTool) {
+              thinkingStallGuard.markOutput();
+            } else if (
+              observed.events.some((event) => event.type === "thinking_delta")
+            ) {
+              if (thinkingStallGuard.noteThinking()) {
+                throw new OllamaThinkingStallError();
+              }
+            }
+            if (accumulator.finishReason !== "unknown") {
+              thinkingStallGuard.clear();
+            }
+            for (const event of observed.events) yield event;
+            if (observed.text) {
+              const delta = {
+                delta: { text: observed.text.value, type: "text" as const },
+                index: observed.text.index,
+                requestId: request.id,
+                type: "response.delta" as const,
+              };
+              assertModelEvent(delta);
+              yield delta;
+            }
+            if (chunk.usage) {
+              usage = mergeUsage(usage, chunk.usage);
+              if (!isOllamaRoute) {
+                const reported = extractProviderReportedCostUsd(chunk.usage);
+                if (reported !== undefined) providerReportedCostUsd = reported;
+              }
             }
           }
-          continue;
-        }
-        const observed = accumulator.observe(chunk);
-        for (const event of observed.events) yield event;
-        if (observed.text) {
-          const delta = {
-            delta: { text: observed.text.value, type: "text" as const },
-            index: observed.text.index,
+          thinkingStallGuard.clear();
+
+          if (sawDone && accumulator.finishReason === "unknown") {
+            accumulator.inferToolCallFinishOnDone();
+          }
+          if (strictToolProtocol && accumulator.finishReason === "unknown") {
+            throw new Error("Provider stream ended without a terminal event.");
+          }
+          const final = accumulator.finalize();
+          for (const deferred of final.deferredEvents) yield deferred;
+          usage = toolUsageFloor(usage, final.argumentTokens);
+          if (
+            usage.completionTokens > GENERIC_LIMITS.maxCompletionTokens ||
+            completionFloor(final.content, final.argumentTokens) >
+              GENERIC_LIMITS.maxCompletionTokens
+          ) {
+            throw new Error(
+              "Provider completion exceeds approved token limit.",
+            );
+          }
+          for (const toolCall of final.toolCalls) {
+            yield toolCallCompletedEvent(
+              request.id,
+              toolCall.index,
+              toolCall.toolCall,
+            );
+          }
+          const completed = {
+            content: final.content,
+            finishReason: final.finishReason,
+            model: request.model,
+            occurredAt: new Date().toISOString(),
+            provider: route.id,
             requestId: request.id,
-            type: "response.delta" as const,
+            type: "response.completed" as const,
+            usage,
           };
-          assertModelEvent(delta);
-          yield delta;
-        }
-        if (chunk.usage) {
-          usage = mergeUsage(usage, chunk.usage);
-          if (!isOllamaOpenAiCompatibleRoute(endpointUrl, route.id)) {
-            const reported = extractProviderReportedCostUsd(chunk.usage);
-            if (reported !== undefined) providerReportedCostUsd = reported;
+          assertModelEvent(completed);
+          if (providerReportedCostUsd !== undefined) {
+            attachProviderReportedCostUsd(completed, providerReportedCostUsd);
+          }
+          yield completed;
+          break;
+        } catch (error) {
+          if (
+            canRetryThinkingStall &&
+            (error instanceof OllamaThinkingStallError ||
+              thinkingStallGuard.isStalled()) &&
+            !thinkingStallGuard.hasOutput() &&
+            options?.signal?.aborted !== true
+          ) {
+            continue;
+          }
+          throw error;
+        } finally {
+          thinkingStallGuard.clear();
+          if (attemptController) {
+            options?.signal?.removeEventListener("abort", forwardUserAbort);
+            attemptController.abort();
           }
         }
       }
-
-      if (sawDone && accumulator.finishReason === "unknown") {
-        accumulator.inferToolCallFinishOnDone();
-      }
-      if (strictToolProtocol && accumulator.finishReason === "unknown") {
-        throw new Error("Provider stream ended without a terminal event.");
-      }
-      const final = accumulator.finalize();
-      for (const deferred of final.deferredEvents) yield deferred;
-      usage = toolUsageFloor(usage, final.argumentTokens);
-      if (
-        usage.completionTokens > GENERIC_LIMITS.maxCompletionTokens ||
-        completionFloor(final.content, final.argumentTokens) >
-          GENERIC_LIMITS.maxCompletionTokens
-      ) {
-        throw new Error("Provider completion exceeds approved token limit.");
-      }
-      for (const toolCall of final.toolCalls) {
-        yield toolCallCompletedEvent(
-          request.id,
-          toolCall.index,
-          toolCall.toolCall,
-        );
-      }
-      const completed = {
-        content: final.content,
-        finishReason: final.finishReason,
-        model: request.model,
-        occurredAt: new Date().toISOString(),
-        provider: route.id,
-        requestId: request.id,
-        type: "response.completed" as const,
-        usage,
-      };
-      assertModelEvent(completed);
-      if (providerReportedCostUsd !== undefined) {
-        attachProviderReportedCostUsd(completed, providerReportedCostUsd);
-      }
-      yield completed;
     },
   };
 }
@@ -1894,6 +2046,9 @@ function createBoundedProviderAdapterInternal(
   }
   const configuredCloudIdleTimeoutMs =
     options.cloudIdleTimeoutMs ?? DEFAULT_CLOUD_STREAM_IDLE_TIMEOUT_MS;
+  const configuredThinkingStallTimeoutMs = resolveThinkingStallTimeoutMs(
+    options.thinkingStallTimeoutMs,
+  );
   const { endpointProfile, limits } = policy;
   const endpoint = ensureEndpoint(endpointProfile.endpoint);
   const fetchImplementation =
@@ -1901,6 +2056,7 @@ function createBoundedProviderAdapterInternal(
     isOllamaOpenAiCompatibleRoute(endpoint, endpointProfile.id)
       ? createOllamaChatFetch({
           contextTokensFor: options.ollamaContextTokensFor,
+          disableThinkingStallRetry: true,
           ...(options.fetchImplementation
             ? { fetchImplementation: options.fetchImplementation }
             : {}),
@@ -1922,6 +2078,12 @@ function createBoundedProviderAdapterInternal(
         credentials,
         effectiveLimits,
       );
+      const requestThinkingStallTimeoutMs =
+        resolveRequestThinkingStallTimeoutMs({
+          configuredTimeoutMs: configuredThinkingStallTimeoutMs,
+          invocationTimeoutMs: streamOptions?.thinkingStallTimeoutMs,
+          reasoningEffort: request.reasoningEffort,
+        });
 
       const isOllamaRoute = isOllamaOpenAiCompatibleRoute(
         endpoint,
@@ -1996,223 +2158,317 @@ function createBoundedProviderAdapterInternal(
           ...openRouterDataPolicy(endpointProfile.id, request),
           ...tokenLimitExtension,
         };
-        const response = await awaitProviderAbort(
-          fetchImplementation(endpoint, {
-            body: JSON.stringify(
-              providerRequestBody(
-                request,
-                extensions,
-                endpoint,
-                endpointProfile.id,
-                codec,
-              ),
-            ),
-            headers: {
-              ...(options.extraHeaders?.() ?? {}),
-              Authorization: "Bearer " + credentials.apiKey,
-              "Content-Type": "application/json",
-            },
-            method: "POST",
-            redirect: "error",
-            signal: controller.signal,
-          }),
-          controller.signal,
-        );
-        resetIdleTimeout();
-        if (!response.ok) {
-          throw await createProviderHttpError(response, controller.signal);
-        }
-        if (!response.body) {
-          throw new Error("Provider returned an empty streaming response.");
-        }
-        await assertNotJsonErrorResponse(
-          response,
-          effectiveLimits.maxEventBytes,
-          controller.signal,
-        );
-        resetIdleTimeout();
+        const isQwen3OllamaThinkingEnabled =
+          isOllamaRoute &&
+          isOllamaQwen3ThinkingModel(request.model) &&
+          !shouldDisableQwen3OllamaThinking(
+            request,
+            endpoint,
+            endpointProfile.id,
+          );
+        let startedEmitted = false;
 
-        const providerStarted = {
-          requestId: request.id,
-          type: "response.started" as const,
-        };
-        assertModelProviderEventV2(providerStarted);
-        const started = {
-          model: request.model,
-          occurredAt: new Date().toISOString(),
-          provider: route.id,
-          requestId: request.id,
-          type: "response.started" as const,
-        };
-        assertModelEvent(started);
-        yield started;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const forceDisableThinking = attempt > 0;
+          const canRetryThinkingStall =
+            attempt === 0 &&
+            isQwen3OllamaThinkingEnabled &&
+            requestThinkingStallTimeoutMs > 0;
+          const attemptController = new AbortController();
+          const forwardRunAbort = () =>
+            attemptController.abort(
+              controller.signal.reason ??
+                new Error("Provider stream was cancelled."),
+            );
+          controller.signal.addEventListener("abort", forwardRunAbort, {
+            once: true,
+          });
+          if (controller.signal.aborted) forwardRunAbort();
+          const thinkingStallGuard = createThinkingStallGuard({
+            abortAttempt: (reason) => attemptController.abort(reason),
+            enabled: canRetryThinkingStall,
+            isParentAborted: () => controller.signal.aborted,
+            timeoutMs: requestThinkingStallTimeoutMs,
+          });
 
-        const accumulator = new OpenAiToolCallAccumulator(request, codec, {
-          allowMissingToolCallId: isOllamaRoute,
-        });
-        const strictToolProtocol = request.tools !== undefined;
-        let chunks = 0;
-        let sawDone = false;
-        let providerReportedCostUsd: number | undefined;
-        let usage: ModelUsage = {
-          completionTokens: 0,
-          promptTokens: 0,
-          totalTokens: 0,
-        };
-        for await (const frame of readSseEvents(
-          response.body,
-          effectiveLimits,
-          controller.signal,
-        )) {
-          resetIdleTimeout();
-          if (isErrorSseFrame(frame.event)) {
-            throw providerStreamFrameError(frame.data);
-          }
-          const payload = frame.data;
-          chunks += 1;
-          if (chunks > effectiveLimits.maxChunks) {
-            throw new Error("Provider stream exceeds approved limits.");
-          }
-          if (isKeepaliveSseFrame(frame.event, payload)) continue;
-          if (payload === "[DONE]") {
-            if (!strictToolProtocol) {
-              sawDone = true;
-              break;
-            }
-            if (sawDone) {
-              if (accumulator.finishReason !== "unknown") continue;
-              throw new Error(
-                "Provider emitted multiple stream terminal markers.",
-              );
-            }
-            sawDone = true;
-            continue;
-          }
-          let parsed: unknown;
           try {
-            parsed = JSON.parse(payload) as unknown;
-          } catch {
-            if (strictToolProtocol && sawDone) {
-              throw new Error(
-                "Provider emitted output after a stream terminal marker.",
+            resetIdleTimeout();
+            const response = await awaitProviderAbort(
+              fetchImplementation(endpoint, {
+                body: JSON.stringify(
+                  providerRequestBody(
+                    request,
+                    extensions,
+                    endpoint,
+                    endpointProfile.id,
+                    codec,
+                    { forceDisableThinking },
+                  ),
+                ),
+                headers: {
+                  ...(options.extraHeaders?.() ?? {}),
+                  Authorization: "Bearer " + credentials.apiKey,
+                  "Content-Type": "application/json",
+                },
+                method: "POST",
+                redirect: "error",
+                signal: attemptController.signal,
+              }),
+              attemptController.signal,
+            );
+            resetIdleTimeout();
+            if (!response.ok) {
+              throw await createProviderHttpError(
+                response,
+                attemptController.signal,
               );
             }
-            throw new Error("Provider emitted an invalid streaming event.");
-          }
-          assertNoProviderStreamError(parsed);
-          if (!isOpenAiChunk(parsed, strictToolProtocol)) {
-            if (strictToolProtocol && sawDone) {
-              throw new Error(
-                "Provider emitted output after a stream terminal marker.",
-              );
+            if (!response.body) {
+              throw new Error("Provider returned an empty streaming response.");
             }
-            throw new Error("Provider emitted an invalid streaming event.");
-          }
-          const chunk = parsed;
-          if (strictToolProtocol && sawDone) {
-            if (chunkHasPostDoneOutput(chunk)) {
-              throw new Error(
-                "Provider emitted output after a stream terminal marker.",
-              );
+            await assertNotJsonErrorResponse(
+              response,
+              effectiveLimits.maxEventBytes,
+              attemptController.signal,
+            );
+            resetIdleTimeout();
+
+            if (!startedEmitted) {
+              const providerStarted = {
+                requestId: request.id,
+                type: "response.started" as const,
+              };
+              assertModelProviderEventV2(providerStarted);
+              const started = {
+                model: request.model,
+                occurredAt: new Date().toISOString(),
+                provider: route.id,
+                requestId: request.id,
+                type: "response.started" as const,
+              };
+              assertModelEvent(started);
+              startedEmitted = true;
+              yield started;
             }
-            if (chunk.usage) {
-              usage = mergeUsage(usage, chunk.usage);
-              if (!isOllamaRoute) {
-                const reported = extractProviderReportedCostUsd(chunk.usage);
-                if (reported !== undefined) providerReportedCostUsd = reported;
+
+            const accumulator = new OpenAiToolCallAccumulator(request, codec, {
+              allowMissingToolCallId: isOllamaRoute,
+            });
+            const strictToolProtocol = request.tools !== undefined;
+            let chunks = 0;
+            let sawDone = false;
+            let providerReportedCostUsd: number | undefined;
+            let usage: ModelUsage = {
+              completionTokens: 0,
+              promptTokens: 0,
+              totalTokens: 0,
+            };
+            for await (const frame of readSseEvents(
+              response.body,
+              effectiveLimits,
+              attemptController.signal,
+            )) {
+              resetIdleTimeout();
+              if (isErrorSseFrame(frame.event)) {
+                throw providerStreamFrameError(frame.data);
+              }
+              const payload = frame.data;
+              chunks += 1;
+              if (chunks > effectiveLimits.maxChunks) {
+                throw new Error("Provider stream exceeds approved limits.");
+              }
+              if (isKeepaliveSseFrame(frame.event, payload)) continue;
+              if (payload === "[DONE]") {
+                thinkingStallGuard.clear();
+                if (!strictToolProtocol) {
+                  sawDone = true;
+                  break;
+                }
+                if (sawDone) {
+                  if (accumulator.finishReason !== "unknown") continue;
+                  throw new Error(
+                    "Provider emitted multiple stream terminal markers.",
+                  );
+                }
+                sawDone = true;
+                continue;
+              }
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(payload) as unknown;
+              } catch {
+                if (strictToolProtocol && sawDone) {
+                  throw new Error(
+                    "Provider emitted output after a stream terminal marker.",
+                  );
+                }
+                throw new Error("Provider emitted an invalid streaming event.");
+              }
+              assertNoProviderStreamError(parsed);
+              if (!isOpenAiChunk(parsed, strictToolProtocol)) {
+                if (strictToolProtocol && sawDone) {
+                  throw new Error(
+                    "Provider emitted output after a stream terminal marker.",
+                  );
+                }
+                throw new Error("Provider emitted an invalid streaming event.");
+              }
+              const chunk = parsed;
+              if (strictToolProtocol && sawDone) {
+                if (chunkHasPostDoneOutput(chunk)) {
+                  throw new Error(
+                    "Provider emitted output after a stream terminal marker.",
+                  );
+                }
+                if (chunk.usage) {
+                  usage = mergeUsage(usage, chunk.usage);
+                  if (!isOllamaRoute) {
+                    const reported = extractProviderReportedCostUsd(
+                      chunk.usage,
+                    );
+                    if (reported !== undefined)
+                      providerReportedCostUsd = reported;
+                  }
+                }
+                if (
+                  usage.completionTokens > effectiveLimits.maxCompletionTokens
+                ) {
+                  throw new Error(
+                    "Provider completion exceeds approved token limit.",
+                  );
+                }
+                continue;
+              }
+              const observed = accumulator.observe(chunk);
+              const hasAnswerOrTool =
+                observed.text !== undefined ||
+                observed.events.some(
+                  (event) => event.type !== "thinking_delta",
+                ) ||
+                hasMeaningfulToolCallDeltas(
+                  chunk.choices?.[0]?.delta?.tool_calls,
+                );
+              if (hasAnswerOrTool) {
+                thinkingStallGuard.markOutput();
+              } else if (
+                observed.events.some((event) => event.type === "thinking_delta")
+              ) {
+                if (thinkingStallGuard.noteThinking()) {
+                  throw new OllamaThinkingStallError();
+                }
+              }
+              if (accumulator.finishReason !== "unknown") {
+                thinkingStallGuard.clear();
+              }
+              for (const event of observed.events) yield event;
+              if (observed.text) {
+                const providerDelta = {
+                  delta: observed.text.value,
+                  index: observed.text.index,
+                  requestId: request.id,
+                  type: "response.delta" as const,
+                };
+                assertModelProviderEventV2(providerDelta);
+                const delta = {
+                  delta: {
+                    text: observed.text.value,
+                    type: "text" as const,
+                  },
+                  index: observed.text.index,
+                  requestId: request.id,
+                  type: "response.delta" as const,
+                };
+                assertModelEvent(delta);
+                yield delta;
+              }
+              if (chunk.usage) {
+                usage = mergeUsage(usage, chunk.usage);
+                if (!isOllamaRoute) {
+                  const reported = extractProviderReportedCostUsd(chunk.usage);
+                  if (reported !== undefined)
+                    providerReportedCostUsd = reported;
+                }
+              }
+              if (
+                usage.completionTokens > effectiveLimits.maxCompletionTokens
+              ) {
+                throw new Error(
+                  "Provider completion exceeds approved token limit.",
+                );
               }
             }
-            if (usage.completionTokens > effectiveLimits.maxCompletionTokens) {
+            thinkingStallGuard.clear();
+            clearIdleTimeout();
+
+            if (sawDone && accumulator.finishReason === "unknown") {
+              accumulator.inferToolCallFinishOnDone();
+            }
+            if (
+              accumulator.finishReason === "unknown" &&
+              (strictToolProtocol || !sawDone)
+            ) {
+              throw new Error(
+                "Provider stream ended without a terminal event.",
+              );
+            }
+            const final = accumulator.finalize();
+            for (const deferred of final.deferredEvents) yield deferred;
+            usage = toolUsageFloor(usage, final.argumentTokens);
+            if (
+              usage.completionTokens > effectiveLimits.maxCompletionTokens ||
+              completionFloor(final.content, final.argumentTokens) >
+                effectiveLimits.maxCompletionTokens
+            ) {
               throw new Error(
                 "Provider completion exceeds approved token limit.",
               );
             }
-            continue;
-          }
-          const observed = accumulator.observe(chunk);
-          for (const event of observed.events) yield event;
-          if (observed.text) {
-            const providerDelta = {
-              delta: observed.text.value,
-              index: observed.text.index,
-              requestId: request.id,
-              type: "response.delta" as const,
-            };
-            assertModelProviderEventV2(providerDelta);
-            const delta = {
-              delta: {
-                text: observed.text.value,
-                type: "text" as const,
-              },
-              index: observed.text.index,
-              requestId: request.id,
-              type: "response.delta" as const,
-            };
-            assertModelEvent(delta);
-            yield delta;
-          }
-          if (chunk.usage) {
-            usage = mergeUsage(usage, chunk.usage);
-            if (!isOllamaRoute) {
-              const reported = extractProviderReportedCostUsd(chunk.usage);
-              if (reported !== undefined) providerReportedCostUsd = reported;
+            for (const toolCall of final.toolCalls) {
+              yield toolCallCompletedEvent(
+                request.id,
+                toolCall.index,
+                toolCall.toolCall,
+              );
             }
+            const providerCompleted = {
+              completionTokens: Math.max(1, usage.completionTokens),
+              requestId: request.id,
+              type: "response.completed" as const,
+            };
+            assertModelProviderEventV2(providerCompleted);
+            const completed = {
+              content: final.content,
+              finishReason: final.finishReason,
+              model: request.model,
+              occurredAt: new Date().toISOString(),
+              provider: route.id,
+              requestId: request.id,
+              type: "response.completed" as const,
+              usage,
+            };
+            assertModelEvent(completed);
+            if (providerReportedCostUsd !== undefined) {
+              attachProviderReportedCostUsd(completed, providerReportedCostUsd);
+            }
+            yield completed;
+            break;
+          } catch (error) {
+            if (
+              canRetryThinkingStall &&
+              (error instanceof OllamaThinkingStallError ||
+                thinkingStallGuard.isStalled()) &&
+              !thinkingStallGuard.hasOutput() &&
+              !controller.signal.aborted
+            ) {
+              continue;
+            }
+            throw error;
+          } finally {
+            thinkingStallGuard.clear();
+            controller.signal.removeEventListener("abort", forwardRunAbort);
+            attemptController.abort();
           }
-          if (usage.completionTokens > effectiveLimits.maxCompletionTokens) {
-            throw new Error(
-              "Provider completion exceeds approved token limit.",
-            );
-          }
         }
-        clearIdleTimeout();
-
-        if (sawDone && accumulator.finishReason === "unknown") {
-          accumulator.inferToolCallFinishOnDone();
-        }
-        if (
-          accumulator.finishReason === "unknown" &&
-          (strictToolProtocol || !sawDone)
-        ) {
-          throw new Error("Provider stream ended without a terminal event.");
-        }
-        const final = accumulator.finalize();
-        for (const deferred of final.deferredEvents) yield deferred;
-        usage = toolUsageFloor(usage, final.argumentTokens);
-        if (
-          usage.completionTokens > effectiveLimits.maxCompletionTokens ||
-          completionFloor(final.content, final.argumentTokens) >
-            effectiveLimits.maxCompletionTokens
-        ) {
-          throw new Error("Provider completion exceeds approved token limit.");
-        }
-        for (const toolCall of final.toolCalls) {
-          yield toolCallCompletedEvent(
-            request.id,
-            toolCall.index,
-            toolCall.toolCall,
-          );
-        }
-        const providerCompleted = {
-          completionTokens: Math.max(1, usage.completionTokens),
-          requestId: request.id,
-          type: "response.completed" as const,
-        };
-        assertModelProviderEventV2(providerCompleted);
-        const completed = {
-          content: final.content,
-          finishReason: final.finishReason,
-          model: request.model,
-          occurredAt: new Date().toISOString(),
-          provider: route.id,
-          requestId: request.id,
-          type: "response.completed" as const,
-          usage,
-        };
-        assertModelEvent(completed);
-        if (providerReportedCostUsd !== undefined) {
-          attachProviderReportedCostUsd(completed, providerReportedCostUsd);
-        }
-        yield completed;
       } finally {
         clearIdleTimeout();
         if (outerTimer !== undefined) clearTimeout(outerTimer);
@@ -2292,6 +2548,11 @@ export function createDirectOpenAiAdapter(
 export function createGenericOpenAiCompatibleAdapter(
   route: Omit<ProviderRoute, "kind">,
   fetchImplementation: FetchImplementation = fetch,
+  options?: { readonly thinkingStallTimeoutMs?: number },
 ): ProviderAdapter {
-  return createAdapter({ ...route, kind: "generic" }, fetchImplementation);
+  return createAdapter(
+    { ...route, kind: "generic" },
+    fetchImplementation,
+    options,
+  );
 }

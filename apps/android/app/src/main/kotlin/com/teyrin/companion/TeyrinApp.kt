@@ -83,6 +83,8 @@ fun TeyrinApp(
     var savedConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var wasIncognito by rememberSaveable { mutableStateOf(false) }
     var pendingDraft by remember { mutableStateOf("") }
+    var autoStartVoiceConversation by remember { mutableStateOf(false) }
+    var autoStartCameraAsk by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val restoring = inConversation && state.activeConversationId == null
@@ -97,12 +99,15 @@ fun TeyrinApp(
         savedConversationId = state.activeConversationId.takeIf { inConversation && !state.isIncognito }
     }
 
-    LaunchedEffect(activeTab, state.connectionState) {
-        if (activeTab == AppTab.AUTOMATIONS &&
-            (state.isDemoMode || state.connectionState == ConnectionState.CONNECTED)
-        ) {
-            viewModel.refreshMissionControl()
-            viewModel.refreshProactiveInbox()
+    LaunchedEffect(activeTab, state.connectionState, state.cloudPlanName) {
+        if (activeTab == AppTab.AUTOMATIONS) {
+            if (state.isDemoMode || state.connectionState == ConnectionState.CONNECTED) {
+                viewModel.refreshMissionControl()
+                viewModel.refreshProactiveInbox()
+            }
+            if (state.cloudPlanName != null) {
+                viewModel.refreshCloudBriefings(silent = true)
+            }
         }
     }
 
@@ -143,14 +148,19 @@ fun TeyrinApp(
                 if (intent.openTab == AppTab.AUTOMATIONS) {
                     showBuilds = intent.openBuilds
                     highlightedGoalRunId = intent.openGoalRunId
+                    if (intent.focusCloudBriefings) {
+                        viewModel.refreshCloudBriefings(silent = false)
+                    }
                 }
                 inConversation = false
             }
-            intent.openNewChat -> {
+            intent.openNewChat || intent.startVoiceConversation || intent.startCameraAsk -> {
                 viewModel.openConversation(null)
                 pendingDraft = intent.prefillDraft.orEmpty()
+                autoStartVoiceConversation = intent.startVoiceConversation
+                autoStartCameraAsk = intent.startCameraAsk
                 inConversation = true
-                if (intent.startVoiceCapture) {
+                if (intent.startVoiceCapture && !intent.startVoiceConversation) {
                     onVoiceInputClick { spoken ->
                         pendingDraft = if (pendingDraft.isBlank()) spoken else "$pendingDraft $spoken"
                     }
@@ -270,6 +280,10 @@ fun TeyrinApp(
                         onSelectCodeWorkspace = viewModel::selectCodeWorkspace,
                         onSetBypassPermissions = viewModel::setBypassPermissions,
                         onSwitchToComputer = { viewModel.setPreferCloudChat(false) },
+                        onResolveCloudConnectorApproval = viewModel::resolveCloudConnectorApproval,
+                        onResolveExternalToolApproval = viewModel::resolveExternalToolApproval,
+                        onConfirmMemorySuggestion = viewModel::confirmPersonalMemorySuggestion,
+                        onDismissMemorySuggestion = viewModel::dismissPersonalMemorySuggestion,
                         onStartObjective = { prompt, projectId, workspaceId, mode, modelValue, engineId, budgetUsd ->
                             pendingDraft = ""
                             viewModel.startRemoteObjective(
@@ -298,6 +312,17 @@ fun TeyrinApp(
                         onDownloadArtifact = viewModel::downloadArtifact,
                         onReportReply = viewModel::reportReply,
                         onVoiceInputClick = onVoiceInputClick,
+                        isCloudVoiceEligible = viewModel::isEnhancedCloudVoiceEligibleNow,
+                        onSynthesizeCloudVoice = viewModel::synthesizeCloudVoiceReply,
+                        onEditAndResendLastUser = viewModel::editAndResendLastUserMessage,
+                        onRegenerateLastAssistant = viewModel::regenerateLastAssistantMessage,
+                        onAssignConversationToProject = viewModel::assignConversationToProject,
+                        autoStartVoiceConversation = autoStartVoiceConversation,
+                        autoStartCameraAsk = autoStartCameraAsk,
+                        onConsumeAutoLaunchAction = {
+                            autoStartVoiceConversation = false
+                            autoStartCameraAsk = false
+                        },
                         onDismissStatus = viewModel::clearFeedback,
                         onPairPc = if (state.isStandaloneCloudMode) {
                             { addingComputer = true }
@@ -391,6 +416,7 @@ fun TeyrinApp(
                                 onDeleteBulk = viewModel::deleteConversations,
                                 onlyActiveProject = onlyActiveProject,
                                 onShowOnlyActiveProject = { onlyActiveProject = it },
+                                onSearchLocal = viewModel::searchLocalConversations,
                             )
                             AppTab.PROJECTS -> ProjectsScreen(
                                 state = state,
@@ -400,6 +426,9 @@ fun TeyrinApp(
                                     activeTab = AppTab.CHATS
                                 },
                                 onSelectCodeWorkspace = viewModel::selectCodeWorkspace,
+                                onCreateProject = viewModel::createStandaloneProject,
+                                onUpdateProject = viewModel::updateStandaloneProject,
+                                onDeleteProject = viewModel::deleteStandaloneProject,
                                 onRefresh = viewModel::refresh,
                             )
                             AppTab.AUTOMATIONS -> AutomationsScreen(
@@ -412,7 +441,12 @@ fun TeyrinApp(
                                     viewModel.refresh()
                                     viewModel.refreshMissionControl()
                                     viewModel.refreshProactiveInbox()
+                                    viewModel.refreshCloudBriefings()
                                 },
+                                onRefreshCloudBriefings = { viewModel.refreshCloudBriefings(silent = false) },
+                                onSaveCloudBriefing = viewModel::saveCloudBriefing,
+                                onDeleteCloudBriefing = viewModel::deleteCloudBriefing,
+                                onRunCloudBriefingNow = viewModel::runCloudBriefingNow,
                                 onStopActiveRun = viewModel::stopActiveRun,
                                 onDecideApproval = decideApprovalWithGate,
                                 onRunBriefingNow = viewModel::runBriefingNow,
@@ -484,6 +518,10 @@ fun TeyrinApp(
                                     onTestConnection = viewModel::testConnection,
                                     onRemoveConnection = viewModel::removeConnection,
                                     onOpenConnectionOnComputer = viewModel::openConnectionOnComputer,
+                                    onRefreshCloudConnectors = viewModel::refreshCloudConnectors,
+                                    onSaveCloudConnector = viewModel::saveCloudConnector,
+                                    onTestCloudConnector = viewModel::testCloudConnector,
+                                    onDeleteCloudConnector = viewModel::deleteCloudConnector,
                                     onDismissStatus = viewModel::clearFeedback,
                                 )
                             } else {
@@ -508,15 +546,33 @@ fun TeyrinApp(
                                     onBackgroundAlertsChange = viewModel::setBackgroundAlerts,
                                     onLocationSharingChange = viewModel::setLocationSharingEnabled,
                                     onPreferCloudChatChange = viewModel::setPreferCloudChat,
+                                    onCloudWebSearchChange = viewModel::setCloudWebSearchEnabled,
+                                    onEnhancedCloudVoiceChange = viewModel::setEnhancedCloudVoiceEnabled,
+                                    onUpdatePushPreferences = viewModel::updatePushNotificationPreferences,
                                     onStartFreeStarter = viewModel::startFreeStarter,
                                     onActivateCloudPlan = viewModel::activateCloudPlan,
+                                    onCompleteGooglePlayPurchase = viewModel::completeGooglePlayPurchase,
+                                    onRestoreGooglePlayPurchases = viewModel::restoreGooglePlayPurchases,
+                                    onReclaimPendingGooglePlayPurchase = viewModel::reclaimPendingGooglePlayPurchase,
+                                    onDismissPendingStoreReclaim = viewModel::dismissPendingStoreReclaim,
+                                    onIssueDesktopActivationCode = viewModel::issueDesktopActivationCode,
+                                    onDismissIssuedActivationCode = viewModel::dismissIssuedActivationCode,
+                                    onIssueDeviceTransferCode = viewModel::issueDeviceTransferCode,
+                                    onDismissIssuedDeviceTransferCode = viewModel::dismissIssuedDeviceTransferCode,
+                                    onDismissGeneratedRecoveryKey = viewModel::dismissGeneratedRecoveryKey,
                                     onConnectCloudSyncVault = viewModel::connectCloudSyncVault,
+                                    onSetCloudSyncEnabled = viewModel::setCloudSyncEnabled,
+                                    onDeleteAllSyncedCloudData = viewModel::deleteAllSyncedCloudData,
                                     onSyncCloudVaultNow = viewModel::syncCloudVaultNow,
                                     onSetCloudSyncProviderKeys = viewModel::setCloudSyncProviderKeys,
                                     onResolveImportedKeySyncConsent = viewModel::resolveImportedKeySyncConsent,
                                     onImportCloudFromComputer = viewModel::importCloudFromPairedComputer,
                                     onSaveDirectProviderKey = viewModel::saveDirectProviderKey,
                                     onRemoveDirectProviderKey = viewModel::removeDirectProviderKey,
+                                    onSavePersonalMemory = viewModel::savePersonalMemory,
+                                    onConfirmMemorySuggestion = viewModel::confirmPersonalMemorySuggestion,
+                                    onDismissMemorySuggestion = viewModel::dismissPersonalMemorySuggestion,
+                                    onDeletePersonalMemory = viewModel::deletePersonalMemory,
                                     onSignOutCloudAccount = viewModel::signOutCloudAccount,
                                     onBypassPermissionsChange = viewModel::setBypassPermissions,
                                     onOpenConnections = { showConnections = true },

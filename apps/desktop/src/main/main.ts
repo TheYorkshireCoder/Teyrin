@@ -128,6 +128,7 @@ import {
 import { registerAppUpdateIpc } from "./main-ipc-app-update.js";
 import {
   getCloudSyncRuntime,
+  notifyMobilePushWakeBestEffort,
   registerCloudSyncIpc,
 } from "./main-ipc-cloud-sync.js";
 import { readBillingChannel } from "./subscription.js";
@@ -556,6 +557,7 @@ const companionLifecycle = createCompanionLifecycleController({
   syncLoginItemSetting,
 });
 
+const notifiedPendingApprovalIds = new Set<string>();
 approvalBroker.onChanged((snapshot) => {
   if (
     primaryWindow &&
@@ -567,6 +569,20 @@ approvalBroker.onChanged((snapshot) => {
   companionLifecycle
     .getCompanionServer()
     ?.publishApprovalsChanged(snapshot.pending);
+
+  const currentPendingIds = new Set<string>();
+  for (const item of snapshot.pending) {
+    currentPendingIds.add(item.approvalId);
+    if (!notifiedPendingApprovalIds.has(item.approvalId)) {
+      notifiedPendingApprovalIds.add(item.approvalId);
+      notifyMobilePushWakeBestEffort("approval_needed", item.approvalId);
+    }
+  }
+  for (const prevId of [...notifiedPendingApprovalIds]) {
+    if (!currentPendingIds.has(prevId)) {
+      notifiedPendingApprovalIds.delete(prevId);
+    }
+  }
 });
 
 const browserPane = new BrowserPane({
@@ -1251,7 +1267,7 @@ function registerWave2MainIpc(): void {
 }
 
 const DESKTOP_DOCUMENT_CSP =
-  "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:*;";
+  "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: https://upload.wikimedia.org https://thumb.wikimedia.org; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:*;";
 
 const mayReloadWindow = createReloadLimit();
 
@@ -1945,6 +1961,9 @@ async function createFounderRuntime(
     if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
       window.webContents.send("teyrin:orchestrate:goal-changed", event);
     }
+  });
+  runtime.setMobilePushNotifier(({ kind, targetId }) => {
+    notifyMobilePushWakeBestEffort(kind, targetId);
   });
   runtime.setBrowsers({ chrome: getChromeBridge(), pane: browserPane });
   runtime.setPlanModels(await openSubscription());

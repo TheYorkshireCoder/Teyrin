@@ -879,7 +879,7 @@ test("FounderDesktopRuntime executes multi-round web.search tool calling on clau
     const conversationId = runtime.reserveAttachmentConversation();
     const execution = runtime.prepareChatExecution({
       conversationId,
-      prompt: "What's the weather like in Leeds today?",
+      prompt: "What's the weather outlook in Leeds this week?",
       routeId: "claude-cli",
     });
     let streamedText = "";
@@ -889,7 +889,7 @@ test("FounderDesktopRuntime executes multi-round web.search tool calling on clau
     for await (const event of runtime.streamChat(
       {
         conversationId,
-        prompt: "What's the weather like in Leeds today?",
+        prompt: "What's the weather outlook in Leeds this week?",
         routeId: "claude-cli",
       },
       undefined,

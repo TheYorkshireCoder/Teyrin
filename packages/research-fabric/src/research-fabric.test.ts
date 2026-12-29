@@ -9,6 +9,7 @@ import {
   UNTRUSTED_WEB_EVIDENCE_FRAMING_NOTICE_V1,
   assertPublicResearchUrl,
   classifyResearchSourceAuthorityV1,
+  createBraveAdapter,
   createDuckDuckGoAdapter,
   createFirecrawlAdapter,
   createOpenRouterResearchAdapter,
@@ -1254,4 +1255,167 @@ test("built-in search detects Exa soft rate limits, fails fast on DuckDuckGo HTT
   } finally {
     resetBuiltInSearchCooldownsForTests();
   }
+});
+
+test("Brave Search adapter calls GET /res/v1/web/search with X-Subscription-Token, count, freshness, domain filters, public-HTTPS citation normalization, strict limits, and secret redaction", async () => {
+  const braveFixture = "bsa-fixture-01";
+  let capturedUrl: URL | undefined;
+  let capturedMethod: string | undefined;
+  let capturedHeaders: Record<string, string> | undefined;
+  let capturedBody: unknown;
+
+  const adapter = createBraveAdapter(
+    async (input, init) => {
+      capturedUrl = new URL(String(input));
+      capturedMethod = init?.method;
+      capturedHeaders = init?.headers as Record<string, string>;
+      capturedBody = init?.body;
+      return new Response(
+        JSON.stringify({
+          web: {
+            results: [
+              {
+                description:
+                  "Dogs on leads are <strong>welcome</strong> across the grounds &amp; woodland.",
+                extra_snippets: [
+                  "Stables cafe has sheltered courtyard tables.",
+                ],
+                title: "Gibside | <b>National Trust</b>",
+                url: "https://www.nationaltrust.org.uk/visit/north-east/gibside#dogs",
+              },
+              {
+                description: "Private loopback URL must be dropped",
+                title: "Internal Leak",
+                url: "http://127.0.0.1:8080/admin",
+              },
+              {
+                description: "Localhost HTTPS URL must be dropped",
+                title: "Localhost Leak",
+                url: "https://localhost/secret",
+              },
+            ],
+          },
+        }),
+        { headers: { "content-type": "application/json" }, status: 200 },
+      );
+    },
+    { maxBytes: 200_000, maxResults: 5, timeoutMs: 5_000 },
+  );
+
+  const events = await collect(
+    adapter.execute(
+      {
+        ...request,
+        domains: ["nationaltrust.org.uk"],
+        providerId: "brave",
+        query: "Gibside dogs allowed visitor policy",
+        recencyDays: 7,
+      },
+      { apiKey: braveFixture },
+    ),
+  );
+
+  assert.equal(capturedMethod, "GET");
+  assert.equal(capturedBody, undefined);
+  assert.equal(capturedUrl?.origin, "https://api.search.brave.com");
+  assert.equal(capturedUrl?.pathname, "/res/v1/web/search");
+  assert.equal(
+    capturedUrl?.searchParams.get("q"),
+    "Gibside dogs allowed visitor policy site:nationaltrust.org.uk",
+  );
+  assert.equal(capturedUrl?.searchParams.get("count"), "5");
+  assert.equal(capturedUrl?.searchParams.get("freshness"), "pw");
+  assert.equal(capturedHeaders?.["Accept"], "application/json");
+  assert.equal(capturedHeaders?.["X-Subscription-Token"], braveFixture);
+
+  const completed = events.at(-1);
+  assert.equal(completed?.type, "research.completed");
+  if (completed?.type === "research.completed") {
+    assert.equal(completed.evidence.length, 1);
+    assert.equal(completed.evidence[0]?.provider, "brave");
+    assert.equal(completed.evidence[0]?.classification, "public");
+    assert.equal(
+      completed.evidence[0]?.citation.locator,
+      "https://www.nationaltrust.org.uk/visit/north-east/gibside",
+    );
+    assert.equal(
+      completed.evidence[0]?.citation.title,
+      "Gibside | National Trust",
+    );
+    assert.match(
+      completed.evidence[0]?.content ?? "",
+      /Dogs on leads are welcome across the grounds & woodland\./u,
+    );
+    assert.match(
+      completed.evidence[0]?.content ?? "",
+      /Stables cafe has sheltered courtyard tables\./u,
+    );
+  }
+
+  // Freshness mapping across recencyDays windows (1 -> pd, 30 -> pm, 180 -> py):
+  const seenFreshness: Array<string | null> = [];
+  const freshnessAdapter = createBraveAdapter(async (input) => {
+    seenFreshness.push(new URL(String(input)).searchParams.get("freshness"));
+    return new Response(JSON.stringify({ web: { results: [] } }));
+  });
+  for (const days of [1, 30, 180]) {
+    await collect(
+      freshnessAdapter.execute(
+        { ...request, providerId: "brave", recencyDays: days },
+        { apiKey: braveFixture },
+      ),
+    );
+  }
+  assert.deepEqual(seenFreshness, ["pd", "pm", "py"]);
+
+  // Oversized response enforces ResearchLimits.maxBytes:
+  const oversizedBrave = createBraveAdapter(
+    async () =>
+      new Response(
+        JSON.stringify({
+          web: {
+            results: [
+              {
+                description: "x".repeat(5_000),
+                title: "Big",
+                url: "https://example.com",
+              },
+            ],
+          },
+        }),
+      ),
+    { maxBytes: 512, maxResults: 5, timeoutMs: 5_000 },
+  );
+  await assert.rejects(
+    async () =>
+      collect(
+        oversizedBrave.execute(
+          { ...request, providerId: "brave" },
+          { apiKey: braveFixture },
+        ),
+      ),
+    (err: unknown) =>
+      err instanceof ResearchProviderError &&
+      err.code === "limit_exceeded" &&
+      !err.message.includes(braveFixture),
+  );
+
+  // Provider HTTP failure redacts secret token & raw body:
+  const failingBrave = createBraveAdapter(async () => {
+    return new Response(`Invalid header: ${braveFixture}`, { status: 401 });
+  });
+  await assert.rejects(
+    async () =>
+      collect(
+        failingBrave.execute(
+          { ...request, providerId: "brave" },
+          { apiKey: braveFixture },
+        ),
+      ),
+    (err: unknown) =>
+      err instanceof ResearchProviderError &&
+      err.code === "provider" &&
+      !err.message.includes(braveFixture) &&
+      !String(err.stack ?? "").includes(braveFixture),
+  );
 });

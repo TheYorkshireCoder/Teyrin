@@ -8,6 +8,9 @@ import type { DataClassification, JsonObject } from "@teyrin/contracts" with {
 
 const WEATHER_TIMEOUT_MS = 6_000;
 const WEATHER_MAX_RESULT_BYTES = 16_384;
+const LOW_RAIN_PROBABILITY_THRESHOLD_PCT = 20;
+const LEADING_RAIN_SUMMARY_RE =
+  /^(?:light\s+drizzle|heavy\s+drizzle|freezing\s+drizzle|drizzle|rain\s+showers?|light\s+rain|heavy\s+rain|freezing\s+rain|showers?|rain)\b/iu;
 const NON_RESTRICTED_CLASSIFICATIONS: readonly DataClassification[] = [
   "public",
   "internal",
@@ -16,6 +19,1103 @@ const NON_RESTRICTED_CLASSIFICATIONS: readonly DataClassification[] = [
 
 export type WeatherIconKind =
   "sun" | "partly_cloudy" | "cloud" | "rain" | "storm" | "snow" | "fog";
+
+export interface OpenMeteoGeocodingResultV1 {
+  readonly admin1?: string;
+  readonly admin2?: string;
+  readonly country?: string;
+  readonly country_code?: string;
+  readonly feature_code?: string;
+  readonly latitude: number;
+  readonly longitude: number;
+  readonly name: string;
+  readonly population?: number;
+}
+
+const TIMEZONE_TO_COUNTRY_CODE: Readonly<Record<string, string>> = {
+  "america/anchorage": "US",
+  "america/boise": "US",
+  "america/cancun": "MX",
+  "america/chicago": "US",
+  "america/denver": "US",
+  "america/detroit": "US",
+  "america/edmonton": "CA",
+  "america/halifax": "CA",
+  "america/indianapolis": "US",
+  "america/iqaluit": "CA",
+  "america/los_angeles": "US",
+  "america/mexico_city": "MX",
+  "america/montreal": "CA",
+  "america/new_york": "US",
+  "america/phoenix": "US",
+  "america/regina": "CA",
+  "america/sao_paulo": "BR",
+  "america/st_johns": "CA",
+  "america/tijuana": "MX",
+  "america/toronto": "CA",
+  "america/vancouver": "CA",
+  "america/whitehorse": "CA",
+  "america/winnipeg": "CA",
+  "america/yellowknife": "CA",
+  "asia/calcutta": "IN",
+  "asia/dubai": "AE",
+  "asia/hong_kong": "HK",
+  "asia/kolkata": "IN",
+  "asia/seoul": "KR",
+  "asia/singapore": "SG",
+  "asia/tokyo": "JP",
+  "atlantic/canary": "ES",
+  eire: "IE",
+  "europe/amsterdam": "NL",
+  "europe/athens": "GR",
+  "europe/belfast": "GB",
+  "europe/berlin": "DE",
+  "europe/brussels": "BE",
+  "europe/copenhagen": "DK",
+  "europe/dublin": "IE",
+  "europe/guernsey": "GB",
+  "europe/helsinki": "FI",
+  "europe/isle_of_man": "GB",
+  "europe/jersey": "GB",
+  "europe/lisbon": "PT",
+  "europe/london": "GB",
+  "europe/madrid": "ES",
+  "europe/oslo": "NO",
+  "europe/paris": "FR",
+  "europe/prague": "CZ",
+  "europe/rome": "IT",
+  "europe/stockholm": "SE",
+  "europe/vienna": "AT",
+  "europe/warsaw": "PL",
+  "europe/zurich": "CH",
+  gb: "GB",
+  "gb-eire": "GB",
+  "pacific/auckland": "NZ",
+  "pacific/chatham": "NZ",
+  "pacific/honolulu": "US",
+};
+
+const COUNTRY_NAME_TO_CODE: Readonly<Record<string, string>> = {
+  argentina: "AR",
+  aus: "AU",
+  australia: "AU",
+  austria: "AT",
+  belgium: "BE",
+  brazil: "BR",
+  britain: "GB",
+  canada: "CA",
+  china: "CN",
+  croatia: "HR",
+  cyprus: "CY",
+  czechia: "CZ",
+  "czech republic": "CZ",
+  denmark: "DK",
+  england: "GB",
+  finland: "FI",
+  france: "FR",
+  gb: "GB",
+  germany: "DE",
+  "great britain": "GB",
+  greece: "GR",
+  guernsey: "GG",
+  "hong kong": "HK",
+  iceland: "IS",
+  india: "IN",
+  ireland: "IE",
+  "isle of man": "IM",
+  italy: "IT",
+  jamaica: "JM",
+  japan: "JP",
+  jersey: "JE",
+  malta: "MT",
+  mexico: "MX",
+  netherlands: "NL",
+  "new zealand": "NZ",
+  "northern ireland": "GB",
+  norway: "NO",
+  nz: "NZ",
+  poland: "PL",
+  portugal: "PT",
+  "republic of ireland": "IE",
+  scotland: "GB",
+  singapore: "SG",
+  "south africa": "ZA",
+  "south korea": "KR",
+  spain: "ES",
+  sweden: "SE",
+  switzerland: "CH",
+  thailand: "TH",
+  turkey: "TR",
+  uae: "AE",
+  uk: "GB",
+  "united arab emirates": "AE",
+  "united kingdom": "GB",
+  "united states": "US",
+  "united states of america": "US",
+  us: "US",
+  usa: "US",
+  wales: "GB",
+};
+
+const US_STATE_ABBREV_TO_NAME: Readonly<Record<string, string>> = {
+  ak: "alaska",
+  al: "alabama",
+  ar: "arkansas",
+  az: "arizona",
+  ca: "california",
+  co: "colorado",
+  ct: "connecticut",
+  dc: "district of columbia",
+  de: "delaware",
+  fl: "florida",
+  ga: "georgia",
+  hi: "hawaii",
+  ia: "iowa",
+  id: "idaho",
+  il: "illinois",
+  in: "indiana",
+  ks: "kansas",
+  ky: "kentucky",
+  la: "louisiana",
+  ma: "massachusetts",
+  md: "maryland",
+  me: "maine",
+  mi: "michigan",
+  mn: "minnesota",
+  mo: "missouri",
+  ms: "mississippi",
+  mt: "montana",
+  nc: "north carolina",
+  nd: "north dakota",
+  ne: "nebraska",
+  nh: "new hampshire",
+  nj: "new jersey",
+  nm: "new mexico",
+  nv: "nevada",
+  ny: "new york",
+  oh: "ohio",
+  ok: "oklahoma",
+  or: "oregon",
+  pa: "pennsylvania",
+  ri: "rhode island",
+  sc: "south carolina",
+  sd: "south dakota",
+  tn: "tennessee",
+  tx: "texas",
+  ut: "utah",
+  va: "virginia",
+  vt: "vermont",
+  wa: "washington",
+  wi: "wisconsin",
+  wv: "west virginia",
+  wy: "wyoming",
+};
+
+const US_STATE_FULL_NAMES = new Set(Object.values(US_STATE_ABBREV_TO_NAME));
+
+const AU_STATE_TO_NAME: Readonly<Record<string, string>> = {
+  act: "australian capital territory",
+  "australian capital territory": "australian capital territory",
+  "new south wales": "new south wales",
+  "northern territory": "northern territory",
+  nsw: "new south wales",
+  nt: "northern territory",
+  qld: "queensland",
+  queensland: "queensland",
+  sa: "south australia",
+  "south australia": "south australia",
+  tas: "tasmania",
+  tasmania: "tasmania",
+  vic: "victoria",
+  victoria: "victoria",
+  wa: "western australia",
+  "western australia": "western australia",
+};
+
+const CA_PROVINCE_TO_NAME: Readonly<Record<string, string>> = {
+  ab: "alberta",
+  alberta: "alberta",
+  bc: "british columbia",
+  "british columbia": "british columbia",
+  manitoba: "manitoba",
+  mb: "manitoba",
+  nb: "new brunswick",
+  "new brunswick": "new brunswick",
+  "newfoundland and labrador": "newfoundland and labrador",
+  nl: "newfoundland and labrador",
+  "nova scotia": "nova scotia",
+  ns: "nova scotia",
+  on: "ontario",
+  ontario: "ontario",
+  qc: "quebec",
+  quebec: "quebec",
+  saskatchewan: "saskatchewan",
+  sk: "saskatchewan",
+};
+
+const UK_AMBIGUOUS_GLOBAL_NAMESAKES = new Set(["boston", "kingston", "perth"]);
+
+const STANDALONE_UK_NATION_AND_CROWN_NAMES = new Set([
+  "guernsey",
+  "isle of man",
+  "jersey",
+  "northern ireland",
+  "scotland",
+  "wales",
+]);
+
+const UK_CONSTITUENT_NAMES = new Set([
+  "england",
+  "northern ireland",
+  "scotland",
+  "wales",
+]);
+
+function normalizeCountryCode(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().toUpperCase();
+  if (cleaned === "UK") return "GB";
+  if (/^[A-Z]{2}$/u.test(cleaned)) return cleaned;
+  return undefined;
+}
+
+function normalizePlaceTokenText(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
+}
+
+function extractRegionFromLocale(
+  locale: string | undefined,
+): string | undefined {
+  if (!locale) return undefined;
+  const trimmed = locale.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new Intl.Locale(trimmed.replace(/_/gu, "-"));
+    if (parsed.region) {
+      return normalizeCountryCode(parsed.region);
+    }
+  } catch {
+    // Fall through to manual BCP-47 region extraction.
+  }
+  const parts = trimmed.replace(/_/gu, "-").split("-");
+  for (let i = 1; i < parts.length; i += 1) {
+    const part = parts[i] ?? "";
+    if (part.length === 1) break; // Unicode/private extension starts (e.g. -u-, -x-)
+    if (/^[A-Za-z]{2}$/u.test(part)) {
+      return normalizeCountryCode(part);
+    }
+  }
+  return undefined;
+}
+
+function inferCountryCodeFromTimeZone(
+  timeZone: string | undefined,
+): string | undefined {
+  if (!timeZone) return undefined;
+  const lower = timeZone.trim().toLowerCase();
+  if (!lower) return undefined;
+  const direct = TIMEZONE_TO_COUNTRY_CODE[lower];
+  if (direct) return direct;
+  if (lower.startsWith("australia/")) return "AU";
+  if (lower.startsWith("canada/")) return "CA";
+  if (lower.startsWith("us/")) return "US";
+  if (
+    lower.startsWith("america/indiana/") ||
+    lower.startsWith("america/kentucky/")
+  ) {
+    return "US";
+  }
+  if (lower.startsWith("america/argentina/")) return "AR";
+  return undefined;
+}
+
+/**
+ * Infers the user's preferred ISO 3166-1 alpha-2 country code (e.g. `"GB"`,
+ * `"US"`, `"AU"`) from timezone and locale so ambiguous town/county names such
+ * as "Newcastle", "Durham", or "Cornwall" resolve locally first.
+ *
+ * When a specific IANA timezone is available (e.g. `Europe/London` -> `"GB"`),
+ * prefer it over a generic `en-US` Node/ICU default locale so UK Macs running
+ * with US-English locale still resolve UK places accurately; fall back to the
+ * BCP-47 locale region whenever timezone is UTC/absent/unmapped.
+ */
+export function inferPreferredCountryCodeV1(opts?: {
+  readonly locale?: string;
+  readonly timeZone?: string;
+}): string | undefined {
+  if (opts && (opts.locale !== undefined || opts.timeZone !== undefined)) {
+    const fromTz = inferCountryCodeFromTimeZone(opts.timeZone);
+    if (fromTz) return fromTz;
+    return extractRegionFromLocale(opts.locale);
+  }
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions();
+    const fromTz = inferCountryCodeFromTimeZone(resolved.timeZone);
+    if (fromTz) return fromTz;
+    return extractRegionFromLocale(resolved.locale);
+  } catch {
+    return undefined;
+  }
+}
+
+interface ParsedWeatherLocationQueryV1 {
+  readonly basePlace: string;
+  readonly explicitAdminHint?: string;
+  readonly explicitCountryCode?: string;
+  readonly isStandaloneCountryOrNation: boolean;
+}
+
+function parseExplicitQualifier(
+  rawQualifier: string,
+  allowTwoLetterStateAbbrev: boolean,
+):
+  | {
+      readonly adminHint?: string;
+      readonly countryCode?: string;
+    }
+  | undefined {
+  const norm = normalizePlaceTokenText(rawQualifier);
+  if (!norm) return undefined;
+  if (UK_CONSTITUENT_NAMES.has(norm)) {
+    return { adminHint: norm, countryCode: "GB" };
+  }
+  const directCountry = COUNTRY_NAME_TO_CODE[norm];
+  if (directCountry) {
+    return { countryCode: directCountry };
+  }
+  if (US_STATE_FULL_NAMES.has(norm)) {
+    return { adminHint: norm, countryCode: "US" };
+  }
+  if (allowTwoLetterStateAbbrev && US_STATE_ABBREV_TO_NAME[norm]) {
+    return { adminHint: US_STATE_ABBREV_TO_NAME[norm], countryCode: "US" };
+  }
+  if (
+    AU_STATE_TO_NAME[norm] &&
+    (allowTwoLetterStateAbbrev || norm.length > 3)
+  ) {
+    return { adminHint: AU_STATE_TO_NAME[norm], countryCode: "AU" };
+  }
+  if (
+    CA_PROVINCE_TO_NAME[norm] &&
+    (allowTwoLetterStateAbbrev || norm.length > 2)
+  ) {
+    return { adminHint: CA_PROVINCE_TO_NAME[norm], countryCode: "CA" };
+  }
+  return undefined;
+}
+
+function parseWeatherLocationQueryV1(
+  rawLocation: string,
+): ParsedWeatherLocationQueryV1 {
+  const trimmed = rawLocation.trim().replace(/\s+/gu, " ");
+  if (trimmed.includes(",")) {
+    const parts = trimmed
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      const basePlace = parts[0]!;
+      let explicitCountryCode: string | undefined;
+      let explicitAdminHint: string | undefined;
+      for (const qual of parts.slice(1)) {
+        const parsed = parseExplicitQualifier(qual, true);
+        if (parsed?.countryCode) explicitCountryCode = parsed.countryCode;
+        if (parsed?.adminHint) explicitAdminHint = parsed.adminHint;
+      }
+      if (explicitCountryCode || explicitAdminHint) {
+        return {
+          basePlace,
+          ...(explicitAdminHint ? { explicitAdminHint } : {}),
+          ...(explicitCountryCode ? { explicitCountryCode } : {}),
+          isStandaloneCountryOrNation: false,
+        };
+      }
+    }
+  }
+
+  const wholeNorm = normalizePlaceTokenText(trimmed);
+  if (COUNTRY_NAME_TO_CODE[wholeNorm]) {
+    const code = COUNTRY_NAME_TO_CODE[wholeNorm];
+    return {
+      basePlace: trimmed,
+      ...(UK_CONSTITUENT_NAMES.has(wholeNorm)
+        ? { explicitAdminHint: wholeNorm }
+        : {}),
+      explicitCountryCode: code,
+      isStandaloneCountryOrNation: true,
+    };
+  }
+
+  // Space-separated trailing country qualifier (e.g. "Newcastle Australia",
+  // "London UK", "Durham England", "Paris France").
+  const words = trimmed.split(/\s+/u);
+  if (words.length >= 2) {
+    for (const tailLen of [3, 2, 1]) {
+      if (words.length <= tailLen) continue;
+      const tail = words.slice(-tailLen).join(" ");
+      const parsed = parseExplicitQualifier(tail, false);
+      if (parsed?.countryCode) {
+        const basePlace = words.slice(0, -tailLen).join(" ").trim();
+        if (basePlace.length >= 2) {
+          return {
+            basePlace,
+            ...(parsed.adminHint
+              ? { explicitAdminHint: parsed.adminHint }
+              : {}),
+            explicitCountryCode: parsed.countryCode,
+            isStandaloneCountryOrNation: false,
+          };
+        }
+      }
+    }
+  }
+
+  return {
+    basePlace: trimmed,
+    isStandaloneCountryOrNation: false,
+  };
+}
+
+function resolveCandidateCountryCode(
+  candidate: OpenMeteoGeocodingResultV1,
+): string | undefined {
+  const direct = normalizeCountryCode(candidate.country_code);
+  if (direct) return direct;
+  if (candidate.country) {
+    const fromCountry =
+      COUNTRY_NAME_TO_CODE[normalizePlaceTokenText(candidate.country)];
+    if (fromCountry) return fromCountry;
+  }
+  if (candidate.admin1) {
+    const normAdmin = normalizePlaceTokenText(candidate.admin1);
+    if (UK_CONSTITUENT_NAMES.has(normAdmin)) return "GB";
+  }
+  return undefined;
+}
+
+type PlaceNameMatchTier = "admin" | "county_prefix" | "exact" | "prefix";
+
+const CIVIC_PLACE_SUFFIX_RE =
+  /^(?:upon\s+|on\s+|under\s+|in\s+|le\s+|city\b|st\s+|saint\s+|super\s+|next\s+|by\s+|cum\s+)/u;
+
+function classifyPlaceNameMatch(
+  typedNorm: string,
+  candidate: OpenMeteoGeocodingResultV1,
+): PlaceNameMatchTier | undefined {
+  if (!typedNorm) return undefined;
+  const candName = normalizePlaceTokenText(candidate.name);
+  const candAdmin1 = normalizePlaceTokenText(candidate.admin1 ?? "");
+  const candAdmin2 = normalizePlaceTokenText(candidate.admin2 ?? "");
+  const candCountry = normalizePlaceTokenText(candidate.country ?? "");
+
+  if (candName === typedNorm) return "exact";
+  if (
+    candName.startsWith(`${typedNorm} `) &&
+    CIVIC_PLACE_SUFFIX_RE.test(candName.slice(typedNorm.length + 1))
+  ) {
+    return "prefix";
+  }
+  if (
+    candName === `county ${typedNorm}` ||
+    candName === `city of ${typedNorm}` ||
+    candName === `greater ${typedNorm}`
+  ) {
+    return "county_prefix";
+  }
+  if (
+    candAdmin1 === typedNorm ||
+    candAdmin2 === typedNorm ||
+    candCountry === typedNorm
+  ) {
+    return "admin";
+  }
+  return undefined;
+}
+
+function candidatePopulation(
+  candidate: OpenMeteoGeocodingResultV1 | undefined,
+): number {
+  return typeof candidate?.population === "number" &&
+    Number.isFinite(candidate.population) &&
+    candidate.population > 0
+    ? candidate.population
+    : 0;
+}
+
+function isNationalCapitalCandidate(
+  candidate: OpenMeteoGeocodingResultV1 | undefined,
+): boolean {
+  return (candidate?.feature_code ?? "").toUpperCase() === "PPLC";
+}
+
+function scoreOpenMeteoCandidate(
+  candidate: OpenMeteoGeocodingResultV1,
+  matchTier: PlaceNameMatchTier,
+  explicitAdminHint?: string,
+): number {
+  const pop = candidatePopulation(candidate);
+  const popScore = Math.log10(Math.max(10, pop)) * 20;
+  const feature = (candidate.feature_code ?? "").toUpperCase();
+  const isPopulated = feature.startsWith("PPL");
+  const isAdmin = feature.startsWith("ADM") || feature.startsWith("PCL");
+  const capitalBonus = feature === "PPLC" ? 12 : 0;
+
+  let tierScore: number;
+  if (matchTier === "exact") {
+    tierScore = 25 + (isPopulated || isAdmin ? 10 : 0);
+  } else if (matchTier === "prefix") {
+    tierScore = 20 + (isPopulated ? 10 : 0);
+  } else if (matchTier === "county_prefix") {
+    tierScore = 14;
+  } else {
+    tierScore = isAdmin ? 18 : 10;
+  }
+
+  let adminBonus = 0;
+  if (explicitAdminHint) {
+    const admin1 = normalizePlaceTokenText(candidate.admin1 ?? "");
+    const admin2 = normalizePlaceTokenText(candidate.admin2 ?? "");
+    if (admin1 === explicitAdminHint || admin2 === explicitAdminHint) {
+      adminBonus = 40;
+    }
+  }
+
+  return popScore + tierScore + capitalBonus + adminBonus;
+}
+
+/**
+ * Selects the best Open-Meteo geocoding candidate with strict word-boundary
+ * name matching and local-country preference:
+ * - Never matches prefix substrings like `"bread"` -> `"Bready"`.
+ * - Respects explicit foreign qualifiers (`"Newcastle, Australia"`,
+ *   `"Durham, NC"`, `"Paris, France"`, `"Spain"`).
+ * - When no country was named and `preferredCountryCode` is set (e.g. `"GB"`),
+ *   prefers local matches (ranked by population and populated/admin feature
+ *   type so `"Newcastle upon Tyne"` beats small villages).
+ * - When `rejectForeignOnlyIfUnspecified` is true and no local match exists,
+ *   returns `undefined` so the quick weather shortcut declines cleanly to the
+ *   normal AI route.
+ */
+export function selectOpenMeteoLocationCandidateV1(
+  rawLocation: string,
+  results: readonly OpenMeteoGeocodingResultV1[],
+  options?: {
+    readonly preferredCountryCode?: string;
+    readonly rejectForeignOnlyIfUnspecified?: boolean;
+    readonly requireExactNameMatch?: boolean;
+  },
+): OpenMeteoGeocodingResultV1 | undefined {
+  if (!results || results.length === 0) return undefined;
+  const parsed = parseWeatherLocationQueryV1(rawLocation);
+  const typedNorm = normalizePlaceTokenText(parsed.basePlace);
+  if (!typedNorm) return undefined;
+
+  const matched: {
+    readonly candidate: OpenMeteoGeocodingResultV1;
+    readonly countryCode?: string;
+    readonly tier: PlaceNameMatchTier;
+  }[] = [];
+
+  for (const candidate of results) {
+    const tier = classifyPlaceNameMatch(typedNorm, candidate);
+    if (!tier) continue;
+    if (
+      options?.requireExactNameMatch === true &&
+      tier === "admin" &&
+      !parsed.isStandaloneCountryOrNation
+    ) {
+      // Allow admin1/admin2 matches for counties & constituent regions
+      // (e.g. "Cornwall", "Northumberland", "Scotland") while keeping strict
+      // word-boundary equality on admin1/admin2.
+      const admin1 = normalizePlaceTokenText(candidate.admin1 ?? "");
+      const admin2 = normalizePlaceTokenText(candidate.admin2 ?? "");
+      if (admin1 !== typedNorm && admin2 !== typedNorm) continue;
+    }
+    const countryCode = resolveCandidateCountryCode(candidate);
+    matched.push({
+      candidate,
+      ...(countryCode ? { countryCode } : {}),
+      tier,
+    });
+  }
+
+  if (matched.length === 0) return undefined;
+
+  const pickBestEntry = (
+    pool: readonly {
+      readonly candidate: OpenMeteoGeocodingResultV1;
+      readonly countryCode?: string;
+      readonly tier: PlaceNameMatchTier;
+    }[],
+  ):
+    | {
+        readonly candidate: OpenMeteoGeocodingResultV1;
+        readonly countryCode?: string;
+        readonly tier: PlaceNameMatchTier;
+      }
+    | undefined => {
+    if (pool.length === 0) return undefined;
+    let best = pool[0]!;
+    let bestScore = scoreOpenMeteoCandidate(
+      best.candidate,
+      best.tier,
+      parsed.explicitAdminHint,
+    );
+    for (let i = 1; i < pool.length; i += 1) {
+      const entry = pool[i]!;
+      const score = scoreOpenMeteoCandidate(
+        entry.candidate,
+        entry.tier,
+        parsed.explicitAdminHint,
+      );
+      if (score > bestScore) {
+        best = entry;
+        bestScore = score;
+      }
+    }
+    return best;
+  };
+
+  const preferred = normalizeCountryCode(options?.preferredCountryCode);
+  // Standalone Crown Dependencies ("Jersey", "Guernsey", "Isle of Man") defer
+  // directly to their capitals so "Jersey" never matches "Jersey City, US".
+  // For UK constituent nations ("Wales", "Scotland", "Northern Ireland"),
+  // reject PPL villages in a different constituent nation (e.g. "Wales, Rotherham, England")
+  // while still allowing genuine ADM1/PCL constituent-nation entries in direct selector calls.
+  if (
+    parsed.isStandaloneCountryOrNation &&
+    (typedNorm === "jersey" ||
+      typedNorm === "guernsey" ||
+      typedNorm === "isle of man") &&
+    (!preferred ||
+      preferred === "GB" ||
+      preferred === "JE" ||
+      preferred === "GG" ||
+      preferred === "IM")
+  ) {
+    return undefined;
+  }
+
+  if (parsed.explicitCountryCode) {
+    const explicitMatches = matched.filter(
+      (entry) => entry.countryCode === parsed.explicitCountryCode,
+    );
+    if (explicitMatches.length === 0) return undefined;
+    if (parsed.explicitAdminHint) {
+      const adminFiltered = explicitMatches.filter((entry) => {
+        const a1 = normalizePlaceTokenText(entry.candidate.admin1 ?? "");
+        const a2 = normalizePlaceTokenText(entry.candidate.admin2 ?? "");
+        if (
+          parsed.isStandaloneCountryOrNation &&
+          STANDALONE_UK_NATION_AND_CROWN_NAMES.has(typedNorm)
+        ) {
+          const feature = (entry.candidate.feature_code ?? "").toUpperCase();
+          const isAdminOrPolitical =
+            feature.startsWith("ADM") || feature.startsWith("PCL");
+          if (!isAdminOrPolitical) return false;
+        }
+        return (
+          a1 === parsed.explicitAdminHint || a2 === parsed.explicitAdminHint
+        );
+      });
+      if (adminFiltered.length > 0) {
+        return pickBestEntry(adminFiltered)?.candidate;
+      }
+      if (parsed.isStandaloneCountryOrNation) {
+        return undefined;
+      }
+    }
+    return pickBestEntry(explicitMatches)?.candidate;
+  }
+
+  if (preferred) {
+    const localMatches = matched.filter(
+      (entry) => entry.countryCode === preferred,
+    );
+    const bestLocalEntry = pickBestEntry(localMatches);
+    const foreignDirectMatches = matched.filter(
+      (entry) =>
+        entry.countryCode !== preferred &&
+        (entry.tier === "exact" || entry.tier === "prefix"),
+    );
+    const bestForeignEntry = pickBestEntry(foreignDirectMatches);
+
+    if (
+      preferred === "GB" &&
+      options?.rejectForeignOnlyIfUnspecified === true &&
+      !parsed.explicitAdminHint &&
+      UK_AMBIGUOUS_GLOBAL_NAMESAKES.has(typedNorm) &&
+      bestForeignEntry
+    ) {
+      return undefined;
+    }
+
+    if (bestLocalEntry) {
+      if (bestForeignEntry) {
+        const bestLocal = bestLocalEntry.candidate;
+        const bestGlobal = bestForeignEntry.candidate;
+        const bestLocalPop = candidatePopulation(bestLocal);
+        const bestGlobalPop = candidatePopulation(bestGlobal);
+
+        // 1. World / national capital (PPLC) >= 250k and >= 4x local namesake
+        //    (e.g. London, Paris, Rome, Athens, Dublin for a US user).
+        const globalWinsAsCapital =
+          isNationalCapitalCandidate(bestGlobal) &&
+          !isNationalCapitalCandidate(bestLocal) &&
+          bestGlobalPop >= Math.max(250_000, bestLocalPop * 4);
+
+        // 2. Major global metropolis >= 500k vs tiny village (< 10k) or >= 25x
+        //    larger (e.g. New York, Sydney, Melbourne for a UK user).
+        const globalWinsAsMetropolis =
+          bestGlobalPop >= 500_000 &&
+          (bestLocalPop < 10_000 || bestGlobalPop >= bestLocalPop * 25);
+
+        if (globalWinsAsCapital || globalWinsAsMetropolis) {
+          return bestGlobal;
+        }
+
+        // 3. Moderately larger foreign city (10x..25x and >= 500k, e.g. Boston
+        //    MA vs Boston Lincolnshire): decline fast shortcut so the AI route
+        //    can disambiguate cleanly.
+        if (
+          options?.rejectForeignOnlyIfUnspecified === true &&
+          bestGlobalPop >= 500_000 &&
+          bestLocalPop >= 10_000 &&
+          bestGlobalPop >= bestLocalPop * 10
+        ) {
+          return undefined;
+        }
+      }
+      return bestLocalEntry.candidate;
+    }
+
+    // No local match in preferredCountryCode (e.g. UK user asks "Tokyo",
+    // "Madrid", or "Chicago"): allow unmistakable national capitals and major
+    // cities (>= 250k exact/civic-prefix match), otherwise reject in shortcut
+    // mode.
+    const bestGlobalEntry = pickBestEntry(matched);
+    if (!bestGlobalEntry) return undefined;
+    if (options?.rejectForeignOnlyIfUnspecified === true) {
+      const allowMajorForeign =
+        parsed.isStandaloneCountryOrNation ||
+        ((bestGlobalEntry.tier === "exact" ||
+          bestGlobalEntry.tier === "prefix") &&
+          (isNationalCapitalCandidate(bestGlobalEntry.candidate) ||
+            candidatePopulation(bestGlobalEntry.candidate) >= 250_000));
+      return allowMajorForeign ? bestGlobalEntry.candidate : undefined;
+    }
+    return bestGlobalEntry.candidate;
+  }
+
+  return pickBestEntry(matched)?.candidate;
+}
+
+export interface VerifiedPublicWeatherFallbackV1 {
+  readonly cardLocation: string;
+  readonly countryCode: string;
+  readonly lookupName: string;
+}
+
+const VERIFIED_PUBLIC_ATTRACTION_WEATHER_FALLBACKS_V1: Readonly<
+  Record<string, VerifiedPublicWeatherFallbackV1>
+> = {
+  "alnwick castle": {
+    cardLocation: "Alnwick Castle (Alnwick)",
+    countryCode: "GB",
+    lookupName: "Alnwick",
+  },
+  "alnwick garden": {
+    cardLocation: "Alnwick Garden (Alnwick)",
+    countryCode: "GB",
+    lookupName: "Alnwick",
+  },
+  "bamburgh beach": {
+    cardLocation: "Bamburgh Beach (Bamburgh)",
+    countryCode: "GB",
+    lookupName: "Bamburgh",
+  },
+  "bamburgh castle": {
+    cardLocation: "Bamburgh Castle (Bamburgh)",
+    countryCode: "GB",
+    lookupName: "Bamburgh",
+  },
+  beamish: {
+    cardLocation: "Beamish (near Stanley, County Durham)",
+    countryCode: "GB",
+    lookupName: "Stanley",
+  },
+  "beamish museum": {
+    cardLocation: "Beamish (near Stanley, County Durham)",
+    countryCode: "GB",
+    lookupName: "Stanley",
+  },
+  belsay: {
+    cardLocation: "Belsay Hall (near Morpeth)",
+    countryCode: "GB",
+    lookupName: "Morpeth",
+  },
+  "belsay hall": {
+    cardLocation: "Belsay Hall (near Morpeth)",
+    countryCode: "GB",
+    lookupName: "Morpeth",
+  },
+  chatsworth: {
+    cardLocation: "Chatsworth (near Bakewell)",
+    countryCode: "GB",
+    lookupName: "Bakewell",
+  },
+  "chatsworth house": {
+    cardLocation: "Chatsworth (near Bakewell)",
+    countryCode: "GB",
+    lookupName: "Bakewell",
+  },
+  cragside: {
+    cardLocation: "Cragside (near Rothbury)",
+    countryCode: "GB",
+    lookupName: "Rothbury",
+  },
+  "cragside national trust": {
+    cardLocation: "Cragside (near Rothbury)",
+    countryCode: "GB",
+    lookupName: "Rothbury",
+  },
+  "eden project": {
+    cardLocation: "Eden Project (near St Austell)",
+    countryCode: "GB",
+    lookupName: "St Austell",
+  },
+  "fountains abbey": {
+    cardLocation: "Fountains Abbey (near Ripon)",
+    countryCode: "GB",
+    lookupName: "Ripon",
+  },
+  gibside: {
+    cardLocation: "Gibside (near Rowlands Gill)",
+    countryCode: "GB",
+    lookupName: "Rowlands Gill",
+  },
+  "gibside national trust": {
+    cardLocation: "Gibside (near Rowlands Gill)",
+    countryCode: "GB",
+    lookupName: "Rowlands Gill",
+  },
+  "hadrian s wall": {
+    cardLocation: "Hadrian's Wall (near Hexham)",
+    countryCode: "GB",
+    lookupName: "Hexham",
+  },
+  "hadrians wall": {
+    cardLocation: "Hadrian's Wall (near Hexham)",
+    countryCode: "GB",
+    lookupName: "Hexham",
+  },
+  "holy island": {
+    cardLocation: "Holy Island (near Berwick-upon-Tweed)",
+    countryCode: "GB",
+    lookupName: "Berwick-upon-Tweed",
+  },
+  lindisfarne: {
+    cardLocation: "Lindisfarne (near Berwick-upon-Tweed)",
+    countryCode: "GB",
+    lookupName: "Berwick-upon-Tweed",
+  },
+  "national trust cragside": {
+    cardLocation: "Cragside (near Rothbury)",
+    countryCode: "GB",
+    lookupName: "Rothbury",
+  },
+  "national trust gibside": {
+    cardLocation: "Gibside (near Rowlands Gill)",
+    countryCode: "GB",
+    lookupName: "Rowlands Gill",
+  },
+  "saint mary s lighthouse": {
+    cardLocation: "St Mary's Lighthouse (Whitley Bay)",
+    countryCode: "GB",
+    lookupName: "Whitley Bay",
+  },
+  "seaton delaval": {
+    cardLocation: "Seaton Delaval Hall (near Whitley Bay)",
+    countryCode: "GB",
+    lookupName: "Whitley Bay",
+  },
+  "seaton delaval hall": {
+    cardLocation: "Seaton Delaval Hall (near Whitley Bay)",
+    countryCode: "GB",
+    lookupName: "Whitley Bay",
+  },
+  "st mary s lighthouse": {
+    cardLocation: "St Mary's Lighthouse (Whitley Bay)",
+    countryCode: "GB",
+    lookupName: "Whitley Bay",
+  },
+  "st marys lighthouse": {
+    cardLocation: "St Mary's Lighthouse (Whitley Bay)",
+    countryCode: "GB",
+    lookupName: "Whitley Bay",
+  },
+  wallington: {
+    cardLocation: "Wallington (near Morpeth)",
+    countryCode: "GB",
+    lookupName: "Morpeth",
+  },
+  "wallington hall": {
+    cardLocation: "Wallington (near Morpeth)",
+    countryCode: "GB",
+    lookupName: "Morpeth",
+  },
+};
+
+const VERIFIED_UK_NATION_AND_CROWN_WEATHER_FALLBACKS_V1: Readonly<
+  Record<string, VerifiedPublicWeatherFallbackV1>
+> = {
+  guernsey: {
+    cardLocation: "Guernsey (St Peter Port)",
+    countryCode: "GG",
+    lookupName: "Saint Peter Port",
+  },
+  "isle of man": {
+    cardLocation: "Isle of Man (Douglas)",
+    countryCode: "IM",
+    lookupName: "Douglas",
+  },
+  jersey: {
+    cardLocation: "Jersey (St Helier)",
+    countryCode: "JE",
+    lookupName: "Saint Helier",
+  },
+  "northern ireland": {
+    cardLocation: "Northern Ireland (Belfast forecast)",
+    countryCode: "GB",
+    lookupName: "Belfast",
+  },
+  scotland: {
+    cardLocation: "Scotland (Edinburgh forecast)",
+    countryCode: "GB",
+    lookupName: "Edinburgh",
+  },
+  wales: {
+    cardLocation: "Wales (Cardiff forecast)",
+    countryCode: "GB",
+    lookupName: "Cardiff",
+  },
+};
+
+const VERIFIED_UK_BROAD_REGION_WEATHER_FALLBACKS_V1: Readonly<
+  Record<string, VerifiedPublicWeatherFallbackV1>
+> = {
+  cornwall: {
+    cardLocation: "Cornwall (Truro forecast)",
+    countryCode: "GB",
+    lookupName: "Truro",
+  },
+  cotswolds: {
+    cardLocation: "Cotswolds (Cirencester forecast)",
+    countryCode: "GB",
+    lookupName: "Cirencester",
+  },
+  cumbria: {
+    cardLocation: "Cumbria (Keswick forecast)",
+    countryCode: "GB",
+    lookupName: "Keswick",
+  },
+  devon: {
+    cardLocation: "Devon (Exeter forecast)",
+    countryCode: "GB",
+    lookupName: "Exeter",
+  },
+  "lake district": {
+    cardLocation: "Lake District (Keswick forecast)",
+    countryCode: "GB",
+    lookupName: "Keswick",
+  },
+  "north york moors": {
+    cardLocation: "North York Moors (Whitby forecast)",
+    countryCode: "GB",
+    lookupName: "Whitby",
+  },
+  northumberland: {
+    cardLocation: "Northumberland (Alnwick forecast)",
+    countryCode: "GB",
+    lookupName: "Alnwick",
+  },
+  "peak district": {
+    cardLocation: "Peak District (Bakewell forecast)",
+    countryCode: "GB",
+    lookupName: "Bakewell",
+  },
+  yorkshire: {
+    cardLocation: "Yorkshire (York forecast)",
+    countryCode: "GB",
+    lookupName: "York",
+  },
+  "yorkshire dales": {
+    cardLocation: "Yorkshire Dales (Skipton forecast)",
+    countryCode: "GB",
+    lookupName: "Skipton",
+  },
+};
+
+/**
+ * Resolves a strictly public, static verified nearby-town or representative
+ * county forecast fallback when Open-Meteo has no direct populated-place entry
+ * for a named UK attraction (such as Gibside) or broad UK county/national park
+ * (such as Northumberland or Cornwall).
+ */
+export function resolveVerifiedPublicWeatherFallbackV1(
+  rawLocation: string,
+  options?: {
+    readonly preferredCountryCode?: string;
+  },
+): VerifiedPublicWeatherFallbackV1 | undefined {
+  const parsed = parseWeatherLocationQueryV1(rawLocation);
+  const baseNorm = normalizePlaceTokenText(parsed.basePlace).replace(
+    /^the\s+/u,
+    "",
+  );
+  if (!baseNorm) return undefined;
+
+  const attraction = VERIFIED_PUBLIC_ATTRACTION_WEATHER_FALLBACKS_V1[baseNorm];
+  if (
+    attraction &&
+    (!parsed.explicitCountryCode ||
+      parsed.explicitCountryCode === attraction.countryCode)
+  ) {
+    return attraction;
+  }
+
+  const preferred = normalizeCountryCode(options?.preferredCountryCode);
+  const nationOrCrown =
+    VERIFIED_UK_NATION_AND_CROWN_WEATHER_FALLBACKS_V1[baseNorm];
+  if (
+    nationOrCrown &&
+    (parsed.explicitCountryCode === nationOrCrown.countryCode ||
+      parsed.explicitCountryCode === "GB" ||
+      (!parsed.explicitCountryCode &&
+        (!preferred ||
+          preferred === "GB" ||
+          preferred === "JE" ||
+          preferred === "GG" ||
+          preferred === "IM")))
+  ) {
+    return nationOrCrown;
+  }
+
+  const isUkContext =
+    parsed.explicitCountryCode === "GB" ||
+    (!parsed.explicitCountryCode && preferred === "GB");
+  if (isUkContext) {
+    const region = VERIFIED_UK_BROAD_REGION_WEATHER_FALLBACKS_V1[baseNorm];
+    if (region) return region;
+  }
+
+  return undefined;
+}
 
 export interface WeatherHourlySlotV1 {
   readonly icon: WeatherIconKind;
@@ -57,6 +1157,69 @@ export function describeWmoWeatherCode(code: number): {
     return { icon: "storm", label: "Thunderstorms" };
   }
   return { icon: "partly_cloudy", label: "Mixed conditions" };
+}
+
+/**
+ * Prevents contradictory rain icons on dry or near-dry hours (< 20% rain
+ * probability), downgrading WMO rain/drizzle/shower codes to a cloud icon.
+ */
+export function normalizeWeatherIconForRainPct(
+  icon: WeatherIconKind,
+  rainPct: number,
+): WeatherIconKind {
+  if (rainPct < LOW_RAIN_PROBABILITY_THRESHOLD_PCT && icon === "rain") {
+    return "cloud";
+  }
+  return icon;
+}
+
+/**
+ * Formats the daily weather summary headline without contradicting low rain
+ * probabilities (e.g. never "Rain · up to 11% rain chance" -> leads with
+ * "Mostly dry").
+ */
+export function formatWeatherCardSummary(
+  desc: { readonly icon: WeatherIconKind; readonly label: string },
+  maxRainPct: number,
+): string {
+  const boundedRain = Math.max(0, Math.min(100, Math.round(maxRainPct)));
+  const isRainLabel =
+    desc.icon === "rain" || /\b(?:rain|drizzle|showers?)\b/iu.test(desc.label);
+  if (boundedRain < LOW_RAIN_PROBABILITY_THRESHOLD_PCT && isRainLabel) {
+    return boundedRain > 0
+      ? `Mostly dry · up to ${boundedRain}% rain chance`
+      : "Mostly dry";
+  }
+  return `${desc.label} · up to ${boundedRain}% rain chance`;
+}
+
+/**
+ * Rewrites any contradictory leading "Rain"/"Drizzle"/"Showers" summary
+ * headline to "Mostly dry" when every hourly slot is below 20% rain chance.
+ */
+export function normalizeWeatherCardSummaryForRainPct(
+  summary: string,
+  maxHourlyRainPct: number,
+): string {
+  const trimmed = summary.trim();
+  if (!trimmed || maxHourlyRainPct >= LOW_RAIN_PROBABILITY_THRESHOLD_PCT) {
+    return trimmed;
+  }
+  if (!LEADING_RAIN_SUMMARY_RE.test(trimmed)) {
+    return trimmed;
+  }
+  const mentionedPcts = [...trimmed.matchAll(/(\d{1,3})\s*%/gu)].map((m) =>
+    Number.parseInt(m[1]!, 10),
+  );
+  if (
+    mentionedPcts.some(
+      (pct) =>
+        Number.isFinite(pct) && pct >= LOW_RAIN_PROBABILITY_THRESHOLD_PCT,
+    )
+  ) {
+    return trimmed;
+  }
+  return trimmed.replace(LEADING_RAIN_SUMMARY_RE, "Mostly dry");
 }
 
 function formatDateLabel(isoDate: string | undefined): string {
@@ -167,13 +1330,14 @@ function selectHourlySlots(input: {
     const rawTime = hourlyTimes[idx] ?? "";
     const hhmm = rawTime.includes("T") ? rawTime.slice(11, 16) : rawTime;
     const wmo = describeWmoWeatherCode(Number(hourlyCodes[idx] ?? 0));
+    const rainPct = Math.max(
+      0,
+      Math.min(100, Math.round(Number(hourlyRain[idx] ?? 0))),
+    );
     const windVal = hourlyWinds?.[idx];
     slots.push({
-      icon: wmo.icon,
-      rainPct: Math.max(
-        0,
-        Math.min(100, Math.round(Number(hourlyRain[idx] ?? 0))),
-      ),
+      icon: normalizeWeatherIconForRainPct(wmo.icon, rainPct),
+      rainPct,
       tempC: Math.round(Number(hourlyTemps[idx] ?? 0)),
       time: hhmm || `${offset}:00`,
       ...(typeof windVal === "number" && Number.isFinite(windVal)
@@ -248,42 +1412,134 @@ export function buildWeatherTools(options?: {
         dayArg === "tomorrow" ? 1 : dayArg === "day_after" ? 2 : 0;
       const periodArg =
         typeof args["period"] === "string" ? args["period"].trim() : undefined;
+      const preferredCountryCode =
+        typeof args["preferredCountryCode"] === "string" &&
+        args["preferredCountryCode"].trim()
+          ? args["preferredCountryCode"].trim()
+          : inferPreferredCountryCodeV1();
+      const requireExactNameMatch = args["requireExactNameMatch"] === true;
+      const rejectForeignOnlyIfUnspecified =
+        args["rejectForeignOnlyIfUnspecified"] === true;
 
       const combinedSignal = signal
         ? AbortSignal.any([signal, AbortSignal.timeout(WEATHER_TIMEOUT_MS)])
         : AbortSignal.timeout(WEATHER_TIMEOUT_MS);
 
       try {
-        const geoUrl = new URL(
-          "https://geocoding-api.open-meteo.com/v1/search",
-        );
-        geoUrl.searchParams.set("name", rawLocation);
-        geoUrl.searchParams.set("count", "1");
-        geoUrl.searchParams.set("language", "en");
-        geoUrl.searchParams.set("format", "json");
+        const parsedQuery = parseWeatherLocationQueryV1(rawLocation);
+        const parsedBaseNorm = normalizePlaceTokenText(
+          parsedQuery.basePlace,
+        ).replace(/^the\s+/u, "");
+        const directNationOrCrownFallback =
+          parsedQuery.isStandaloneCountryOrNation &&
+          STANDALONE_UK_NATION_AND_CROWN_NAMES.has(parsedBaseNorm)
+            ? resolveVerifiedPublicWeatherFallbackV1(rawLocation, {
+                ...(preferredCountryCode ? { preferredCountryCode } : {}),
+              })
+            : undefined;
+        const directUkFallback =
+          directNationOrCrownFallback ??
+          (parsedQuery.explicitCountryCode === "GB" ||
+          (!parsedQuery.explicitCountryCode && preferredCountryCode === "GB")
+            ? resolveVerifiedPublicWeatherFallbackV1(rawLocation, {
+                ...(preferredCountryCode ? { preferredCountryCode } : {}),
+              })
+            : undefined);
 
-        const geoRes = await fetchImpl(geoUrl.toString(), {
-          headers: { accept: "application/json" },
-          method: "GET",
-          signal: combinedSignal,
-        });
-        if (!geoRes.ok) {
-          return {
-            classification: "public",
-            content: `Weather geocoding failed (HTTP ${geoRes.status}).`,
-            status: "error",
+        let place: OpenMeteoGeocodingResultV1 | undefined;
+        let cardLocationOverride: string | undefined;
+
+        if (!directUkFallback) {
+          const searchName =
+            parsedQuery.explicitCountryCode || parsedQuery.explicitAdminHint
+              ? parsedQuery.basePlace
+              : rawLocation;
+          const geoUrl = new URL(
+            "https://geocoding-api.open-meteo.com/v1/search",
+          );
+          geoUrl.searchParams.set("name", searchName);
+          geoUrl.searchParams.set("count", "10");
+          geoUrl.searchParams.set("language", "en");
+          geoUrl.searchParams.set("format", "json");
+
+          const geoRes = await fetchImpl(geoUrl.toString(), {
+            headers: { accept: "application/json" },
+            method: "GET",
+            signal: combinedSignal,
+          });
+          if (!geoRes.ok) {
+            return {
+              classification: "public",
+              content: `Weather geocoding failed (HTTP ${geoRes.status}).`,
+              status: "error",
+            };
+          }
+          const geoJson = (await geoRes.json()) as {
+            readonly results?: readonly OpenMeteoGeocodingResultV1[];
           };
+          place = selectOpenMeteoLocationCandidateV1(
+            rawLocation,
+            geoJson.results ?? [],
+            {
+              ...(preferredCountryCode ? { preferredCountryCode } : {}),
+              rejectForeignOnlyIfUnspecified,
+              requireExactNameMatch,
+            },
+          );
         }
-        const geoJson = (await geoRes.json()) as {
-          readonly results?: readonly {
-            readonly admin1?: string;
-            readonly country?: string;
-            readonly latitude: number;
-            readonly longitude: number;
-            readonly name: string;
-          }[];
-        };
-        const place = geoJson.results?.[0];
+        if (!place) {
+          const verifiedFallback =
+            directUkFallback ??
+            resolveVerifiedPublicWeatherFallbackV1(rawLocation, {
+              ...(preferredCountryCode ? { preferredCountryCode } : {}),
+            });
+          if (verifiedFallback) {
+            const fallbackGeoUrl = new URL(
+              "https://geocoding-api.open-meteo.com/v1/search",
+            );
+            fallbackGeoUrl.searchParams.set(
+              "name",
+              verifiedFallback.lookupName,
+            );
+            fallbackGeoUrl.searchParams.set("count", "10");
+            fallbackGeoUrl.searchParams.set("language", "en");
+            fallbackGeoUrl.searchParams.set("format", "json");
+            const fallbackGeoRes = await fetchImpl(fallbackGeoUrl.toString(), {
+              headers: { accept: "application/json" },
+              method: "GET",
+              signal: combinedSignal,
+            });
+            if (fallbackGeoRes.ok) {
+              const fallbackGeoJson = (await fallbackGeoRes.json()) as {
+                readonly results?: readonly OpenMeteoGeocodingResultV1[];
+              };
+              place =
+                selectOpenMeteoLocationCandidateV1(
+                  verifiedFallback.lookupName,
+                  fallbackGeoJson.results ?? [],
+                  {
+                    preferredCountryCode: verifiedFallback.countryCode,
+                    rejectForeignOnlyIfUnspecified: true,
+                    requireExactNameMatch: true,
+                  },
+                ) ??
+                (["JE", "GG", "IM"].includes(verifiedFallback.countryCode)
+                  ? selectOpenMeteoLocationCandidateV1(
+                      verifiedFallback.lookupName,
+                      fallbackGeoJson.results ?? [],
+                      {
+                        preferredCountryCode: "GB",
+                        rejectForeignOnlyIfUnspecified: true,
+                        requireExactNameMatch: true,
+                      },
+                    )
+                  : undefined);
+              if (place) {
+                cardLocationOverride = verifiedFallback.cardLocation;
+              }
+            }
+          }
+        }
         if (!place) {
           return {
             classification: "public",
@@ -349,12 +1605,14 @@ export function buildWeatherTools(options?: {
           };
         };
 
-        const locationLabel = [place.name, place.admin1, place.country]
-          .filter(
-            (part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx,
-          )
-          .slice(0, 2)
-          .join(", ");
+        const locationLabel =
+          cardLocationOverride ??
+          [place.name, place.admin1, place.country]
+            .filter(
+              (part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx,
+            )
+            .slice(0, 2)
+            .join(", ");
 
         const dailyMin = Math.round(
           Number(
@@ -375,9 +1633,8 @@ export function buildWeatherTools(options?: {
             data.current?.weather_code ??
             0,
         );
-        const dailyMaxRain = Math.round(
-          Number(data.daily?.precipitation_probability_max?.[dayIndex] ?? 0),
-        );
+        const rawDailyMaxRain =
+          data.daily?.precipitation_probability_max?.[dayIndex];
         const currentTemp = Math.round(
           Number(data.current?.temperature_2m ?? dailyMax),
         );
@@ -437,6 +1694,13 @@ export function buildWeatherTools(options?: {
           }
         }
         const bestWindow = computeBestWeatherWindow(daySlotsForWindow);
+        const dailyMaxRain =
+          typeof rawDailyMaxRain === "number" &&
+          Number.isFinite(rawDailyMaxRain)
+            ? Math.max(0, Math.min(100, Math.round(rawDailyMaxRain)))
+            : daySlotsForWindow.length > 0
+              ? Math.max(...daySlotsForWindow.map((slot) => slot.rainPct))
+              : 0;
 
         let windSummary: string;
         if (dayIndex === 0) {
@@ -468,7 +1732,7 @@ export function buildWeatherTools(options?: {
           hourly,
           location: locationLabel || rawLocation,
           schemaVersion: 1,
-          summary: `${weatherDesc.label} · up to ${dailyMaxRain}% rain chance`,
+          summary: formatWeatherCardSummary(weatherDesc, dailyMaxRain),
           tempRangeC: `${dailyMin}–${dailyMax}°C`,
           windSummary,
         };

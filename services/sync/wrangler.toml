@@ -15,6 +15,9 @@ crons = ["*/15 * * * *"]
 [observability]
 enabled = false
 
+[vars]
+BILLING_INTERNAL_URL = "https://billing.teyrin.app"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "teyrin-sync"

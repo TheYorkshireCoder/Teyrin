@@ -48,6 +48,8 @@ import {
   parseChatHistoryForImport,
   previewChatHistoryImport,
 } from "./chat-history-importer.js";
+import type { CloudConnectorOAuthBundleV1 } from "./cloud-connector-promotion.js";
+import { getDesktopCloudConnectorTokenAuthority } from "./cloud-connector-token-vault.js";
 import {
   ComputerControlManagerV1,
   type ComputerControlStateV1,
@@ -443,6 +445,7 @@ export function rtMcpHub(ctx: FounderRuntimeContext): Promise<McpHub> {
       clientMetadataDocumentUrl:
         process.env["TEYRIN_MCP_CLIENT_METADATA_URL"]?.trim() ||
         "https://teyrin.app/mcp-client.json",
+      cloudTokenAuthority: getDesktopCloudConnectorTokenAuthority(),
       encryption: {
         available: () => ctx.state.encryption.isEncryptionAvailable(),
         decrypt: (encrypted) => ctx.state.encryption.decryptString(encrypted),
@@ -591,6 +594,23 @@ export async function testMcpServer(
   const hub = await rtMcpHub(ctx);
   await hub.test(mcpServerId(id));
   return hub.list();
+}
+
+export async function exportMcpCloudConnectorCredential(
+  ctx: FounderRuntimeContext,
+  serverIdOrSlug: string,
+) {
+  const hub = await rtMcpHub(ctx);
+  return hub.exportCloudConnectorCredential(serverIdOrSlug);
+}
+
+export async function importMcpHandedBackOAuthBundle(
+  ctx: FounderRuntimeContext,
+  serverIdOrSlug: string,
+  bundle: CloudConnectorOAuthBundleV1,
+): Promise<boolean> {
+  const hub = await rtMcpHub(ctx);
+  return hub.importHandedBackOAuthBundle(serverIdOrSlug, bundle);
 }
 
 /** Whether the chosen route (or Auto) can take tool calls for this data. */

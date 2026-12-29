@@ -389,38 +389,31 @@ class CloudChatAndSyncTest {
         repo.startFreeStarter()
         appScope.advanceUntilIdle()
 
-        val sampleCases = listOf(
-            PendingAttachment(
-                localId = "att-txt",
-                fileName = "notes.txt",
-                mimeType = "text/plain",
-                sizeBytes = 32,
-                dataBase64 = java.util.Base64.getEncoder().encodeToString("SECRET-MARKER-991".toByteArray()),
-            ) to "",
+        val blockedCases = listOf(
             PendingAttachment(
                 localId = "att-jpg",
                 fileName = "site.jpg",
                 mimeType = "image/jpeg",
                 sizeBytes = 64,
-                dataBase64 = java.util.Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4)),
+                dataBase64 = java.util.Base64.getEncoder().encodeToString(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())),
             ) to "",
             PendingAttachment(
-                localId = "att-pdf",
-                fileName = "spec.pdf",
+                localId = "att-pdf-scan",
+                fileName = "scan.pdf",
                 mimeType = "application/pdf",
                 sizeBytes = 128,
                 dataBase64 = java.util.Base64.getEncoder().encodeToString("%PDF-1.4".toByteArray()),
             ) to "",
             PendingAttachment(
-                localId = "att-mixed",
-                fileName = "brief.txt",
-                mimeType = "text/plain",
+                localId = "att-bin-mixed",
+                fileName = "archive.bin",
+                mimeType = "application/octet-stream",
                 sizeBytes = 24,
-                dataBase64 = java.util.Base64.getEncoder().encodeToString("MIXED-MARKER-42".toByteArray()),
-            ) to "Please summarise this file",
+                dataBase64 = java.util.Base64.getEncoder().encodeToString(byteArrayOf(0, 1, 2, 3, 4)),
+            ) to "Please inspect this archive",
         )
 
-        for ((att, promptText) in sampleCases) {
+        for ((att, promptText) in blockedCases) {
             repo.addPendingAttachment(att)
             assertEquals(1, repo.uiState.value.pendingAttachments.size)
             repo.sendMessage(promptText)
@@ -429,9 +422,9 @@ class CloudChatAndSyncTest {
             assertEquals("Provider must NOT be called when attachment cannot be delivered", 0, directCalls)
             assertEquals("Attachment must remain visibly unsent", 1, repo.uiState.value.pendingAttachments.size)
             assertEquals(att.localId, repo.uiState.value.pendingAttachments.first().localId)
-            assertTrue(
-                "Error must state text-only limitation, got: ${repo.uiState.value.errorMessage}",
-                repo.uiState.value.errorMessage.orEmpty().contains("This chat supports text only"),
+            assertFalse(
+                "Error must explain why attachment could not be sent",
+                repo.uiState.value.errorMessage.isNullOrBlank(),
             )
             if (promptText.isNotBlank()) {
                 assertEquals(promptText, repo.uiState.value.restorableDraft)
@@ -441,7 +434,23 @@ class CloudChatAndSyncTest {
             repo.removePendingAttachment(att.localId)
         }
 
+        // Phase A: Plain text document IS extracted on-device and sent cleanly!
+        val txtAtt = PendingAttachment(
+            localId = "att-txt",
+            fileName = "notes.txt",
+            mimeType = "text/plain",
+            sizeBytes = 32,
+            dataBase64 = java.util.Base64.getEncoder().encodeToString("DOC-MARKER-991".toByteArray()),
+        )
+        repo.addPendingAttachment(txtAtt)
+        repo.sendMessage("Summarise notes")
+        appScope.advanceUntilIdle()
+        assertEquals(1, directCalls)
+        assertTrue(receivedPayloads.last().contains("DOC-MARKER-991"))
+        assertTrue(repo.uiState.value.pendingAttachments.isEmpty())
+
         // Cancel mid-send cleanly clears active run without leaving an empty assistant bubble.
+        repo.openConversation(null)
         blockMidStream = kotlinx.coroutines.CompletableDeferred()
         repo.sendMessage("Text only message")
         appScope.testScheduler.runCurrent()
@@ -909,7 +918,8 @@ class CloudChatAndSyncTest {
             directAi = fakeDirect,
             cloudSyncApi = syncApi1,
         )
-        assertTrue(repo1.uiState.value.activeSendDestinationLabel.endsWith(" · Text only"))
+        assertTrue(repo1.uiState.value.activeSendDestinationLabel.startsWith("Cloud · "))
+        assertFalse(repo1.uiState.value.activeSendDestinationLabel.endsWith(" · Text only"))
         repo1.syncCloudVaultNow()
         appScope.runCurrent()
 

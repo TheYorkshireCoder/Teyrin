@@ -143,6 +143,87 @@ interface ResearchSourceInput {
  * Provider-independent, bounded research adapters. The caller must own the
  * approved profile and credential; adapters expose no endpoint configuration.
  */
+export function createBraveAdapter(
+  fetchImplementation: FetchImplementation = fetch,
+  limits: ResearchLimits = DEFAULT_RESEARCH_LIMITS,
+  now: ResearchClock = () => new Date(),
+): ResearchProviderAdapter {
+  assertResearchLimits(limits);
+  void now;
+  return createAdapter({
+    fetchImplementation,
+    id: "brave",
+    kind: "brave",
+    limits,
+    requestBody: (request, apiKey) => {
+      const url = new URL("https://api.search.brave.com/res/v1/web/search");
+      url.searchParams.set("q", braveSearchQuery(request));
+      url.searchParams.set(
+        "count",
+        String(Math.max(1, Math.min(20, limits.maxResults))),
+      );
+      url.searchParams.set("safesearch", "moderate");
+      const freshness = braveFreshnessFilter(request.recencyDays);
+      if (freshness) {
+        url.searchParams.set("freshness", freshness);
+      }
+      return {
+        headers: {
+          Accept: "application/json",
+          "X-Subscription-Token": apiKey,
+        },
+        method: "GET",
+        url: url.toString(),
+      };
+    },
+    normalise: (payload) => {
+      const payloadRecord = asRecord(payload);
+      const webRecord = asRecord(payloadRecord.web);
+      const results: readonly unknown[] = Array.isArray(webRecord.results)
+        ? webRecord.results
+        : [];
+      return results.flatMap((item, index) => {
+        const record = asRecord(item);
+        if (typeof record.url !== "string" || !record.url.trim()) return [];
+        const sanitizedUrl = stripUrlFragmentIfParseable(record.url.trim());
+        const rawTitle =
+          typeof record.title === "string"
+            ? cleanDuckDuckGoText(record.title)
+            : "";
+        const description =
+          typeof record.description === "string"
+            ? cleanDuckDuckGoText(record.description)
+            : "";
+        const extraSnippets = Array.isArray(record.extra_snippets)
+          ? record.extra_snippets
+              .filter((entry): entry is string => typeof entry === "string")
+              .map((entry) => cleanDuckDuckGoText(entry))
+              .filter(
+                (entry) =>
+                  entry.length > 0 &&
+                  !description.toLowerCase().includes(entry.toLowerCase()),
+              )
+              .slice(0, 2)
+          : [];
+        const content = [description, ...extraSnippets]
+          .filter((part) => part.length > 0)
+          .join(" ")
+          .trim();
+        const title = rawTitle || hostTitle(sanitizedUrl);
+        if (!title) return [];
+        return [
+          {
+            content: content || title,
+            score: scoreAt(index),
+            title,
+            url: sanitizedUrl,
+          },
+        ];
+      });
+    },
+  });
+}
+
 export function createPerplexityAdapter(
   fetchImplementation: FetchImplementation = fetch,
   limits: ResearchLimits = DEFAULT_RESEARCH_LIMITS,
@@ -1067,6 +1148,37 @@ function openRouterResearchSystemPrompt(request: ResearchRequest): string {
   );
 }
 
+function braveSearchQuery(request: ResearchRequest): string {
+  const base = request.query.trim();
+  if (!request.domains?.length) return base.slice(0, 400);
+  const siteFilter =
+    request.domains.length === 1
+      ? `site:${request.domains[0]}`
+      : `(${request.domains.map((domain) => `site:${domain}`).join(" OR ")})`;
+  const maxBaseLen = Math.max(32, 400 - siteFilter.length - 1);
+  return `${base.slice(0, maxBaseLen).trim()} ${siteFilter}`.slice(0, 400);
+}
+
+function braveFreshnessFilter(
+  days: number | undefined,
+): "pd" | "pm" | "pw" | "py" | undefined {
+  if (days === undefined) return undefined;
+  if (days <= 1) return "pd";
+  if (days <= 7) return "pw";
+  if (days <= 31) return "pm";
+  return "py";
+}
+
+function stripUrlFragmentIfParseable(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 function duckDuckGoQuery(request: ResearchRequest): string {
   const base = request.query.trim();
   if (!request.domains?.length) return base;
@@ -1221,8 +1333,9 @@ function createAdapter(options: {
     request: ResearchRequest,
     apiKey: string,
   ) => {
-    readonly body: string;
+    readonly body?: string;
     readonly headers: Record<string, string>;
+    readonly method?: "GET" | "POST";
     readonly url: string;
   };
 }): ResearchProviderAdapter {
@@ -1448,20 +1561,24 @@ async function executeResearchFetchWithRetry(input: {
   readonly fetchImplementation: FetchImplementation;
   readonly kind: ResearchProviderKind;
   readonly outbound: {
-    readonly body: string;
+    readonly body?: string;
     readonly headers: Record<string, string>;
+    readonly method?: "GET" | "POST";
     readonly url: string;
   };
   readonly signal: AbortSignal;
 }): Promise<Response> {
   let attempt = 0;
+  const method = input.outbound.method ?? "POST";
   for (;;) {
     try {
       const response = await awaitWithResearchAbort(
         input.fetchImplementation(input.outbound.url, {
-          body: input.outbound.body,
+          ...(method !== "GET" && input.outbound.body !== undefined
+            ? { body: input.outbound.body }
+            : {}),
           headers: input.outbound.headers,
-          method: "POST",
+          method,
           redirect: "error",
           signal: input.signal,
         }),

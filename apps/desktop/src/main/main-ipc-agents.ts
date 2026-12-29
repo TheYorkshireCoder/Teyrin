@@ -426,19 +426,35 @@ export function registerPersistentAgentsIpc(ctx: MainIpcContext): void {
   secureHandle(
     "teyrin:agents:run",
     "chat.stream",
-    (agentId: unknown, objective: unknown) =>
-      requireFounderRuntime().persistentAgents.run(
-        requireIdentifier(agentId, "agentId"),
-        requireText(objective, "objective"),
-      ),
+    (agentId: unknown, objective: unknown) => {
+      const runtime = requireFounderRuntime();
+      const validAgentId = requireIdentifier(agentId, "agentId");
+      const validObjective = requireText(objective, "objective");
+      return Promise.resolve(
+        runtime.persistentAgents.run(validAgentId, validObjective),
+      ).then((result) => {
+        if (result.activity.status === "completed") {
+          runtime.notifyMobileTaskFinished?.(result.activity.id);
+        }
+        return result;
+      });
+    },
   );
   secureHandle(
     "teyrin:agents:chief-of-staff:review",
     "workspace.read",
-    (agentId?: unknown) =>
-      requireFounderRuntime().persistentAgents.chiefOfStaffReview(
-        optionalAgentId(agentId),
-      ),
+    (agentId?: unknown) => {
+      const runtime = requireFounderRuntime();
+      const validAgentId = optionalAgentId(agentId);
+      return Promise.resolve(
+        runtime.persistentAgents.chiefOfStaffReview(validAgentId),
+      ).then((briefing) => {
+        runtime.notifyMobileTaskFinished?.(
+          `briefing_${briefing.generatedAt.replace(/[^A-Za-z0-9_-]+/gu, "_")}`,
+        );
+        return briefing;
+      });
+    },
   );
   secureHandle("teyrin:agents:chief-of-staff:latest", "workspace.read", () =>
     requireFounderRuntime().persistentAgents.getLatestChiefOfStaffBriefing(),
@@ -446,11 +462,22 @@ export function registerPersistentAgentsIpc(ctx: MainIpcContext): void {
   secureHandle(
     "teyrin:agents:chief-of-staff:approve-proposal",
     "chat.stream",
-    (proposalId: unknown) =>
-      requireFounderRuntime().persistentAgents.approveChiefOfStaffProposal(
-        requireIdentifier(proposalId, "proposalId"),
-        { actor: "desktop" },
-      ),
+    (proposalId: unknown) => {
+      const runtime = requireFounderRuntime();
+      const validProposalId = requireIdentifier(proposalId, "proposalId");
+      return Promise.resolve(
+        runtime.persistentAgents.approveChiefOfStaffProposal(validProposalId, {
+          actor: "desktop",
+        }),
+      ).then((outcome) => {
+        if (outcome.ok && outcome.status === "completed") {
+          runtime.notifyMobileTaskFinished?.(
+            outcome.result?.activity.id ?? validProposalId,
+          );
+        }
+        return outcome;
+      });
+    },
   );
   secureHandle(
     "teyrin:agents:chief-of-staff:hide-proposal-result",

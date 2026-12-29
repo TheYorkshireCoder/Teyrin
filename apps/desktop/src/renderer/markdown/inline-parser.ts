@@ -356,12 +356,134 @@ export function convertMarkedInlineTokens(
   return out;
 }
 
-const PARTIAL_TRAILING_CITATION_RE = /\[\[cite:[^\]]*$/u;
-const PARTIAL_CITATION_PREFIX = "[[cite:";
+const PARTIAL_TRAILING_CITATION_RE = /\[\[(?:cite|source):[^\]]*$/u;
+const PARTIAL_CITATION_PREFIXES = ["[[cite:", "[[source:"] as const;
+
+const PLACEHOLDER_SOURCE_TAG_RE =
+  /^(?:id|source_?id|<[^>]*>|tag|example|placeholder)$/iu;
+
+const FENCED_CODE_BLOCK_RE =
+  /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[~`]*[ \t]*$|$)/gmu;
+const INLINE_CODE_SPAN_RE = /(`+)(?:[^`]|(?!\1)`)+?\1/gu;
+
+const DROPPED_TAG_SENTINEL = "\uFDD0";
+
+function cleanupDroppedTagSentinels(text: string): string {
+  if (!text.includes(DROPPED_TAG_SENTINEL)) return text;
+  return text
+    .replace(/[ \t]*(?:\uFDD0[ \t]*)+(?=[.,!?;:)\]])/gu, "")
+    .replace(/(^|\n)[ \t]*(?:\uFDD0[ \t]*)+/gu, "$1")
+    .replace(/([ \t])(?:\uFDD0[ \t]*)+/gu, " ")
+    .replace(/(?:\uFDD0[ \t]*)+([ \t])/gu, " ")
+    .replace(/\uFDD0+/gu, "");
+}
+
+function sanitizeProseSourceTags(
+  prose: string,
+  options?: {
+    readonly enforceValidCiteIds?: boolean;
+    readonly validSourceIds?: ReadonlySet<string>;
+  },
+): string {
+  if (
+    !prose.includes("[[source:") &&
+    !prose.includes("[[cite:") &&
+    !prose.includes("[source:")
+  ) {
+    return prose;
+  }
+  const validIds = options?.validSourceIds;
+  const enforceCite = options?.enforceValidCiteIds === true;
+  const cleanedInput = prose.replaceAll(DROPPED_TAG_SENTINEL, "");
+
+  let out = cleanedInput.replace(
+    /\[\[(source|cite):([^\]]+)\]\]/giu,
+    (full, rawKind: string, rawTag: string) => {
+      const kind = rawKind.toLowerCase();
+      const tag = rawTag.trim();
+      const isPlaceholder = !tag || PLACEHOLDER_SOURCE_TAG_RE.test(tag);
+
+      if (!isPlaceholder) {
+        if (kind === "source") {
+          if (validIds?.has(tag)) {
+            return `[[cite:${tag}]]`;
+          }
+        } else if (!enforceCite || validIds?.has(tag)) {
+          return full;
+        }
+      }
+      return DROPPED_TAG_SENTINEL;
+    },
+  );
+
+  out = out.replace(
+    /(?<!\[)\[source:(?:id|source_?id|<[^>]+>)\](?!\])/giu,
+    DROPPED_TAG_SENTINEL,
+  );
+
+  return cleanupDroppedTagSentinels(out);
+}
 
 /**
- * Strips an incomplete trailing `[[cite:...` marker during streaming so raw
- * tag fragments never flicker in the rendered reply before closing `]]` arrives.
+ * Smaller Point #7: Strips literal placeholder `[[source:ID]]` / `[[cite:ID]]`
+ * and any `[[source:<tag>]]` (or unverified `[[cite:<tag>]]` when
+ * `enforceValidCiteIds` is true) that does not match a real `sourceId` in
+ * `validSourceIds`, while leaving fenced code blocks and inline code spans
+ * completely untouched.
+ */
+export function sanitizeUnverifiedSourceTagsOutsideCodeV1(
+  content: string,
+  options?: {
+    readonly enforceValidCiteIds?: boolean;
+    readonly validSourceIds?: ReadonlySet<string>;
+  },
+): string {
+  if (!content) return content;
+  if (
+    !content.includes("[[source:") &&
+    !content.includes("[[cite:") &&
+    !content.includes("[source:")
+  ) {
+    return content;
+  }
+
+  const sanitizeOutsideInlineCode = (segment: string): string => {
+    let result = "";
+    let lastIdx = 0;
+    for (const match of segment.matchAll(INLINE_CODE_SPAN_RE)) {
+      const idx = match.index ?? 0;
+      if (idx > lastIdx) {
+        result += sanitizeProseSourceTags(segment.slice(lastIdx, idx), options);
+      }
+      result += match[0];
+      lastIdx = idx + match[0].length;
+    }
+    if (lastIdx < segment.length) {
+      result += sanitizeProseSourceTags(segment.slice(lastIdx), options);
+    }
+    return result;
+  };
+
+  let output = "";
+  let cursor = 0;
+  for (const fenceMatch of content.matchAll(FENCED_CODE_BLOCK_RE)) {
+    const idx = fenceMatch.index ?? 0;
+    if (idx > cursor) {
+      output += sanitizeOutsideInlineCode(content.slice(cursor, idx));
+    }
+    output += fenceMatch[0];
+    cursor = idx + fenceMatch[0].length;
+  }
+  if (cursor < content.length) {
+    output += sanitizeOutsideInlineCode(content.slice(cursor));
+  }
+  return output;
+}
+
+/**
+ * Strips an incomplete trailing `[[cite:...` or `[[source:...` marker during
+ * streaming so raw tag fragments never flicker in the rendered reply before
+ * closing `]]` arrives.
  */
 export function stripIncompleteTrailingCitation(input: string): string {
   if (!input) return input;
@@ -369,10 +491,12 @@ export function stripIncompleteTrailingCitation(input: string): string {
   if (fullMatch) {
     return input.slice(0, fullMatch.index);
   }
-  const maxPrefix = Math.min(input.length, PARTIAL_CITATION_PREFIX.length - 1);
-  for (let len = maxPrefix; len >= 2; len -= 1) {
-    if (input.endsWith(PARTIAL_CITATION_PREFIX.slice(0, len))) {
-      return input.slice(0, -len);
+  for (const prefix of PARTIAL_CITATION_PREFIXES) {
+    const maxPrefix = Math.min(input.length, prefix.length - 1);
+    for (let len = maxPrefix; len >= 2; len -= 1) {
+      if (input.endsWith(prefix.slice(0, len))) {
+        return input.slice(0, -len);
+      }
     }
   }
   return input;

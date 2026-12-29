@@ -1,8 +1,20 @@
-import type { WeatherCardPayloadV1 } from "./weather-tools.js";
+import type { ModelRequest } from "@teyrin/contracts" with {
+  "resolution-mode": "import",
+};
+import {
+  normalizeWeatherCardSummaryForRainPct,
+  normalizeWeatherIconForRainPct,
+  type WeatherCardPayloadV1,
+} from "./weather-tools.js";
 
 export interface GalleryImageItemV1 {
   readonly alt: string;
   readonly attribution?: string;
+  /**
+   * @deprecated Never populated in gallery markdown. Retained only as an
+   * optional compatibility field; `validateGalleryCardPayload` always strips
+   * inline base64 data URLs.
+   */
   readonly dataUrl?: string;
   readonly sourceTitle?: string;
   readonly sourceUrl?: string;
@@ -109,9 +121,6 @@ const ALLOWED_GALLERY_IMAGE_HOSTS = new Set([
   "upload.wikimedia.org",
   "thumb.wikimedia.org",
 ]);
-const SAFE_INLINE_IMAGE_DATA_URL_RE =
-  /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/u;
-const MAX_INLINE_DATA_URL_CHARS = 360_000;
 
 export function isAllowedGalleryImageUrl(value: unknown): value is string {
   if (!isSafeHttpsUrl(value)) return false;
@@ -124,14 +133,6 @@ export function isAllowedGalleryImageUrl(value: unknown): value is string {
   } catch {
     return false;
   }
-}
-
-function isSafeInlineImageDataUrl(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length <= MAX_INLINE_DATA_URL_CHARS &&
-    SAFE_INLINE_IMAGE_DATA_URL_RE.test(value)
-  );
 }
 
 export function validateWeatherCardPayload(
@@ -168,7 +169,7 @@ export function validateWeatherCardPayload(
     ) {
       return null;
     }
-    const icon =
+    const rawIcon =
       slot["icon"] === "sun" ||
       slot["icon"] === "partly_cloudy" ||
       slot["icon"] === "cloud" ||
@@ -178,9 +179,10 @@ export function validateWeatherCardPayload(
       slot["icon"] === "fog"
         ? slot["icon"]
         : "partly_cloudy";
+    const rainPct = Math.max(0, Math.min(100, Math.round(slot["rainPct"])));
     hourly.push({
-      icon,
-      rainPct: Math.max(0, Math.min(100, Math.round(slot["rainPct"]))),
+      icon: normalizeWeatherIconForRainPct(rawIcon, rainPct),
+      rainPct,
       tempC: Math.round(slot["tempC"]),
       time: slot["time"],
       ...(typeof slot["windKmh"] === "number" &&
@@ -189,6 +191,10 @@ export function validateWeatherCardPayload(
         : {}),
     });
   }
+  const maxHourlyRainPct = hourly.reduce(
+    (max, slot) => Math.max(max, slot.rainPct),
+    0,
+  );
   return {
     ...(typeof obj["bestWindow"] === "string" && obj["bestWindow"].trim()
       ? { bestWindow: obj["bestWindow"].trim() }
@@ -197,7 +203,10 @@ export function validateWeatherCardPayload(
     hourly,
     location: obj["location"].trim(),
     schemaVersion: 1,
-    summary: obj["summary"].trim(),
+    summary: normalizeWeatherCardSummaryForRainPct(
+      obj["summary"].trim(),
+      maxHourlyRainPct,
+    ),
     tempRangeC: obj["tempRangeC"].trim(),
     windSummary:
       typeof obj["windSummary"] === "string" ? obj["windSummary"].trim() : "",
@@ -229,9 +238,6 @@ export function validateGalleryCardPayload(
       ...(typeof item["attribution"] === "string" && item["attribution"].trim()
         ? { attribution: item["attribution"].trim().slice(0, 120) }
         : {}),
-      ...(isSafeInlineImageDataUrl(item["dataUrl"])
-        ? { dataUrl: item["dataUrl"] }
-        : {}),
       ...(typeof item["sourceTitle"] === "string" && item["sourceTitle"].trim()
         ? { sourceTitle: item["sourceTitle"].trim().slice(0, 120) }
         : {}),
@@ -257,6 +263,85 @@ export function formatRichCardBlock(card: ValidatedRichCardV1): string {
 
 const FENCED_RICH_BLOCK_RE =
   /```(teyrin-weather|teyrin-gallery)\s*\n([\s\S]*?)```/gu;
+const FENCED_GALLERY_BLOCK_RE = /```teyrin-gallery[^\S\n]*\r?\n([\s\S]*?)```/gu;
+const UNCLOSED_GALLERY_BLOCK_RE =
+  /```teyrin-gallery[^\S\n]*\r?\n(?:(?!```)[\s\S])*$/u;
+const FAST_GALLERY_BLOCK_HINT_RE = /```teyrin-gallery\b/u;
+const GALLERY_LEGACY_DATA_HINT_RE = /data:image|dataUrl|thumbDataUrl/iu;
+
+/**
+ * Surgical pure sanitizer that inspects ONLY ` ```teyrin-gallery ... ``` `
+ * fenced blocks (stripping legacy `dataUrl`/`thumbDataUrl` properties and
+ * dropping any non-HTTPS or disallowed `url` entries inside `images[]`).
+ *
+ * Every character outside ` ```teyrin-gallery ... ``` ` blocks (including CSS
+ * `url(data:image/...)`, HTML `<img src="data:image/...">`, TypeScript code,
+ * JSON snippets, and inline SVGs) is left 100% byte-for-byte unchanged.
+ */
+export function stripInlineDataImagesFromText(text: string): string {
+  if (!text || !FAST_GALLERY_BLOCK_HINT_RE.test(text)) {
+    return text;
+  }
+
+  let cleaned = text.replace(
+    FENCED_GALLERY_BLOCK_RE,
+    (fullMatch, body: string) => {
+      try {
+        const parsed = JSON.parse(body.trim()) as unknown;
+        const validated = validateGalleryCardPayload(parsed);
+        if (validated) {
+          return `\`\`\`teyrin-gallery\n${JSON.stringify(validated)}\n\`\`\``;
+        }
+        return "";
+      } catch {
+        // Drop malformed/truncated legacy base64 gallery blocks, but leave
+        // unrelated non-data-URI text untouched.
+        return GALLERY_LEGACY_DATA_HINT_RE.test(body) ? "" : fullMatch;
+      }
+    },
+  );
+
+  // Also strip a truncated trailing legacy gallery block containing inline
+  // base64/dataUrl fields while never touching anything outside gallery fences.
+  cleaned = cleaned.replace(UNCLOSED_GALLERY_BLOCK_RE, (unclosedMatch) =>
+    GALLERY_LEGACY_DATA_HINT_RE.test(unclosedMatch) ? "" : unclosedMatch,
+  );
+
+  return cleaned;
+}
+
+/** Alias for `stripInlineDataImagesFromText` for chat-history and sync callers. */
+export const stripLegacyDataImageUrls = stripInlineDataImagesFromText;
+
+/**
+ * Surgically cleans legacy ` ```teyrin-gallery ` blocks inside `role === "assistant"`
+ * text blocks in a `ModelRequest` without mutating the original object.
+ *
+ * NEVER touches `role === "user"`, `role === "system"`, `tool_result` blocks,
+ * or structured vision `type: "image"` attachment blocks — so pasted code,
+ * read files, CSS/HTML/TS/JSON snippets, and user prompts reach the AI 100%
+ * byte-for-byte unchanged.
+ */
+export function sanitizeModelRequestInlineDataImages(
+  request: ModelRequest,
+): ModelRequest {
+  let changed = false;
+  const nextMessages = request.messages.map((message) => {
+    if (message.role !== "assistant") return message;
+    let messageChanged = false;
+    const nextContent = message.content.map((block) => {
+      if (block.type !== "text") return block;
+      const sanitized = stripInlineDataImagesFromText(block.text);
+      if (sanitized === block.text) return block;
+      messageChanged = true;
+      return { ...block, text: sanitized };
+    });
+    if (!messageChanged) return message;
+    changed = true;
+    return { ...message, content: nextContent };
+  });
+  return changed ? { ...request, messages: nextMessages } : request;
+}
 
 export function extractValidatedRichCardsFromToolOutput(
   text: string,

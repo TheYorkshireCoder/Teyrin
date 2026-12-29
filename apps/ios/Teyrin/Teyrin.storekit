@@ -1,0 +1,95 @@
+{
+  "identifier" : "E4C9A101-7D24-4C9B-B601-112233445566",
+  "nonRenewingSubscriptions" : [],
+  "products" : [],
+  "settings" : {
+    "_applicationInternalID" : "6740000001",
+    "_developerTeamID" : "TEYRINDEV1",
+    "_failTransactionsEnabled" : false,
+    "_locale" : "en_GB",
+    "_storefront" : "GBR",
+    "_storeKitErrors" : []
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "21500001",
+      "localizations" : [
+        {
+          "description" : "Teyrin Cloud Sync, Plus and Pro subscriptions.",
+          "displayName" : "Teyrin Plans",
+          "locale" : "en_GB"
+        }
+      ],
+      "name" : "Teyrin Plans",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "7.99",
+          "familyShareable" : false,
+          "groupNumber" : 3,
+          "internalID" : "21500101",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "End-to-end encrypted sync, 30-day backups & Cloud Web Search.",
+              "displayName" : "Teyrin Cloud Sync",
+              "locale" : "en_GB"
+            }
+          ],
+          "productID" : "com.teyrin.sub.cloud_sync.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Teyrin Cloud Sync Monthly",
+          "subscriptionGroupID" : "21500001",
+          "type" : "RecurringSubscription"
+        },
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "13.99",
+          "familyShareable" : false,
+          "groupNumber" : 2,
+          "internalID" : "21500102",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Included AI models, encrypted sync, Cloud Web Search & Cloud Connectors.",
+              "displayName" : "Teyrin Plus",
+              "locale" : "en_GB"
+            }
+          ],
+          "productID" : "com.teyrin.sub.plus.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Teyrin Plus Monthly",
+          "subscriptionGroupID" : "21500001",
+          "type" : "RecurringSubscription"
+        },
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "34.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "21500103",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Higher included AI allowance, 365-day encrypted backups & up to 4 computers.",
+              "displayName" : "Teyrin Pro",
+              "locale" : "en_GB"
+            }
+          ],
+          "productID" : "com.teyrin.sub.pro.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Teyrin Pro Monthly",
+          "subscriptionGroupID" : "21500001",
+          "type" : "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 4,
+    "minor" : 0
+  }
+}

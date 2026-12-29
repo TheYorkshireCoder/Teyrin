@@ -118,6 +118,10 @@ data class CompanionPreferences(
     val locationSharingEnabled: Boolean = false,
     val selectedModelValue: String = "auto",
     val selectedChatMode: String = "auto",
+    val enhancedCloudVoiceEnabled: Boolean = false,
+    val quietHoursEnabled: Boolean = false,
+    val quietHoursStartHour: Int? = 22,
+    val quietHoursEndHour: Int? = 7,
 )
 
 @Serializable
@@ -926,9 +930,20 @@ data class CompanionUiState(
     val isStandaloneCloudMode: Boolean = false,
     val cloudChatActive: Boolean = false,
     val preferCloudChat: Boolean = false,
+    val cloudWebSearchEnabled: Boolean = true,
     val cloudPlanId: String? = null,
     val cloudPlanName: String? = null,
+    val storeSubscriptionOrigin: String? = null,
+    val storeProductId: String? = null,
+    val storeAccountToken: String = "",
+    val pendingStoreReclaim: PendingStoreReclaim? = null,
+    val issuedDesktopActivationCode: String? = null,
+    val issuedDesktopActivationExpiresAt: Long? = null,
+    val issuedDeviceTransferCode: String? = null,
+    val issuedDeviceTransferCodeExpiresAt: Long? = null,
+    val generatedRecoveryKeyToBackup: String? = null,
     val freeStarterEnabled: Boolean = false,
+    val hasCloudRecoveryKey: Boolean = false,
     val cloudSyncEnabled: Boolean = false,
     val cloudSyncProviderKeys: Boolean = false,
     val cloudSyncBusy: Boolean = false,
@@ -940,6 +955,24 @@ data class CompanionUiState(
     val pendingRouteSwitchPrompt: PendingRouteSwitchPrompt? = null,
     val pendingKeySyncConsentFromImport: Boolean = false,
     val approximateLocationPreview: String? = null,
+    val cloudConnectors: List<CloudConnectorDto> = emptyList(),
+    val pendingCloudApprovals: List<CloudConnectorApprovalDto> = emptyList(),
+    val pendingExternalToolApprovals: List<PendingExternalToolApproval> = emptyList(),
+    val externalToolApprovalBusy: Boolean = false,
+    val cloudConnectorBusy: Boolean = false,
+    val googleWorkspaceIsolatedConversationIds: Set<String> = emptySet(),
+    val personalMemories: List<PersonalMemoryEntryV1> = emptyList(),
+    val pendingMemorySuggestions: List<PersonalMemoryEntryV1> = emptyList(),
+    val standaloneProjects: List<StandaloneProjectV1> = emptyList(),
+    val enhancedCloudVoiceAvailable: Boolean = false,
+    val cloudBriefings: List<CloudBriefingDto> = emptyList(),
+    val cloudBriefingRuns: List<CloudBriefingRunDto> = emptyList(),
+    val cloudBriefingsBusy: Boolean = false,
+)
+
+data class ConversationSearchMatch(
+    val conversation: ConversationSummaryDto,
+    val matchedSnippet: String? = null,
 )
 
 sealed interface TranscriptOrigin {
@@ -955,6 +988,29 @@ data class PendingRouteSwitchPrompt(
     val fallbackModelValue: String,
     val fallbackModelLabel: String,
     val hasPriorHistory: Boolean,
+    val reason: String = "unavailable",
+)
+
+data class PendingStoreReclaim(
+    val purchaseToken: String? = null,
+    val productId: String? = null,
+    val purchases: List<Pair<String, String>> = emptyList(),
+    val errorMessage: String,
+)
+
+data class PendingExternalToolApproval(
+    val approvalId: String,
+    val conversationId: String,
+    val toolName: String,
+    val title: String,
+    val summary: String,
+    val targetLabel: String,
+    val targetValue: String,
+    val arguments: JsonObject,
+    val reason: String,
+    val createdAt: String,
+    val continuationBatchId: String? = null,
+    val toolCallId: String? = null,
 )
 
 /* ------------------------------------------------------------------------- */

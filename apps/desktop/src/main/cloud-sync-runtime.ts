@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -11,12 +11,41 @@ import type { DataClassification, SourceTrust } from "@teyrin/contracts" with {
   "resolution-mode": "import",
 };
 
-import type {
-  CloudSyncApplyConversationOptionsV1,
-  CloudSyncApplyConversationResultV1,
-  CloudSyncConversationMessageV1,
-  CloudSyncConversationRecordV1,
-  CloudSyncConversationsExportV1,
+import {
+  listCloudBriefings,
+  saveCloudBriefing,
+} from "./cloud-briefings-client.js";
+import {
+  CloudOwnerMigrateError,
+  deriveCloudOwnerId,
+  isValidCloudConnectorProviderKind,
+  listPromotedCloudConnectors,
+  migrateCloudOwner,
+  normalizeCloudConnectorId,
+  type PromotedCloudConnectorViewV1,
+} from "./cloud-connector-promotion.js";
+import {
+  CloudConnectorTokenVaultClient,
+  type CloudConnectorTokenAuthorityV1,
+  type PromotedCloudConnectorBindingV1,
+} from "./cloud-connector-token-vault.js";
+import {
+  CloudPushWakeDeduplicator,
+  sendZeroContentMobilePush,
+  type CloudPushNotifyResultV1,
+} from "./cloud-push-client.js";
+import { serviceForSourceId } from "./connector-tools.js";
+import {
+  stripLegacyDataImagesForCloudSync,
+  toPortableSyncMemoryCategory,
+  type CloudSyncApplyConversationOptionsV1,
+  type CloudSyncApplyConversationResultV1,
+  type CloudSyncApplyMemoryOptionsV1,
+  type CloudSyncApplyMemoryResultV1,
+  type CloudSyncConversationMessageV1,
+  type CloudSyncConversationRecordV1,
+  type CloudSyncConversationsExportV1,
+  type CloudSyncMemoryRecordV1,
 } from "./founder-runtime-executions.js";
 import type { CloudSyncProviderKeyRecordV1 } from "./founder-runtime-providers.js";
 import { writePrivateFile } from "./private-files.js";
@@ -42,7 +71,12 @@ export const SYNC_CHANNEL_FILE = join("dist", "main", "sync-channel.json");
 const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 const AUTO_BACKUP_LABEL_PREFIX = "Automatic daily backup";
 const VAULT_MANIFEST_RECORD_ID = "__vault_manifest__";
+const VAULT_MEMBER_RECORD_PREFIX = "member:";
 const DAY_MS = 24 * 60 * 60 * 1_000;
+
+function vaultMemberRecordId(deviceId: string): string {
+  return `${VAULT_MEMBER_RECORD_PREFIX}${deviceId.trim()}`;
+}
 
 export interface CloudSyncBackupPolicyV1 {
   readonly dailyAutoLimit: number;
@@ -226,11 +260,35 @@ export function canonicalSyncProjectKey(name: string): string {
 
 export interface CloudSyncProjectRecordV1 {
   readonly archived: boolean;
+  readonly conversationIds?: readonly string[];
   readonly id: string;
   readonly instructions: string;
   readonly name: string;
   readonly preferredModelId?: string;
   readonly preferredRouteId?: string;
+  /**
+   * True when an inbound project record (such as from mobile) omits desktop-only
+   * model/route preferences so applying it preserves existing desktop settings.
+   */
+  readonly preserveUnspecifiedPreferences?: boolean;
+  readonly projectId?: string;
+  readonly updatedAt: string;
+}
+
+/**
+ * Lightweight persisted metadata for inbound E2EE `kind: "project"` records
+ * (including mobile `proj_<24 hex>` records with `projectId` and
+ * `conversationIds`) so Desktop & Mobile stay aligned without ping-pong.
+ */
+export interface CloudSyncSyncedProjectMetadataV1 {
+  readonly archived?: boolean;
+  readonly conversationIds: readonly string[];
+  readonly deleted?: boolean;
+  readonly instructions: string;
+  readonly localProjectId?: string;
+  readonly name: string;
+  readonly projectId: string;
+  readonly recordId: string;
   readonly updatedAt: string;
 }
 
@@ -252,6 +310,10 @@ export interface CloudSyncDataBridgeV1 {
     record: CloudSyncConversationRecordV1,
     options?: CloudSyncApplyConversationOptionsV1,
   ): CloudSyncApplyConversationResultV1;
+  applyMemory?(
+    record: CloudSyncMemoryRecordV1,
+    options?: CloudSyncApplyMemoryOptionsV1,
+  ): CloudSyncApplyMemoryResultV1;
   applyProject(record: CloudSyncProjectRecordV1): {
     readonly changed: boolean;
     readonly localProjectId: string;
@@ -269,6 +331,7 @@ export interface CloudSyncDataBridgeV1 {
   exportConversations(
     projectIds: readonly string[],
   ): CloudSyncConversationsExportV1 | readonly CloudSyncConversationRecordV1[];
+  exportMemories?(): readonly CloudSyncMemoryRecordV1[];
   exportProjects(): readonly CloudSyncProjectRecordV1[];
   exportProviderKeys?(): Promise<readonly CloudSyncProviderKeyRecordV1[]>;
   exportSkills(): Promise<readonly CloudSyncSkillRecordV1[]>;
@@ -303,6 +366,8 @@ export interface CloudSyncRuntimeOptionsV1 {
     CloudSyncDeletionLicenceV1 | undefined
   >;
   readonly getPaidLicence: () => Promise<CloudSyncPaidLicenceV1 | undefined>;
+  /** Bounded timeout (ms) for incremental vault-membership probes on vault transitions (defaults to 5000ms). */
+  readonly membershipProbeTimeoutMs?: number;
   readonly now?: () => number;
   readonly platform?: "linux" | "macos" | "windows";
 }
@@ -314,6 +379,11 @@ export interface CloudSyncSkippedItemV1 {
   readonly title?: string;
 }
 
+export interface CloudSyncLeftBehindVaultSummaryV1 {
+  readonly briefingCount: number;
+  readonly connectorCount: number;
+}
+
 export interface CloudSyncStatusViewV1 {
   readonly available: boolean;
   readonly backupPolicy: CloudSyncBackupPolicyV1;
@@ -323,12 +393,16 @@ export interface CloudSyncStatusViewV1 {
   readonly deviceName: string;
   readonly enabled: boolean;
   readonly hasPaidPlan: boolean;
+  /** True when a previous vault setup was interrupted and retrying will resume the same recovery key. */
+  readonly hasPendingSetupRecovery: boolean;
   readonly lastAutoBackupAt?: string;
   readonly lastBackupAttemptAt?: string;
   readonly lastBackupError?: string;
   readonly lastBackupStatus?: "failed" | "ok" | "skipped";
   readonly lastError?: string;
   readonly lastSyncedAt?: string;
+  /** Populated when the user left a shared vault and chose to keep connectors/briefings on the old vault. */
+  readonly leftBehindVaultSummary?: CloudSyncLeftBehindVaultSummaryV1;
   readonly localCounts: {
     readonly conversations: number;
     readonly localOnlyExcluded: number;
@@ -336,6 +410,12 @@ export interface CloudSyncStatusViewV1 {
     readonly skills: number;
   };
   readonly oldestRestorePointAt?: string;
+  /** True ONLY when another device has actually joined/synced with this vault (or unverified probe failure). */
+  readonly ownerScopeShared: boolean;
+  /** True when a remote membership probe failed on a bad connection (fails closed until a later check confirms solo). */
+  readonly ownerScopeSharedUnverified?: boolean;
+  /** Default on when Cloud Sync is enabled: send zero-content wake pings to linked phones. */
+  readonly phoneWakeAlerts: boolean;
   readonly planId?: CloudSyncPaidLicenceV1["planId"];
   readonly planName?: string;
   readonly schemaVersion: 1;
@@ -376,11 +456,19 @@ export interface CloudSyncDeviceViewV1 {
 export interface CloudSyncRestoreResultV1 {
   readonly conflicts: number;
   readonly restoredConversations: number;
+  readonly restoredMemories?: number;
   readonly restoredProjects: number;
   readonly restoredSkills: number;
 }
 
+interface CloudSyncConversationTaintV1 {
+  readonly hasPrivateConnectorData?: boolean;
+  readonly hasUntrustedExternalContent?: boolean;
+}
+
 interface CloudSyncSavedV1 {
+  readonly activeOwnerId?: string;
+  readonly conversationTaint?: Record<string, CloudSyncConversationTaintV1>;
   readonly cursor: number;
   readonly enabled: boolean;
   readonly knownSyncedProviderKeys?: Record<string, string>;
@@ -389,15 +477,27 @@ interface CloudSyncSavedV1 {
   readonly lastBackupError?: string;
   readonly lastBackupStatus?: "failed" | "ok" | "skipped";
   readonly lastError?: string;
+  readonly lastNamespaceId?: string;
+  readonly lastSoloVaultCursor?: number;
+  readonly lastSoloVaultEnvelopeCount?: number;
   readonly lastSyncedAt?: string;
+  readonly leftBehindVaultSummary?: CloudSyncLeftBehindVaultSummaryV1;
   readonly oldestRestorePointAt?: string;
+  readonly ownerScopeShared?: boolean;
+  readonly ownerScopeSharedUnverified?: boolean;
+  readonly ownerSecret?: string;
+  readonly pendingSetupRecoveryKey?: string;
+  readonly phoneWakeAlerts?: boolean;
+  readonly previousSharedOwnerId?: string;
   readonly projectIdMap: Record<string, string>;
+  readonly promotedConnectors?: Record<string, PromotedCloudConnectorBindingV1>;
   readonly pushedDigests: Record<string, string>;
   readonly recordRevisions: Record<string, number>;
   readonly recoveryKey?: string;
   readonly schemaVersion: 1;
   readonly skippedItems?: readonly CloudSyncSkippedItemV1[];
   readonly syncDeletions?: boolean;
+  readonly syncedProjects?: Record<string, CloudSyncSyncedProjectMetadataV1>;
   readonly syncProviderKeys?: boolean;
 }
 
@@ -435,6 +535,220 @@ function digestPayload(payload: unknown): string {
   return createHash("sha256")
     .update(JSON.stringify(stableNormalize(payload)))
     .digest("hex");
+}
+
+function digestSyncRecord(
+  record: Pick<
+    CloudSyncModule.SyncPlaintextRecordV1,
+    "deleted" | "kind" | "payload"
+  >,
+): string {
+  if (record.kind === "memory") {
+    const p = record.payload;
+    const slot = typeof p["slot"] === "string" ? p["slot"].trim() : "";
+    return digestPayload({
+      category: toPortableSyncMemoryCategory(p["category"], slot),
+      deleted: record.deleted === true || p["deleted"] === true,
+      slot,
+      text:
+        record.deleted === true || p["deleted"] === true
+          ? ""
+          : typeof p["text"] === "string"
+            ? p["text"].trim()
+            : "",
+    });
+  }
+  if (record.kind === "project") {
+    const p = record.payload;
+    const deleted = record.deleted === true || p["deleted"] === true;
+    return digestPayload({
+      archived: p["archived"] === true,
+      deleted,
+      instructions:
+        !deleted && typeof p["instructions"] === "string"
+          ? p["instructions"]
+          : "",
+      name: !deleted && typeof p["name"] === "string" ? p["name"].trim() : "",
+      ...(typeof p["preferredModelId"] === "string" && p["preferredModelId"]
+        ? { preferredModelId: p["preferredModelId"] }
+        : {}),
+      ...(typeof p["preferredRouteId"] === "string" && p["preferredRouteId"]
+        ? { preferredRouteId: p["preferredRouteId"] }
+        : {}),
+    });
+  }
+  return digestPayload(record.payload);
+}
+
+function parseSyncedProjectConversationIds(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const trimmed = entry.trim();
+    if (!trimmed || trimmed.length > 160 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 500) break;
+  }
+  return out;
+}
+
+function sanitizeLoadedSyncedProjects(
+  raw: unknown,
+): Record<string, CloudSyncSyncedProjectMetadataV1> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, CloudSyncSyncedProjectMetadataV1> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (
+      !key.trim() ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value)
+    ) {
+      continue;
+    }
+    const entry = value as Record<string, unknown>;
+    const recordId =
+      typeof entry["recordId"] === "string" && entry["recordId"].trim()
+        ? entry["recordId"].trim()
+        : key.trim();
+    const projectId =
+      typeof entry["projectId"] === "string" && entry["projectId"].trim()
+        ? entry["projectId"].trim()
+        : recordId;
+    const name = typeof entry["name"] === "string" ? entry["name"] : "";
+    const instructions =
+      typeof entry["instructions"] === "string" ? entry["instructions"] : "";
+    const updatedAt =
+      typeof entry["updatedAt"] === "string" ? entry["updatedAt"] : "";
+    out[recordId] = {
+      ...(entry["archived"] === true ? { archived: true } : {}),
+      conversationIds: parseSyncedProjectConversationIds(
+        entry["conversationIds"],
+      ),
+      ...(entry["deleted"] === true ? { deleted: true } : {}),
+      instructions,
+      ...(typeof entry["localProjectId"] === "string" &&
+      entry["localProjectId"].trim()
+        ? { localProjectId: entry["localProjectId"].trim() }
+        : {}),
+      name,
+      projectId,
+      recordId,
+      updatedAt,
+    };
+  }
+  return out;
+}
+
+function sanitizeLoadedPromotedConnectors(
+  raw: unknown,
+): Record<string, PromotedCloudConnectorBindingV1> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, PromotedCloudConnectorBindingV1> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const entry = value as Record<string, unknown>;
+    const rawId =
+      typeof entry["connectorId"] === "string" ? entry["connectorId"] : key;
+    let connectorId: string;
+    try {
+      connectorId = normalizeCloudConnectorId(rawId);
+    } catch {
+      continue;
+    }
+    const providerKind = entry["providerKind"];
+    if (!isValidCloudConnectorProviderKind(providerKind)) continue;
+    const mcpServerId =
+      typeof entry["mcpServerId"] === "string" && entry["mcpServerId"].trim()
+        ? entry["mcpServerId"].trim()
+        : undefined;
+    const updatedAt =
+      typeof entry["updatedAt"] === "string" && entry["updatedAt"].trim()
+        ? entry["updatedAt"].trim()
+        : new Date(0).toISOString();
+    out[connectorId] = {
+      connectorId,
+      ...(mcpServerId ? { mcpServerId } : {}),
+      providerKind,
+      updatedAt,
+      usesCloudTokenVault: entry["usesCloudTokenVault"] === true,
+    };
+  }
+  return out;
+}
+
+const VALID_OWNER_SECRET_RE = /^[0-9a-f]{64}$/iu;
+const VALID_NAMESPACE_ID_RE = /^[0-9a-f]{16,64}$/iu;
+const SYNC_CONNECTOR_SOURCE_ID_RE =
+  /^(?:gmail|calendar|drive|outlook|sharepoint|microsoft|google|github|notion|sentry|mail|linear|stripe|mcp|connector)[._:]/iu;
+const SYNC_CONNECTOR_CONTENT_HINT_RE =
+  /\[\[(?:tool|connector):(?:gmail|calendar|drive|outlook|sharepoint|microsoft|google|github|notion|sentry|mail|linear|stripe|mcp|cloud_connector)[._:]/iu;
+
+function sanitizeLoadedConversationTaint(
+  raw: unknown,
+): Record<string, CloudSyncConversationTaintV1> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, CloudSyncConversationTaintV1> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (
+      !key.trim() ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value)
+    ) {
+      continue;
+    }
+    const entry = value as Record<string, unknown>;
+    const hasPrivateConnectorData = entry["hasPrivateConnectorData"] === true;
+    const hasUntrustedExternalContent =
+      hasPrivateConnectorData || entry["hasUntrustedExternalContent"] === true;
+    if (hasPrivateConnectorData || hasUntrustedExternalContent) {
+      out[key] = {
+        ...(hasPrivateConnectorData ? { hasPrivateConnectorData: true } : {}),
+        ...(hasUntrustedExternalContent
+          ? { hasUntrustedExternalContent: true }
+          : {}),
+      };
+    }
+  }
+  return out;
+}
+
+function inferConversationTaintFromMessages(
+  messages: readonly CloudSyncConversationMessageV1[],
+): CloudSyncConversationTaintV1 {
+  let hasPrivateConnectorData = false;
+  let hasUntrustedExternalContent = false;
+  for (const msg of messages) {
+    if (msg.sourceTrust === "external") {
+      hasUntrustedExternalContent = true;
+    }
+    if (SYNC_CONNECTOR_CONTENT_HINT_RE.test(msg.content)) {
+      hasPrivateConnectorData = true;
+      hasUntrustedExternalContent = true;
+    }
+    for (const cite of msg.citations ?? []) {
+      if (
+        serviceForSourceId(cite.id) ||
+        SYNC_CONNECTOR_SOURCE_ID_RE.test(cite.id) ||
+        cite.locator.startsWith("teyrin-service://")
+      ) {
+        hasPrivateConnectorData = true;
+        hasUntrustedExternalContent = true;
+      } else if (/^https?:\/\//iu.test(cite.locator)) {
+        hasUntrustedExternalContent = true;
+      }
+    }
+  }
+  return {
+    ...(hasPrivateConnectorData ? { hasPrivateConnectorData: true } : {}),
+    ...(hasUntrustedExternalContent
+      ? { hasUntrustedExternalContent: true }
+      : {}),
+  };
 }
 
 function normalizeRecoveryKeyInput(raw: string): string {
@@ -477,9 +791,12 @@ function parseSourceTrust(value: unknown): SourceTrust | undefined {
 export class CloudSyncRuntime {
   readonly #cloudSync: typeof CloudSyncModule;
   readonly #deviceName: string;
+  readonly #membershipProbeTimeoutMs: number;
   readonly #now: () => number;
   readonly #options: CloudSyncRuntimeOptionsV1;
   readonly #platform: "linux" | "macos" | "windows";
+  readonly #pushDeduplicator = new CloudPushWakeDeduplicator();
+  readonly #tokenVault: CloudConnectorTokenVaultClient;
   #queue: Promise<unknown> = Promise.resolve();
   #syncing = false;
 
@@ -490,10 +807,37 @@ export class CloudSyncRuntime {
     this.#options = options;
     this.#cloudSync = cloudSync;
     this.#now = options.now ?? Date.now;
+    this.#membershipProbeTimeoutMs =
+      typeof options.membershipProbeTimeoutMs === "number" &&
+      Number.isFinite(options.membershipProbeTimeoutMs) &&
+      options.membershipProbeTimeoutMs >= 10
+        ? Math.min(30_000, Math.round(options.membershipProbeTimeoutMs))
+        : 5_000;
     this.#deviceName = (
       options.deviceName?.trim() || defaultDeviceName()
     ).slice(0, 60);
     this.#platform = options.platform ?? defaultPlatform();
+    this.#tokenVault = new CloudConnectorTokenVaultClient({
+      deviceName: this.#deviceName,
+      ...(options.fetcher ? { fetcher: options.fetcher } : {}),
+      getAuthContext: async () => {
+        const channel = this.#options.channel;
+        if (!channel) return undefined;
+        const paid = await this.#options
+          .getPaidLicence()
+          .catch(() => undefined);
+        if (!paid) return undefined;
+        const ownerId = await this.getCloudOwnerId();
+        return {
+          licenceToken: paid.token,
+          ownerId,
+          serviceUrl: channel.serviceUrl,
+        };
+      },
+      listBindings: () => this.listPersistedPromotedCloudConnectors(),
+      now: this.#now,
+      platform: this.#platform,
+    });
   }
 
   public static async create(
@@ -506,20 +850,794 @@ export class CloudSyncRuntime {
     return this.#options.channel !== undefined;
   }
 
-  public status(): Promise<CloudSyncStatusViewV1> {
-    return this.#inTurn(async () => this.#buildStatus(await this.#load()));
+  /**
+   * Main-process-only Single-Authority Cloud Token Vault authority used by
+   * Desktop OAuth runtimes (Microsoft 365, MCP OAuth, GitHub App OAuth) to
+   * fetch short-lived access tokens whenever a connector is promoted to cloud.
+   */
+  public get tokenAuthority(): CloudConnectorTokenAuthorityV1 {
+    return this.#tokenVault;
   }
 
-  public setupNewVault(): Promise<{
+  /**
+   * Returns true ONLY when Cloud Sync is enabled AND a Recovery Key is present
+   * on this computer (required before enabling phone cloud connector access).
+   */
+  public isCloudSyncEnabled(): Promise<boolean> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      return (
+        saved.enabled && Boolean(saved.recoveryKey && saved.recoveryKey.trim())
+      );
+    });
+  }
+
+  /**
+   * Derives a stable personal 64-hex `X-Teyrin-Owner-Id` in the main process:
+   * - `sha256("teyrin-owner-v1:" + recoveryKey)` when Cloud Sync Recovery Key
+   *   is configured (matching iOS & Android byte-for-byte), OR
+   * - the last persisted `activeOwnerId` (preserved when Cloud Sync is turned
+   *   off so active cloud connectors and briefings are never orphaned!), OR
+   * - `sha256("teyrin-owner-v1:" + ownerSecret)` backed by a persisted 32-byte
+   *   random main-process secret stored encrypted in OS safeStorage.
+   * NEVER sent to the renderer or model prompts.
+   */
+  public getCloudOwnerId(): Promise<string> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      const existingOwner = this.#resolveExistingOwnerId(saved);
+      if (existingOwner) {
+        return existingOwner;
+      }
+      const ownerSecret = randomBytes(32).toString("hex");
+      const activeOwnerId = deriveCloudOwnerId(ownerSecret);
+      await this.#save({
+        ...saved,
+        activeOwnerId,
+        ownerScopeShared: false,
+        ownerSecret,
+      });
+      return activeOwnerId;
+    });
+  }
+
+  #resolveExistingOwnerId(saved: CloudSyncSavedV1): string | undefined {
+    if (saved.recoveryKey && saved.recoveryKey.trim()) {
+      return deriveCloudOwnerId(saved.recoveryKey);
+    }
+    if (
+      saved.activeOwnerId &&
+      VALID_OWNER_SECRET_RE.test(saved.activeOwnerId)
+    ) {
+      return saved.activeOwnerId;
+    }
+    if (saved.ownerSecret && VALID_OWNER_SECRET_RE.test(saved.ownerSecret)) {
+      return deriveCloudOwnerId(saved.ownerSecret);
+    }
+    return undefined;
+  }
+
+  #resolveExistingNamespaceId(saved: CloudSyncSavedV1): string | undefined {
+    if (saved.recoveryKey && saved.recoveryKey.trim()) {
+      try {
+        return this.#cloudSync.deriveSyncKeys(saved.recoveryKey).namespaceId;
+      } catch {
+        // Fall back to last persisted namespace ID below.
+      }
+    }
+    if (
+      saved.lastNamespaceId &&
+      VALID_NAMESPACE_ID_RE.test(saved.lastNamespaceId)
+    ) {
+      return saved.lastNamespaceId;
+    }
+    return undefined;
+  }
+
+  #createPullInspectingFetcher(
+    onPullMetadata: (meta: {
+      readonly envelopeCount: number;
+      readonly nextCursor: number;
+      readonly otherDevicesPresent: boolean;
+    }) => void,
+  ): typeof fetch {
+    const baseFetcher = this.#options.fetcher ?? fetch;
+    return async (input, init) => {
+      const res = await baseFetcher(input, init);
+      const urlStr =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (!res.ok || !urlStr.includes("/v1/sync/pull")) {
+        return res;
+      }
+      const text = await res.text();
+      try {
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        const otherDevicesPresent =
+          parsed["otherDevicesPresent"] === true ||
+          (typeof parsed["vaultDeviceCount"] === "number" &&
+            parsed["vaultDeviceCount"] > 1);
+        const envelopeCount = Array.isArray(parsed["envelopes"])
+          ? parsed["envelopes"].length
+          : 0;
+        const nextCursor =
+          typeof parsed["nextCursor"] === "number" &&
+          Number.isFinite(parsed["nextCursor"])
+            ? parsed["nextCursor"]
+            : 0;
+        onPullMetadata({ envelopeCount, nextCursor, otherDevicesPresent });
+      } catch {
+        // Ignore malformed response here; SyncClientV1 surfaces parse errors.
+      }
+      return new Response(text, {
+        headers: res.headers,
+        status: res.status,
+        statusText: res.statusText,
+      });
+    };
+  }
+
+  #recordsIndicateOtherDevice(
+    records: readonly CloudSyncModule.SyncPlaintextRecordV1[],
+    saved: CloudSyncSavedV1,
+    currentDeviceId: string,
+  ): boolean {
+    const ownMemberId = vaultMemberRecordId(currentDeviceId);
+    const syncProviderKeys = saved.syncProviderKeys === true;
+    for (const rec of records) {
+      if (
+        rec.kind === "vault_manifest" &&
+        rec.id.startsWith(VAULT_MEMBER_RECORD_PREFIX) &&
+        rec.id !== ownMemberId
+      ) {
+        return true;
+      }
+      const recKey = `${rec.kind}:${rec.id}`;
+      const prevRev = saved.recordRevisions[recKey] ?? 0;
+      const prevDigest = saved.pushedDigests[recKey];
+      if (
+        rec.kind === "provider_key_vault" &&
+        !syncProviderKeys &&
+        rec.revision <= prevRev
+      ) {
+        continue;
+      }
+      const incomingDigest = digestSyncRecord(rec);
+      if (
+        rec.revision > prevRev ||
+        (prevRev === 0 && prevDigest === undefined) ||
+        (prevDigest !== undefined && prevDigest !== incomingDigest)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Lightweight, bounded (5s default) incremental membership check executed
+   * ONLY on vault transitions (`disableOnThisComputer`, `setupNewVault`,
+   * `connectExistingVault`, `checkSharedVaultBeforeSwitch`) — NEVER inside
+   * `status()`.
+   *
+   * Issues at most 1 single incremental GET (`/v1/sync/pull?namespaceId=...&cursor=<saved.cursor>&limit=20`)
+   * instead of downloading the entire vault from cursor 0:
+   * - Reads server `otherDevicesPresent` / `vaultDeviceCount > 1`
+   * - Decrypts only any new incremental envelopes (`<= 20`) to detect foreign
+   *   `vault_manifest:member:<otherDeviceId>` markers or non-self records
+   * - Fails closed (`effectiveShared: true`, `soloOwnershipConfirmed: false`)
+   *   on timeout, offline, or non-200 without hanging.
+   */
+  async #verifyVaultMembershipBeforeSwitch(saved: CloudSyncSavedV1): Promise<{
+    readonly confirmedShared: boolean;
+    readonly effectiveShared: boolean;
+    readonly observedEnvelopeCount?: number;
+    readonly observedNextCursor?: number;
+    readonly saved: CloudSyncSavedV1;
+    readonly soloOwnershipConfirmed: boolean;
+    readonly unverifiedProbeFailure: boolean;
+  }> {
+    if (saved.ownerScopeShared === true) {
+      return {
+        confirmedShared: true,
+        effectiveShared: true,
+        saved,
+        soloOwnershipConfirmed: false,
+        unverifiedProbeFailure: false,
+      };
+    }
+
+    const hasRecoveryKey = Boolean(
+      saved.recoveryKey && saved.recoveryKey.trim(),
+    );
+    const namespaceId = this.#resolveExistingNamespaceId(saved);
+    if (!hasRecoveryKey && !namespaceId) {
+      // Never connected to a cloud vault yet (local-only ownerSecret scope).
+      let cleaned = saved;
+      if (saved.ownerScopeSharedUnverified) {
+        cleaned = { ...saved, ownerScopeSharedUnverified: false };
+        await this.#save(cleaned);
+      }
+      return {
+        confirmedShared: false,
+        effectiveShared: false,
+        saved: cleaned,
+        soloOwnershipConfirmed: true,
+        unverifiedProbeFailure: false,
+      };
+    }
+
+    const channel = this.#options.channel;
+    if (!channel) {
+      return {
+        confirmedShared: false,
+        effectiveShared: true,
+        saved,
+        soloOwnershipConfirmed: false,
+        unverifiedProbeFailure: true,
+      };
+    }
+
+    const paid = await this.#options.getPaidLicence().catch(() => undefined);
+    if (!paid) {
+      return {
+        confirmedShared: false,
+        effectiveShared: true,
+        saved,
+        soloOwnershipConfirmed: false,
+        unverifiedProbeFailure: true,
+      };
+    }
+
+    const controller = new AbortController();
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const timeoutSentinel = Symbol("membership_probe_timeout");
+
+    try {
+      const keys =
+        hasRecoveryKey && saved.recoveryKey
+          ? this.#cloudSync.deriveSyncKeys(saved.recoveryKey)
+          : undefined;
+      const effectiveNamespaceId = keys?.namespaceId ?? namespaceId;
+      if (!effectiveNamespaceId) {
+        let cleaned = saved;
+        if (saved.ownerScopeSharedUnverified) {
+          cleaned = { ...saved, ownerScopeSharedUnverified: false };
+          await this.#save(cleaned);
+        }
+        return {
+          confirmedShared: false,
+          effectiveShared: false,
+          saved: cleaned,
+          soloOwnershipConfirmed: true,
+          unverifiedProbeFailure: false,
+        };
+      }
+
+      const startCursor = hasRecoveryKey
+        ? Math.max(0, Math.trunc(saved.cursor || 0))
+        : Math.max(0, Math.trunc(saved.lastSoloVaultCursor ?? 0));
+      const fetcher = this.#options.fetcher ?? fetch;
+      const ownerId = this.#resolveExistingOwnerId(saved);
+      const pullUrl = `${channel.serviceUrl}/v1/sync/pull?namespaceId=${encodeURIComponent(effectiveNamespaceId)}&cursor=${encodeURIComponent(String(startCursor))}&limit=20`;
+
+      const fetchAndParse = async () => {
+        const res = await fetcher(pullUrl, {
+          headers: {
+            Authorization: `Bearer ${paid.token}`,
+            "Content-Type": "application/json",
+            "X-Teyrin-Device-Name": this.#deviceName,
+            ...(ownerId ? { "X-Teyrin-Owner-Id": ownerId } : {}),
+            "X-Teyrin-Platform": this.#platform,
+          },
+          method: "GET",
+          signal: controller.signal,
+        });
+        if (!res.ok) return undefined;
+        return (await res.json()) as Record<string, unknown>;
+      };
+
+      const bodyOrTimeout = await Promise.race([
+        fetchAndParse(),
+        new Promise<typeof timeoutSentinel>((resolve) => {
+          timeoutHandle = setTimeout(() => {
+            controller.abort();
+            resolve(timeoutSentinel);
+          }, this.#membershipProbeTimeoutMs);
+          timeoutHandle.unref?.();
+        }),
+      ]);
+
+      if (bodyOrTimeout === timeoutSentinel || !bodyOrTimeout) {
+        return {
+          confirmedShared: false,
+          effectiveShared: true,
+          saved,
+          soloOwnershipConfirmed: false,
+          unverifiedProbeFailure: true,
+        };
+      }
+
+      const body = bodyOrTimeout;
+      const otherDevicesPresent =
+        body["otherDevicesPresent"] === true ||
+        (typeof body["vaultDeviceCount"] === "number" &&
+          body["vaultDeviceCount"] > 1);
+      const rawEnvelopes = Array.isArray(body["envelopes"])
+        ? body["envelopes"]
+        : [];
+      const envelopeCount = rawEnvelopes.length;
+      const nextCursor =
+        typeof body["nextCursor"] === "number" &&
+        Number.isFinite(body["nextCursor"])
+          ? body["nextCursor"]
+          : startCursor;
+      const hasMore = body["hasMore"] === true;
+
+      if (keys) {
+        const decryptedRecords: CloudSyncModule.SyncPlaintextRecordV1[] = [];
+        let decryptFailed = false;
+        for (const rawEnv of rawEnvelopes) {
+          try {
+            decryptedRecords.push(
+              this.#cloudSync.decryptSyncRecord(
+                keys,
+                rawEnv as Parameters<
+                  typeof CloudSyncModule.decryptSyncRecord
+                >[1],
+              ),
+            );
+          } catch {
+            decryptFailed = true;
+            break;
+          }
+        }
+        const recordsFromOther =
+          decryptFailed ||
+          this.#recordsIndicateOtherDevice(
+            decryptedRecords,
+            saved,
+            paid.deviceId,
+          );
+        if (otherDevicesPresent || recordsFromOther) {
+          if (otherDevicesPresent || (!decryptFailed && recordsFromOther)) {
+            const updated: CloudSyncSavedV1 = {
+              ...saved,
+              ownerScopeShared: true,
+              ownerScopeSharedUnverified: false,
+            };
+            await this.#save(updated);
+            return {
+              confirmedShared: true,
+              effectiveShared: true,
+              observedEnvelopeCount: envelopeCount,
+              observedNextCursor: nextCursor,
+              saved: updated,
+              soloOwnershipConfirmed: false,
+              unverifiedProbeFailure: false,
+            };
+          }
+          return {
+            confirmedShared: false,
+            effectiveShared: true,
+            observedEnvelopeCount: envelopeCount,
+            observedNextCursor: nextCursor,
+            saved,
+            soloOwnershipConfirmed: false,
+            unverifiedProbeFailure: true,
+          };
+        }
+        let cleaned = saved;
+        if (saved.ownerScopeSharedUnverified) {
+          cleaned = { ...saved, ownerScopeSharedUnverified: false };
+          await this.#save(cleaned);
+        }
+        return {
+          confirmedShared: false,
+          effectiveShared: false,
+          observedEnvelopeCount: envelopeCount,
+          observedNextCursor: nextCursor,
+          saved: cleaned,
+          soloOwnershipConfirmed: true,
+          unverifiedProbeFailure: false,
+        };
+      }
+
+      // Disabled computer probing previous solo namespaceId:
+      const cannotEstablishBaseline =
+        saved.lastSoloVaultCursor === undefined &&
+        saved.lastSoloVaultEnvelopeCount === undefined &&
+        envelopeCount > 0;
+      const vaultChangedSinceSoloDisable =
+        (saved.lastSoloVaultCursor !== undefined &&
+          (envelopeCount > 0 || nextCursor > saved.lastSoloVaultCursor)) ||
+        (saved.lastSoloVaultCursor === undefined &&
+          saved.lastSoloVaultEnvelopeCount !== undefined &&
+          envelopeCount > saved.lastSoloVaultEnvelopeCount);
+      if (otherDevicesPresent || vaultChangedSinceSoloDisable) {
+        const updated: CloudSyncSavedV1 = {
+          ...saved,
+          ownerScopeShared: true,
+          ownerScopeSharedUnverified: false,
+        };
+        await this.#save(updated);
+        return {
+          confirmedShared: true,
+          effectiveShared: true,
+          observedEnvelopeCount: envelopeCount,
+          observedNextCursor: nextCursor,
+          saved: updated,
+          soloOwnershipConfirmed: false,
+          unverifiedProbeFailure: false,
+        };
+      }
+      if (cannotEstablishBaseline || hasMore) {
+        return {
+          confirmedShared: false,
+          effectiveShared: true,
+          observedEnvelopeCount: envelopeCount,
+          observedNextCursor: nextCursor,
+          saved,
+          soloOwnershipConfirmed: false,
+          unverifiedProbeFailure: true,
+        };
+      }
+      let cleaned = saved;
+      if (saved.ownerScopeSharedUnverified) {
+        cleaned = { ...saved, ownerScopeSharedUnverified: false };
+        await this.#save(cleaned);
+      }
+      return {
+        confirmedShared: false,
+        effectiveShared: false,
+        observedEnvelopeCount: envelopeCount,
+        observedNextCursor: nextCursor,
+        saved: cleaned,
+        soloOwnershipConfirmed: true,
+        unverifiedProbeFailure: false,
+      };
+    } catch {
+      return {
+        confirmedShared: false,
+        effectiveShared: true,
+        saved,
+        soloOwnershipConfirmed: false,
+        unverifiedProbeFailure: true,
+      };
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
+  }
+
+  async #migrateOwnerBeforeSwitch(
+    existing: CloudSyncSavedV1,
+    targetOwnerId: string,
+    channel: SyncChannelV1,
+    paid: CloudSyncPaidLicenceV1,
+    options?: {
+      readonly migrateSharedConnectors?: boolean;
+      readonly soloOwnershipConfirmed?: boolean;
+    },
+  ): Promise<{ readonly migrated: boolean }> {
+    // Finding 1 & Finding 4: Only auto-migrate connectors/briefings when moving
+    // from a confirmed-solo private owner (`ownerScopeShared !== true` AND
+    // `soloOwnershipConfirmed !== false`). When leaving a shared vault or when
+    // solo ownership could not be established, NEVER steal shared connectors
+    // away from other devices unless the caller explicitly confirmed
+    // `migrateSharedConnectors: true`.
+    const requiresExplicitConfirm =
+      existing.ownerScopeShared === true ||
+      options?.soloOwnershipConfirmed === false;
+    if (requiresExplicitConfirm && options?.migrateSharedConnectors !== true) {
+      return { migrated: false };
+    }
+
+    const sourceOwnerIds: string[] = [];
+    const primaryFromOwnerId = this.#resolveExistingOwnerId(existing);
+    if (primaryFromOwnerId && primaryFromOwnerId !== targetOwnerId) {
+      sourceOwnerIds.push(primaryFromOwnerId);
+    }
+    // If an earlier private setup was interrupted after migrating connectors
+    // to a pending recovery key and the owner now connects to a different
+    // vault instead of retrying setup, also migrate from that pending key's
+    // unshared ownerId so connectors are never stranded.
+    if (
+      existing.ownerScopeShared !== true &&
+      existing.pendingSetupRecoveryKey?.trim()
+    ) {
+      try {
+        const pendingOwnerId = deriveCloudOwnerId(
+          existing.pendingSetupRecoveryKey,
+        );
+        if (
+          pendingOwnerId !== targetOwnerId &&
+          !sourceOwnerIds.includes(pendingOwnerId)
+        ) {
+          sourceOwnerIds.push(pendingOwnerId);
+        }
+      } catch {
+        // Ignore malformed pending key.
+      }
+    }
+
+    if (sourceOwnerIds.length === 0) {
+      return { migrated: false };
+    }
+
+    const hasPromotedConnectors =
+      Object.keys(existing.promotedConnectors ?? {}).length > 0;
+    let migratedAny = false;
+    for (const fromOwnerId of sourceOwnerIds) {
+      try {
+        await migrateCloudOwner({
+          deviceName: this.#deviceName,
+          ...(this.#options.fetcher ? { fetcher: this.#options.fetcher } : {}),
+          fromOwnerId,
+          licenceToken: paid.token,
+          platform: this.#platform,
+          serviceUrl: channel.serviceUrl,
+          targetOwnerId,
+        });
+        migratedAny = true;
+      } catch (error) {
+        if (
+          error instanceof CloudOwnerMigrateError &&
+          (error.status === 404 || error.status === 405 || error.status === 501)
+        ) {
+          if (!hasPromotedConnectors) {
+            continue;
+          }
+          throw new CloudOwnerMigrateError(
+            error.status,
+            "Cloud Sync on your server needs an update before cloud connections can be moved.",
+            error.code,
+          );
+        }
+        throw error;
+      }
+    }
+    return { migrated: migratedAny };
+  }
+
+  async #inspectLeftBehindVault(
+    previousOwnerId: string,
+    channel: SyncChannelV1,
+    paid: CloudSyncPaidLicenceV1,
+    existing: CloudSyncSavedV1,
+  ): Promise<CloudSyncLeftBehindVaultSummaryV1> {
+    const [remoteConnectors, remoteBriefings] = await Promise.all([
+      listPromotedCloudConnectors({
+        deviceName: this.#deviceName,
+        ...(this.#options.fetcher ? { fetcher: this.#options.fetcher } : {}),
+        licenceToken: paid.token,
+        ownerId: previousOwnerId,
+        platform: this.#platform,
+        serviceUrl: channel.serviceUrl,
+      }).catch(() => undefined),
+      listCloudBriefings({
+        deviceName: this.#deviceName,
+        ...(this.#options.fetcher ? { fetcher: this.#options.fetcher } : {}),
+        licenceToken: paid.token,
+        ownerId: previousOwnerId,
+        platform: this.#platform,
+        serviceUrl: channel.serviceUrl,
+      }).catch(() => undefined),
+    ]);
+    const connectorCount =
+      remoteConnectors !== undefined
+        ? remoteConnectors.filter((c) => c.enabled !== false).length
+        : Object.keys(existing.promotedConnectors ?? {}).length;
+    const briefingCount =
+      remoteBriefings !== undefined
+        ? remoteBriefings.briefings.filter((b) => b.enabled !== false).length
+        : 0;
+    return { briefingCount, connectorCount };
+  }
+
+  /** Persists a promoted cloud connector binding in encrypted main-process state. */
+  public recordPromotedCloudConnector(
+    binding: PromotedCloudConnectorBindingV1,
+  ): Promise<void> {
+    return this.#inTurn(async () => {
+      const connectorId = normalizeCloudConnectorId(binding.connectorId);
+      const saved = await this.#load();
+      const promotedConnectors = {
+        ...(saved.promotedConnectors ?? {}),
+        [connectorId]: {
+          ...binding,
+          connectorId,
+        },
+      };
+      await this.#save({
+        ...saved,
+        promotedConnectors,
+      });
+      this.#tokenVault.invalidate(connectorId);
+    });
+  }
+
+  /** Removes a promoted cloud connector binding and clears its cached access token. */
+  public removePromotedCloudConnector(connectorId: string): Promise<void> {
+    return this.#inTurn(async () => {
+      const normalized = normalizeCloudConnectorId(connectorId);
+      const saved = await this.#load();
+      const promotedConnectors = { ...(saved.promotedConnectors ?? {}) };
+      delete promotedConnectors[normalized];
+      await this.#save({
+        ...saved,
+        promotedConnectors,
+      });
+      this.#tokenVault.invalidate(normalized);
+    });
+  }
+
+  /** Reads one persisted promoted cloud connector binding, if present. */
+  public getPromotedCloudConnector(
+    connectorId: string,
+  ): Promise<PromotedCloudConnectorBindingV1 | undefined> {
+    return this.#inTurn(async () => {
+      const normalized = normalizeCloudConnectorId(connectorId);
+      const saved = await this.#load();
+      return saved.promotedConnectors?.[normalized];
+    });
+  }
+
+  /** Lists all locally persisted promoted cloud connector bindings. */
+  public listPersistedPromotedCloudConnectors(): Promise<
+    readonly PromotedCloudConnectorBindingV1[]
+  > {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      return Object.values(saved.promotedConnectors ?? {});
+    });
+  }
+
+  /**
+   * Reconciles locally persisted promoted connector bindings against an
+   * authoritative server listing from `GET /v1/cloud-connectors` while
+   * preserving local `mcpServerId` mappings.
+   */
+  public reconcilePromotedCloudConnectors(
+    remote: readonly PromotedCloudConnectorViewV1[],
+  ): Promise<void> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      const prev = saved.promotedConnectors ?? {};
+      const next: Record<string, PromotedCloudConnectorBindingV1> = {};
+      const remoteActiveIds = new Set<string>();
+      for (const item of remote) {
+        if (!item.enabled) continue;
+        let id: string;
+        try {
+          id = normalizeCloudConnectorId(item.connectorId);
+        } catch {
+          continue;
+        }
+        remoteActiveIds.add(id);
+        const existing = prev[id];
+        next[id] = {
+          connectorId: id,
+          ...(existing?.mcpServerId
+            ? { mcpServerId: existing.mcpServerId }
+            : {}),
+          providerKind: item.providerKind,
+          updatedAt: item.updatedAt,
+          usesCloudTokenVault:
+            existing?.usesCloudTokenVault ?? item.hasRefreshToken === true,
+        };
+      }
+      for (const oldId of Object.keys(prev)) {
+        if (!remoteActiveIds.has(oldId)) {
+          this.#tokenVault.invalidate(oldId);
+        }
+      }
+      await this.#save({
+        ...saved,
+        promotedConnectors: next,
+      });
+    });
+  }
+
+  /**
+   * Returns locally persisted Cloud Sync status immediately with ZERO network
+   * calls and ZERO bytes downloaded so opening Settings never stalls or pulls
+   * the remote vault.
+   */
+  public status(): Promise<CloudSyncStatusViewV1> {
+    return this.#inTurn(async () => {
+      const loaded = await this.#load();
+      return this.#buildStatus(loaded);
+    });
+  }
+
+  /**
+   * Lightweight, bounded incremental check invoked right before the user starts
+   * switching vaults (`Create new sync vault` or `Connect existing vault`) so
+   * the UI can prompt before leaving a shared vault without downloading full history.
+   */
+  public checkSharedVaultBeforeSwitch(): Promise<CloudSyncStatusViewV1> {
+    return this.#inTurn(async () => {
+      const loaded = await this.#load();
+      const verified = await this.#verifyVaultMembershipBeforeSwitch(loaded);
+      if (
+        verified.unverifiedProbeFailure &&
+        verified.saved.ownerScopeSharedUnverified !== true
+      ) {
+        const updated: CloudSyncSavedV1 = {
+          ...verified.saved,
+          ownerScopeSharedUnverified: true,
+        };
+        await this.#save(updated);
+        return this.#buildStatus(updated);
+      }
+      return this.#buildStatus(verified.saved);
+    });
+  }
+
+  public setupNewVault(options?: {
+    readonly migrateSharedConnectors?: boolean;
+  }): Promise<{
     readonly recoveryKey: string;
     readonly status: CloudSyncStatusViewV1;
     readonly syncResult: CloudSyncRunResultV1;
   }> {
     return this.#inTurn(async () => {
+      const loaded = await this.#load();
       const channel = this.#requireChannel();
       const paid = await this.#requirePaidLicence();
-      const recoveryKey = this.#cloudSync.generateSyncRecoveryKey();
-      const keys = this.#cloudSync.deriveSyncKeys(recoveryKey);
+      const verified = await this.#verifyVaultMembershipBeforeSwitch(loaded);
+      const existing = verified.saved;
+      const effectiveShared =
+        existing.ownerScopeShared === true || verified.effectiveShared;
+
+      // Finding 2: Persist a newly generated recovery key encrypted inside
+      // `cloud-sync.enc` as `pendingSetupRecoveryKey` BEFORE calling
+      // `/v1/cloud-owner/migrate` or pushing the first sync record. If setup
+      // is interrupted at any step and retried, resume with that exact same
+      // key instead of abandoning already-migrated connectors under a lost key.
+      let recoveryKey: string | undefined;
+      let keys: CloudSyncModule.DerivedSyncKeysV1 | undefined;
+      if (existing.pendingSetupRecoveryKey) {
+        try {
+          const candidate = normalizeRecoveryKeyInput(
+            existing.pendingSetupRecoveryKey,
+          );
+          keys = this.#cloudSync.deriveSyncKeys(candidate);
+          recoveryKey = candidate;
+        } catch {
+          recoveryKey = undefined;
+          keys = undefined;
+        }
+      }
+      if (!recoveryKey || !keys) {
+        recoveryKey = this.#cloudSync.generateSyncRecoveryKey();
+        keys = this.#cloudSync.deriveSyncKeys(recoveryKey);
+        await this.#save({
+          ...existing,
+          pendingSetupRecoveryKey: recoveryKey,
+        });
+      }
+      const targetOwnerId = deriveCloudOwnerId(recoveryKey);
+
+      // Finding 1, 2 & 4: Migrate existing connectors/briefings ONLY when solo
+      // ownership is confirmed, unless the caller explicitly passed
+      // `migrateSharedConnectors: true`.
+      const migration = await this.#migrateOwnerBeforeSwitch(
+        existing,
+        targetOwnerId,
+        channel,
+        paid,
+        {
+          ...(options?.migrateSharedConnectors !== undefined
+            ? { migrateSharedConnectors: options.migrateSharedConnectors }
+            : {}),
+          soloOwnershipConfirmed: verified.soloOwnershipConfirmed,
+        },
+      );
+
       const client = new this.#cloudSync.SyncClientV1({
         baseUrl: channel.serviceUrl,
         deviceName: this.#deviceName,
@@ -529,10 +1647,13 @@ export class CloudSyncRuntime {
         platform: this.#platform,
       });
 
-      // Push an encrypted vault manifest first so another computer can verify
-      // this vault genuinely exists before connecting (Finding #6).
+      // Push an encrypted vault manifest AND this device's encrypted membership
+      // record so other computers can verify both that the vault exists and who
+      // has joined it (even before any chats exist).
       const nowIso = new Date(this.#now()).toISOString();
       const manifestPayload = { createdAt: nowIso, version: 1 };
+      const memberId = vaultMemberRecordId(paid.deviceId);
+      const memberPayload = { joinedAt: nowIso, version: 1 };
       await client.push([
         {
           id: VAULT_MANIFEST_RECORD_ID,
@@ -541,24 +1662,73 @@ export class CloudSyncRuntime {
           revision: 1,
           updatedAt: nowIso,
         },
+        {
+          id: memberId,
+          kind: "vault_manifest",
+          payload: memberPayload,
+          revision: 1,
+          updatedAt: nowIso,
+        },
       ]);
 
+      const existingOwnerId = this.#resolveExistingOwnerId(existing);
+      const declinedSharedMigration =
+        effectiveShared &&
+        options?.migrateSharedConnectors !== true &&
+        Boolean(existingOwnerId && existingOwnerId !== targetOwnerId);
+      const leftBehindVaultSummary =
+        declinedSharedMigration && existingOwnerId
+          ? await this.#inspectLeftBehindVault(
+              existingOwnerId,
+              channel,
+              paid,
+              existing,
+            )
+          : undefined;
+      const keepPromotedConnectors =
+        migration.migrated ||
+        !effectiveShared ||
+        existingOwnerId === targetOwnerId;
+
       const initial: CloudSyncSavedV1 = {
+        activeOwnerId: targetOwnerId,
+        ...(existing.conversationTaint
+          ? { conversationTaint: existing.conversationTaint }
+          : {}),
         cursor: 0,
         enabled: true,
+        lastNamespaceId: keys.namespaceId,
+        ...(leftBehindVaultSummary ? { leftBehindVaultSummary } : {}),
+        // Finding 2: A brand-new vault starts unshared (`false`) until another
+        // device actually joins!
+        ownerScopeShared: false,
+        ...(existing.ownerSecret ? { ownerSecret: existing.ownerSecret } : {}),
+        // Clear pendingSetupRecoveryKey ONLY after #syncUnlocked completes.
+        pendingSetupRecoveryKey: recoveryKey,
+        phoneWakeAlerts: true,
+        ...(declinedSharedMigration && existingOwnerId
+          ? { previousSharedOwnerId: existingOwnerId }
+          : {}),
         projectIdMap: {},
+        ...(keepPromotedConnectors && existing.promotedConnectors
+          ? { promotedConnectors: existing.promotedConnectors }
+          : {}),
         pushedDigests: {
           [`vault_manifest:${VAULT_MANIFEST_RECORD_ID}`]:
             digestPayload(manifestPayload),
+          [`vault_manifest:${memberId}`]: digestPayload(memberPayload),
         },
         recordRevisions: {
           [`vault_manifest:${VAULT_MANIFEST_RECORD_ID}`]: 1,
+          [`vault_manifest:${memberId}`]: 1,
         },
         recoveryKey,
         schemaVersion: 1,
         syncDeletions: true,
+        syncedProjects: {},
       };
       await this.#save(initial);
+      this.#tokenVault.invalidateAll();
       const syncResult = await this.#syncUnlocked(initial);
       return {
         recoveryKey,
@@ -568,11 +1738,15 @@ export class CloudSyncRuntime {
     });
   }
 
-  public connectExistingVault(rawRecoveryKey: string): Promise<{
+  public connectExistingVault(
+    rawRecoveryKey: string,
+    options?: { readonly migrateSharedConnectors?: boolean },
+  ): Promise<{
     readonly status: CloudSyncStatusViewV1;
     readonly syncResult: CloudSyncRunResultV1;
   }> {
     return this.#inTurn(async () => {
+      const loaded = await this.#load();
       const channel = this.#requireChannel();
       const paid = await this.#requirePaidLicence();
       const recoveryKey = normalizeRecoveryKeyInput(rawRecoveryKey);
@@ -599,17 +1773,108 @@ export class CloudSyncRuntime {
         );
       }
 
+      const targetOwnerId = deriveCloudOwnerId(recoveryKey);
+      const currentOwnerId = this.#resolveExistingOwnerId(loaded);
+      const verified =
+        currentOwnerId && currentOwnerId !== targetOwnerId
+          ? await this.#verifyVaultMembershipBeforeSwitch(loaded)
+          : {
+              effectiveShared: loaded.ownerScopeShared === true,
+              saved: loaded,
+              soloOwnershipConfirmed: loaded.ownerScopeShared !== true,
+            };
+      const existing = verified.saved;
+      const effectiveShared =
+        existing.ownerScopeShared === true || verified.effectiveShared;
+
+      // Finding 1, 2 & 4: Migrate existing connectors/briefings ONLY when solo
+      // ownership is confirmed, unless the caller explicitly passed
+      // `migrateSharedConnectors: true`.
+      const migration = await this.#migrateOwnerBeforeSwitch(
+        existing,
+        targetOwnerId,
+        channel,
+        paid,
+        {
+          ...(options?.migrateSharedConnectors !== undefined
+            ? { migrateSharedConnectors: options.migrateSharedConnectors }
+            : {}),
+          soloOwnershipConfirmed: verified.soloOwnershipConfirmed,
+        },
+      );
+
+      // Immediately push this joining device's E2EE membership marker so the
+      // vault creator and other members detect membership even with 0 chats!
+      const nowIso = new Date(this.#now()).toISOString();
+      const memberId = vaultMemberRecordId(paid.deviceId);
+      const existingMemberRecord = probePull.records.find(
+        (rec) => rec.kind === "vault_manifest" && rec.id === memberId,
+      );
+      const memberRevision = (existingMemberRecord?.revision ?? 0) + 1;
+      const memberPayload = { joinedAt: nowIso, version: 1 };
+      await probeClient.push([
+        {
+          id: memberId,
+          kind: "vault_manifest",
+          payload: memberPayload,
+          revision: memberRevision,
+          updatedAt: nowIso,
+        },
+      ]);
+
+      const existingOwnerId = this.#resolveExistingOwnerId(existing);
+      const declinedSharedMigration =
+        effectiveShared &&
+        options?.migrateSharedConnectors !== true &&
+        Boolean(existingOwnerId && existingOwnerId !== targetOwnerId);
+      const leftBehindVaultSummary =
+        declinedSharedMigration && existingOwnerId
+          ? await this.#inspectLeftBehindVault(
+              existingOwnerId,
+              channel,
+              paid,
+              existing,
+            )
+          : undefined;
+      const keepPromotedConnectors =
+        migration.migrated ||
+        !effectiveShared ||
+        existingOwnerId === targetOwnerId;
+
       const initial: CloudSyncSavedV1 = {
+        activeOwnerId: targetOwnerId,
+        ...(existing.conversationTaint
+          ? { conversationTaint: existing.conversationTaint }
+          : {}),
         cursor: 0,
         enabled: true,
+        lastNamespaceId: keys.namespaceId,
+        ...(leftBehindVaultSummary ? { leftBehindVaultSummary } : {}),
+        // Joining an existing vault created on another device means 2+ devices
+        // now share this vault (after migrating unshared connectors above).
+        ownerScopeShared: true,
+        ...(existing.ownerSecret ? { ownerSecret: existing.ownerSecret } : {}),
+        phoneWakeAlerts: true,
+        ...(declinedSharedMigration && existingOwnerId
+          ? { previousSharedOwnerId: existingOwnerId }
+          : {}),
         projectIdMap: {},
-        pushedDigests: {},
-        recordRevisions: {},
+        ...(keepPromotedConnectors && existing.promotedConnectors
+          ? { promotedConnectors: existing.promotedConnectors }
+          : {}),
+        pushedDigests: {
+          [`vault_manifest:${memberId}`]: digestPayload(memberPayload),
+        },
+        recordRevisions: {
+          [`vault_manifest:${memberId}`]: memberRevision,
+        },
         recoveryKey,
         schemaVersion: 1,
         syncDeletions: true,
+        syncedProjects: {},
       };
       await this.#save(initial);
+      this.#tokenVault.invalidateAll();
       const syncResult = await this.#syncUnlocked(initial);
       return {
         status: syncResult.status,
@@ -638,6 +1903,83 @@ export class CloudSyncRuntime {
       await this.#save(next);
       return this.#buildStatus(next);
     });
+  }
+
+  /**
+   * Enables or disables zero-content wake pings sent to linked phones when
+   * Desktop needs an approval or finishes a long-running task. Defaults to on
+   * when Cloud Sync is enabled.
+   */
+  public setPhoneWakeAlerts(enabled: boolean): Promise<CloudSyncStatusViewV1> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      const next: CloudSyncSavedV1 = {
+        ...saved,
+        phoneWakeAlerts: enabled,
+      };
+      await this.#save(next);
+      return this.#buildStatus(next);
+    });
+  }
+
+  /**
+   * Returns persisted metadata for inbound E2EE `kind: "project"` records
+   * (including mobile `proj_<24 hex>` projects and their `conversationIds`).
+   */
+  public listSyncedProjects(options?: {
+    readonly includeDeleted?: boolean;
+  }): Promise<readonly CloudSyncSyncedProjectMetadataV1[]> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      const entries = Object.values(saved.syncedProjects ?? {});
+      if (options?.includeDeleted === true) return entries;
+      return entries.filter((entry) => entry.deleted !== true);
+    });
+  }
+
+  /**
+   * Best-effort, non-blocking zero-content mobile push wake ping (`POST /v1/push/notify`).
+   * Runs outside the sync mutex so it never delays local execution or sync,
+   * respects the user's `phoneWakeAlerts` opt-out, deduplicates repeated IDs,
+   * and NEVER includes prompts, file names, diffs, emails, or secrets.
+   */
+  public async notifyMobileWake(
+    kind: "approval_needed" | "task_finished",
+    targetId?: string,
+  ): Promise<CloudPushNotifyResultV1> {
+    const channel = this.#options.channel;
+    if (!channel) {
+      return { ok: false, reason: "channel_unavailable", skipped: true };
+    }
+    try {
+      const saved = await this.#load();
+      if (!saved.enabled || !saved.recoveryKey) {
+        return { ok: false, reason: "cloud_sync_disabled", skipped: true };
+      }
+      if (saved.phoneWakeAlerts === false) {
+        return { ok: false, reason: "phone_wake_disabled", skipped: true };
+      }
+      const paid = await this.#options.getPaidLicence().catch(() => undefined);
+      if (!paid) {
+        return { ok: false, reason: "not_signed_in", skipped: true };
+      }
+      if (!this.#pushDeduplicator.claim(kind, targetId)) {
+        return { ok: false, reason: "duplicate_suppressed", skipped: true };
+      }
+      const ownerId = deriveCloudOwnerId(saved.recoveryKey);
+      return await sendZeroContentMobilePush({
+        deviceName: this.#deviceName,
+        ...(this.#options.fetcher ? { fetcher: this.#options.fetcher } : {}),
+        kind,
+        licenceToken: paid.token,
+        ownerId,
+        platform: this.#platform,
+        serviceUrl: channel.serviceUrl,
+        ...(targetId !== undefined ? { targetId } : {}),
+      });
+    } catch {
+      return { ok: false, reason: "notify_failed" };
+    }
   }
 
   /**
@@ -817,7 +2159,10 @@ export class CloudSyncRuntime {
       }
       const { records } = await this.#collectAllLocalRecords(
         saved.recordRevisions,
-        { includeDeletions: false },
+        {
+          conversationTaint: { ...(saved.conversationTaint ?? {}) },
+          includeDeletions: false,
+        },
       );
       const cleanLabel =
         label?.trim().slice(0, 100) ||
@@ -848,37 +2193,13 @@ export class CloudSyncRuntime {
       if (remaining) {
         const oldest = oldestSnapshotCreatedAt(remaining);
         const nextSaved: CloudSyncSavedV1 = {
-          cursor: saved.cursor,
-          enabled: saved.enabled,
-          ...(saved.lastAutoBackupAt
-            ? { lastAutoBackupAt: saved.lastAutoBackupAt }
-            : {}),
-          ...(saved.lastBackupAttemptAt
-            ? { lastBackupAttemptAt: saved.lastBackupAttemptAt }
-            : {}),
-          ...(saved.lastBackupError
-            ? { lastBackupError: saved.lastBackupError }
-            : {}),
-          ...(saved.lastBackupStatus
-            ? { lastBackupStatus: saved.lastBackupStatus }
-            : {}),
-          ...(saved.lastError ? { lastError: saved.lastError } : {}),
-          ...(saved.lastSyncedAt ? { lastSyncedAt: saved.lastSyncedAt } : {}),
+          ...saved,
           ...(oldest ? { oldestRestorePointAt: oldest } : {}),
-          projectIdMap: saved.projectIdMap,
-          pushedDigests: saved.pushedDigests,
-          recordRevisions: saved.recordRevisions,
-          ...(saved.recoveryKey ? { recoveryKey: saved.recoveryKey } : {}),
-          schemaVersion: 1,
-          ...(saved.skippedItems ? { skippedItems: saved.skippedItems } : {}),
-          syncDeletions: saved.syncDeletions,
-          ...(saved.knownSyncedProviderKeys
-            ? { knownSyncedProviderKeys: saved.knownSyncedProviderKeys }
-            : {}),
-          ...(saved.syncProviderKeys !== undefined
-            ? { syncProviderKeys: saved.syncProviderKeys }
-            : {}),
         };
+        if (!oldest) {
+          delete (nextSaved as { oldestRestorePointAt?: string })
+            .oldestRestorePointAt;
+        }
         await this.#save(nextSaved);
       }
     });
@@ -894,37 +2215,13 @@ export class CloudSyncRuntime {
       const oldest = oldestSnapshotCreatedAt(snaps);
       if (oldest !== saved.oldestRestorePointAt) {
         const nextSaved: CloudSyncSavedV1 = {
-          cursor: saved.cursor,
-          enabled: saved.enabled,
-          ...(saved.lastAutoBackupAt
-            ? { lastAutoBackupAt: saved.lastAutoBackupAt }
-            : {}),
-          ...(saved.lastBackupAttemptAt
-            ? { lastBackupAttemptAt: saved.lastBackupAttemptAt }
-            : {}),
-          ...(saved.lastBackupError
-            ? { lastBackupError: saved.lastBackupError }
-            : {}),
-          ...(saved.lastBackupStatus
-            ? { lastBackupStatus: saved.lastBackupStatus }
-            : {}),
-          ...(saved.lastError ? { lastError: saved.lastError } : {}),
-          ...(saved.lastSyncedAt ? { lastSyncedAt: saved.lastSyncedAt } : {}),
+          ...saved,
           ...(oldest ? { oldestRestorePointAt: oldest } : {}),
-          projectIdMap: saved.projectIdMap,
-          pushedDigests: saved.pushedDigests,
-          recordRevisions: saved.recordRevisions,
-          ...(saved.recoveryKey ? { recoveryKey: saved.recoveryKey } : {}),
-          schemaVersion: 1,
-          ...(saved.skippedItems ? { skippedItems: saved.skippedItems } : {}),
-          syncDeletions: saved.syncDeletions,
-          ...(saved.knownSyncedProviderKeys
-            ? { knownSyncedProviderKeys: saved.knownSyncedProviderKeys }
-            : {}),
-          ...(saved.syncProviderKeys !== undefined
-            ? { syncProviderKeys: saved.syncProviderKeys }
-            : {}),
         };
+        if (!oldest) {
+          delete (nextSaved as { oldestRestorePointAt?: string })
+            .oldestRestorePointAt;
+        }
         await this.#save(nextSaved).catch(() => undefined);
       }
       return snaps;
@@ -941,17 +2238,37 @@ export class CloudSyncRuntime {
       const { client } = await this.#makeClient(saved);
       const records = await client.restoreSnapshot(cleanId);
       const projectIdMap = this.#seedProjectIdMap(saved.projectIdMap);
-      const applied = await this.#applyRecords(records, projectIdMap, {
-        applyRemoteDeletions: false,
-        mode: "restore",
+      const syncedProjects: Record<string, CloudSyncSyncedProjectMetadataV1> = {
+        ...(saved.syncedProjects ?? {}),
+      };
+      const conversationTaint: Record<string, CloudSyncConversationTaintV1> = {
+        ...(saved.conversationTaint ?? {}),
+      };
+      const applied = await this.#applyRecords(
+        records,
+        projectIdMap,
+        syncedProjects,
+        {
+          applyRemoteDeletions: false,
+          conversationTaint,
+          mode: "restore",
+        },
+      );
+      await this.#save({
+        ...saved,
+        ...(Object.keys(conversationTaint).length > 0
+          ? { conversationTaint }
+          : {}),
+        projectIdMap,
+        syncedProjects,
       });
-      await this.#save({ ...saved, projectIdMap });
       if (applied.dataChanged) {
         this.#options.dataBridge.onDataChanged?.();
       }
       return {
         conflicts: applied.conflicts,
         restoredConversations: applied.conversations,
+        ...(applied.memories > 0 ? { restoredMemories: applied.memories } : {}),
         restoredProjects: applied.projects,
         restoredSkills: applied.skills,
       };
@@ -991,19 +2308,157 @@ export class CloudSyncRuntime {
 
   public disableOnThisComputer(): Promise<CloudSyncStatusViewV1> {
     return this.#inTurn(async () => {
-      const cleared = this.#emptySaved();
+      const loaded = await this.#load();
+      const verified = await this.#verifyVaultMembershipBeforeSwitch(loaded);
+      const existing = verified.saved;
+      // Finding 2: Preserve the last active one-way SHA-256 ownerId (NOT the
+      // recovery key) and namespaceId when turning Cloud Sync off so active
+      // cloud connectors and briefings remain accessible, manageable, and
+      // revocable without silently switching to a different ownerId!
+      const preservedOwnerId = this.#resolveExistingOwnerId(existing);
+      const preservedNamespaceId = this.#resolveExistingNamespaceId(existing);
+      const isConfirmedShared =
+        existing.ownerScopeShared === true || verified.confirmedShared;
+      const isUnverified =
+        !isConfirmedShared && verified.unverifiedProbeFailure;
+      const soloBaselineCursor = !isConfirmedShared
+        ? (verified.observedNextCursor ??
+          existing.lastSoloVaultCursor ??
+          (existing.cursor > 0 ? existing.cursor : undefined))
+        : undefined;
+      const soloBaselineCount = !isConfirmedShared
+        ? (verified.observedEnvelopeCount ??
+          existing.lastSoloVaultEnvelopeCount)
+        : undefined;
+      const cleared: CloudSyncSavedV1 = {
+        ...this.#emptySaved(),
+        ...(preservedOwnerId ? { activeOwnerId: preservedOwnerId } : {}),
+        ...(existing.conversationTaint
+          ? { conversationTaint: existing.conversationTaint }
+          : {}),
+        ...(preservedNamespaceId
+          ? { lastNamespaceId: preservedNamespaceId }
+          : {}),
+        ...(soloBaselineCursor !== undefined
+          ? { lastSoloVaultCursor: soloBaselineCursor }
+          : {}),
+        ...(soloBaselineCount !== undefined
+          ? { lastSoloVaultEnvelopeCount: soloBaselineCount }
+          : {}),
+        ...(existing.leftBehindVaultSummary
+          ? { leftBehindVaultSummary: existing.leftBehindVaultSummary }
+          : {}),
+        // Distinguish confirmed multi-device sharing from temporary probe
+        // failure on a bad connection (`ownerScopeSharedUnverified: true`).
+        ownerScopeShared: isConfirmedShared,
+        ...(isUnverified ? { ownerScopeSharedUnverified: true } : {}),
+        ...(existing.ownerSecret ? { ownerSecret: existing.ownerSecret } : {}),
+        ...(existing.previousSharedOwnerId
+          ? { previousSharedOwnerId: existing.previousSharedOwnerId }
+          : {}),
+        ...(existing.promotedConnectors
+          ? { promotedConnectors: existing.promotedConnectors }
+          : {}),
+      };
       await this.#save(cleared);
+      this.#tokenVault.invalidateAll();
       return this.#buildStatus(cleared);
     });
   }
 
   /**
-   * Deletes all encrypted records, backups and device registrations on the sync
-   * server. Works even when Cloud Sync is turned off on this computer OR after
-   * a paid plan has ended (Finding #7).
+   * Pauses any active 24/7 cloud briefings left running on the previous shared
+   * vault after the owner switched to a new vault and chose "Keep on old vault".
+   */
+  public pausePreviousVaultBriefings(): Promise<{
+    readonly pausedCount: number;
+    readonly status: CloudSyncStatusViewV1;
+  }> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      const previousOwnerId = saved.previousSharedOwnerId;
+      if (!previousOwnerId || !this.#options.channel) {
+        return { pausedCount: 0, status: await this.#buildStatus(saved) };
+      }
+      const licence =
+        (await this.#options.getPaidLicence().catch(() => undefined)) ??
+        (await this.#options.getDeletionLicence?.().catch(() => undefined));
+      if (!licence) {
+        throw new Error(
+          "No subscription licence was found on this computer to pause briefings on your previous vault.",
+        );
+      }
+      const auth = {
+        deviceName: this.#deviceName,
+        ...(this.#options.fetcher ? { fetcher: this.#options.fetcher } : {}),
+        licenceToken: licence.token,
+        ownerId: previousOwnerId,
+        platform: this.#platform,
+        serviceUrl: this.#options.channel.serviceUrl,
+      };
+      const listed = await listCloudBriefings(auth);
+      let pausedCount = 0;
+      for (const briefing of listed.briefings) {
+        if (!briefing.enabled) continue;
+        await saveCloudBriefing(auth, {
+          ...(briefing.dayOfWeek !== undefined
+            ? { dayOfWeek: briefing.dayOfWeek }
+            : {}),
+          enabled: false,
+          hourUtc: briefing.hourUtc,
+          id: briefing.id,
+          includeConnectorIds: briefing.includeConnectorIds,
+          includeWeather: briefing.includeWeather,
+          ...(briefing.localHour !== undefined
+            ? { localHour: briefing.localHour }
+            : {}),
+          ...(briefing.localMinute !== undefined
+            ? { localMinute: briefing.localMinute }
+            : {}),
+          minuteUtc: briefing.minuteUtc,
+          ...(briefing.promptTemplate !== undefined
+            ? { promptTemplate: briefing.promptTemplate }
+            : {}),
+          scheduleKind: briefing.scheduleKind,
+          ...(briefing.timezone !== undefined
+            ? { timezone: briefing.timezone }
+            : {}),
+          title: briefing.title,
+          ...(briefing.weatherLocation !== undefined
+            ? { weatherLocation: briefing.weatherLocation }
+            : {}),
+        });
+        pausedCount += 1;
+      }
+      const nextSummary: CloudSyncLeftBehindVaultSummaryV1 | undefined =
+        saved.leftBehindVaultSummary
+          ? {
+              briefingCount: 0,
+              connectorCount: saved.leftBehindVaultSummary.connectorCount,
+            }
+          : undefined;
+      const next: CloudSyncSavedV1 = {
+        ...saved,
+        ...(nextSummary ? { leftBehindVaultSummary: nextSummary } : {}),
+      };
+      await this.#save(next);
+      return {
+        pausedCount,
+        status: await this.#buildStatus(next),
+      };
+    });
+  }
+
+  /**
+   * Deletes this member's encrypted records, backups, connectors, briefings,
+   * and device registrations on the sync server. Passes `?namespaceId=<ns>`
+   * alongside `X-Teyrin-Owner-Id` so Team members only wipe their own data
+   * (Finding 2 & Finding 3). Works even when Cloud Sync is turned off on this
+   * computer OR after a paid plan has ended (Finding #7).
    */
   public deleteAllCloudData(): Promise<CloudSyncStatusViewV1> {
     return this.#inTurn(async () => {
+      const existing = await this.#load();
       const channel = this.#requireChannel();
       const licence =
         (await this.#options.getDeletionLicence?.()) ??
@@ -1013,12 +2468,18 @@ export class CloudSyncRuntime {
           "No subscription licence was found on this computer to authenticate cloud deletion.",
         );
       }
+      const ownerId = this.#resolveExistingOwnerId(existing);
+      const namespaceId = this.#resolveExistingNamespaceId(existing);
+      const deleteUrl = namespaceId
+        ? `${channel.serviceUrl}/v1/sync/data?namespaceId=${encodeURIComponent(namespaceId)}`
+        : `${channel.serviceUrl}/v1/sync/data`;
       const fetcher = this.#options.fetcher ?? fetch;
-      const res = await fetcher(`${channel.serviceUrl}/v1/sync/data`, {
+      const res = await fetcher(deleteUrl, {
         headers: {
           Authorization: `Bearer ${licence.token}`,
           "Content-Type": "application/json",
           "X-Teyrin-Device-Name": this.#deviceName,
+          ...(ownerId ? { "X-Teyrin-Owner-Id": ownerId } : {}),
           "X-Teyrin-Platform": this.#platform,
         },
         method: "DELETE",
@@ -1026,8 +2487,13 @@ export class CloudSyncRuntime {
       if (!res.ok) {
         throw new Error(`Synced data deletion failed (${res.status}).`);
       }
-      const cleared = this.#emptySaved();
+      const cleared: CloudSyncSavedV1 = {
+        ...this.#emptySaved(),
+        ...(ownerId ? { activeOwnerId: ownerId } : {}),
+        ...(existing.ownerSecret ? { ownerSecret: existing.ownerSecret } : {}),
+      };
       await this.#save(cleared);
+      this.#tokenVault.invalidateAll();
       return this.#buildStatus(cleared);
     });
   }
@@ -1035,8 +2501,19 @@ export class CloudSyncRuntime {
   async #syncUnlocked(saved: CloudSyncSavedV1): Promise<CloudSyncRunResultV1> {
     this.#syncing = true;
     try {
-      const { client, paid } = await this.#makeClient(saved);
+      let pullOtherDevicesPresent = false;
+      const { client, paid } = await this.#makeClient(saved, (meta) => {
+        if (meta.otherDevicesPresent) {
+          pullOtherDevicesPresent = true;
+        }
+      });
       const projectIdMap = this.#seedProjectIdMap(saved.projectIdMap);
+      const syncedProjects: Record<string, CloudSyncSyncedProjectMetadataV1> = {
+        ...(saved.syncedProjects ?? {}),
+      };
+      const conversationTaint: Record<string, CloudSyncConversationTaintV1> = {
+        ...(saved.conversationTaint ?? {}),
+      };
       const pushedDigests = { ...saved.pushedDigests };
       const recordRevisions = { ...saved.recordRevisions };
       const applyRemoteDeletions = saved.syncDeletions !== false;
@@ -1047,13 +2524,29 @@ export class CloudSyncRuntime {
 
       // 1. Pull remote encrypted updates since our last pull cursor.
       const pullRes = await client.pull(saved.cursor);
-      const applied = await this.#applyRecords(pullRes.records, projectIdMap, {
-        applyRemoteDeletions,
-        knownRecordRevisions: recordRevisions,
-        knownSyncedProviderKeys,
-        mode: "sync",
-        syncProviderKeys,
-      });
+
+      // Finding 1 & Finding 2: Detect whether another device has joined or
+      // contributed to this vault (via E2EE `vault_manifest:member:*` markers,
+      // content records not pushed by this computer, or server
+      // `otherDevicesPresent` / `vaultDeviceCount > 1`). A single computer
+      // syncing alone keeps `ownerScopeShared: false`.
+      const sawRecordFromOtherDevice =
+        pullOtherDevicesPresent ||
+        this.#recordsIndicateOtherDevice(pullRes.records, saved, paid.deviceId);
+
+      const applied = await this.#applyRecords(
+        pullRes.records,
+        projectIdMap,
+        syncedProjects,
+        {
+          applyRemoteDeletions,
+          conversationTaint,
+          knownRecordRevisions: recordRevisions,
+          knownSyncedProviderKeys,
+          mode: "sync",
+          syncProviderKeys,
+        },
+      );
 
       // Record digests of pulled records that now match local state so we never
       // bounce unchanged data back. Skip records where local won a clash so the
@@ -1068,7 +2561,7 @@ export class CloudSyncRuntime {
           rec.revision,
         );
         if (!applied.keptLocalKeys.has(key)) {
-          pushedDigests[key] = digestPayload(rec.payload);
+          pushedDigests[key] = digestSyncRecord(rec);
         }
         if (rec.kind === "provider_key_vault") {
           const pid = rec.payload["providerId"];
@@ -1090,11 +2583,103 @@ export class CloudSyncRuntime {
       const { records: localRecords } = await this.#collectAllLocalRecords(
         recordRevisions,
         {
+          conversationTaint,
           includeDeletions: applyRemoteDeletions,
           includeProviderKeys: syncProviderKeys,
           knownSyncedProviderKeys,
         },
       );
+
+      // Align canonical Desktop project & alias-translated conversation digests
+      // for inbound `kind: "project"` records (such as mobile `proj_<24 hex>`
+      // records) so Desktop never echo-pushes duplicate project or linked
+      // conversation envelopes back to the server.
+      if (applied.pulledProjects.length > 0) {
+        const localProjectsByKey = new Map<
+          string,
+          CloudSyncModule.SyncPlaintextRecordV1
+        >();
+        for (const rec of localRecords) {
+          if (rec.kind === "project") {
+            localProjectsByKey.set(rec.id, rec);
+          }
+        }
+        for (const pulledProject of applied.pulledProjects) {
+          if (pulledProject.deleted || !pulledProject.canonicalKey) continue;
+          const matchingLocal = localProjectsByKey.get(
+            pulledProject.canonicalKey,
+          );
+          if (!matchingLocal) continue;
+          const localName =
+            typeof matchingLocal.payload["name"] === "string"
+              ? matchingLocal.payload["name"].trim().toLowerCase()
+              : "";
+          const localInstructions =
+            typeof matchingLocal.payload["instructions"] === "string"
+              ? matchingLocal.payload["instructions"]
+              : "";
+          const localArchived = matchingLocal.payload["archived"] === true;
+          if (
+            localName === pulledProject.name.trim().toLowerCase() &&
+            localInstructions === pulledProject.instructions &&
+            localArchived === pulledProject.archived
+          ) {
+            pushedDigests[`project:${pulledProject.canonicalKey}`] =
+              digestSyncRecord(matchingLocal);
+          }
+        }
+      }
+
+      if (pullRes.records.length > 0) {
+        const localConversationsById = new Map<
+          string,
+          CloudSyncModule.SyncPlaintextRecordV1
+        >();
+        for (const rec of localRecords) {
+          if (rec.kind === "conversation_delta" && rec.deleted !== true) {
+            localConversationsById.set(rec.id, rec);
+          }
+        }
+        for (const rec of pullRes.records) {
+          if (
+            rec.kind !== "conversation_delta" ||
+            rec.deleted === true ||
+            rec.payload["deleted"] === true
+          ) {
+            continue;
+          }
+          const key = `conversation_delta:${rec.id}`;
+          if (applied.keptLocalKeys.has(key)) continue;
+          const matchingLocal = localConversationsById.get(rec.id);
+          if (!matchingLocal) continue;
+          const remoteProjectId =
+            typeof rec.payload["projectId"] === "string"
+              ? rec.payload["projectId"]
+              : null;
+          const localSyncProjectId =
+            typeof matchingLocal.payload["projectId"] === "string"
+              ? matchingLocal.payload["projectId"]
+              : null;
+          if (
+            remoteProjectId &&
+            localSyncProjectId &&
+            remoteProjectId !== localSyncProjectId &&
+            projectIdMap[remoteProjectId] &&
+            projectIdMap[remoteProjectId] === projectIdMap[localSyncProjectId]
+          ) {
+            const normalizedRemote = {
+              ...rec.payload,
+              projectId: localSyncProjectId,
+            };
+            if (
+              digestPayload(normalizedRemote) ===
+              digestSyncRecord(matchingLocal)
+            ) {
+              pushedDigests[key] = digestSyncRecord(matchingLocal);
+            }
+          }
+        }
+      }
       const toPush: CloudSyncModule.SyncPlaintextRecordV1[] = [];
       const pendingDigests = new Map<
         string,
@@ -1103,7 +2688,7 @@ export class CloudSyncRuntime {
 
       for (const rec of localRecords) {
         const key = `${rec.kind}:${rec.id}`;
-        const digest = digestPayload(rec.payload);
+        const digest = digestSyncRecord(rec);
         if (pushedDigests[key] === digest) continue;
         const nextRev = (recordRevisions[key] ?? 0) + 1;
         toPush.push({ ...rec, revision: nextRev });
@@ -1162,7 +2747,7 @@ export class CloudSyncRuntime {
         lastBackupAttemptAt = nowIso;
         const backupCollection = await this.#collectAllLocalRecords(
           recordRevisions,
-          { includeDeletions: false },
+          { conversationTaint, includeDeletions: false },
         );
         if (backupCollection.records.length === 0) {
           lastBackupStatus = "skipped";
@@ -1243,7 +2828,13 @@ export class CloudSyncRuntime {
       }
 
       const skippedItems = (pushRes.skipped ?? []).slice(0, 50);
+      const activeOwnerId = this.#resolveExistingOwnerId(saved);
+      const lastNamespaceId = this.#resolveExistingNamespaceId(saved);
       const nextSaved: CloudSyncSavedV1 = {
+        ...(activeOwnerId ? { activeOwnerId } : {}),
+        ...(Object.keys(conversationTaint).length > 0
+          ? { conversationTaint }
+          : {}),
         cursor: nextCursor,
         enabled: true,
         knownSyncedProviderKeys,
@@ -1251,15 +2842,35 @@ export class CloudSyncRuntime {
         ...(lastBackupAttemptAt ? { lastBackupAttemptAt } : {}),
         ...(lastBackupError ? { lastBackupError } : {}),
         ...(lastBackupStatus ? { lastBackupStatus } : {}),
+        ...(lastNamespaceId ? { lastNamespaceId } : {}),
         lastSyncedAt: nowIso,
+        ...(saved.leftBehindVaultSummary
+          ? { leftBehindVaultSummary: saved.leftBehindVaultSummary }
+          : {}),
         ...(oldestRestorePointAt ? { oldestRestorePointAt } : {}),
+        ownerScopeShared:
+          saved.ownerScopeShared === true || sawRecordFromOtherDevice,
+        ...(saved.ownerScopeShared !== true &&
+        !sawRecordFromOtherDevice &&
+        saved.ownerScopeSharedUnverified
+          ? { ownerScopeSharedUnverified: false }
+          : {}),
+        ...(saved.ownerSecret ? { ownerSecret: saved.ownerSecret } : {}),
+        phoneWakeAlerts: saved.phoneWakeAlerts !== false,
+        ...(saved.previousSharedOwnerId
+          ? { previousSharedOwnerId: saved.previousSharedOwnerId }
+          : {}),
         projectIdMap,
+        ...(saved.promotedConnectors
+          ? { promotedConnectors: saved.promotedConnectors }
+          : {}),
         pushedDigests,
         recordRevisions,
         ...(saved.recoveryKey ? { recoveryKey: saved.recoveryKey } : {}),
         schemaVersion: 1,
         ...(skippedItems.length > 0 ? { skippedItems } : {}),
         syncDeletions: applyRemoteDeletions,
+        syncedProjects,
         syncProviderKeys,
       };
       await this.#save(nextSaved);
@@ -1277,6 +2888,7 @@ export class CloudSyncRuntime {
         pulled:
           applied.conversations +
           applied.deletedConversations +
+          applied.memories +
           applied.projects +
           applied.skills +
           applied.providerKeys,
@@ -1312,7 +2924,9 @@ export class CloudSyncRuntime {
   async #applyRecords(
     records: readonly CloudSyncModule.SyncPlaintextRecordV1[],
     projectIdMap: Record<string, string>,
+    syncedProjects: Record<string, CloudSyncSyncedProjectMetadataV1>,
     options: CloudSyncApplyConversationOptionsV1 & {
+      readonly conversationTaint?: Record<string, CloudSyncConversationTaintV1>;
       readonly knownRecordRevisions?: Readonly<Record<string, number>>;
       readonly knownSyncedProviderKeys?: Readonly<Record<string, string>>;
       readonly syncProviderKeys?: boolean;
@@ -1323,43 +2937,160 @@ export class CloudSyncRuntime {
     readonly dataChanged: boolean;
     readonly deletedConversations: number;
     readonly keptLocalKeys: ReadonlySet<string>;
+    readonly memories: number;
     readonly projects: number;
     readonly providerKeys: number;
+    readonly pulledProjects: readonly {
+      readonly archived: boolean;
+      readonly canonicalKey?: string;
+      readonly deleted: boolean;
+      readonly instructions: string;
+      readonly name: string;
+      readonly recordId: string;
+    }[];
     readonly skills: number;
   }> {
     let projectsApplied = 0;
     let conversationsApplied = 0;
     let deletedConversations = 0;
+    let memoriesApplied = 0;
     let skillsApplied = 0;
     let providerKeysApplied = 0;
     let conflicts = 0;
     let dataChanged = false;
     const keptLocalKeys = new Set<string>();
+    const pulledProjects: {
+      readonly archived: boolean;
+      readonly canonicalKey?: string;
+      readonly deleted: boolean;
+      readonly instructions: string;
+      readonly name: string;
+      readonly recordId: string;
+    }[] = [];
+
+    // `kind: "vault_manifest"` records (including `member:<deviceId>` markers)
+    // are vault-membership metadata only and are intentionally ignored here.
+    const contentRecords = records.filter(
+      (rec) => rec.kind !== "vault_manifest",
+    );
 
     // 1. Projects first so synced conversations resolve into the right local project.
-    for (const rec of records) {
+    // Cleanly handles both Desktop (`syncproj_<16 hex>`) and Mobile (`proj_<24 hex>`,
+    // `{ projectId, name, instructions, conversationIds, updatedAt }`, `deleted?: true`)
+    // encrypted records without throwing, corrupting sync state, or echo-pushing.
+    for (const rec of contentRecords) {
       if (rec.kind !== "project") continue;
       try {
-        const p = rec.payload;
-        const name = typeof p["name"] === "string" ? p["name"].trim() : "";
-        if (!name) continue;
+        const p =
+          rec.payload &&
+          typeof rec.payload === "object" &&
+          !Array.isArray(rec.payload)
+            ? rec.payload
+            : {};
+        const isDeleted = rec.deleted === true || p["deleted"] === true;
+        const name =
+          typeof p["name"] === "string" ? p["name"].trim().slice(0, 120) : "";
+        const payloadProjectId =
+          typeof p["projectId"] === "string" && p["projectId"].trim()
+            ? p["projectId"].trim().slice(0, 160)
+            : rec.id;
+        const updatedAt =
+          typeof p["updatedAt"] === "string" && p["updatedAt"].trim()
+            ? p["updatedAt"].trim()
+            : rec.updatedAt;
+        const conversationIds = parseSyncedProjectConversationIds(
+          p["conversationIds"],
+        );
+
+        if (isDeleted) {
+          const prev = syncedProjects[rec.id];
+          syncedProjects[rec.id] = {
+            conversationIds: [],
+            deleted: true,
+            instructions: "",
+            ...(prev?.localProjectId
+              ? { localProjectId: prev.localProjectId }
+              : {}),
+            name: name || prev?.name || "",
+            projectId: payloadProjectId || prev?.projectId || rec.id,
+            recordId: rec.id,
+            updatedAt,
+          };
+          pulledProjects.push({
+            archived: false,
+            ...(name ? { canonicalKey: canonicalSyncProjectKey(name) } : {}),
+            deleted: true,
+            instructions: "",
+            name: name || prev?.name || "",
+            recordId: rec.id,
+          });
+          continue;
+        }
+
+        const instructions =
+          typeof p["instructions"] === "string" ? p["instructions"] : "";
+        const archived = p["archived"] === true;
+        if (!name) {
+          // Record minimal metadata if projectId is present without crashing.
+          if (typeof p["projectId"] === "string" && p["projectId"].trim()) {
+            syncedProjects[rec.id] = {
+              ...(archived ? { archived: true } : {}),
+              conversationIds,
+              instructions,
+              name: "",
+              projectId: payloadProjectId,
+              recordId: rec.id,
+              updatedAt,
+            };
+          }
+          continue;
+        }
+
+        const hasPreferredModelId = typeof p["preferredModelId"] === "string";
+        const hasPreferredRouteId = typeof p["preferredRouteId"] === "string";
         const projectRecord: CloudSyncProjectRecordV1 = {
-          archived: p["archived"] === true,
+          archived,
+          ...(conversationIds.length > 0 ? { conversationIds } : {}),
           id: rec.id,
-          instructions:
-            typeof p["instructions"] === "string" ? p["instructions"] : "",
+          instructions,
           name,
-          ...(typeof p["preferredModelId"] === "string"
-            ? { preferredModelId: p["preferredModelId"] }
+          ...(hasPreferredModelId
+            ? { preferredModelId: p["preferredModelId"] as string }
             : {}),
-          ...(typeof p["preferredRouteId"] === "string"
-            ? { preferredRouteId: p["preferredRouteId"] }
+          ...(hasPreferredRouteId
+            ? { preferredRouteId: p["preferredRouteId"] as string }
             : {}),
-          updatedAt: rec.updatedAt,
+          ...(!hasPreferredModelId && !hasPreferredRouteId
+            ? { preserveUnspecifiedPreferences: true }
+            : {}),
+          ...(payloadProjectId !== rec.id
+            ? { projectId: payloadProjectId }
+            : {}),
+          updatedAt,
         };
         const result = this.#options.dataBridge.applyProject(projectRecord);
+        const canonicalKey = canonicalSyncProjectKey(name);
         projectIdMap[rec.id] = result.localProjectId;
-        projectIdMap[canonicalSyncProjectKey(name)] = result.localProjectId;
+        projectIdMap[payloadProjectId] = result.localProjectId;
+        projectIdMap[canonicalKey] = result.localProjectId;
+        syncedProjects[rec.id] = {
+          ...(archived ? { archived: true } : {}),
+          conversationIds,
+          instructions,
+          localProjectId: result.localProjectId,
+          name,
+          projectId: payloadProjectId,
+          recordId: rec.id,
+          updatedAt,
+        };
+        pulledProjects.push({
+          archived,
+          canonicalKey,
+          deleted: false,
+          instructions,
+          name,
+          recordId: rec.id,
+        });
         if (result.changed) {
           projectsApplied += 1;
           dataChanged = true;
@@ -1417,7 +3148,33 @@ export class CloudSyncRuntime {
           ) {
             const sensitivity = parseSensitivity(entry["sensitivity"]);
             const sourceTrust = parseSourceTrust(entry["sourceTrust"]);
+            const rawCitations = Array.isArray(entry["citations"])
+              ? entry["citations"]
+              : [];
+            const citations: {
+              readonly id: string;
+              readonly locator: string;
+              readonly title: string;
+            }[] = [];
+            for (const c of rawCitations.slice(0, 20)) {
+              if (!c || typeof c !== "object") continue;
+              const recC = c as Record<string, unknown>;
+              const cid =
+                typeof recC["id"] === "string" ? recC["id"].trim() : "";
+              const locator =
+                typeof recC["locator"] === "string"
+                  ? recC["locator"].trim()
+                  : "";
+              const title =
+                typeof recC["title"] === "string" && recC["title"].trim()
+                  ? recC["title"].trim()
+                  : cid;
+              if (cid && locator) {
+                citations.push({ id: cid, locator, title });
+              }
+            }
             messages.push({
+              ...(citations.length > 0 ? { citations } : {}),
               content: entry["content"],
               role: entry["role"],
               ...(sensitivity ? { sensitivity } : {}),
@@ -1427,9 +3184,44 @@ export class CloudSyncRuntime {
         }
         if (messages.length === 0) continue;
 
+        // Finding 5: Monotonically preserve private connector / external taint
+        // across devices — NEVER allow a sync pull to clear taint flags.
+        const inferredTaint = inferConversationTaintFromMessages(messages);
+        const prevTaint = options.conversationTaint?.[rec.id];
+        const hasPrivateConnectorData = Boolean(
+          prevTaint?.hasPrivateConnectorData ||
+          p["hasPrivateConnectorData"] === true ||
+          inferredTaint.hasPrivateConnectorData,
+        );
+        const hasUntrustedExternalContent = Boolean(
+          hasPrivateConnectorData ||
+          prevTaint?.hasUntrustedExternalContent ||
+          p["hasUntrustedExternalContent"] === true ||
+          inferredTaint.hasUntrustedExternalContent,
+        );
+        if (
+          options.conversationTaint &&
+          (hasPrivateConnectorData || hasUntrustedExternalContent)
+        ) {
+          options.conversationTaint[rec.id] = {
+            ...(hasPrivateConnectorData
+              ? { hasPrivateConnectorData: true }
+              : {}),
+            ...(hasUntrustedExternalContent
+              ? { hasUntrustedExternalContent: true }
+              : {}),
+          };
+        }
+
         const convResult = this.#options.dataBridge.applyConversation(
           {
             archived: p["archived"] === true,
+            ...(hasPrivateConnectorData
+              ? { hasPrivateConnectorData: true }
+              : {}),
+            ...(hasUntrustedExternalContent
+              ? { hasUntrustedExternalContent: true }
+              : {}),
             id: rec.id,
             messages,
             ...(typeof p["metadataUpdatedAt"] === "string"
@@ -1511,6 +3303,55 @@ export class CloudSyncRuntime {
         }
       } catch {
         // Isolate per-record failures.
+      }
+    }
+
+    // 3b. Personal memories (`kind: "memory"`), idempotent LWW per canonical slot.
+    if (this.#options.dataBridge.applyMemory) {
+      for (const rec of records) {
+        if (rec.kind !== "memory") continue;
+        try {
+          const p = rec.payload;
+          const slot = typeof p["slot"] === "string" ? p["slot"].trim() : "";
+          if (!slot) continue;
+          const isDeleted = rec.deleted === true || p["deleted"] === true;
+          const text = isDeleted
+            ? ""
+            : typeof p["text"] === "string"
+              ? p["text"]
+              : "";
+          const updatedAt =
+            typeof p["updatedAt"] === "string" && p["updatedAt"].trim()
+              ? p["updatedAt"]
+              : rec.updatedAt;
+          const rawCategory =
+            typeof p["category"] === "string" ? p["category"] : "general";
+          const result = this.#options.dataBridge.applyMemory(
+            {
+              category: toPortableSyncMemoryCategory(rawCategory, slot),
+              ...(isDeleted ? { deleted: true } : {}),
+              id: rec.id,
+              slot,
+              text,
+              updatedAt,
+            },
+            {
+              ...(options.applyRemoteDeletions !== undefined
+                ? { applyRemoteDeletions: options.applyRemoteDeletions }
+                : {}),
+              ...(options.mode !== undefined ? { mode: options.mode } : {}),
+            },
+          );
+          if (result.keptLocal === true) {
+            keptLocalKeys.add(`${rec.kind}:${rec.id}`);
+          }
+          if (result.changed) {
+            memoriesApplied += 1;
+            dataChanged = true;
+          }
+        } catch {
+          // Isolate per-memory failures so one bad record never stops sync.
+        }
       }
     }
 
@@ -1601,8 +3442,10 @@ export class CloudSyncRuntime {
       dataChanged,
       deletedConversations,
       keptLocalKeys,
+      memories: memoriesApplied,
       projects: projectsApplied,
       providerKeys: providerKeysApplied,
+      pulledProjects,
       skills: skillsApplied,
     };
   }
@@ -1610,6 +3453,7 @@ export class CloudSyncRuntime {
   async #collectAllLocalRecords(
     revisions: Readonly<Record<string, number>>,
     options?: {
+      readonly conversationTaint?: Record<string, CloudSyncConversationTaintV1>;
       readonly includeDeletions?: boolean;
       readonly includeProviderKeys?: boolean;
       readonly knownSyncedProviderKeys?: Readonly<Record<string, string>>;
@@ -1655,12 +3499,49 @@ export class CloudSyncRuntime {
       const syncProjectId = conv.projectId
         ? (localToSyncProjectId.get(conv.projectId) ?? conv.projectId)
         : null;
+      const sanitizedMessages = conv.messages.map((msg) =>
+        msg.role === "assistant"
+          ? {
+              ...msg,
+              content: stripLegacyDataImagesForCloudSync(msg.content),
+            }
+          : msg,
+      );
+      const inferredTaint =
+        inferConversationTaintFromMessages(sanitizedMessages);
+      const rememberedTaint = options?.conversationTaint?.[conv.id];
+      const hasPrivateConnectorData = Boolean(
+        conv.hasPrivateConnectorData ||
+        rememberedTaint?.hasPrivateConnectorData ||
+        inferredTaint.hasPrivateConnectorData,
+      );
+      const hasUntrustedExternalContent = Boolean(
+        hasPrivateConnectorData ||
+        conv.hasUntrustedExternalContent ||
+        rememberedTaint?.hasUntrustedExternalContent ||
+        inferredTaint.hasUntrustedExternalContent,
+      );
+      if (
+        options?.conversationTaint &&
+        (hasPrivateConnectorData || hasUntrustedExternalContent)
+      ) {
+        options.conversationTaint[conv.id] = {
+          ...(hasPrivateConnectorData ? { hasPrivateConnectorData: true } : {}),
+          ...(hasUntrustedExternalContent
+            ? { hasUntrustedExternalContent: true }
+            : {}),
+        };
+      }
       out.push({
         id: conv.id,
         kind: "conversation_delta",
         payload: {
           archived: conv.archived,
-          messages: conv.messages,
+          ...(hasPrivateConnectorData ? { hasPrivateConnectorData: true } : {}),
+          ...(hasUntrustedExternalContent
+            ? { hasUntrustedExternalContent: true }
+            : {}),
+          messages: sanitizedMessages,
           ...(conv.metadataUpdatedAt
             ? { metadataUpdatedAt: conv.metadataUpdatedAt }
             : {}),
@@ -1718,6 +3599,47 @@ export class CloudSyncRuntime {
         },
         revision: Math.max(1, revisions[`skill:${skill.name}`] ?? 1),
         updatedAt: nowIso,
+      });
+    }
+
+    // Safe personal memories (`kind: "memory"`): profile, preferences, family, projects.
+    // Google Workspace isolated, restricted/local-only, secrets, and repo diagnostics
+    // are strictly filtered out by `exportMemories()`.
+    const memories = this.#options.dataBridge.exportMemories?.() ?? [];
+    for (const mem of memories) {
+      const portableCategory = toPortableSyncMemoryCategory(
+        mem.category,
+        mem.slot,
+      );
+      if (mem.deleted === true) {
+        if (options?.includeDeletions === false) continue;
+        out.push({
+          deleted: true,
+          id: mem.id,
+          kind: "memory",
+          payload: {
+            category: portableCategory,
+            deleted: true,
+            slot: mem.slot,
+            text: "",
+            updatedAt: mem.updatedAt,
+          },
+          revision: Math.max(1, revisions[`memory:${mem.id}`] ?? 1),
+          updatedAt: mem.updatedAt,
+        });
+        continue;
+      }
+      out.push({
+        id: mem.id,
+        kind: "memory",
+        payload: {
+          category: portableCategory,
+          slot: mem.slot,
+          text: mem.text,
+          updatedAt: mem.updatedAt,
+        },
+        revision: Math.max(1, revisions[`memory:${mem.id}`] ?? 1),
+        updatedAt: mem.updatedAt,
       });
     }
 
@@ -1780,7 +3702,14 @@ export class CloudSyncRuntime {
     return { records: out, skippedLocalOnly: exported.skippedLocalOnly };
   }
 
-  async #makeClient(saved: CloudSyncSavedV1): Promise<{
+  async #makeClient(
+    saved: CloudSyncSavedV1,
+    onPullMetadata?: (meta: {
+      readonly envelopeCount: number;
+      readonly nextCursor: number;
+      readonly otherDevicesPresent: boolean;
+    }) => void,
+  ): Promise<{
     readonly client: CloudSyncModule.SyncClientV1;
     readonly paid: CloudSyncPaidLicenceV1;
   }> {
@@ -1790,10 +3719,13 @@ export class CloudSyncRuntime {
       throw new Error("Cloud Sync is not turned on for this computer.");
     }
     const keys = this.#cloudSync.deriveSyncKeys(saved.recoveryKey);
+    const fetcher = onPullMetadata
+      ? this.#createPullInspectingFetcher(onPullMetadata)
+      : this.#options.fetcher;
     const client = new this.#cloudSync.SyncClientV1({
       baseUrl: channel.serviceUrl,
       deviceName: this.#deviceName,
-      ...(this.#options.fetcher ? { fetcher: this.#options.fetcher } : {}),
+      ...(fetcher ? { fetcher } : {}),
       keys,
       licenceToken: paid.token,
       platform: this.#platform,
@@ -1849,6 +3781,9 @@ export class CloudSyncRuntime {
       deviceName: this.#deviceName,
       enabled: saved.enabled && Boolean(saved.recoveryKey),
       hasPaidPlan: paid !== undefined,
+      hasPendingSetupRecovery: Boolean(
+        saved.pendingSetupRecoveryKey && saved.pendingSetupRecoveryKey.trim(),
+      ),
       ...(saved.lastAutoBackupAt
         ? { lastAutoBackupAt: saved.lastAutoBackupAt }
         : {}),
@@ -1863,6 +3798,9 @@ export class CloudSyncRuntime {
         : {}),
       ...(saved.lastError ? { lastError: saved.lastError } : {}),
       ...(saved.lastSyncedAt ? { lastSyncedAt: saved.lastSyncedAt } : {}),
+      ...(saved.leftBehindVaultSummary
+        ? { leftBehindVaultSummary: saved.leftBehindVaultSummary }
+        : {}),
       localCounts: {
         conversations: conversationCount,
         localOnlyExcluded,
@@ -1872,6 +3810,13 @@ export class CloudSyncRuntime {
       ...(saved.oldestRestorePointAt
         ? { oldestRestorePointAt: saved.oldestRestorePointAt }
         : {}),
+      ownerScopeShared:
+        saved.ownerScopeShared === true ||
+        saved.ownerScopeSharedUnverified === true,
+      ...(saved.ownerScopeSharedUnverified === true
+        ? { ownerScopeSharedUnverified: true }
+        : {}),
+      phoneWakeAlerts: saved.phoneWakeAlerts !== false,
       ...(paid ? { planId: paid.planId, planName: paid.planName } : {}),
       schemaVersion: 1,
       ...(this.#options.channel
@@ -1893,11 +3838,15 @@ export class CloudSyncRuntime {
       cursor: 0,
       enabled: false,
       knownSyncedProviderKeys: {},
+      ownerScopeShared: false,
+      phoneWakeAlerts: true,
       projectIdMap: {},
+      promotedConnectors: {},
       pushedDigests: {},
       recordRevisions: {},
       schemaVersion: 1,
       syncDeletions: true,
+      syncedProjects: {},
       syncProviderKeys: false,
     };
   }
@@ -1918,6 +3867,13 @@ export class CloudSyncRuntime {
       ) as Record<string, unknown>;
       if (parsed["schemaVersion"] !== 1) return this.#emptySaved();
       return {
+        ...(typeof parsed["activeOwnerId"] === "string" &&
+        VALID_OWNER_SECRET_RE.test(parsed["activeOwnerId"])
+          ? { activeOwnerId: parsed["activeOwnerId"] }
+          : {}),
+        conversationTaint: sanitizeLoadedConversationTaint(
+          parsed["conversationTaint"],
+        ),
         cursor:
           typeof parsed["cursor"] === "number" &&
           Number.isSafeInteger(parsed["cursor"]) &&
@@ -1948,11 +3904,85 @@ export class CloudSyncRuntime {
         ...(typeof parsed["lastError"] === "string"
           ? { lastError: parsed["lastError"] }
           : {}),
+        ...(typeof parsed["lastNamespaceId"] === "string" &&
+        VALID_NAMESPACE_ID_RE.test(parsed["lastNamespaceId"])
+          ? { lastNamespaceId: parsed["lastNamespaceId"] }
+          : {}),
+        ...(typeof parsed["lastSoloVaultCursor"] === "number" &&
+        Number.isSafeInteger(parsed["lastSoloVaultCursor"]) &&
+        parsed["lastSoloVaultCursor"] >= 0
+          ? { lastSoloVaultCursor: parsed["lastSoloVaultCursor"] }
+          : {}),
+        ...(typeof parsed["lastSoloVaultEnvelopeCount"] === "number" &&
+        Number.isSafeInteger(parsed["lastSoloVaultEnvelopeCount"]) &&
+        parsed["lastSoloVaultEnvelopeCount"] >= 0
+          ? { lastSoloVaultEnvelopeCount: parsed["lastSoloVaultEnvelopeCount"] }
+          : {}),
         ...(typeof parsed["lastSyncedAt"] === "string"
           ? { lastSyncedAt: parsed["lastSyncedAt"] }
           : {}),
+        ...(parsed["leftBehindVaultSummary"] &&
+        typeof parsed["leftBehindVaultSummary"] === "object" &&
+        !Array.isArray(parsed["leftBehindVaultSummary"]) &&
+        typeof (parsed["leftBehindVaultSummary"] as Record<string, unknown>)[
+          "connectorCount"
+        ] === "number" &&
+        typeof (parsed["leftBehindVaultSummary"] as Record<string, unknown>)[
+          "briefingCount"
+        ] === "number"
+          ? {
+              leftBehindVaultSummary: {
+                briefingCount: Math.max(
+                  0,
+                  Math.floor(
+                    (
+                      parsed["leftBehindVaultSummary"] as Record<
+                        string,
+                        unknown
+                      >
+                    )["briefingCount"] as number,
+                  ),
+                ),
+                connectorCount: Math.max(
+                  0,
+                  Math.floor(
+                    (
+                      parsed["leftBehindVaultSummary"] as Record<
+                        string,
+                        unknown
+                      >
+                    )["connectorCount"] as number,
+                  ),
+                ),
+              },
+            }
+          : {}),
         ...(typeof parsed["oldestRestorePointAt"] === "string"
           ? { oldestRestorePointAt: parsed["oldestRestorePointAt"] }
+          : {}),
+        ownerScopeShared:
+          typeof parsed["ownerScopeShared"] === "boolean"
+            ? parsed["ownerScopeShared"]
+            : parsed["enabled"] === true ||
+              (typeof parsed["recoveryKey"] === "string" &&
+                parsed["recoveryKey"].trim().length > 0) ||
+              (typeof parsed["lastNamespaceId"] === "string" &&
+                VALID_NAMESPACE_ID_RE.test(parsed["lastNamespaceId"])),
+        ...(parsed["ownerScopeSharedUnverified"] === true
+          ? { ownerScopeSharedUnverified: true }
+          : {}),
+        ...(typeof parsed["ownerSecret"] === "string" &&
+        VALID_OWNER_SECRET_RE.test(parsed["ownerSecret"])
+          ? { ownerSecret: parsed["ownerSecret"] }
+          : {}),
+        ...(typeof parsed["pendingSetupRecoveryKey"] === "string" &&
+        parsed["pendingSetupRecoveryKey"].trim().length > 0
+          ? { pendingSetupRecoveryKey: parsed["pendingSetupRecoveryKey"] }
+          : {}),
+        phoneWakeAlerts: parsed["phoneWakeAlerts"] !== false,
+        ...(typeof parsed["previousSharedOwnerId"] === "string" &&
+        VALID_OWNER_SECRET_RE.test(parsed["previousSharedOwnerId"])
+          ? { previousSharedOwnerId: parsed["previousSharedOwnerId"] }
           : {}),
         projectIdMap:
           parsed["projectIdMap"] &&
@@ -1960,6 +3990,9 @@ export class CloudSyncRuntime {
           !Array.isArray(parsed["projectIdMap"])
             ? (parsed["projectIdMap"] as Record<string, string>)
             : {},
+        promotedConnectors: sanitizeLoadedPromotedConnectors(
+          parsed["promotedConnectors"],
+        ),
         pushedDigests:
           parsed["pushedDigests"] &&
           typeof parsed["pushedDigests"] === "object" &&
@@ -1984,6 +4017,7 @@ export class CloudSyncRuntime {
             }
           : {}),
         syncDeletions: parsed["syncDeletions"] !== false,
+        syncedProjects: sanitizeLoadedSyncedProjects(parsed["syncedProjects"]),
         syncProviderKeys: parsed["syncProviderKeys"] === true,
       };
     } catch {

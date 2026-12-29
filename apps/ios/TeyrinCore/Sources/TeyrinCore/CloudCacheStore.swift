@@ -25,6 +25,13 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
     public var conversations: [ConversationSummary]
     public var messagesById: [String: [ChatMessage]]
     public var projects: [Project]
+    public var syncedProjects: [SyncedProjectRecord]
+    public var personalMemories: [PersonalMemoryRecord]
+    public var pendingMemorySuggestions: [PersonalMemoryRecord]
+    public var conversationSecurityById: [String: ConversationSecurityState]
+    public var pendingExternalToolApprovals: [PendingExternalToolApproval]
+    public var pendingExternalContinuationsByConvId: [String: PendingExternalToolContinuation]
+    public var cloudBriefingRuns: [CloudBriefingRun]
     public var pendingSyncRecords: [SyncPlaintextRecord]
     public var pendingSyncByVault: [String: [ScopedPendingSyncRecord]]
     public var computerScopeId: String?
@@ -38,6 +45,13 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         conversations: [ConversationSummary] = [],
         messagesById: [String: [ChatMessage]] = [:],
         projects: [Project] = [],
+        syncedProjects: [SyncedProjectRecord] = [],
+        personalMemories: [PersonalMemoryRecord] = [],
+        pendingMemorySuggestions: [PersonalMemoryRecord] = [],
+        conversationSecurityById: [String: ConversationSecurityState] = [:],
+        pendingExternalToolApprovals: [PendingExternalToolApproval] = [],
+        pendingExternalContinuationsByConvId: [String: PendingExternalToolContinuation] = [:],
+        cloudBriefingRuns: [CloudBriefingRun] = [],
         pendingSyncRecords: [SyncPlaintextRecord] = [],
         pendingSyncByVault: [String: [ScopedPendingSyncRecord]] = [:],
         computerScopeId: String? = nil,
@@ -50,6 +64,13 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         self.conversations = conversations
         self.messagesById = messagesById
         self.projects = projects
+        self.syncedProjects = syncedProjects
+        self.personalMemories = personalMemories
+        self.pendingMemorySuggestions = pendingMemorySuggestions
+        self.conversationSecurityById = conversationSecurityById
+        self.pendingExternalToolApprovals = pendingExternalToolApprovals
+        self.pendingExternalContinuationsByConvId = pendingExternalContinuationsByConvId
+        self.cloudBriefingRuns = cloudBriefingRuns
         self.pendingSyncRecords = pendingSyncRecords
         self.pendingSyncByVault = pendingSyncByVault
         self.computerScopeId = computerScopeId
@@ -64,6 +85,13 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         case conversations
         case messagesById
         case projects
+        case syncedProjects
+        case personalMemories
+        case pendingMemorySuggestions
+        case conversationSecurityById
+        case pendingExternalToolApprovals
+        case pendingExternalContinuationsByConvId
+        case cloudBriefingRuns
         case pendingSyncRecords
         case pendingSyncByVault
         case computerScopeId
@@ -79,6 +107,13 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         conversations = try c.decodeIfPresent([ConversationSummary].self, forKey: .conversations) ?? []
         messagesById = try c.decodeIfPresent([String: [ChatMessage]].self, forKey: .messagesById) ?? [:]
         projects = try c.decodeIfPresent([Project].self, forKey: .projects) ?? []
+        syncedProjects = try c.decodeIfPresent([SyncedProjectRecord].self, forKey: .syncedProjects) ?? []
+        personalMemories = try c.decodeIfPresent([PersonalMemoryRecord].self, forKey: .personalMemories) ?? []
+        pendingMemorySuggestions = try c.decodeIfPresent([PersonalMemoryRecord].self, forKey: .pendingMemorySuggestions) ?? []
+        conversationSecurityById = try c.decodeIfPresent([String: ConversationSecurityState].self, forKey: .conversationSecurityById) ?? [:]
+        pendingExternalToolApprovals = try c.decodeIfPresent([PendingExternalToolApproval].self, forKey: .pendingExternalToolApprovals) ?? []
+        pendingExternalContinuationsByConvId = try c.decodeIfPresent([String: PendingExternalToolContinuation].self, forKey: .pendingExternalContinuationsByConvId) ?? [:]
+        cloudBriefingRuns = try c.decodeIfPresent([CloudBriefingRun].self, forKey: .cloudBriefingRuns) ?? []
         pendingSyncRecords = try c.decodeIfPresent([SyncPlaintextRecord].self, forKey: .pendingSyncRecords) ?? []
         pendingSyncByVault = try c.decodeIfPresent([String: [ScopedPendingSyncRecord]].self, forKey: .pendingSyncByVault) ?? [:]
         computerScopeId = try c.decodeIfPresent(String.self, forKey: .computerScopeId)

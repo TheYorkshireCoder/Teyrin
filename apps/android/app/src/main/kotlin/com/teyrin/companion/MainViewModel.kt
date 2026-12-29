@@ -4,7 +4,9 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.teyrin.companion.data.ArtifactRefDto
 import com.teyrin.companion.data.BuildArtifactDto
+import com.teyrin.companion.data.CloudBriefingSaveRequest
 import com.teyrin.companion.data.CompanionUiState
+import com.teyrin.companion.data.ConversationSearchMatch
 import com.teyrin.companion.data.PendingAttachment
 import com.teyrin.companion.data.ReportReason
 import com.teyrin.companion.intents.AppLaunchIntent
@@ -150,6 +152,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setLocationSharingEnabled(enabled: Boolean) = repository.setLocationSharingEnabled(enabled)
     fun refreshLocationPreview() = repository.refreshLocationPreview()
     fun setPreferCloudChat(enabled: Boolean) = repository.setPreferCloudChat(enabled)
+    fun setCloudWebSearchEnabled(enabled: Boolean) = repository.setCloudWebSearchEnabled(enabled)
+    fun setEnhancedCloudVoiceEnabled(enabled: Boolean) = repository.setEnhancedCloudVoiceEnabled(enabled)
+    fun isEnhancedCloudVoiceEligibleNow(): Boolean = repository.isEnhancedCloudVoiceEligibleNow()
+    suspend fun synthesizeCloudVoiceReply(text: String, voice: String, format: String): ByteArray =
+        repository.synthesizeCloudVoiceReply(text, voice, format)
+    fun updatePushNotificationPreferences(
+        enabled: Boolean,
+        quietHoursEnabled: Boolean,
+        quietHoursStartHour: Int?,
+        quietHoursEndHour: Int?,
+    ) = repository.updatePushNotificationPreferences(enabled, quietHoursEnabled, quietHoursStartHour, quietHoursEndHour)
+    fun refreshCloudBriefings(silent: Boolean = false) = repository.refreshCloudBriefings(silent)
+    fun saveCloudBriefing(request: CloudBriefingSaveRequest) = repository.saveCloudBriefing(request)
+    fun deleteCloudBriefing(briefingId: String) = repository.deleteCloudBriefing(briefingId)
+    fun runCloudBriefingNow(briefingId: String) = repository.runCloudBriefingNow(briefingId)
+    fun createStandaloneProject(name: String, instructions: String) =
+        repository.createStandaloneProject(name, instructions)
+    fun updateStandaloneProject(projectId: String, name: String, instructions: String) =
+        repository.updateStandaloneProject(projectId, name, instructions)
+    fun deleteStandaloneProject(projectId: String) = repository.deleteStandaloneProject(projectId)
+    fun assignConversationToProject(conversationId: String?, projectId: String) =
+        repository.assignConversationToProject(conversationId, projectId)
+    fun editAndResendLastUserMessage(editedPrompt: String) =
+        repository.editAndResendLastUserMessage(editedPrompt)
+    fun regenerateLastAssistantMessage() = repository.regenerateLastAssistantMessage()
+    fun searchLocalConversations(
+        query: String,
+        showArchived: Boolean = false,
+        filterToActiveProject: Boolean = false,
+    ): List<ConversationSearchMatch> =
+        repository.searchLocalConversations(query, showArchived, filterToActiveProject)
+    fun completeGooglePlayPurchase(
+        purchaseToken: String,
+        productId: String,
+        transferCode: String? = null,
+    ) = repository.completeGooglePlayPurchase(purchaseToken, productId, transferCode)
+    fun restoreGooglePlayPurchases(
+        purchases: List<Pair<String, String>>,
+        transferCode: String? = null,
+    ) = repository.restoreGooglePlayPurchases(purchases, transferCode)
+    fun reclaimGooglePlayPurchase(purchaseToken: String, productId: String) =
+        repository.reclaimGooglePlayPurchase(purchaseToken, productId)
+    fun reclaimPendingGooglePlayPurchase() = repository.reclaimPendingGooglePlayPurchase()
+    fun dismissPendingStoreReclaim() = repository.dismissPendingStoreReclaim()
+    fun issueDesktopActivationCode() = repository.issueDesktopActivationCode()
+    fun dismissIssuedActivationCode() = repository.dismissIssuedActivationCode()
+    fun issueDeviceTransferCode() = repository.issueDeviceTransferCode()
+    fun dismissIssuedDeviceTransferCode() = repository.dismissIssuedDeviceTransferCode()
+    fun dismissGeneratedRecoveryKey() = repository.dismissGeneratedRecoveryKey()
+    fun refreshCloudConnectors() = repository.refreshCloudConnectors()
+    fun saveCloudConnector(
+        connectorId: String,
+        providerKind: String,
+        displayName: String,
+        endpointUrl: String?,
+        secret: String?,
+        enabled: Boolean = true,
+    ) = repository.saveCloudConnector(connectorId, providerKind, displayName, endpointUrl, secret, enabled)
+    fun testCloudConnector(connectorId: String) = repository.testCloudConnector(connectorId)
+    fun deleteCloudConnector(connectorId: String) = repository.deleteCloudConnector(connectorId)
+    fun resolveCloudConnectorApproval(
+        approval: com.teyrin.companion.data.CloudConnectorApprovalDto,
+        approve: Boolean,
+    ) = repository.resolveCloudConnectorApproval(approval, approve)
+    fun resolveExternalToolApproval(
+        approval: com.teyrin.companion.data.PendingExternalToolApproval,
+        approve: Boolean,
+    ) = repository.resolveExternalToolApproval(approval, approve)
+    fun savePersonalMemory(slot: String, category: String, text: String) =
+        repository.savePersonalMemory(slot, category, text)
+    fun confirmPersonalMemorySuggestion(suggestionId: String) =
+        repository.confirmPersonalMemorySuggestion(suggestionId)
+    fun dismissPersonalMemorySuggestion(suggestionId: String) =
+        repository.dismissPersonalMemorySuggestion(suggestionId)
+    fun deletePersonalMemory(idOrSlot: String) =
+        repository.deletePersonalMemory(idOrSlot)
     fun resolveOfflineCodePrompt(useCloudChat: Boolean) = repository.resolveOfflineCodePrompt(useCloudChat)
     fun dismissOfflineCodePrompt() = repository.dismissOfflineCodePrompt()
     fun resolveRouteSwitchPrompt(confirmSwitch: Boolean) = repository.resolveRouteSwitchPrompt(confirmSwitch)
@@ -162,6 +240,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeDirectProviderKey(providerId: String, removeFromAllSyncedDevices: Boolean = false) =
         repository.removeDirectProviderKey(providerId, removeFromAllSyncedDevices)
     fun connectCloudSyncVault(recoveryKey: String) = repository.connectCloudSyncVault(recoveryKey)
+    fun setCloudSyncEnabled(enabled: Boolean) = repository.setCloudSyncEnabled(enabled)
+    fun deleteAllSyncedCloudData() = repository.deleteAllSyncedCloudData()
     fun setCloudSyncProviderKeys(enabled: Boolean) = repository.setCloudSyncProviderKeys(enabled)
     fun syncCloudVaultNow() = repository.syncCloudVaultNow()
     fun importCloudFromPairedComputer() = repository.importCloudFromPairedComputer()

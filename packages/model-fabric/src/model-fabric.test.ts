@@ -4867,3 +4867,1311 @@ test("Finding 10 / Item B: Mistral Large/Small prices match current catalogue an
     flatPrice,
   );
 });
+
+test("Ollama Qwen 3 / Qwen 3.5 disables thinking on reasoningEffort 'low' without tools and preserves thinking on coding/research turns", async () => {
+  const ollamaPolicy: ModelExecutionPolicyV2 = {
+    contractVersion: MODEL_EXECUTION_V2_CONTRACT_VERSION,
+    dataPolicy: {
+      allowedClassifications: ["internal"],
+      allowedResidencies: ["local"],
+      localOnly: true,
+      zeroRetentionRequired: false,
+    },
+    endpointProfile: {
+      dataHandling: {
+        acceptedClassifications: ["internal"],
+        local: true,
+        residencies: ["local"],
+        zeroRetention: true,
+      },
+      endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+      id: "ollama",
+      kind: "generic_openai_compatible",
+      permittedModels: [
+        "qwen3.5:9b",
+        "qwen3:8b",
+        "qwen3-coder:30b",
+        "gemma3:4b",
+      ],
+      trustPolicy: "explicit_founder_opt_in",
+    },
+    limits: {
+      maxBytes: 100_000,
+      maxChunks: 100,
+      maxCompletionTokens: 1_000,
+      maxEventBytes: 10_000,
+      maxLineBytes: 10_000,
+      maxPromptTokens: 10_000,
+      timeoutMs: 5_000,
+    },
+  };
+
+  // 1. Direct OpenAI-compatible Ollama endpoint (/v1/chat/completions)
+  const sentV1Bodies: {
+    readonly effort: unknown;
+    readonly model: string;
+  }[] = [];
+  const boundedV1 = createBoundedProviderAdapter({
+    fetchImplementation: async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      sentV1Bodies.push({
+        effort: body["reasoning_effort"],
+        model: String(body["model"]),
+      });
+      return new Response(
+        [
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "Answer" }, finish_reason: "stop" }] })}\n\n`,
+          "data: [DONE]\n\n",
+        ].join(""),
+        { headers: { "content-type": "text/event-stream" }, status: 200 },
+      );
+    },
+    policy: ollamaPolicy,
+  });
+
+  const cases: readonly {
+    readonly expectedEffort: string | undefined;
+    readonly model: string;
+    readonly reasoningEffort?: ModelRequest["reasoningEffort"];
+  }[] = [
+    { expectedEffort: "none", model: "qwen3.5:9b", reasoningEffort: "low" },
+    { expectedEffort: "none", model: "qwen3:8b", reasoningEffort: "low" },
+    { expectedEffort: undefined, model: "qwen3.5:9b" },
+    { expectedEffort: "high", model: "qwen3.5:9b", reasoningEffort: "high" },
+    { expectedEffort: "high", model: "qwen3:8b", reasoningEffort: "high" },
+    { expectedEffort: undefined, model: "qwen3:8b" },
+    {
+      expectedEffort: undefined,
+      model: "qwen3-coder:30b",
+      reasoningEffort: "low",
+    },
+    {
+      expectedEffort: undefined,
+      model: "qwen3-coder:30b",
+      reasoningEffort: "high",
+    },
+    { expectedEffort: undefined, model: "gemma3:4b", reasoningEffort: "low" },
+    { expectedEffort: undefined, model: "gemma3:4b", reasoningEffort: "high" },
+  ];
+
+  for (const [index, testCase] of cases.entries()) {
+    await collect(
+      boundedV1.stream(
+        {
+          ...request,
+          id: `ollama-effort-case-${index}`,
+          model: testCase.model,
+          ...(testCase.reasoningEffort
+            ? { reasoningEffort: testCase.reasoningEffort }
+            : {}),
+        },
+        { apiKey: "local" },
+      ),
+    );
+    assert.equal(
+      sentV1Bodies.at(-1)?.effort,
+      testCase.expectedEffort,
+      `${testCase.model} (${testCase.reasoningEffort ?? "default"})`,
+    );
+  }
+
+  // 2. Native Ollama /api/chat path (with ollamaContextTokensFor):
+  //    quick everyday turn (reasoningEffort: "low", NO tools) sends think: false,
+  //    coding/research turn (undefined / "high", NO tools) preserves thinking!
+  const nativeChatBodies: Record<string, unknown>[] = [];
+  const boundedNative = createBoundedProviderAdapter({
+    fetchImplementation: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/ps") {
+        return Response.json({
+          models: [{ context_length: 16_384, name: "qwen3.5:9b" }],
+        });
+      }
+      if (path === "/api/chat") {
+        nativeChatBodies.push(
+          JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        );
+        const lines = [
+          { message: { content: "Ok" }, model: "qwen3.5:9b" },
+          {
+            done: true,
+            done_reason: "stop",
+            eval_count: 2,
+            message: { content: "" },
+            model: "qwen3.5:9b",
+            prompt_eval_count: 10,
+          },
+        ]
+          .map((line) => JSON.stringify(line))
+          .join("\n");
+        return new Response(lines, { status: 200 });
+      }
+      return new Response("unexpected", { status: 404 });
+    },
+    ollamaContextTokensFor: () => 16_384,
+    policy: ollamaPolicy,
+  });
+
+  await collect(
+    boundedNative.stream(
+      {
+        ...request,
+        id: "ollama-native-quick-everyday",
+        model: "qwen3.5:9b",
+        reasoningEffort: "low",
+      },
+      { apiKey: "local" },
+    ),
+  );
+  await collect(
+    boundedNative.stream(
+      {
+        ...request,
+        id: "ollama-native-coding-default",
+        model: "qwen3.5:9b",
+      },
+      { apiKey: "local" },
+    ),
+  );
+  await collect(
+    boundedNative.stream(
+      {
+        ...request,
+        id: "ollama-native-coding-high",
+        model: "qwen3.5:9b",
+        reasoningEffort: "high",
+      },
+      { apiKey: "local" },
+    ),
+  );
+
+  assert.equal(nativeChatBodies.length, 3);
+  assert.equal(nativeChatBodies[0]?.["think"], false);
+  assert.equal(nativeChatBodies[1]?.["think"], undefined);
+  assert.equal(nativeChatBodies[2]?.["think"], true);
+});
+
+test("Ollama Qwen 3.5 thinking-only stall safeguard aborts and retries once with think: false", async () => {
+  const ollamaPolicy: ModelExecutionPolicyV2 = {
+    contractVersion: MODEL_EXECUTION_V2_CONTRACT_VERSION,
+    dataPolicy: {
+      allowedClassifications: ["internal"],
+      allowedResidencies: ["local"],
+      localOnly: true,
+      zeroRetentionRequired: false,
+    },
+    endpointProfile: {
+      dataHandling: {
+        acceptedClassifications: ["internal"],
+        local: true,
+        residencies: ["local"],
+        zeroRetention: true,
+      },
+      endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+      id: "ollama",
+      kind: "generic_openai_compatible",
+      permittedModels: ["qwen3.5:9b"],
+      trustPolicy: "explicit_founder_opt_in",
+    },
+    limits: {
+      maxBytes: 100_000,
+      maxChunks: 1_000,
+      maxCompletionTokens: 1_000,
+      maxEventBytes: 10_000,
+      maxLineBytes: 10_000,
+      maxPromptTokens: 10_000,
+      timeoutMs: 5_000,
+    },
+  };
+  const encoder = new TextEncoder();
+
+  // 1. Bounded adapter WITH ollamaContextTokensFor (native /api/chat path):
+  //    must retry strictly once (no duplicate retry from inner fetch) with think: false.
+  {
+    const chatCalls: {
+      readonly aborted: () => boolean;
+      readonly body: Record<string, unknown>;
+    }[] = [];
+    const adapter = createBoundedProviderAdapter({
+      fetchImplementation: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/api/ps") {
+          return Response.json({
+            models: [{ context_length: 16_384, name: "qwen3.5:9b" }],
+          });
+        }
+        if (path === "/api/chat") {
+          const parsedBody = JSON.parse(String(init?.body ?? "{}")) as Record<
+            string,
+            unknown
+          >;
+          let wasAborted = init?.signal?.aborted === true;
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              wasAborted = true;
+            },
+            { once: true },
+          );
+          const attempt = chatCalls.length;
+          chatCalls.push({ aborted: () => wasAborted, body: parsedBody });
+          if (attempt === 0) {
+            let timer: ReturnType<typeof setInterval> | undefined;
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                cancel() {
+                  if (timer !== undefined) clearInterval(timer);
+                },
+                start(controller) {
+                  const push = () => {
+                    if (wasAborted) {
+                      if (timer !== undefined) clearInterval(timer);
+                      return;
+                    }
+                    try {
+                      controller.enqueue(
+                        encoder.encode(
+                          `${JSON.stringify({
+                            message: { content: "", thinking: "looping..." },
+                            model: "qwen3.5:9b",
+                          })}\n`,
+                        ),
+                      );
+                    } catch {
+                      if (timer !== undefined) clearInterval(timer);
+                    }
+                  };
+                  push();
+                  timer = setInterval(push, 12);
+                  init?.signal?.addEventListener(
+                    "abort",
+                    () => {
+                      if (timer !== undefined) clearInterval(timer);
+                      try {
+                        controller.error(
+                          init.signal?.reason ?? new Error("aborted"),
+                        );
+                      } catch {
+                        // ignore
+                      }
+                    },
+                    { once: true },
+                  );
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          const lines = [
+            {
+              message: {
+                content: "Alnwick Castle allows dogs in the grounds.",
+              },
+              model: "qwen3.5:9b",
+            },
+            {
+              done: true,
+              done_reason: "stop",
+              eval_count: 10,
+              message: { content: "" },
+              model: "qwen3.5:9b",
+              prompt_eval_count: 40,
+            },
+          ]
+            .map((line) => JSON.stringify(line))
+            .join("\n");
+          return new Response(lines, { status: 200 });
+        }
+        return new Response("unexpected", { status: 404 });
+      },
+      ollamaContextTokensFor: () => 16_384,
+      policy: ollamaPolicy,
+      thinkingStallTimeoutMs: 45,
+    });
+
+    const events = await collect(
+      adapter.stream(
+        {
+          ...request,
+          id: "ollama-native-stall-retry",
+          model: "qwen3.5:9b",
+        },
+        { apiKey: "local" },
+      ),
+    );
+    assert.equal(chatCalls.length, 2);
+    assert.equal(chatCalls[0]?.aborted(), true);
+    assert.equal(chatCalls[0]?.body["think"], undefined);
+    assert.equal(chatCalls[1]?.body["think"], false);
+    assert.equal(
+      events.filter((ev) => ev.type === "response.started").length,
+      1,
+    );
+    const completedEvents = events.filter(
+      (ev) => ev.type === "response.completed",
+    );
+    assert.equal(completedEvents.length, 1);
+    const completed = completedEvents[0]!;
+    assert.equal(completed.type, "response.completed");
+    assert.deepEqual(completed.content, [
+      { text: "Alnwick Castle allows dogs in the grounds.", type: "text" },
+    ]);
+    const textDeltas = events.filter((ev) => ev.type === "response.delta");
+    assert.equal(textDeltas[0]?.index, 0);
+  }
+
+  // 2. Bounded adapter WITHOUT ollamaContextTokensFor (/v1/chat/completions SSE path):
+  //    aborts thinking-only spin and retries once with reasoning_effort: "none".
+  {
+    const bodies: Record<string, unknown>[] = [];
+    let attempt0Aborted = false;
+    const adapter = createBoundedProviderAdapter({
+      fetchImplementation: async (_input, init) => {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<
+          string,
+          unknown
+        >;
+        const attempt = bodies.length;
+        bodies.push(parsed);
+        if (attempt === 0) {
+          let timer: ReturnType<typeof setInterval> | undefined;
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              cancel() {
+                if (timer !== undefined) clearInterval(timer);
+              },
+              start(controller) {
+                const push = () => {
+                  if (attempt0Aborted) {
+                    if (timer !== undefined) clearInterval(timer);
+                    return;
+                  }
+                  try {
+                    controller.enqueue(
+                      encoder.encode(
+                        `data: ${JSON.stringify({
+                          choices: [
+                            {
+                              delta: { reasoning: "endless thought..." },
+                              finish_reason: null,
+                            },
+                          ],
+                          model: "qwen3.5:9b",
+                        })}\n\n`,
+                      ),
+                    );
+                  } catch {
+                    if (timer !== undefined) clearInterval(timer);
+                  }
+                };
+                push();
+                timer = setInterval(push, 12);
+                init?.signal?.addEventListener(
+                  "abort",
+                  () => {
+                    attempt0Aborted = true;
+                    if (timer !== undefined) clearInterval(timer);
+                    try {
+                      controller.error(
+                        init.signal?.reason ?? new Error("aborted"),
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  },
+                  { once: true },
+                );
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" }, status: 200 },
+          );
+        }
+        return new Response(
+          [
+            `data: ${JSON.stringify({ choices: [{ delta: { content: "Open 10:00–17:00." }, finish_reason: "stop" }], usage: { completion_tokens: 6, prompt_tokens: 12, total_tokens: 18 } })}\n\n`,
+            "data: [DONE]\n\n",
+          ].join(""),
+          { headers: { "content-type": "text/event-stream" }, status: 200 },
+        );
+      },
+      policy: ollamaPolicy,
+      thinkingStallTimeoutMs: 45,
+    });
+
+    const events = await collect(
+      adapter.stream(
+        {
+          ...request,
+          id: "ollama-v1-stall-retry",
+          model: "qwen3.5:9b",
+        },
+        { apiKey: "local" },
+      ),
+    );
+    assert.equal(bodies.length, 2);
+    assert.equal(attempt0Aborted, true);
+    assert.equal(bodies[0]?.["reasoning_effort"], undefined);
+    assert.equal(bodies[1]?.["reasoning_effort"], "none");
+    const completed = events.find((ev) => ev.type === "response.completed");
+    assert.ok(completed && completed.type === "response.completed");
+    assert.deepEqual(completed.content, [
+      { text: "Open 10:00–17:00.", type: "text" },
+    ]);
+  }
+
+  // 3. Never retries if user cancels via signal, if answer already started, or if thinking was already disabled.
+  {
+    let cancelCalls = 0;
+    const cancelAdapter = createBoundedProviderAdapter({
+      fetchImplementation: async (_input, init) => {
+        cancelCalls += 1;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { reasoning: "thinking..." }, finish_reason: null }] })}\n\n`,
+                ),
+              );
+              init?.signal?.addEventListener(
+                "abort",
+                () => {
+                  try {
+                    controller.error(
+                      init.signal?.reason ?? new Error("cancelled"),
+                    );
+                  } catch {
+                    // ignore
+                  }
+                },
+                { once: true },
+              );
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" }, status: 200 },
+        );
+      },
+      policy: ollamaPolicy,
+      thinkingStallTimeoutMs: 120,
+    });
+    const userSignal = new AbortController();
+    setTimeout(() => userSignal.abort(new Error("user cancelled")), 20);
+    await assert.rejects(
+      collect(
+        cancelAdapter.stream(
+          { ...request, id: "ollama-cancel-no-retry", model: "qwen3.5:9b" },
+          { apiKey: "local" },
+          { signal: userSignal.signal },
+        ),
+      ),
+      /user cancelled|cancelled/i,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    assert.equal(cancelCalls, 1);
+
+    let startedAnswerCalls = 0;
+    const startedAnswerAdapter = createBoundedProviderAdapter({
+      fetchImplementation: async () => {
+        startedAnswerCalls += 1;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { reasoning: "brief" }, finish_reason: null }] })}\n\n`,
+                ),
+              );
+              await new Promise((resolve) => setTimeout(resolve, 10));
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { content: "First " }, finish_reason: null }] })}\n\n`,
+                ),
+              );
+              await new Promise((resolve) => setTimeout(resolve, 75));
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { content: "second" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+                ),
+              );
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" }, status: 200 },
+        );
+      },
+      policy: ollamaPolicy,
+      thinkingStallTimeoutMs: 35,
+    });
+    const startedEvents = await collect(
+      startedAnswerAdapter.stream(
+        { ...request, id: "ollama-started-no-retry", model: "qwen3.5:9b" },
+        { apiKey: "local" },
+      ),
+    );
+    assert.equal(startedAnswerCalls, 1);
+    const startedCompleted = startedEvents.find(
+      (ev) => ev.type === "response.completed",
+    );
+    assert.ok(
+      startedCompleted && startedCompleted.type === "response.completed",
+    );
+    assert.deepEqual(
+      startedCompleted.content
+        .filter((b) => b.type === "text")
+        .map((b) => b.text),
+      ["First second"],
+    );
+
+    let disabledCalls = 0;
+    const disabledAdapter = createBoundedProviderAdapter({
+      fetchImplementation: async (_input, init) => {
+        disabledCalls += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+          string,
+          unknown
+        >;
+        assert.equal(body["reasoning_effort"], "none");
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { reasoning: "ignored" }, finish_reason: null }] })}\n\n`,
+                ),
+              );
+              await new Promise((resolve) => setTimeout(resolve, 65));
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ choices: [{ delta: { content: "No retry needed" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+                ),
+              );
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" }, status: 200 },
+        );
+      },
+      policy: ollamaPolicy,
+      thinkingStallTimeoutMs: 30,
+    });
+    const disabledEvents = await collect(
+      disabledAdapter.stream(
+        {
+          ...request,
+          id: "ollama-disabled-no-retry",
+          model: "qwen3.5:9b",
+          reasoningEffort: "low",
+        },
+        { apiKey: "local" },
+      ),
+    );
+    assert.equal(disabledCalls, 1);
+    const disabledCompleted = disabledEvents.find(
+      (ev) => ev.type === "response.completed",
+    );
+    assert.ok(
+      disabledCompleted && disabledCompleted.type === "response.completed",
+    );
+    assert.deepEqual(
+      disabledCompleted.content
+        .filter((b) => b.type === "text")
+        .map((b) => b.text),
+      ["No retry needed"],
+    );
+  }
+
+  // 4. Generic OpenAI-compatible Ollama adapter also aborts thinking-only spin and retries once.
+  {
+    const genericBodies: Record<string, unknown>[] = [];
+    const genericOllama = createGenericOpenAiCompatibleAdapter(
+      {
+        endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+        id: "ollama",
+      },
+      async (_input, init) => {
+        const attempt = genericBodies.length;
+        genericBodies.push(
+          JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        );
+        if (attempt === 0) {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ choices: [{ delta: { reasoning: "generic spin..." }, finish_reason: null }] })}\n\n`,
+                  ),
+                );
+                init?.signal?.addEventListener(
+                  "abort",
+                  () => {
+                    try {
+                      controller.error(
+                        init.signal?.reason ?? new Error("aborted"),
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  },
+                  { once: true },
+                );
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" }, status: 200 },
+          );
+        }
+        return new Response(
+          [
+            `data: ${JSON.stringify({ choices: [{ delta: { content: "Generic recovered." }, finish_reason: "stop" }] })}\n\n`,
+            "data: [DONE]\n\n",
+          ].join(""),
+          { headers: { "content-type": "text/event-stream" }, status: 200 },
+        );
+      },
+      { thinkingStallTimeoutMs: 35 },
+    );
+
+    const genericEvents = await collect(
+      genericOllama.stream(
+        { ...request, id: "ollama-generic-stall-retry", model: "qwen3.5:9b" },
+        { apiKey: "local" },
+      ),
+    );
+    assert.equal(genericBodies.length, 2);
+    assert.equal(genericBodies[0]?.["reasoning_effort"], undefined);
+    assert.equal(genericBodies[1]?.["reasoning_effort"], "none");
+    const genericCompleted = genericEvents.find(
+      (ev) => ev.type === "response.completed",
+    );
+    assert.ok(
+      genericCompleted && genericCompleted.type === "response.completed",
+    );
+    assert.deepEqual(genericCompleted.content, [
+      { text: "Generic recovered.", type: "text" },
+    ]);
+  }
+});
+
+test("Ollama Qwen 3.5 coding (thinkingStallTimeoutMs: 0) and high-effort turns preserve extended thinking without stall abort", async () => {
+  const ollamaPolicy: ModelExecutionPolicyV2 = {
+    contractVersion: MODEL_EXECUTION_V2_CONTRACT_VERSION,
+    dataPolicy: {
+      allowedClassifications: ["internal"],
+      allowedResidencies: ["local"],
+      localOnly: true,
+      zeroRetentionRequired: false,
+    },
+    endpointProfile: {
+      dataHandling: {
+        acceptedClassifications: ["internal"],
+        local: true,
+        residencies: ["local"],
+        zeroRetention: true,
+      },
+      endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+      id: "ollama",
+      kind: "generic_openai_compatible",
+      permittedModels: ["qwen3.5:9b"],
+      trustPolicy: "explicit_founder_opt_in",
+    },
+    limits: {
+      maxBytes: 100_000,
+      maxChunks: 1_000,
+      maxCompletionTokens: 1_000,
+      maxEventBytes: 10_000,
+      maxLineBytes: 10_000,
+      maxPromptTokens: 10_000,
+      timeoutMs: 5_000,
+    },
+  };
+  const encoder = new TextEncoder();
+
+  const makeExtendedThinkingNativeFetch = (
+    chatBodies: Record<string, unknown>[],
+  ): FetchImplementation =>
+    (async (input: URL | string, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/ps") {
+        return Response.json({
+          models: [{ context_length: 16_384, name: "qwen3.5:9b" }],
+        });
+      }
+      if (path === "/api/chat") {
+        chatBodies.push(
+          JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        );
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              for (const step of [
+                "Analysing loop complexity... ",
+                "Checking allocations... ",
+                "Evaluating list comprehension... ",
+              ]) {
+                if (init?.signal?.aborted) {
+                  controller.error(init.signal.reason ?? new Error("aborted"));
+                  return;
+                }
+                controller.enqueue(
+                  encoder.encode(
+                    `${JSON.stringify({
+                      message: { content: "", thinking: step },
+                      model: "qwen3.5:9b",
+                    })}\n`,
+                  ),
+                );
+                await new Promise((resolve) => setTimeout(resolve, 30));
+              }
+              if (init?.signal?.aborted) {
+                controller.error(init.signal.reason ?? new Error("aborted"));
+                return;
+              }
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    message: {
+                      content:
+                        "Use a generator expression instead of O(n^2) concatenation.",
+                    },
+                    model: "qwen3.5:9b",
+                  })}\n${JSON.stringify({
+                    done: true,
+                    done_reason: "stop",
+                    eval_count: 14,
+                    message: { content: "" },
+                    model: "qwen3.5:9b",
+                    prompt_eval_count: 30,
+                  })}\n`,
+                ),
+              );
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("unexpected", { status: 404 });
+    }) as FetchImplementation;
+
+  const makeExtendedThinkingV1Fetch = (
+    v1Bodies: Record<string, unknown>[],
+  ): FetchImplementation =>
+    (async (_input: URL | string, init) => {
+      v1Bodies.push(
+        JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      );
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            for (const step of [
+              "Inspecting Python bytecode... ",
+              "Checking inner loop cost... ",
+              "Preparing fix... ",
+            ]) {
+              if (init?.signal?.aborted) {
+                controller.error(init.signal.reason ?? new Error("aborted"));
+                return;
+              }
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    choices: [
+                      { delta: { reasoning: step }, finish_reason: null },
+                    ],
+                    model: "qwen3.5:9b",
+                  })}\n\n`,
+                ),
+              );
+              await new Promise((resolve) => setTimeout(resolve, 30));
+            }
+            if (init?.signal?.aborted) {
+              controller.error(init.signal.reason ?? new Error("aborted"));
+              return;
+            }
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  choices: [
+                    {
+                      delta: {
+                        content: "Hoist invariant lookup out of the loop.",
+                      },
+                      finish_reason: "stop",
+                    },
+                  ],
+                  usage: {
+                    completion_tokens: 12,
+                    prompt_tokens: 24,
+                    total_tokens: 36,
+                  },
+                })}\n\ndata: [DONE]\n\n`,
+              ),
+            );
+            controller.close();
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" }, status: 200 },
+      );
+    }) as FetchImplementation;
+
+  // 1. Coding turn with thinkingStallTimeoutMs: 0 (native /api/chat, /v1, and generic):
+  //    thinks for ~90ms > 20ms configured timeout -> keeps thinking, finishes on attempt 1 with ZERO retry!
+  {
+    const nativeBodies: Record<string, unknown>[] = [];
+    const nativeAdapter = createBoundedProviderAdapter({
+      fetchImplementation: makeExtendedThinkingNativeFetch(nativeBodies),
+      ollamaContextTokensFor: () => 16_384,
+      policy: ollamaPolicy,
+      thinkingStallTimeoutMs: 20,
+    });
+    const nativeEvents = await collect(
+      nativeAdapter.stream(
+        {
+          ...request,
+          id: "ollama-coding-no-stall-native",
+          model: "qwen3.5:9b",
+        },
+        { apiKey: "local" },
+        { thinkingStallTimeoutMs: 0 },
+      ),
+    );
+    assert.equal(nativeBodies.length, 1);
+    assert.notEqual(nativeBodies[0]?.["think"], false);
+    const nativeCompleted = nativeEvents.find(
+      (ev) => ev.type === "response.completed",
+    );
+    assert.ok(nativeCompleted && nativeCompleted.type === "response.completed");
+    assert.equal(
+      nativeCompleted.content.some((block) => block.type === "thinking"),
+      true,
+    );
+    assert.equal(
+      nativeCompleted.content.some(
+        (block) =>
+          block.type === "text" && block.text.includes("generator expression"),
+      ),
+      true,
+    );
+
+    const v1Bodies: Record<string, unknown>[] = [];
+    const v1Adapter = createBoundedProviderAdapter({
+      fetchImplementation: makeExtendedThinkingV1Fetch(v1Bodies),
+      policy: ollamaPolicy,
+      thinkingStallTimeoutMs: 20,
+    });
+    const v1Events = await collect(
+      v1Adapter.stream(
+        { ...request, id: "ollama-coding-no-stall-v1", model: "qwen3.5:9b" },
+        { apiKey: "local" },
+        { thinkingStallTimeoutMs: 0 },
+      ),
+    );
+    assert.equal(v1Bodies.length, 1);
+    assert.notEqual(v1Bodies[0]?.["reasoning_effort"], "none");
+    const v1Completed = v1Events.find((ev) => ev.type === "response.completed");
+    assert.ok(v1Completed && v1Completed.type === "response.completed");
+    assert.equal(
+      v1Completed.content.some((block) => block.type === "thinking"),
+      true,
+    );
+    assert.equal(
+      v1Completed.content.some(
+        (block) => block.type === "text" && block.text.includes("Hoist"),
+      ),
+      true,
+    );
+
+    const genericBodies: Record<string, unknown>[] = [];
+    const genericAdapter = createGenericOpenAiCompatibleAdapter(
+      {
+        endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+        id: "ollama",
+      },
+      makeExtendedThinkingV1Fetch(genericBodies),
+      { thinkingStallTimeoutMs: 20 },
+    );
+    const genericEvents = await collect(
+      genericAdapter.stream(
+        {
+          ...request,
+          id: "ollama-coding-no-stall-generic",
+          model: "qwen3.5:9b",
+        },
+        { apiKey: "local" },
+        { thinkingStallTimeoutMs: 0 },
+      ),
+    );
+    assert.equal(genericBodies.length, 1);
+    assert.notEqual(genericBodies[0]?.["reasoning_effort"], "none");
+    const genericCompleted = genericEvents.find(
+      (ev) => ev.type === "response.completed",
+    );
+    assert.ok(
+      genericCompleted && genericCompleted.type === "response.completed",
+    );
+    assert.equal(
+      genericCompleted.content.some((block) => block.type === "thinking"),
+      true,
+    );
+  }
+
+  // 2. High-effort (reasoningEffort: "high") turn WITHOUT thinkingStallTimeoutMs passed
+  //    (bounded native, bounded /v1, and generic): thinks ~90ms > 20ms -> ZERO retry!
+  {
+    const nativeBodies: Record<string, unknown>[] = [];
+    const nativeAdapter = createBoundedProviderAdapter({
+      fetchImplementation: makeExtendedThinkingNativeFetch(nativeBodies),
+      ollamaContextTokensFor: () => 16_384,
+      policy: ollamaPolicy,
+      thinkingStallTimeoutMs: 20,
+    });
+    const nativeEvents = await collect(
+      nativeAdapter.stream(
+        {
+          ...request,
+          id: "ollama-high-effort-native",
+          model: "qwen3.5:9b",
+          reasoningEffort: "high",
+        },
+        { apiKey: "local" },
+      ),
+    );
+    assert.equal(nativeBodies.length, 1);
+    assert.equal(nativeBodies[0]?.["think"], true);
+    const nativeCompleted = nativeEvents.find(
+      (ev) => ev.type === "response.completed",
+    );
+    assert.ok(nativeCompleted && nativeCompleted.type === "response.completed");
+    assert.equal(
+      nativeCompleted.content.some((block) => block.type === "thinking"),
+      true,
+    );
+
+    const v1Bodies: Record<string, unknown>[] = [];
+    const v1Adapter = createBoundedProviderAdapter({
+      fetchImplementation: makeExtendedThinkingV1Fetch(v1Bodies),
+      policy: ollamaPolicy,
+      thinkingStallTimeoutMs: 20,
+    });
+    const v1Events = await collect(
+      v1Adapter.stream(
+        {
+          ...request,
+          id: "ollama-high-effort-v1",
+          model: "qwen3.5:9b",
+          reasoningEffort: "high",
+        },
+        { apiKey: "local" },
+      ),
+    );
+    assert.equal(v1Bodies.length, 1);
+    assert.equal(v1Bodies[0]?.["reasoning_effort"], "high");
+    const v1Completed = v1Events.find((ev) => ev.type === "response.completed");
+    assert.ok(v1Completed && v1Completed.type === "response.completed");
+    assert.equal(
+      v1Completed.content.some((block) => block.type === "thinking"),
+      true,
+    );
+
+    const genericBodies: Record<string, unknown>[] = [];
+    const genericAdapter = createGenericOpenAiCompatibleAdapter(
+      {
+        endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+        id: "ollama",
+      },
+      makeExtendedThinkingV1Fetch(genericBodies),
+      { thinkingStallTimeoutMs: 20 },
+    );
+    const genericEvents = await collect(
+      genericAdapter.stream(
+        {
+          ...request,
+          id: "ollama-high-effort-generic",
+          model: "qwen3.5:9b",
+          reasoningEffort: "high",
+        },
+        { apiKey: "local" },
+      ),
+    );
+    assert.equal(genericBodies.length, 1);
+    assert.equal(genericBodies[0]?.["reasoning_effort"], "high");
+    const genericCompleted = genericEvents.find(
+      (ev) => ev.type === "response.completed",
+    );
+    assert.ok(
+      genericCompleted && genericCompleted.type === "response.completed",
+    );
+    assert.equal(
+      genericCompleted.content.some((block) => block.type === "thinking"),
+      true,
+    );
+  }
+
+  // 3. Per-request positive override thinkingStallTimeoutMs: 50 on a quick turn
+  //    rescues cleanly even when the adapter's default timeout is 20,000 ms.
+  {
+    const bodies: Record<string, unknown>[] = [];
+    const adapter = createBoundedProviderAdapter({
+      fetchImplementation: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/api/ps") {
+          return Response.json({
+            models: [{ context_length: 16_384, name: "qwen3.5:9b" }],
+          });
+        }
+        if (path === "/api/chat") {
+          const attempt = bodies.length;
+          bodies.push(
+            JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+          );
+          if (attempt === 0) {
+            let timer: ReturnType<typeof setInterval> | undefined;
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                cancel() {
+                  if (timer !== undefined) clearInterval(timer);
+                },
+                start(controller) {
+                  const push = () => {
+                    if (init?.signal?.aborted) {
+                      if (timer !== undefined) clearInterval(timer);
+                      return;
+                    }
+                    try {
+                      controller.enqueue(
+                        encoder.encode(
+                          `${JSON.stringify({
+                            message: { content: "", thinking: "spinning..." },
+                            model: "qwen3.5:9b",
+                          })}\n`,
+                        ),
+                      );
+                    } catch {
+                      if (timer !== undefined) clearInterval(timer);
+                    }
+                  };
+                  push();
+                  timer = setInterval(push, 12);
+                  init?.signal?.addEventListener(
+                    "abort",
+                    () => {
+                      if (timer !== undefined) clearInterval(timer);
+                      try {
+                        controller.error(
+                          init.signal?.reason ?? new Error("aborted"),
+                        );
+                      } catch {
+                        // ignore
+                      }
+                    },
+                    { once: true },
+                  );
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          const lines = [
+            { message: { content: "Quick rescue." }, model: "qwen3.5:9b" },
+            {
+              done: true,
+              done_reason: "stop",
+              eval_count: 3,
+              message: { content: "" },
+              model: "qwen3.5:9b",
+              prompt_eval_count: 10,
+            },
+          ]
+            .map((line) => JSON.stringify(line))
+            .join("\n");
+          return new Response(lines, { status: 200 });
+        }
+        return new Response("unexpected", { status: 404 });
+      },
+      ollamaContextTokensFor: () => 16_384,
+      policy: ollamaPolicy,
+    });
+
+    const events = await collect(
+      adapter.stream(
+        { ...request, id: "ollama-quick-override-50", model: "qwen3.5:9b" },
+        { apiKey: "local" },
+        { thinkingStallTimeoutMs: 50 },
+      ),
+    );
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[0]?.["think"], undefined);
+    assert.equal(bodies[1]?.["think"], false);
+    const completed = events.find((ev) => ev.type === "response.completed");
+    assert.ok(completed && completed.type === "response.completed");
+    assert.deepEqual(completed.content, [
+      { text: "Quick rescue.", type: "text" },
+    ]);
+
+    const genericBodies: Record<string, unknown>[] = [];
+    const genericOverride = createGenericOpenAiCompatibleAdapter(
+      {
+        endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+        id: "ollama",
+      },
+      async (_input, init) => {
+        const attempt = genericBodies.length;
+        genericBodies.push(
+          JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        );
+        if (attempt === 0) {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ choices: [{ delta: { reasoning: "quick stall..." }, finish_reason: null }] })}\n\n`,
+                  ),
+                );
+                init?.signal?.addEventListener(
+                  "abort",
+                  () => {
+                    try {
+                      controller.error(
+                        init.signal?.reason ?? new Error("aborted"),
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  },
+                  { once: true },
+                );
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" }, status: 200 },
+          );
+        }
+        return new Response(
+          [
+            `data: ${JSON.stringify({ choices: [{ delta: { content: "Generic quick rescue." }, finish_reason: "stop" }] })}\n\n`,
+            "data: [DONE]\n\n",
+          ].join(""),
+          { headers: { "content-type": "text/event-stream" }, status: 200 },
+        );
+      },
+    );
+    const genericEvents = await collect(
+      genericOverride.stream(
+        {
+          ...request,
+          id: "ollama-generic-quick-override-50",
+          model: "qwen3.5:9b",
+        },
+        { apiKey: "local" },
+        { thinkingStallTimeoutMs: 50 },
+      ),
+    );
+    assert.equal(genericBodies.length, 2);
+    assert.equal(genericBodies[0]?.["reasoning_effort"], undefined);
+    assert.equal(genericBodies[1]?.["reasoning_effort"], "none");
+    const genericCompleted = genericEvents.find(
+      (ev) => ev.type === "response.completed",
+    );
+    assert.ok(
+      genericCompleted && genericCompleted.type === "response.completed",
+    );
+    assert.deepEqual(genericCompleted.content, [
+      { text: "Generic quick rescue.", type: "text" },
+    ]);
+  }
+
+  // 4. Invalid negative, NaN, or non-integer thinkingStallTimeoutMs throws TypeError.
+  {
+    const bounded = createBoundedProviderAdapter({
+      fetchImplementation: successfulFetch([]),
+      policy: ollamaPolicy,
+    });
+    const generic = createGenericOpenAiCompatibleAdapter(
+      {
+        endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+        id: "ollama",
+      },
+      successfulFetch([]),
+    );
+    for (const invalid of [
+      -1,
+      -100,
+      Number.NaN,
+      12.5,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      await assert.rejects(
+        collect(
+          bounded.stream(
+            { ...request, id: "ollama-invalid-bounded", model: "qwen3.5:9b" },
+            { apiKey: "local" },
+            { thinkingStallTimeoutMs: invalid },
+          ),
+        ),
+        TypeError,
+      );
+      await assert.rejects(
+        collect(
+          generic.stream(
+            { ...request, id: "ollama-invalid-generic", model: "qwen3.5:9b" },
+            { apiKey: "local" },
+            { thinkingStallTimeoutMs: invalid },
+          ),
+        ),
+        TypeError,
+      );
+      assert.throws(
+        () =>
+          createBoundedProviderAdapter({
+            fetchImplementation: successfulFetch([]),
+            policy: ollamaPolicy,
+            thinkingStallTimeoutMs: invalid,
+          }),
+        TypeError,
+      );
+    }
+  }
+
+  // 5. streamWithFallback forwards ProviderInvocationOptionsV1 unchanged.
+  {
+    let receivedOptions: unknown;
+    const forwardedOptions = { thinkingStallTimeoutMs: 0 } as const;
+    const spyProvider = {
+      route: {
+        endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+        id: "ollama",
+        kind: "generic" as const,
+      },
+      async *stream(
+        req: ModelRequest,
+        _credentials: { readonly apiKey: string },
+        opts?: { readonly thinkingStallTimeoutMs?: number },
+      ) {
+        receivedOptions = opts;
+        yield {
+          content: [{ text: "Forwarded ok", type: "text" as const }],
+          finishReason: "stop" as const,
+          model: req.model,
+          occurredAt: new Date().toISOString(),
+          provider: "ollama",
+          requestId: req.id,
+          type: "response.completed" as const,
+          usage: { completionTokens: 2, promptTokens: 4, totalTokens: 6 },
+        };
+      },
+    };
+    const events = await collect(
+      streamWithFallback(
+        [{ credentials: { apiKey: "local" }, provider: spyProvider }],
+        { ...request, id: "ollama-fallback-options", model: "qwen3.5:9b" },
+        1,
+        forwardedOptions,
+      ),
+    );
+    assert.equal(receivedOptions, forwardedOptions);
+    assert.equal(events.at(-1)?.type, "response.completed");
+  }
+});

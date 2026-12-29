@@ -4,6 +4,25 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.27 (29 December 2026)
+
+### Added
+
+- **First-class Brave Search on Mac, opt-in Cloud Search & mobile standalone parity foundations (`services/billing`, `services/sync`, `packages/contracts`, `packages/research-fabric`, `packages/model-fabric`, `apps/desktop`, Android `1.5.12`, iOS):**
+  - Added direct Brave Search support on Mac (`safeStorage`/`secret-broker`, Settings → Models → Web search, `#1` in automatic search ranking) alongside strictly opt-in Teyrin Cloud Search (`/v1/search` and `/v1/fetch` with zero billing contact on fresh installs or when Free Starter is off, 1.5-second pass timeout, 10-minute failure cooldown, and isolated daily pools of `1,000` free and `2,500` paid requests).
+  - Built Phase S2.5 cloud service foundations across `services/sync` and `services/billing`: opt-in encrypted cloud connectors with digest-pinned Rule 3 approvals, zero-content push device registry, 24/7 read-only scheduled briefings, single-authority vault migration (`/v1/cloud-owner/migrate`) with `sync_vault_members` shared-vault detection, cross-worker atomic mobile device reclaim leases (`store_reclaim_leases`), hash-free 30-day `free_daily_totals`, and zero-PII owner subscription alert deduplication (`owner_alert_events`) plus `/v1/internal/stats`.
+  - Added `BILLING_INTERNAL_URL` configuration on `teyrin-sync` and provisioned encrypted internal sync↔billing and cloud-connector keys (external Apple/Google store webhooks, FCM/APNs push, and owner alert email/webhook remain optional until configured).
+  - Preserved Ollama Qwen 3 / Qwen 3.5 thinking on coding, research, and high-effort turns via `ProviderInvocationOptionsV1.thinkingStallTimeoutMs`, with a 20-second thinking-stall retry on quick turns.
+
+### Fixed
+
+- **Everyday chat accuracy, privacy & safety hardening (`apps/desktop`, `apps/android`, `apps/ios`):**
+  - Replaced finite first-name allowlists with a fair surname-like place-word rule across quick weather and gallery lookups while keeping known UK landmarks fast, blocked personal/private/crisis prompts and ambiguous names (`Stanley`, `Chester`, `Preston`, `Lincoln`, `Perth`, `Kingston`), resolved global capitals/metropolises accurately, and added verified UK constituent nation, Crown Dependency, and attraction/broad-region weather fallbacks (`Cornwall`, `Lake District`, `Northumberland`, `Gibside`) shared with the direct weather tool.
+  - Upgraded opening-hours and dog-policy evidence checks to handle clause-scoped weekday checks, `1990+` stale years, `"closed until"`, `"reopens"`, and `"open every day except"` ranges, non-destructive one-word follow-up clarifications, scoped superseded-draft decontamination, and surgical assistant-only `teyrin-gallery` legacy base64 cleanup.
+  - Hardened single-PC vs shared-vault sync switching (`ownerScopeSharedUnverified` auto-clearing after solo confirmation, zero-network `status()`, bounded 5s incremental vault-transition probes, resumable encrypted setup keys, and multi-device old-vault briefing pause copy).
+  - Fixed Android narrow-screen table wrapping, citation pill clamping, `[[source:ID]]` stripping outside code spans/fences, offline rich-card resilience, and standalone Incognito wording/footer (`"Incognito · Requires paired computer"`).
+  - Updated `docs/PRIVACY.md` and `site/privacy.html` in lockstep with Wave 1–9 disclosures.
+
 ## 0.10.26 (29 December 2026)
 
 ### Added

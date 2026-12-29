@@ -52,12 +52,12 @@ class MarkdownParserTest {
     }
 
     @Test
-    fun `resolves inline citation tags into clean numbered links without leaking raw ids`() {
+    fun `resolves inline citation tags into calm domain pills without leaking raw ids`() {
         val citations = listOf(
             CitationDto(
                 id = "web_abc123",
                 title = "London Christmas Market",
-                locator = "https://example.com/market",
+                locator = "https://www.example.com/market",
             ),
         )
         val raw = "Market runs Saturday[[cite:web_abc123]] and Sunday[[cite:web_unknown99]]."
@@ -72,9 +72,50 @@ class MarkdownParserTest {
         assertFalse(rendered.contains("[[cite:"))
         assertFalse(rendered.contains("web_abc123"))
         assertFalse(rendered.contains("web_unknown99"))
-        assertTrue(rendered.contains("[1]"))
+        assertTrue(rendered.contains("example.com"))
+        assertFalse(rendered.contains("[1]"))
         assertFalse(rendered.contains("[source]"))
-        assertEquals(listOf("https://example.com/market"), linksIn(annotated))
+        assertFalse(rendered.contains(" ."))
+        assertEquals(listOf("https://www.example.com/market"), linksIn(annotated))
+    }
+
+    @Test
+    fun `collapses adjacent citations into one calm domain pill placed cleanly after punctuation`() {
+        val citations = listOf(
+            CitationDto(id = "c9", title = "Alnwick Castle Dogs", locator = "https://www.alnwickcastle.com/faqs"),
+            CitationDto(id = "c10", title = "Alnwick Castle Visit", locator = "https://alnwickcastle.com/visit"),
+            CitationDto(id = "c11", title = "Visit Northumberland", locator = "https://visitnorthumberland.com/alnwick"),
+            CitationDto(id = "c12", title = "National Trust", locator = "https://www.nationaltrust.org.uk/gibside"),
+        )
+        val raw = "Dogs are welcome in the grounds [[cite:c9]] [[cite:c10]] [[cite:c11]] [[cite:c12]]."
+        val annotated = buildInlineAnnotatedString(
+            text = raw,
+            citations = citations,
+            primaryColor = Color.Blue,
+            codeBg = Color.LightGray,
+            citeBg = Color.Cyan,
+        )
+        val rendered = annotated.text
+        assertTrue("Expected grouped pill 'alnwickcastle.com +3' in: $rendered", rendered.contains("alnwickcastle.com +3"))
+        assertTrue("Expected pill placed AFTER full stop in: $rendered", rendered.indexOf('.') < rendered.indexOf("alnwickcastle.com +3"))
+        assertFalse("Must not leave stray space before full stop: $rendered", rendered.contains(" ."))
+        assertEquals(1, annotated.getStringAnnotations(INLINE_CITE_TAG, 0, annotated.length).size)
+    }
+
+    @Test
+    fun `two-column tables fit inside viewport width and three-plus column tables use stacked cards`() {
+        val twoColWidths = computeCompactTableColumnWidthsDp(
+            naturalWidthsDp = listOf(180f, 260f),
+            availableWidthDp = 320f,
+            gapDp = 14f,
+        )
+        assertEquals(2, twoColWidths.size)
+        val total = twoColWidths.sum() + 14f
+        assertTrue("2-column table total width ($total) must fit within available 320dp", total <= 320.01f)
+        assertTrue("Neither column may collapse below 80dp", twoColWidths.all { it >= 80f })
+        assertFalse(shouldRenderTableAsStackedCards(2))
+        assertTrue(shouldRenderTableAsStackedCards(3))
+        assertTrue(shouldRenderTableAsStackedCards(5))
     }
 
     private fun linksIn(text: AnnotatedString): List<String> =

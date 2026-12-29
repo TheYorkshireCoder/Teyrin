@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +64,7 @@ internal fun ConversationComposer(
     onOpenOptions: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onVoiceInputClick: () -> Unit,
+    onStartVoiceConversation: () -> Unit = {},
     onStop: () -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
@@ -172,11 +174,20 @@ internal fun ConversationComposer(
                 if (!showSend) {
                     CircleIconButton(
                         icon = Icons.Rounded.Mic,
-                        contentDescription = "Voice input",
+                        contentDescription = "Dictate message",
                         onClick = onVoiceInputClick,
                         container = Color.Transparent,
                         tint = scheme.onSurfaceVariant,
                     )
+                    if (!isGenerating) {
+                        CircleIconButton(
+                            icon = Icons.Rounded.GraphicEq,
+                            contentDescription = "Start voice conversation",
+                            onClick = onStartVoiceConversation,
+                            container = scheme.primary,
+                            tint = scheme.onPrimary,
+                        )
+                    }
                 }
                 if (isGenerating) {
                     CircleIconButton(

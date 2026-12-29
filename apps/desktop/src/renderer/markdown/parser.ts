@@ -304,6 +304,330 @@ export function formatCitationChip(citeId: string): string {
   return trimmed || "[source]";
 }
 
+export interface CitationPresentationLookup {
+  readonly citationLabels?: Readonly<Record<string, string>>;
+  readonly citationLocators?: Readonly<Record<string, string>>;
+  readonly citationTitles?: Readonly<Record<string, string>>;
+}
+
+export interface CitationGroupSource {
+  readonly citeId: string;
+  readonly label: string;
+  readonly locator?: string;
+  readonly title?: string;
+}
+
+export type GroupedInlineNode =
+  | Exclude<InlineNode, { readonly kind: "citation" }>
+  | {
+      readonly kind: "citation_group";
+      readonly accessibleLabel: string;
+      readonly displayText: string;
+      readonly extraCount: number;
+      readonly primaryLabel: string;
+      readonly sources: readonly CitationGroupSource[];
+    };
+
+const ADJACENT_CITATION_SEPARATOR_RE = /^[\s,;/]*$/u;
+const TRAILING_PUNCTUATION_AFTER_CITE_RE = /^[ \t]*([.?!]+|…|[,;:])(?=\s|$)/u;
+const MAX_PILL_LABEL_LENGTH = 24;
+
+function isOpaqueCitationId(value: string): boolean {
+  return (
+    /^(?:web|source|doc|file|mail|msg|item|ref)[._-][a-f0-9]{6,}$/iu.test(
+      value,
+    ) ||
+    /^[a-z]+\.[a-f0-9]{12,}$/iu.test(value) ||
+    /^[a-f0-9]{8,}$/iu.test(value)
+  );
+}
+
+function cleanSingleLineText(raw: string): string {
+  return Array.from(raw, (ch) => {
+    const cp = ch.codePointAt(0) ?? 0;
+    return cp <= 0x1f || cp === 0x7f ? " " : ch;
+  })
+    .join("")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function truncatePillLabel(raw: string, max = MAX_PILL_LABEL_LENGTH): string {
+  const clean = cleanSingleLineText(raw);
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, max - 1).trimEnd()}…`;
+}
+
+/**
+ * Extracts a short, clean domain without a leading `www.` prefix from an
+ * HTTP(S) locator URL (e.g. `https://www.alnwickcastle.com/dogs` -> `alnwickcastle.com`).
+ */
+export function formatCitationDomain(locator?: string): string | null {
+  if (!locator) return null;
+  const trimmed = locator.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol !== "https:" && protocol !== "http:") return null;
+    const host = parsed.hostname
+      .toLowerCase()
+      .replace(/^www\d*\./u, "")
+      .replace(/\.+$/u, "");
+    return host || null;
+  } catch {
+    return null;
+  }
+}
+
+function formatFallbackLocatorLabel(locator?: string): string | null {
+  if (!locator) return null;
+  const trimmed = locator.trim();
+  if (!trimmed || /^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed)) return null;
+  const withoutHashOrQuery = trimmed.split(/[?#]/u)[0] ?? "";
+  const segment = withoutHashOrQuery.split("/").filter(Boolean).at(-1);
+  if (!segment || isOpaqueCitationId(segment)) return null;
+  return truncatePillLabel(segment);
+}
+
+function normalizeBracketedSourceLabel(label: string): string {
+  const clean = cleanSingleLineText(label);
+  const numbered = /^\[(\d{1,3})\]$/u.exec(clean);
+  if (numbered) return `Source ${numbered[1]}`;
+  if (clean.toLowerCase() === "[source]") return "Source";
+  return truncatePillLabel(clean);
+}
+
+/**
+ * Resolves the concise display label for a single cited source inside a pill:
+ * prefers a clean web domain (`alnwickcastle.com`), then a short source title,
+ * then a readable file name, and finally a calm fallback (`Source 1` / `Source`).
+ */
+export function formatCitationPillSourceLabel(
+  citeId: string,
+  lookup?: CitationPresentationLookup,
+): string {
+  const locator = lookup?.citationLocators?.[citeId];
+  const locatorDomain = formatCitationDomain(locator);
+  if (locatorDomain) return locatorDomain;
+
+  const title = lookup?.citationTitles?.[citeId];
+  if (title) {
+    const titleDomain = formatCitationDomain(title);
+    if (titleDomain) return titleDomain;
+    const cleanTitle = cleanSingleLineText(title);
+    if (cleanTitle && !isOpaqueCitationId(cleanTitle)) {
+      return truncatePillLabel(cleanTitle);
+    }
+  }
+
+  const fileLabel = formatFallbackLocatorLabel(locator);
+  if (fileLabel) return fileLabel;
+
+  const mappedLabel = lookup?.citationLabels?.[citeId];
+  if (mappedLabel) {
+    const labelDomain = formatCitationDomain(mappedLabel);
+    if (labelDomain) return labelDomain;
+    return normalizeBracketedSourceLabel(mappedLabel);
+  }
+
+  return normalizeBracketedSourceLabel(formatCitationChip(citeId));
+}
+
+function citationDedupeKey(
+  citeId: string,
+  lookup?: CitationPresentationLookup,
+): string {
+  const locator = lookup?.citationLocators?.[citeId]?.trim();
+  if (locator) {
+    try {
+      const parsed = new URL(locator);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return `url:${parsed.href}`;
+      }
+    } catch {
+      // Non-URL locator (e.g. workspace-file:// or relative path)
+    }
+    return `loc:${locator}`;
+  }
+  const mappedLabel = lookup?.citationLabels?.[citeId]?.trim();
+  if (mappedLabel && mappedLabel !== "[source]") {
+    return `label:${mappedLabel}`;
+  }
+  return `id:${citeId}`;
+}
+
+function formatSingleSourceDescription(source: CitationGroupSource): string {
+  const title = source.title ? cleanSingleLineText(source.title) : "";
+  const domain = formatCitationDomain(source.locator);
+  if (title && domain && title.toLowerCase() !== domain.toLowerCase()) {
+    return `${title} (${domain})`;
+  }
+  if (title) return title;
+  if (domain) return domain;
+  return source.label;
+}
+
+function formatCitationGroupAccessibleLabel(
+  sources: readonly CitationGroupSource[],
+): string {
+  if (sources.length === 0) return "View source";
+  if (sources.length === 1) {
+    return `View source: ${formatSingleSourceDescription(sources[0]!)}`;
+  }
+  return `View ${sources.length} sources: ${sources.map(formatSingleSourceDescription).join("; ")}`;
+}
+
+function appendTextToGroupedNodes(
+  out: GroupedInlineNode[],
+  value: string,
+): void {
+  if (!value) return;
+  const prev = out[out.length - 1];
+  if (prev && prev.kind === "text") {
+    out[out.length - 1] = { kind: "text", value: prev.value + value };
+  } else {
+    out.push({ kind: "text", value });
+  }
+}
+
+/**
+ * Collapses adjacent `[[cite:...]]` markers into ONE subtle grouped source pill
+ * (deduplicating repeated citations of the same source) and places the pill
+ * cleanly after sentence-ending / clause punctuation with no stray spaces.
+ */
+export function groupInlineCitations(
+  nodes: readonly InlineNode[],
+  lookup?: CitationPresentationLookup,
+): readonly GroupedInlineNode[] {
+  const out: GroupedInlineNode[] = [];
+  let i = 0;
+
+  while (i < nodes.length) {
+    const node = nodes[i]!;
+    if (node.kind !== "citation") {
+      if (node.kind === "text") {
+        appendTextToGroupedNodes(out, node.value);
+      } else {
+        out.push(node);
+      }
+      i += 1;
+      continue;
+    }
+
+    // Collect this citation and any immediately adjacent citations separated only
+    // by whitespace, commas, semicolons, or slashes.
+    const rawIds: string[] = [node.citeId];
+    let cursor = i + 1;
+    while (cursor < nodes.length) {
+      const next = nodes[cursor]!;
+      if (next.kind === "citation") {
+        rawIds.push(next.citeId);
+        cursor += 1;
+        continue;
+      }
+      if (
+        next.kind === "text" &&
+        ADJACENT_CITATION_SEPARATOR_RE.test(next.value)
+      ) {
+        let lookahead = cursor + 1;
+        while (lookahead < nodes.length) {
+          const lookaheadNode = nodes[lookahead]!;
+          if (
+            lookaheadNode.kind === "text" &&
+            ADJACENT_CITATION_SEPARATOR_RE.test(lookaheadNode.value)
+          ) {
+            lookahead += 1;
+            continue;
+          }
+          break;
+        }
+        if (lookahead < nodes.length && nodes[lookahead]!.kind === "citation") {
+          cursor = lookahead;
+          continue;
+        }
+      }
+      break;
+    }
+
+    // Deduplicate identical sources inside the adjacent cluster while preserving order.
+    const seenKeys = new Set<string>();
+    const sources: CitationGroupSource[] = [];
+    for (const citeId of rawIds) {
+      const key = citationDedupeKey(citeId, lookup);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const locator = lookup?.citationLocators?.[citeId];
+      const title = lookup?.citationTitles?.[citeId];
+      sources.push({
+        citeId,
+        label: formatCitationPillSourceLabel(citeId, lookup),
+        ...(locator ? { locator } : {}),
+        ...(title ? { title } : {}),
+      });
+    }
+
+    // Tighten trailing spaces before the pill (and remove any stray space before `.` / `?` / `!`).
+    const prev = out[out.length - 1];
+    if (prev && prev.kind === "text") {
+      let trimmed = prev.value.replace(/[ \t]+$/u, "");
+      trimmed = trimmed.replace(/([^\s.])[ \t]+([.?!,:;])$/u, "$1$2");
+      if (trimmed === "") {
+        out.pop();
+      } else {
+        out[out.length - 1] = { kind: "text", value: trimmed };
+      }
+    }
+
+    // If punctuation immediately follows the citation cluster (e.g. `[[cite:1]].`),
+    // move that punctuation cleanly in front of the pill so it sits after the sentence.
+    let remainderAfterPunct: string | null = null;
+    if (out.length > 0 && cursor < nodes.length) {
+      const afterNode = nodes[cursor]!;
+      if (afterNode.kind === "text") {
+        const punctMatch = TRAILING_PUNCTUATION_AFTER_CITE_RE.exec(
+          afterNode.value,
+        );
+        if (punctMatch) {
+          const punct = punctMatch[1]!;
+          const lastOut = out[out.length - 1];
+          const alreadyEndsWithSameDot =
+            punct === "." &&
+            lastOut?.kind === "text" &&
+            lastOut.value.endsWith(".");
+          if (!alreadyEndsWithSameDot) {
+            appendTextToGroupedNodes(out, punct);
+          }
+          remainderAfterPunct = afterNode.value.slice(punctMatch[0].length);
+          cursor += 1;
+        }
+      }
+    }
+
+    const primaryLabel = sources[0]?.label ?? "Source";
+    const extraCount = Math.max(0, sources.length - 1);
+    const displayText =
+      extraCount > 0 ? `${primaryLabel} +${extraCount}` : primaryLabel;
+
+    out.push({
+      kind: "citation_group",
+      accessibleLabel: formatCitationGroupAccessibleLabel(sources),
+      displayText,
+      extraCount,
+      primaryLabel,
+      sources,
+    });
+
+    if (remainderAfterPunct) {
+      appendTextToGroupedNodes(out, remainderAfterPunct);
+    }
+
+    i = cursor;
+  }
+
+  return out;
+}
+
 /**
  * Drops a citation that repeats the previous chip's label when only
  * whitespace separates them, so "claim [[cite:1]] [[cite:web.ab12]]" for the

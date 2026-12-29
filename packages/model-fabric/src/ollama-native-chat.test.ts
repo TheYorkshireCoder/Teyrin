@@ -214,3 +214,573 @@ test("leaves other servers and requests it can't carry alone, and reports faults
     error: { message: "out of memory" },
   });
 });
+
+test("aborts a stalled Qwen 3.5 thinking-only stream and retries once with think: false", async () => {
+  const chatCalls: {
+    readonly aborted: () => boolean;
+    readonly body: Record<string, unknown>;
+  }[] = [];
+  const encoder = new TextEncoder();
+
+  const fetchImplementation = (async (input: URL | string, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/api/ps") {
+      return Response.json({
+        models: [{ context_length: 16_384, name: "qwen3.5:9b" }],
+      });
+    }
+    if (path === "/api/chat") {
+      const parsedBody = JSON.parse(String(init?.body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      let wasAborted = init?.signal?.aborted === true;
+      init?.signal?.addEventListener(
+        "abort",
+        () => {
+          wasAborted = true;
+        },
+        { once: true },
+      );
+      const attemptIndex = chatCalls.length;
+      chatCalls.push({ aborted: () => wasAborted, body: parsedBody });
+
+      if (attemptIndex === 0) {
+        let timer: ReturnType<typeof setInterval> | undefined;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            cancel() {
+              if (timer !== undefined) clearInterval(timer);
+            },
+            start(controller) {
+              const pushThinking = () => {
+                if (wasAborted) {
+                  if (timer !== undefined) clearInterval(timer);
+                  return;
+                }
+                try {
+                  controller.enqueue(
+                    encoder.encode(
+                      `${JSON.stringify({
+                        message: {
+                          content: "",
+                          thinking: "still pondering...",
+                        },
+                        model: "qwen3.5:9b",
+                      })}\n`,
+                    ),
+                  );
+                } catch {
+                  if (timer !== undefined) clearInterval(timer);
+                }
+              };
+              pushThinking();
+              timer = setInterval(pushThinking, 12);
+              init?.signal?.addEventListener(
+                "abort",
+                () => {
+                  if (timer !== undefined) clearInterval(timer);
+                  try {
+                    controller.error(
+                      init.signal?.reason ?? new Error("aborted"),
+                    );
+                  } catch {
+                    // ignore
+                  }
+                },
+                { once: true },
+              );
+            },
+          }),
+        );
+      }
+
+      const lines = [
+        {
+          message: { content: "Dogs are welcome in the grounds." },
+          model: "qwen3.5:9b",
+        },
+        {
+          done: true,
+          done_reason: "stop",
+          eval_count: 11,
+          message: { content: "" },
+          model: "qwen3.5:9b",
+          prompt_eval_count: 42,
+        },
+      ]
+        .map((line) => JSON.stringify(line))
+        .join("\n");
+      return new Response(lines);
+    }
+    return new Response("unexpected", { status: 404 });
+  }) as typeof fetch;
+
+  const ollamaFetch = createOllamaChatFetch({
+    contextTokensFor: () => 16_384,
+    fetchImplementation,
+    thinkingStallTimeoutMs: 40,
+  });
+
+  const response = await ollamaFetch(URL_V1, {
+    body: JSON.stringify({
+      max_tokens: 500,
+      messages: [{ content: "Can dogs go to Alnwick Castle?", role: "user" }],
+      model: "qwen3.5:9b",
+      stream: true,
+    }),
+    method: "POST",
+  });
+  const text = await response.text();
+
+  assert.equal(chatCalls.length, 2);
+  assert.equal(chatCalls[0]?.aborted(), true);
+  assert.equal(chatCalls[0]?.body["think"], undefined);
+  assert.equal(chatCalls[1]?.body["think"], false);
+  assert.deepEqual(
+    (chatCalls[1]?.body["options"] as Record<string, unknown>)["num_ctx"],
+    16_384,
+  );
+  assert.match(text, /"content":"Dogs are welcome in the grounds\."/u);
+  assert.match(text, /"finish_reason":"stop"/u);
+  assert.match(text, /data: \[DONE\]\n\n$/u);
+});
+
+test("thinking-stall safeguard never retries on user cancellation, started answer, or disabled thinking", async () => {
+  const encoder = new TextEncoder();
+
+  // 1. User cancellation via AbortSignal
+  {
+    let chatCalls = 0;
+    const fetchImplementation = (async (input: URL | string, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/ps") {
+        return Response.json({
+          models: [{ context_length: 16_384, name: "qwen3.5:9b" }],
+        });
+      }
+      if (path === "/api/chat") {
+        chatCalls += 1;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    message: { content: "", thinking: "thinking..." },
+                    model: "qwen3.5:9b",
+                  })}\n`,
+                ),
+              );
+              init?.signal?.addEventListener(
+                "abort",
+                () => {
+                  try {
+                    controller.error(
+                      init.signal?.reason ?? new Error("cancelled"),
+                    );
+                  } catch {
+                    // ignore
+                  }
+                },
+                { once: true },
+              );
+            },
+          }),
+        );
+      }
+      return new Response("unexpected", { status: 404 });
+    }) as typeof fetch;
+
+    const userAbort = new AbortController();
+    const ollamaFetch = createOllamaChatFetch({
+      contextTokensFor: () => 16_384,
+      fetchImplementation,
+      thinkingStallTimeoutMs: 120,
+    });
+    const response = await ollamaFetch(URL_V1, {
+      body: JSON.stringify({
+        messages: [{ content: "Hi", role: "user" }],
+        model: "qwen3.5:9b",
+        stream: true,
+      }),
+      method: "POST",
+      signal: userAbort.signal,
+    });
+    setTimeout(() => userAbort.abort(new Error("user stopped")), 20);
+    await assert.rejects(() => response.text(), /user stopped|cancelled/i);
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    assert.equal(chatCalls, 1);
+  }
+
+  // 2. Answer content already started streaming -> never retries
+  {
+    let chatCalls = 0;
+    const fetchImplementation = (async (input: URL | string) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/ps") {
+        return Response.json({
+          models: [{ context_length: 16_384, name: "qwen3.5:9b" }],
+        });
+      }
+      if (path === "/api/chat") {
+        chatCalls += 1;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    message: { content: "", thinking: "short thought" },
+                    model: "qwen3.5:9b",
+                  })}\n`,
+                ),
+              );
+              await new Promise((resolve) => setTimeout(resolve, 10));
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    message: { content: "Yes, " },
+                    model: "qwen3.5:9b",
+                  })}\n`,
+                ),
+              );
+              await new Promise((resolve) => setTimeout(resolve, 70));
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    message: { content: "open daily." },
+                    model: "qwen3.5:9b",
+                  })}\n${JSON.stringify({
+                    done: true,
+                    done_reason: "stop",
+                    eval_count: 4,
+                    message: { content: "" },
+                    model: "qwen3.5:9b",
+                    prompt_eval_count: 10,
+                  })}\n`,
+                ),
+              );
+              controller.close();
+            },
+          }),
+        );
+      }
+      return new Response("unexpected", { status: 404 });
+    }) as typeof fetch;
+
+    const ollamaFetch = createOllamaChatFetch({
+      contextTokensFor: () => 16_384,
+      fetchImplementation,
+      thinkingStallTimeoutMs: 35,
+    });
+    const text = await (
+      await ollamaFetch(URL_V1, {
+        body: JSON.stringify({
+          messages: [{ content: "Open?", role: "user" }],
+          model: "qwen3.5:9b",
+          stream: true,
+        }),
+        method: "POST",
+      })
+    ).text();
+    assert.equal(chatCalls, 1);
+    assert.match(text, /"content":"Yes, "/u);
+    assert.match(text, /"content":"open daily\."/u);
+  }
+
+  // 3. Thinking already disabled (reasoning_effort: "none") -> never retries
+  {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchImplementation = (async (input: URL | string, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/ps") {
+        return Response.json({
+          models: [{ context_length: 16_384, name: "qwen3.5:9b" }],
+        });
+      }
+      if (path === "/api/chat") {
+        bodies.push(
+          JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        );
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    message: { content: "", thinking: "unexpected thought" },
+                    model: "qwen3.5:9b",
+                  })}\n`,
+                ),
+              );
+              await new Promise((resolve) => setTimeout(resolve, 65));
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    message: { content: "Direct reply" },
+                    model: "qwen3.5:9b",
+                  })}\n${JSON.stringify({
+                    done: true,
+                    done_reason: "stop",
+                    eval_count: 2,
+                    message: { content: "" },
+                    model: "qwen3.5:9b",
+                    prompt_eval_count: 8,
+                  })}\n`,
+                ),
+              );
+              controller.close();
+            },
+          }),
+        );
+      }
+      return new Response("unexpected", { status: 404 });
+    }) as typeof fetch;
+
+    const ollamaFetch = createOllamaChatFetch({
+      contextTokensFor: () => 16_384,
+      fetchImplementation,
+      thinkingStallTimeoutMs: 30,
+    });
+    const text = await (
+      await ollamaFetch(URL_V1, {
+        body: JSON.stringify({
+          messages: [{ content: "Quick question", role: "user" }],
+          model: "qwen3.5:9b",
+          reasoning_effort: "none",
+          stream: true,
+        }),
+        method: "POST",
+      })
+    ).text();
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0]?.["think"], false);
+    assert.match(text, /"content":"Direct reply"/u);
+  }
+
+  // 4. Single retry cap: if the retry also emits slow thinking before answering, never retry a third time
+  {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchImplementation = (async (input: URL | string, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/ps") {
+        return Response.json({
+          models: [{ context_length: 16_384, name: "qwen3.5:9b" }],
+        });
+      }
+      if (path === "/api/chat") {
+        const attempt = bodies.length;
+        bodies.push(
+          JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        );
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              if (attempt === 0) {
+                controller.enqueue(
+                  encoder.encode(
+                    `${JSON.stringify({
+                      message: { content: "", thinking: "stalled" },
+                      model: "qwen3.5:9b",
+                    })}\n`,
+                  ),
+                );
+                init?.signal?.addEventListener(
+                  "abort",
+                  () => {
+                    try {
+                      controller.error(
+                        init.signal?.reason ?? new Error("aborted"),
+                      );
+                    } catch {
+                      // ignore
+                    }
+                  },
+                  { once: true },
+                );
+                return;
+              }
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    message: { content: "", thinking: "retry-thought" },
+                    model: "qwen3.5:9b",
+                  })}\n`,
+                ),
+              );
+              await new Promise((resolve) => setTimeout(resolve, 65));
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    message: { content: "Recovered once" },
+                    model: "qwen3.5:9b",
+                  })}\n${JSON.stringify({
+                    done: true,
+                    done_reason: "stop",
+                    eval_count: 3,
+                    message: { content: "" },
+                    model: "qwen3.5:9b",
+                    prompt_eval_count: 9,
+                  })}\n`,
+                ),
+              );
+              controller.close();
+            },
+          }),
+        );
+      }
+      return new Response("unexpected", { status: 404 });
+    }) as typeof fetch;
+
+    const ollamaFetch = createOllamaChatFetch({
+      contextTokensFor: () => 16_384,
+      fetchImplementation,
+      thinkingStallTimeoutMs: 30,
+    });
+    const text = await (
+      await ollamaFetch(URL_V1, {
+        body: JSON.stringify({
+          messages: [{ content: "Retry once", role: "user" }],
+          model: "qwen3.5:9b",
+          stream: true,
+        }),
+        method: "POST",
+      })
+    ).text();
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[0]?.["think"], undefined);
+    assert.equal(bodies[1]?.["think"], false);
+    assert.match(text, /"content":"Recovered once"/u);
+  }
+});
+
+test("standalone createOllamaChatFetch preserves extended thinking on high-effort and thinkingStallTimeoutMs: 0 requests", async () => {
+  const encoder = new TextEncoder();
+
+  const makeExtendedThinkingFetch = (bodies: Record<string, unknown>[]) =>
+    (async (input: URL | string, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/ps") {
+        return Response.json({
+          models: [{ context_length: 16_384, name: "qwen3.5:9b" }],
+        });
+      }
+      if (path === "/api/chat") {
+        bodies.push(
+          JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        );
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              for (const thought of [
+                "Tracing Python loop... ",
+                "Measuring string concatenation... ",
+                "Building O(n) alternative... ",
+              ]) {
+                if (init?.signal?.aborted) {
+                  controller.error(init.signal.reason ?? new Error("aborted"));
+                  return;
+                }
+                controller.enqueue(
+                  encoder.encode(
+                    `${JSON.stringify({
+                      message: { content: "", thinking: thought },
+                      model: "qwen3.5:9b",
+                    })}\n`,
+                  ),
+                );
+                await new Promise((resolve) => setTimeout(resolve, 30));
+              }
+              if (init?.signal?.aborted) {
+                controller.error(init.signal.reason ?? new Error("aborted"));
+                return;
+              }
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    message: { content: "Use ''.join(parts)." },
+                    model: "qwen3.5:9b",
+                  })}\n${JSON.stringify({
+                    done: true,
+                    done_reason: "stop",
+                    eval_count: 8,
+                    message: { content: "" },
+                    model: "qwen3.5:9b",
+                    prompt_eval_count: 20,
+                  })}\n`,
+                ),
+              );
+              controller.close();
+            },
+          }),
+        );
+      }
+      return new Response("unexpected", { status: 404 });
+    }) as typeof fetch;
+
+  // 1. reasoning_effort: "high" keeps think: true and does NOT arm the stall abort
+  {
+    const bodies: Record<string, unknown>[] = [];
+    const ollamaFetch = createOllamaChatFetch({
+      contextTokensFor: () => 16_384,
+      fetchImplementation: makeExtendedThinkingFetch(bodies),
+      thinkingStallTimeoutMs: 25,
+    });
+    const text = await (
+      await ollamaFetch(URL_V1, {
+        body: JSON.stringify({
+          messages: [
+            { content: "Why is this Python loop slow?", role: "user" },
+          ],
+          model: "qwen3.5:9b",
+          reasoning_effort: "high",
+          stream: true,
+        }),
+        method: "POST",
+      })
+    ).text();
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0]?.["think"], true);
+    assert.match(text, /"reasoning":"Tracing Python loop\.\.\. "/u);
+    assert.match(text, /"content":"Use ''\.join\(parts\)\."/u);
+  }
+
+  // 2. thinkingStallTimeoutMs: 0 disables stall abort cleanly
+  {
+    const bodies: Record<string, unknown>[] = [];
+    const ollamaFetch = createOllamaChatFetch({
+      contextTokensFor: () => 16_384,
+      fetchImplementation: makeExtendedThinkingFetch(bodies),
+      thinkingStallTimeoutMs: 0,
+    });
+    const text = await (
+      await ollamaFetch(URL_V1, {
+        body: JSON.stringify({
+          messages: [
+            { content: "Why is this Python loop slow?", role: "user" },
+          ],
+          model: "qwen3.5:9b",
+          stream: true,
+        }),
+        method: "POST",
+      })
+    ).text();
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0]?.["think"], undefined);
+    assert.match(text, /"reasoning":"Tracing Python loop\.\.\. "/u);
+    assert.match(text, /"content":"Use ''\.join\(parts\)\."/u);
+  }
+
+  // 3. Invalid thinkingStallTimeoutMs throws TypeError
+  for (const invalid of [-1, Number.NaN, 12.5, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () =>
+        createOllamaChatFetch({
+          contextTokensFor: () => 16_384,
+          thinkingStallTimeoutMs: invalid,
+        }),
+      TypeError,
+    );
+  }
+});

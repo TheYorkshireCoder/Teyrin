@@ -3400,3 +3400,220 @@ test("companion mobile devices get 2 dedicated slots per seat alongside computer
   });
   assert.equal(m3.status, 409);
 });
+
+test("Finding 3: GET /v1/internal/subscriptions/:subscriptionId/status enforces internal secret and reports active, grace, expired, canceled, on_hold, and refunded states", async () => {
+  const internalSecret = ["sync", "billing", "internal", "test", "secret"].join(
+    "-",
+  );
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(new URL("../schema.sql", import.meta.url), "utf8"));
+  const statement = (
+    sql: string,
+    values: readonly (number | string | null)[],
+  ): SqlStatement => ({
+    all: async <T>() => ({
+      results: db.prepare(sql).all(...values) as T[],
+    }),
+    bind: (...next) => statement(sql, next),
+    first: async <T>() =>
+      (db.prepare(sql).get(...values) as T | undefined) ?? null,
+    run: async () => ({
+      meta: { changes: Number(db.prepare(sql).run(...values).changes) },
+    }),
+  });
+  const sqlDb: SqlDatabase = {
+    batch: async (statements) => {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const results: { readonly meta: { readonly changes: number } }[] = [];
+        for (const stmt of statements) results.push(await stmt.run());
+        db.exec("COMMIT");
+        return results;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    prepare: (sql) => statement(sql, []),
+  };
+
+  // Verify billingOptionsFrom wires SYNC_BILLING_INTERNAL_SECRET cleanly.
+  const fromEnv = billingOptionsFrom({
+    DB: sqlDb,
+    DEEPINFRA_API_KEY: ["di", "internal", "test"].join("_"),
+    LICENCE_PRIVATE_KEY: privateKey
+      .export({ format: "pem", type: "pkcs8" })
+      .toString(),
+    MODEL_REQUESTS: { limit: async () => ({ success: true }) },
+    MODEL_SUPPLIERS: "deepinfra",
+    STRIPE_PRICE_PLANS: '{"price_pro":"professional"}',
+    STRIPE_SECRET_KEY: ["sk", "test", "internal"].join("_"),
+    STRIPE_TEST_MODE: "true",
+    STRIPE_WEBHOOK_SECRET: ["whsec", "test", "internal"].join("_"),
+    SYNC_BILLING_INTERNAL_SECRET: internalSecret,
+  });
+  assert.equal(fromEnv.internalSyncSecret, internalSecret);
+
+  const nowMs = START;
+  const insertSub = (id: string, status: string, paidThrough: number) => {
+    db.prepare(
+      `INSERT INTO subscriptions
+         (id, claim_hash, customer_id, plan, seats, status, paid_through, event_at)
+       VALUES (?, NULL, ?, 'professional', 1, ?, ?, ?)`,
+    ).run(id, `cus_${id}`, status, paidThrough, new Date(nowMs).toISOString());
+  };
+
+  insertSub("sub_active", "active", nowMs + 10 * DAY);
+  insertSub("sub_active_grace_20m", "active", nowMs - 20 * 60_000);
+  insertSub("sub_active_grace_expired", "active", nowMs - 14 * DAY);
+  insertSub("sub_past_due_20m", "past_due", nowMs - 20 * 60_000);
+  insertSub("sub_grace_ok", "past_due", nowMs - 5 * DAY);
+  insertSub("sub_grace_expired", "past_due", nowMs - 15 * DAY);
+  insertSub("sub_canceled", "canceled", nowMs + 10 * DAY);
+  insertSub("sub_on_hold", "on_hold", nowMs + 10 * DAY);
+  insertSub("sub_paused", "paused", nowMs + 10 * DAY);
+  insertSub("sub_status_expired", "expired", nowMs + 10 * DAY);
+  insertSub("sub_refunded", "active", nowMs + 10 * DAY);
+  db.prepare(
+    `INSERT INTO revoked_subscriptions (subscription_id, revoked_through, reason, revoked_at)
+     VALUES ('sub_refunded', ?, 'refund', ?)`,
+  ).run(nowMs + 10 * DAY, nowMs);
+
+  // 1. Unconfigured internalSyncSecret fails closed with 404.
+  const unconfiguredHandler = createBillingHandler({
+    database: sqlDb,
+    licencePrivateKey: privateKey,
+    now: () => nowMs,
+    pricePlans: {},
+    stripeSecretKey: ["sk", "test", "internal"].join("_"),
+    stripeWebhookSecret: SECRET,
+    testMode: true,
+  });
+  const unconfiguredRes = await unconfiguredHandler(
+    new Request(
+      "https://billing.example/v1/internal/subscriptions/sub_active/status",
+      {
+        headers: { Authorization: `Bearer ${internalSecret}` },
+        method: "GET",
+      },
+    ),
+  );
+  assert.equal(unconfiguredRes.status, 404);
+
+  // 2. Configured secret rejects missing/wrong Authorization header with 401.
+  const handler = createBillingHandler({
+    database: sqlDb,
+    internalSyncSecret: internalSecret,
+    licencePrivateKey: privateKey,
+    now: () => nowMs,
+    pricePlans: {},
+    stripeSecretKey: ["sk", "test", "internal"].join("_"),
+    stripeWebhookSecret: SECRET,
+    testMode: true,
+  });
+  const check = async (subId: string, token?: string) => {
+    const res = await handler(
+      new Request(
+        `https://billing.example/v1/internal/subscriptions/${encodeURIComponent(subId)}/status`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          method: "GET",
+        },
+      ),
+    );
+    return {
+      body: (await res.json()) as {
+        active: boolean;
+        inGrace: boolean;
+        paidThrough: number;
+        plan: string | null;
+        revoked: boolean;
+        status: string;
+        subscriptionId: string;
+      },
+      status: res.status,
+    };
+  };
+
+  assert.equal((await check("sub_active")).status, 401);
+  assert.equal((await check("sub_active", "wrong-secret")).status, 401);
+
+  // 3. Unknown subscription returns 404 with active: false.
+  const missing = await check("sub_unknown", internalSecret);
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.active, false);
+
+  // 4. Active subscription -> active: true, inGrace: false, revoked: false.
+  const activeRes = await check("sub_active", internalSecret);
+  assert.equal(activeRes.status, 200);
+  assert.deepEqual(activeRes.body, {
+    active: true,
+    inGrace: false,
+    paidThrough: nowMs + 10 * DAY,
+    plan: "professional",
+    revoked: false,
+    status: "active",
+    subscriptionId: "sub_active",
+  });
+
+  // 5. Finding 4: active status 20 minutes after paidThrough stays active within 14-day renewal grace!
+  const activeGrace20m = await check("sub_active_grace_20m", internalSecret);
+  assert.equal(activeGrace20m.status, 200);
+  assert.equal(activeGrace20m.body.active, true);
+  assert.equal(activeGrace20m.body.inGrace, true);
+  assert.equal(activeGrace20m.body.revoked, false);
+  assert.equal(activeGrace20m.body.status, "active");
+
+  // 5b. Active status once the 14-day renewal grace expires -> active: false, inGrace: false!
+  const activeGraceExp = await check(
+    "sub_active_grace_expired",
+    internalSecret,
+  );
+  assert.equal(activeGraceExp.status, 200);
+  assert.equal(activeGraceExp.body.active, false);
+  assert.equal(activeGraceExp.body.inGrace, false);
+  assert.equal(activeGraceExp.body.revoked, false);
+
+  // 6. past_due 20 min and 5 days after paidThrough -> active: true, inGrace: true!
+  const pastDue20m = await check("sub_past_due_20m", internalSecret);
+  assert.equal(pastDue20m.status, 200);
+  assert.equal(pastDue20m.body.active, true);
+  assert.equal(pastDue20m.body.inGrace, true);
+  assert.equal(pastDue20m.body.revoked, false);
+  assert.equal(pastDue20m.body.status, "past_due");
+
+  const graceOkRes = await check("sub_grace_ok", internalSecret);
+  assert.equal(graceOkRes.status, 200);
+  assert.equal(graceOkRes.body.active, true);
+  assert.equal(graceOkRes.body.inGrace, true);
+  assert.equal(graceOkRes.body.revoked, false);
+  assert.equal(graceOkRes.body.status, "past_due");
+
+  // 7. past_due past 14-day grace -> active: false, inGrace: false!
+  const graceExpRes = await check("sub_grace_expired", internalSecret);
+  assert.equal(graceExpRes.status, 200);
+  assert.equal(graceExpRes.body.active, false);
+  assert.equal(graceExpRes.body.inGrace, false);
+
+  // 8. canceled -> active: false immediately!
+  const canceledRes = await check("sub_canceled", internalSecret);
+  assert.equal(canceledRes.status, 200);
+  assert.equal(canceledRes.body.active, false);
+  assert.equal(canceledRes.body.inGrace, false);
+  assert.equal(canceledRes.body.status, "canceled");
+
+  // 9. on_hold, paused, and expired -> active: false immediately!
+  for (const endedSub of ["sub_on_hold", "sub_paused", "sub_status_expired"]) {
+    const res = await check(endedSub, internalSecret);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.active, false);
+    assert.equal(res.body.inGrace, false);
+  }
+
+  // 10. Refunded/revoked -> active: false, revoked: true (even if status row says active)!
+  const refundedRes = await check("sub_refunded", internalSecret);
+  assert.equal(refundedRes.status, 200);
+  assert.equal(refundedRes.body.active, false);
+  assert.equal(refundedRes.body.inGrace, false);
+  assert.equal(refundedRes.body.revoked, true);
+});

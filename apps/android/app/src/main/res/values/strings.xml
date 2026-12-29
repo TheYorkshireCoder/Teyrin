@@ -2,4 +2,10 @@
     <string name="app_name">Teyrin</string>
     <string name="tile_ask_teyrin">Ask Teyrin</string>
     <string name="widget_description">Quick-ask Teyrin, view pending approvals, and read your latest briefing.</string>
+    <string name="shortcut_new_chat_short">New Chat</string>
+    <string name="shortcut_new_chat_long">Start a new chat with Teyrin</string>
+    <string name="shortcut_voice_short">Voice Chat</string>
+    <string name="shortcut_voice_long">Start a hands-free voice chat</string>
+    <string name="shortcut_camera_short">Camera Ask</string>
+    <string name="shortcut_camera_long">Take a photo and ask Teyrin</string>
 </resources>

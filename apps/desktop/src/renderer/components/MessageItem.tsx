@@ -1144,27 +1144,40 @@ export const MessageItem = memo(function MessageItem({
     body.scrollTop = body.scrollHeight;
   }, [message.streaming, message.toolSteps?.length]);
 
-  const { citationLabels, citationTitles } = useMemo(() => {
+  const { citationLabels, citationLocators, citationTitles } = useMemo(() => {
     if (!message.citations || message.citations.length === 0) {
-      return { citationLabels: undefined, citationTitles: undefined };
+      return {
+        citationLabels: undefined,
+        citationLocators: undefined,
+        citationTitles: undefined,
+      };
     }
     const labels: Record<string, string> = {};
+    const locators: Record<string, string> = {};
     const titles: Record<string, string> = {};
     message.citations.forEach((cite, idx) => {
       const chip = `[${idx + 1}]`;
       const title = citationTitleLabel(cite);
+      const locator = cite.locator;
       const citeKey = `cite-${idx + 1}`;
       const numKey = String(idx + 1);
       if (cite.id) {
         labels[cite.id] = chip;
+        locators[cite.id] = locator;
         titles[cite.id] = title;
       }
       labels[citeKey] = chip;
+      locators[citeKey] = locator;
       titles[citeKey] = title;
       labels[numKey] = chip;
+      locators[numKey] = locator;
       titles[numKey] = title;
     });
-    return { citationLabels: labels, citationTitles: titles };
+    return {
+      citationLabels: labels,
+      citationLocators: locators,
+      citationTitles: titles,
+    };
   }, [message.citations]);
 
   function handleCopy() {
@@ -1493,6 +1506,7 @@ export const MessageItem = memo(function MessageItem({
         >
           <MarkdownContent
             citationLabels={citationLabels}
+            citationLocators={citationLocators}
             citationTitles={citationTitles}
             content={shownContent}
             onAskAboutSelection={onAskAboutSelection}

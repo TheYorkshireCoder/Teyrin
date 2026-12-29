@@ -1445,3 +1445,90 @@ test("Round 10 Decisions gate: durable pre-execution claim blocks second instanc
     rmSync(dir, { force: true, recursive: true });
   }
 });
+
+test("Chief of Staff idle copy is calm, uses proper singular/plural, and omits $0.00 spend", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-cos-idle-copy-"));
+  const localState = new LocalStateStore({
+    databasePath: join(dir, "state.sqlite"),
+    keyProvider: {
+      getProfileKey: () => ({ key: Buffer.alloc(32, 13), keyId: "cos-idle" }),
+    },
+    profileId: "cos-idle",
+  });
+  const repo = new FounderStateRepository(localState, {
+    tenantId: "t_idle",
+    userId: "u_idle",
+    workspaceId: "w_idle",
+  });
+  try {
+    // 1. Fresh/idle workspace with no mailboxes, no specialists, commitments off
+    const idleService = new PersistentAgentsServiceV1({
+      founderState: repo,
+      hasGoogleWorkspaceConnected: () => false,
+      hasMicrosoftWorkspaceConnected: () => false,
+    });
+    const idleBrief = await idleService.chiefOfStaffReview();
+    assert.equal(idleBrief.headline, "Ready when you are.");
+    assert.equal(
+      idleBrief.summary,
+      "Tap Brief me for an overview, or add a scheduled briefing with +.",
+    );
+    assert.doesNotMatch(idleBrief.headline ?? "", /Checks have not run/iu);
+    assert.doesNotMatch(idleBrief.summary, /\(s\)|\$0\.00/u);
+
+    // 2. Single active specialist across 1 project with 1 unread item and $0 spend -> proper singular, no $0.00
+    const singleService = new PersistentAgentsServiceV1({
+      founderState: repo,
+      getProactiveState: () => ({
+        activeItems: [],
+        auditTrail: [],
+        config: {
+          enabled: false,
+          intervalMinutes: 30,
+          monitors: {
+            calendar: false,
+            commitments: false,
+            email: false,
+            github: false,
+            watchedUrls: [],
+          },
+          paused: false,
+          quietHoursEnabled: false,
+          quietHoursEnd: "08:00",
+          quietHoursStart: "22:00",
+        },
+        items: [],
+        lastRun: null,
+        recentRuns: [],
+        unreadCount: 1,
+      }),
+    });
+    singleService.create({
+      assignedProjectIds: ["proj_1"],
+      name: "Inbox Helper",
+      roleTemplate: "personal_assistant",
+    });
+    const singleBrief = await singleService.chiefOfStaffReview();
+    assert.equal(
+      singleBrief.summary,
+      "1 active specialist across 1 assigned project; 1 unread inbox item.",
+    );
+    assert.doesNotMatch(singleBrief.summary, /\(s\)|\$0\.00/u);
+
+    // 3. Multiple specialists & projects -> proper plural
+    singleService.create({
+      assignedProjectIds: ["proj_2"],
+      name: "Engineering Lead",
+      roleTemplate: "engineering_lead",
+    });
+    const pluralBrief = await singleService.chiefOfStaffReview();
+    assert.equal(
+      pluralBrief.summary,
+      "2 active specialists across 2 assigned projects; 1 unread inbox item.",
+    );
+    assert.doesNotMatch(pluralBrief.summary, /\(s\)/u);
+  } finally {
+    localState.close();
+    rmSync(dir, { force: true, recursive: true });
+  }
+});

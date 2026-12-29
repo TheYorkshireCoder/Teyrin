@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -36,6 +37,45 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
     public var knownRecordRevisions: [String: Int]
     public var pushedDigests: [String: String]
     public var preferCloudChat: Bool
+    public var cloudWebSearchEnabled: Bool
+    public var storeSubscriptionOrigin: String?
+    public var storeProductId: String?
+    public var consumptionConsent: Bool
+    /// Server-confirmed Apple refund-usage consent when an Apple subscription is active.
+    public var confirmedConsumptionConsent: Bool?
+    /// Non-nil when a consent toggle change has not yet been confirmed by `POST /v1/store/apple/consumption-consent`.
+    public var pendingConsumptionConsent: Bool?
+    /// Conversations that have touched Google Workspace data are permanently locked to
+    /// zero-retention Teyrin models (`providerId == "teyrin"` ONLY) and excluded from E2EE Cloud Sync pushes.
+    public var googleWorkspaceIsolatedConversationIds: Set<String>
+    /// Paid-plan opt-in toggle for Kokoro neural TTS (`POST /v1/audio/speech`).
+    /// Strictly off on Free tier and automatically disabled in Incognito chats.
+    public var enhancedCloudVoiceEnabled: Bool
+    /// Latest APNs device token hex captured by `AppDelegate` for zero-content push wakeups.
+    public var apnsDeviceTokenHex: String?
+    /// Persisted random 32-byte Keychain secret used to derive `X-Teyrin-Owner-Id`
+    /// before a Cloud Sync Recovery Key is configured.
+    public var ownerSecretHex: String
+    /// Sticky owner ID preserved across Cloud Sync off/on toggles so disabling sync
+    /// never strands connectors, briefings, or push devices under a different owner ID.
+    public var pinnedOwnerId: String?
+    /// Tracks whether `recoveryKey` has been shared with or joined from another device.
+    /// Starts `false` when auto-created at purchase (`ensureRecoveryKeyBeforePurchase`)
+    /// or newly generated locally before joining/syncing another device, so joining a
+    /// computer's vault safely migrates this phone's connectors, approvals, briefings,
+    /// and push devices. Flips to `true` once the phone joins/imports an existing vault,
+    /// restores a shared key, or syncs with another device — after which leaving/switching
+    /// vaults never silently steals connectors away from the other devices.
+    public var isRecoveryKeySharedWithOtherDevices: Bool
+    /// Stable UUID sent as StoreKit 2 `.appAccountToken(uuid)` and to `/v1/store/apple/*`.
+    public var storeAccountToken: String
+    /// Persisted random 32-byte Keychain secret sent as `accountSecret` to billing
+    /// (never embedded inside the receipt) when no Recovery Key is configured.
+    public var storeAccountSecret: String
+
+    public static func generateRandomSecretHex() -> String {
+        SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).hex }
+    }
 
     public init(
         deviceId: String = UUID().uuidString.lowercased(),
@@ -57,7 +97,21 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
         suppressedSyncedProviderDigests: [String: String] = [:],
         knownRecordRevisions: [String: Int] = [:],
         pushedDigests: [String: String] = [:],
-        preferCloudChat: Bool = false
+        preferCloudChat: Bool = false,
+        cloudWebSearchEnabled: Bool = true,
+        storeSubscriptionOrigin: String? = nil,
+        storeProductId: String? = nil,
+        consumptionConsent: Bool = false,
+        confirmedConsumptionConsent: Bool? = nil,
+        pendingConsumptionConsent: Bool? = nil,
+        googleWorkspaceIsolatedConversationIds: Set<String> = [],
+        enhancedCloudVoiceEnabled: Bool = false,
+        apnsDeviceTokenHex: String? = nil,
+        ownerSecretHex: String = CloudAccountVault.generateRandomSecretHex(),
+        pinnedOwnerId: String? = nil,
+        isRecoveryKeySharedWithOtherDevices: Bool? = nil,
+        storeAccountToken: String = UUID().uuidString.lowercased(),
+        storeAccountSecret: String = CloudAccountVault.generateRandomSecretHex()
     ) {
         self.deviceId = deviceId
         self.billingUrl = billingUrl
@@ -79,6 +133,22 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
         self.knownRecordRevisions = knownRecordRevisions
         self.pushedDigests = pushedDigests
         self.preferCloudChat = preferCloudChat
+        self.cloudWebSearchEnabled = cloudWebSearchEnabled
+        self.storeSubscriptionOrigin = storeSubscriptionOrigin
+        self.storeProductId = storeProductId
+        self.consumptionConsent = consumptionConsent
+        self.confirmedConsumptionConsent = confirmedConsumptionConsent
+        self.pendingConsumptionConsent = pendingConsumptionConsent
+        self.googleWorkspaceIsolatedConversationIds = googleWorkspaceIsolatedConversationIds
+        self.enhancedCloudVoiceEnabled = enhancedCloudVoiceEnabled
+        self.apnsDeviceTokenHex = apnsDeviceTokenHex
+        self.ownerSecretHex = ownerSecretHex.isEmpty ? Self.generateRandomSecretHex() : ownerSecretHex
+        let cleanPinned = pinnedOwnerId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.pinnedOwnerId = (cleanPinned?.isEmpty == false) ? cleanPinned : nil
+        let hasInitialKey = !(recoveryKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        self.isRecoveryKeySharedWithOtherDevices = isRecoveryKeySharedWithOtherDevices ?? hasInitialKey
+        self.storeAccountToken = storeAccountToken.isEmpty ? UUID().uuidString.lowercased() : storeAccountToken.lowercased()
+        self.storeAccountSecret = storeAccountSecret.isEmpty ? Self.generateRandomSecretHex() : storeAccountSecret
     }
 
     public init(from decoder: Decoder) throws {
@@ -103,6 +173,92 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
         knownRecordRevisions = try c.decodeIfPresent([String: Int].self, forKey: .knownRecordRevisions) ?? [:]
         pushedDigests = try c.decodeIfPresent([String: String].self, forKey: .pushedDigests) ?? [:]
         preferCloudChat = try c.decodeIfPresent(Bool.self, forKey: .preferCloudChat) ?? false
+        cloudWebSearchEnabled = try c.decodeIfPresent(Bool.self, forKey: .cloudWebSearchEnabled) ?? true
+        storeSubscriptionOrigin = try c.decodeIfPresent(String.self, forKey: .storeSubscriptionOrigin)
+        storeProductId = try c.decodeIfPresent(String.self, forKey: .storeProductId)
+        consumptionConsent = try c.decodeIfPresent(Bool.self, forKey: .consumptionConsent) ?? false
+        confirmedConsumptionConsent = try c.decodeIfPresent(Bool.self, forKey: .confirmedConsumptionConsent)
+        pendingConsumptionConsent = try c.decodeIfPresent(Bool.self, forKey: .pendingConsumptionConsent)
+        googleWorkspaceIsolatedConversationIds = try c.decodeIfPresent(Set<String>.self, forKey: .googleWorkspaceIsolatedConversationIds) ?? []
+        enhancedCloudVoiceEnabled = try c.decodeIfPresent(Bool.self, forKey: .enhancedCloudVoiceEnabled) ?? false
+        apnsDeviceTokenHex = try c.decodeIfPresent(String.self, forKey: .apnsDeviceTokenHex)
+        let decodedOwnerSecret = try c.decodeIfPresent(String.self, forKey: .ownerSecretHex)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        ownerSecretHex = (decodedOwnerSecret?.isEmpty == false) ? decodedOwnerSecret! : Self.generateRandomSecretHex()
+        let decodedPinnedOwner = try c.decodeIfPresent(String.self, forKey: .pinnedOwnerId)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        pinnedOwnerId = (decodedPinnedOwner?.isEmpty == false) ? decodedPinnedOwner : nil
+        let hasDecodedKey = !(recoveryKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        isRecoveryKeySharedWithOtherDevices = try c.decodeIfPresent(Bool.self, forKey: .isRecoveryKeySharedWithOtherDevices) ?? hasDecodedKey
+        let decodedStoreToken = try c.decodeIfPresent(String.self, forKey: .storeAccountToken)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        storeAccountToken = (decodedStoreToken?.isEmpty == false) ? decodedStoreToken! : UUID().uuidString.lowercased()
+        let decodedStoreSecret = try c.decodeIfPresent(String.self, forKey: .storeAccountSecret)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        storeAccountSecret = (decodedStoreSecret?.isEmpty == false) ? decodedStoreSecret! : Self.generateRandomSecretHex()
+    }
+
+    public static func ownerId(forRecoveryKey rawKey: String) -> String {
+        let cleanKey = rawKey
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+        return CloudSyncCrypto.sha256Hex("teyrin-owner-v1:\(cleanKey)")
+    }
+
+    public static func storeAccountSecret(forRecoveryKey rawKey: String) -> String {
+        let cleanKey = rawKey
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+        return CloudSyncCrypto.sha256Hex("teyrin-store-account-secret-v1:\(cleanKey)")
+    }
+
+    /// Stable personal 64-hex `X-Teyrin-Owner-Id` header value for all `services/sync`
+    /// connector, briefing, and push requests. Derived from the owner's Recovery Key
+    /// when configured (so Mac + iPhone share one private scope while Team colleagues
+    /// stay strictly isolated), kept sticky via `pinnedOwnerId` if sync is toggled off,
+    /// or derived from the persisted 32-byte Keychain secret before sync is set up.
+    public var derivedOwnerId: String {
+        let cleanKey = (recoveryKey ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+        if !cleanKey.isEmpty {
+            return CloudSyncCrypto.sha256Hex("teyrin-owner-v1:\(cleanKey)")
+        }
+        if let pinned = pinnedOwnerId?.trimmingCharacters(in: .whitespacesAndNewlines), !pinned.isEmpty {
+            return pinned
+        }
+        return CloudSyncCrypto.sha256Hex(ownerSecretHex)
+    }
+
+    /// High-entropy secret binding App Store purchases to this owner's account
+    /// (never placed inside the StoreKit receipt). Derived deterministically from the
+    /// E2EE Recovery Key when present so the owner's second phone matches automatically.
+    public var effectiveStoreAccountSecret: String {
+        let cleanKey = (recoveryKey ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+        if !cleanKey.isEmpty {
+            return CloudSyncCrypto.sha256Hex("teyrin-store-account-secret-v1:\(cleanKey)")
+        }
+        return storeAccountSecret
+    }
+
+    public var storeAccountUUID: UUID? {
+        UUID(uuidString: storeAccountToken)
+    }
+
+    public var hasPaidTeyrinPlan: Bool {
+        guard let lic = licenceToken, !lic.isEmpty else { return false }
+        let normalizedPlan = (planId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !normalizedPlan.isEmpty && normalizedPlan != "free"
+    }
+
+    /// True ONLY for paid Teyrin plans that include hosted AI media allowance
+    /// (`Plus`/`professional`, `pro`, `max`, `team`, `business` — excludes `free` and sync-only `cloud_sync`).
+    public var hasPaidAiMediaPlan: Bool {
+        guard hasPaidTeyrinPlan else { return false }
+        let normalizedPlan = (planId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalizedPlan != "cloud_sync"
     }
 
     public var hasAnyDirectAi: Bool {
@@ -261,6 +417,12 @@ public struct KeychainStore: CredentialStore {
            let data = result as? Data,
            let decoded = try? JSONDecoder().decode(CloudAccountVault.self, from: data)
         {
+            // Persist newly generated identity fields once when migrating older Keychain records.
+            if let rawObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               rawObj["ownerSecretHex"] == nil || rawObj["storeAccountToken"] == nil || rawObj["storeAccountSecret"] == nil || rawObj["isRecoveryKeySharedWithOtherDevices"] == nil
+            {
+                try? saveCloudAccount(decoded)
+            }
             return decoded
         }
         let fresh = CloudAccountVault()

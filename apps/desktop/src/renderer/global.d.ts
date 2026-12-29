@@ -3301,6 +3301,7 @@ declare global {
             readonly prompt: string;
             readonly researchProviderId?:
               | "auto"
+              | "brave"
               | "duckduckgo"
               | "firecrawl"
               | "openrouter"
@@ -3810,13 +3811,23 @@ declare global {
       readonly webResearch: {
         readonly get: () => Promise<{
           readonly configuredProfiles: readonly (
-            "firecrawl" | "openrouter" | "perplexity" | "tavily"
+            | "brave"
+            | "duckduckgo"
+            | "firecrawl"
+            | "openrouter"
+            | "perplexity"
+            | "tavily"
           )[];
           readonly preference: "ask" | "automatic" | "off";
         }>;
         readonly set: (preference: "ask" | "automatic" | "off") => Promise<{
           readonly configuredProfiles: readonly (
-            "firecrawl" | "openrouter" | "perplexity" | "tavily"
+            | "brave"
+            | "duckduckgo"
+            | "firecrawl"
+            | "openrouter"
+            | "perplexity"
+            | "tavily"
           )[];
           readonly preference: "ask" | "automatic" | "off";
         }>;
@@ -4106,6 +4117,9 @@ declare global {
         }) => Promise<FounderProviderStateView>;
         readonly configureDeepSeek: () => Promise<FounderProviderStateView>;
         readonly configureOpenRouter: () => Promise<FounderProviderStateView>;
+        readonly configureResearchBrave: () => Promise<{
+          readonly configured: boolean;
+        }>;
         readonly configureResearchPerplexity: () => Promise<{
           readonly configured: boolean;
         }>;
@@ -5067,5 +5081,70 @@ declare global {
     readonly spentTodayUsdCents: number;
     readonly summary: string;
     readonly usedAiSynthesis?: boolean;
+  }
+
+  type CloudBriefingScheduleKindView = "daily" | "weekdays" | "weekly";
+
+  interface CloudBriefingRecordView {
+    readonly createdAt?: string;
+    readonly dayOfWeek?: number | null;
+    readonly enabled: boolean;
+    readonly hourUtc: number;
+    readonly id: string;
+    readonly includeConnectorIds: readonly string[];
+    readonly includeWeather: boolean;
+    readonly lastRunAt?: string | null;
+    readonly localHour?: number;
+    readonly localMinute?: number;
+    readonly minuteUtc: number;
+    readonly nextRunAt?: string | null;
+    readonly pausedReason?: string | null;
+    readonly promptTemplate?: string | null;
+    readonly scheduleKind: CloudBriefingScheduleKindView;
+    readonly timezone?: string;
+    readonly title: string;
+    readonly updatedAt?: string;
+    readonly weatherLocation?: string | null;
+  }
+
+  interface CloudBriefingSaveInputView {
+    readonly dayOfWeek?: number | null;
+    readonly enabled?: boolean;
+    readonly hourUtc?: number;
+    readonly id?: string;
+    readonly includeConnectorIds?: readonly string[];
+    readonly includeWeather?: boolean;
+    readonly localHour?: number;
+    readonly localMinute?: number;
+    readonly minuteUtc?: number;
+    readonly promptTemplate?: string | null;
+    readonly scheduleKind: CloudBriefingScheduleKindView;
+    readonly timezone?: string;
+    readonly title: string;
+    readonly weatherLocation?: string | null;
+  }
+
+  interface CloudBriefingRunRecordView {
+    readonly briefingId: string;
+    readonly contentMarkdown: string;
+    readonly createdAt: string;
+    readonly expiresAt: string;
+    readonly runId: string;
+    readonly status: "completed" | "failed" | "partial" | "skipped";
+    readonly title: string;
+  }
+
+  interface CloudBriefingPushSummaryView {
+    readonly configured?: boolean;
+    readonly failed: number;
+    readonly sent: number;
+    readonly skippedQuietHours: number;
+  }
+
+  interface CloudBriefingsListStateView {
+    readonly available: boolean;
+    readonly briefings: readonly CloudBriefingRecordView[];
+    readonly error?: string;
+    readonly hasPaidPlan: boolean;
   }
 }

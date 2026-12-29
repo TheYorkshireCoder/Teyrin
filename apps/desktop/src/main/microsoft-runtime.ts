@@ -4,6 +4,11 @@ import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
+  getDesktopCloudConnectorTokenAuthority,
+  type CloudConnectorTokenAuthorityV1,
+} from "./cloud-connector-token-vault.js";
+import type { CloudConnectorOAuthBundleV1 } from "./cloud-connector-promotion.js";
+import {
   DEFAULT_MICROSOFT_TENANT_MODE,
   isConsumersOnlyMicrosoftTenant,
   normalizeMicrosoftTenantId,
@@ -12,6 +17,10 @@ import {
   supportsPersonalMicrosoftAccounts,
   type MicrosoftTenantModeV1,
 } from "./connector-auth.js";
+import {
+  createCloudAwareMicrosoftFetch,
+  extractMicrosoftTenantIdFromTokenEndpoint,
+} from "./microsoft-cloud-token-broker.js";
 import type {
   MicrosoftConfigurationInput,
   MicrosoftDesktopState,
@@ -37,6 +46,7 @@ import type { CanonicalScopeV2 } from "@teyrin/contracts" with {
   "resolution-mode": "import",
 };
 import type {
+  FetchImplementation,
   MicrosoftLiveClientV1,
   SecretBroker,
 } from "@teyrin/microsoft-connector" with {
@@ -55,15 +65,19 @@ interface PendingFlow {
 
 type MicrosoftLiveClientCtor = new (options: {
   readonly accessToken: (requestedScopes: readonly string[]) => Promise<string>;
+  readonly fetchImplementation?: FetchImplementation;
 }) => MicrosoftLiveClientV1;
 
 export class MicrosoftDesktopRuntime {
+  readonly #cloudTokenAuthority: CloudConnectorTokenAuthorityV1;
   readonly #connector: Awaited<ReturnType<typeof createConnector>>["connector"];
   readonly #evidence: MicrosoftEvidenceWorkspace;
   readonly #liveClientCtor: MicrosoftLiveClientCtor;
   readonly #liveClients = new Map<string, MicrosoftLiveClientV1>();
   readonly #scope: CanonicalScopeV2;
   readonly #secretBroker: SecretBroker;
+  readonly #secretDirectory: string;
+  readonly #secretBinding?: string;
   readonly #statePath: string;
   #closed = false;
   #configuration?: MicrosoftConfigurationInput;
@@ -78,6 +92,9 @@ export class MicrosoftDesktopRuntime {
     statePath: string,
     state: MicrosoftRuntimeState,
     scope: CanonicalScopeV2,
+    secretDirectory: string,
+    cloudTokenAuthority: CloudConnectorTokenAuthorityV1,
+    secretBinding?: string,
     localState?: { close(): void },
   ) {
     this.#connector = connector;
@@ -86,6 +103,9 @@ export class MicrosoftDesktopRuntime {
     this.#evidence = evidence;
     this.#statePath = statePath;
     this.#scope = scope;
+    this.#secretDirectory = secretDirectory;
+    this.#cloudTokenAuthority = cloudTokenAuthority;
+    this.#secretBinding = secretBinding;
     this.#configuration = state.configuration;
     this.#localState = localState;
   }
@@ -93,6 +113,7 @@ export class MicrosoftDesktopRuntime {
   static async create(
     userDataDirectory: string,
     scope: CanonicalScopeV2,
+    cloudTokenAuthority: CloudConnectorTokenAuthorityV1 = getDesktopCloudConnectorTokenAuthority(),
   ): Promise<MicrosoftDesktopRuntime> {
     requireMicrosoftStateEncryption(safeStorage);
     const secureDirectory =
@@ -105,6 +126,7 @@ export class MicrosoftDesktopRuntime {
       userDataDirectory,
       state.connections,
       scope,
+      cloudTokenAuthority,
     );
     const { MicrosoftEvidenceWorkspace } =
       await import("@teyrin/microsoft-evidence");
@@ -128,6 +150,20 @@ export class MicrosoftDesktopRuntime {
       localState: evidenceRepository,
       scope,
     });
+    const secretDirectory =
+      scope.workspaceId === "founder_workspace"
+        ? join(userDataDirectory, "secure", "microsoft")
+        : join(
+            userDataDirectory,
+            "secure",
+            "workspaces",
+            scope.workspaceId,
+            "microsoft",
+          );
+    const secretBinding =
+      scope.workspaceId === "founder_workspace"
+        ? undefined
+        : `${scope.tenantId}:${scope.userId}:${scope.workspaceId}`;
     const runtime = new MicrosoftDesktopRuntime(
       connector,
       secretBroker,
@@ -136,9 +172,240 @@ export class MicrosoftDesktopRuntime {
       statePath,
       state,
       scope,
+      secretDirectory,
+      cloudTokenAuthority,
+      secretBinding,
       localState,
     );
     return runtime;
+  }
+
+  /**
+   * Main-process-only helper for explicit Phase B cloud connector promotion.
+   * Issues a fresh Microsoft access token and reads the latest stored OAuth
+   * refresh bundle from OS-encrypted storage. Never exposed to the renderer.
+   */
+  async exportCloudConnectorCredential(): Promise<
+    | {
+        readonly displayName: string;
+        readonly oauthBundle: {
+          readonly accessToken: string;
+          readonly clientId?: string;
+          readonly expiresAt?: string;
+          readonly refreshToken?: string;
+          readonly scope?: string;
+          readonly tokenEndpoint?: string;
+        };
+      }
+    | undefined
+  > {
+    if (this.#closed) return undefined;
+    const connection = this.#connector
+      .listConnections(this.#scope)
+      .find(
+        (candidate) =>
+          candidate.status === "connected" &&
+          this.#connector.health(this.#scope, candidate.id).status ===
+            "connected",
+      );
+    if (!connection) return undefined;
+
+    const readStoredMeta = async (): Promise<
+      | {
+          readonly clientId: string;
+          readonly grantedScopes: readonly string[];
+          readonly refreshToken: string;
+          readonly tenantId: string;
+        }
+      | undefined
+    > => {
+      try {
+        if (!safeStorage.isEncryptionAvailable()) return undefined;
+        const raw = await readFile(
+          join(this.#secretDirectory, `${connection.id}.credential.json`),
+          "utf8",
+        );
+        const envelope = JSON.parse(raw) as unknown;
+        if (
+          !isRecord(envelope) ||
+          envelope["version"] !== 1 ||
+          envelope["algorithm"] !== "os-secure-storage" ||
+          typeof envelope["ciphertext"] !== "string"
+        ) {
+          return undefined;
+        }
+        const payload = JSON.parse(
+          safeStorage.decryptString(
+            Buffer.from(envelope["ciphertext"], "base64"),
+          ),
+        ) as unknown;
+        if (
+          !isRecord(payload) ||
+          typeof payload["clientId"] !== "string" ||
+          typeof payload["tenantId"] !== "string" ||
+          typeof payload["refreshToken"] !== "string" ||
+          !Array.isArray(payload["grantedScopes"]) ||
+          !payload["grantedScopes"].every((s) => typeof s === "string")
+        ) {
+          return undefined;
+        }
+        if (
+          this.#secretBinding !== undefined &&
+          payload["binding"] !== this.#secretBinding
+        ) {
+          return undefined;
+        }
+        return {
+          clientId: payload["clientId"],
+          grantedScopes: payload["grantedScopes"] as readonly string[],
+          refreshToken: payload["refreshToken"],
+          tenantId: payload["tenantId"],
+        };
+      } catch {
+        return undefined;
+      }
+    };
+
+    const initialMeta = await readStoredMeta();
+    const requestedScopes =
+      initialMeta && initialMeta.grantedScopes.length > 0
+        ? initialMeta.grantedScopes.filter((s) => s !== "offline_access")
+        : ["User.Read"];
+    const minted = await this.#secretBroker.issueMicrosoftAccessToken({
+      connectionId: connection.id,
+      requestedScopes:
+        requestedScopes.length > 0 ? requestedScopes : ["User.Read"],
+    });
+    // Re-read after token minting so if Entra ID rotated the refresh token we
+    // promote the newest valid refresh token to the Single-Authority Cloud Vault.
+    const latestMeta = (await readStoredMeta()) ?? initialMeta;
+    const identity = connection.userPrincipalName || connection.displayName;
+    return {
+      displayName: identity ? `Microsoft 365 (${identity})` : "Microsoft 365",
+      oauthBundle: {
+        accessToken: minted.accessToken,
+        ...(latestMeta?.clientId ? { clientId: latestMeta.clientId } : {}),
+        ...(minted.expiresAt ? { expiresAt: minted.expiresAt } : {}),
+        ...(latestMeta?.refreshToken
+          ? { refreshToken: latestMeta.refreshToken }
+          : {}),
+        ...(latestMeta?.grantedScopes.length
+          ? { scope: latestMeta.grantedScopes.join(" ") }
+          : {}),
+        ...(latestMeta?.tenantId
+          ? {
+              tokenEndpoint: `https://login.microsoftonline.com/${latestMeta.tenantId}/oauth2/v2.0/token`,
+            }
+          : {}),
+      },
+    };
+  }
+
+  /**
+   * Main-process-only helper for Finding 4 `/demote` handback.
+   * Writes the latest rotated refresh token returned by Teyrin Cloud straight
+   * back into OS `safeStorage` BEFORE the promoted flag is cleared so Desktop
+   * continues refreshing locally without forcing re-sign-in.
+   */
+  async importHandedBackOAuthBundle(
+    oauthBundle: CloudConnectorOAuthBundleV1,
+  ): Promise<boolean> {
+    if (this.#closed) return false;
+    const nextRefreshToken = oauthBundle.refreshToken?.trim();
+    if (!nextRefreshToken) return false;
+    const connection = this.#connector
+      .listConnections(this.#scope)
+      .find(
+        (candidate) =>
+          candidate.status === "connected" ||
+          candidate.status === "needs_reauthorisation",
+      );
+    if (!connection) return false;
+    const existingMeta = await this.#readStoredCredentialMeta(connection.id);
+    const clientId =
+      oauthBundle.clientId?.trim() || existingMeta?.clientId || "";
+    const tenantId =
+      extractMicrosoftTenantIdFromTokenEndpoint(oauthBundle.tokenEndpoint) ||
+      existingMeta?.tenantId ||
+      "";
+    const parsedScopes = oauthBundle.scope
+      ? oauthBundle.scope
+          .split(/\s+/u)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    const grantedScopes =
+      existingMeta && existingMeta.grantedScopes.length > 0
+        ? existingMeta.grantedScopes
+        : parsedScopes.length > 0
+          ? parsedScopes
+          : ["User.Read"];
+    if (!clientId || !tenantId) return false;
+    await this.#secretBroker.storeMicrosoftRefreshCredential({
+      clientId,
+      connectionId: connection.id,
+      grantedScopes,
+      refreshToken: nextRefreshToken,
+      tenantId,
+    });
+    this.#cloudTokenAuthority.invalidate("microsoft_365");
+    return true;
+  }
+
+  async #readStoredCredentialMeta(connectionId: string): Promise<
+    | {
+        readonly clientId: string;
+        readonly grantedScopes: readonly string[];
+        readonly refreshToken: string;
+        readonly tenantId: string;
+      }
+    | undefined
+  > {
+    try {
+      if (!safeStorage.isEncryptionAvailable()) return undefined;
+      const raw = await readFile(
+        join(this.#secretDirectory, `${connectionId}.credential.json`),
+        "utf8",
+      );
+      const envelope = JSON.parse(raw) as unknown;
+      if (
+        !isRecord(envelope) ||
+        envelope["version"] !== 1 ||
+        envelope["algorithm"] !== "os-secure-storage" ||
+        typeof envelope["ciphertext"] !== "string"
+      ) {
+        return undefined;
+      }
+      const payload = JSON.parse(
+        safeStorage.decryptString(
+          Buffer.from(envelope["ciphertext"], "base64"),
+        ),
+      ) as unknown;
+      if (
+        !isRecord(payload) ||
+        typeof payload["clientId"] !== "string" ||
+        typeof payload["tenantId"] !== "string" ||
+        typeof payload["refreshToken"] !== "string" ||
+        !Array.isArray(payload["grantedScopes"]) ||
+        !payload["grantedScopes"].every((s) => typeof s === "string")
+      ) {
+        return undefined;
+      }
+      if (
+        this.#secretBinding !== undefined &&
+        payload["binding"] !== this.#secretBinding
+      ) {
+        return undefined;
+      }
+      return {
+        clientId: payload["clientId"],
+        grantedScopes: payload["grantedScopes"] as readonly string[],
+        refreshToken: payload["refreshToken"],
+        tenantId: payload["tenantId"],
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -175,6 +442,9 @@ export class MicrosoftDesktopRuntime {
               requestedScopes,
             })
           ).accessToken,
+        fetchImplementation: createCloudAwareMicrosoftFetch(
+          this.#cloudTokenAuthority,
+        ),
       });
       this.#liveClients.set(connection.id, client);
     }
@@ -611,15 +881,21 @@ async function createConnector(
   userDataDirectory: string,
   initialConnections: readonly StoredMicrosoftConnection[],
   scope: CanonicalScopeV2,
+  cloudTokenAuthority: CloudConnectorTokenAuthorityV1,
 ) {
   const { MicrosoftConnector, MicrosoftLiveClientV1 } =
     await import("@teyrin/microsoft-connector");
   const secretBroker = await createDesktopMicrosoftSecretBroker(
     userDataDirectory,
     scope,
+    cloudTokenAuthority,
   );
   return {
-    connector: new MicrosoftConnector({ initialConnections, secretBroker }),
+    connector: new MicrosoftConnector({
+      fetchImplementation: createCloudAwareMicrosoftFetch(cloudTokenAuthority),
+      initialConnections,
+      secretBroker,
+    }),
     liveClientCtor: MicrosoftLiveClientV1,
     secretBroker,
   };

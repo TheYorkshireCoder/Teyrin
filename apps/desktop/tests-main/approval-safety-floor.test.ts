@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { ApprovalBrokerV1 } from "../src/main/approval-broker.js";
@@ -219,9 +223,26 @@ const mustAsk: readonly (readonly [string, ToolWriteRequestV1])[] = [
     "git reflog expire --expire=now --all",
     "git worktree remove --force ../wt",
     "docker compose down -v",
+    "docker compose down",
+    "docker-compose down",
+    "docker volume rm data",
+    "docker system prune -af",
     "docker rm -f web",
     "> notes.md",
+    "tee notes.md < /dev/null",
+    "printf '' | tee notes.md",
     "npm unpublish my-pkg@1.0.0",
+    "npx prisma migrate reset --force",
+    "npx wrangler d1 delete db",
+    "npx vercel rm site --yes",
+    "pnpm dlx prisma migrate reset --force",
+    "pnpm exec wrangler d1 delete db",
+    "yarn dlx vercel rm site --yes",
+    "bunx wrangler d1 delete db",
+    "npm exec --yes -- prisma migrate reset --force",
+    "git tag -d v1.0.0",
+    "perl -e 'unlink \"notes.txt\"'",
+    "cp /dev/null notes.txt",
     "stripe refunds create --payment-intent pi_123",
     "stripe payouts create --amount 1000",
   ].map((command): readonly [string, ToolWriteRequestV1] => [
@@ -398,6 +419,72 @@ const routine: readonly (readonly [string, ToolWriteRequestV1])[] = [
     }),
   ],
   [
+    "npm test redirecting to log",
+    request({
+      kind: "code.host_run",
+      payload: {
+        command: "npm test > out.log 2>&1",
+        workspace: "ws_1234567890ab",
+      },
+      toolName: "code.host_run",
+    }),
+  ],
+  [
+    "pnpm build redirecting to build.log",
+    request({
+      kind: "code.host_run",
+      payload: {
+        command: "pnpm build > build.log",
+        workspace: "ws_1234567890ab",
+      },
+      toolName: "code.host_run",
+    }),
+  ],
+  [
+    "node codegen redirecting to src/generated.ts",
+    request({
+      kind: "code.host_run",
+      payload: {
+        command: "node gen.js > src/generated.ts",
+        workspace: "ws_1234567890ab",
+      },
+      toolName: "code.host_run",
+    }),
+  ],
+  [
+    "cat creating src/new.ts",
+    request({
+      kind: "code.host_run",
+      payload: {
+        command: "cat > src/new.ts",
+        workspace: "ws_1234567890ab",
+      },
+      toolName: "code.host_run",
+    }),
+  ],
+  [
+    "tee appending to notes.md",
+    request({
+      kind: "code.host_run",
+      payload: {
+        command: "tee -a notes.md",
+        workspace: "ws_1234567890ab",
+      },
+      toolName: "code.host_run",
+    }),
+  ],
+  [
+    "docker compose ps",
+    request({
+      kind: "code.host_run",
+      payload: {
+        command: "docker compose ps",
+        workspace: "ws_1234567890ab",
+      },
+      toolName: "code.host_run",
+    }),
+  ],
+  [
     "read-only annotated MCP tool",
     request({
       payload: {
@@ -487,4 +574,95 @@ test("Bypass asks for unannotated non-read MCP tools unless explicitly allowed b
     isBypassPermissionsEnabled: () => true,
   });
   assert.equal(explicitlyAllowed.isAutoApproved(unannotated), true);
+});
+
+test("Bypass allows safe stdout redirects in a Git repo and asks when overwriting untracked or dirty files", () => {
+  const repoDir = mkdtempSync(join(tmpdir(), "teyrin-bypass-redir-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], {
+      cwd: repoDir,
+    });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    writeFileSync(
+      join(repoDir, "src", "generated.ts"),
+      "export const generated = true;\n",
+    );
+    execFileSync("git", ["add", "src/generated.ts"], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "initial"], { cwd: repoDir });
+
+    const broker = new ApprovalBrokerV1({
+      isBypassPermissionsEnabled: () => true,
+    });
+
+    const hostReq = (command: string) =>
+      request({
+        fields: [{ label: "Folder", value: repoDir }],
+        kind: "code.host_run",
+        payload: { command, cwd: repoDir, workspace: "ws_1234567890ab" },
+        toolName: "code.host_run",
+      });
+
+    // All 4 everyday coding redirect commands pass in Bypass:
+    for (const safeCmd of [
+      "npm test > out.log 2>&1",
+      "pnpm build > build.log",
+      "node gen.js > src/generated.ts",
+      "cat > src/new.ts",
+    ]) {
+      assert.equal(approvalSafetyFloor(hostReq(safeCmd)), undefined, safeCmd);
+      assert.equal(broker.isAutoApproved(hostReq(safeCmd)), true, safeCmd);
+    }
+
+    // Overwriting an existing untracked file asks (including via tee):
+    writeFileSync(join(repoDir, "notes.md"), "important draft\n");
+    assert.equal(
+      approvalSafetyFloor(hostReq("echo wipe > notes.md")),
+      "data_deletion",
+    );
+    assert.equal(broker.isAutoApproved(hostReq("echo wipe > notes.md")), false);
+    assert.equal(
+      approvalSafetyFloor(hostReq("tee notes.md < /dev/null")),
+      "data_deletion",
+    );
+    assert.equal(
+      broker.isAutoApproved(hostReq("tee notes.md < /dev/null")),
+      false,
+    );
+    assert.equal(approvalSafetyFloor(hostReq("tee -a notes.md")), undefined);
+    assert.equal(broker.isAutoApproved(hostReq("tee -a notes.md")), true);
+    assert.equal(
+      approvalSafetyFloor(hostReq("printf '' | tee brand-new.md")),
+      undefined,
+    );
+    assert.equal(
+      broker.isAutoApproved(hostReq("printf '' | tee brand-new.md")),
+      true,
+    );
+
+    // Overwriting a dirty Git-tracked file asks (both `>` and `tee`):
+    writeFileSync(
+      join(repoDir, "src", "generated.ts"),
+      "export const generated = false;\n",
+    );
+    assert.equal(
+      approvalSafetyFloor(hostReq("node gen.js > src/generated.ts")),
+      "data_deletion",
+    );
+    assert.equal(
+      broker.isAutoApproved(hostReq("node gen.js > src/generated.ts")),
+      false,
+    );
+    assert.equal(
+      approvalSafetyFloor(hostReq("printf '' | tee src/generated.ts")),
+      "data_deletion",
+    );
+    assert.equal(
+      broker.isAutoApproved(hostReq("printf '' | tee src/generated.ts")),
+      false,
+    );
+  } finally {
+    rmSync(repoDir, { force: true, recursive: true });
+  }
 });

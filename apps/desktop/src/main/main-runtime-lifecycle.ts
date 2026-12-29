@@ -17,6 +17,7 @@ import {
   type TailscaleProbeResultV1,
 } from "./companion-tailscale.js";
 import { connectedServices } from "./connected-services.js";
+import { notifyMobilePushWakeBestEffort } from "./main-ipc-cloud-sync.js";
 import { getConnectorDirectory } from "./connector-directory.js";
 import { summariseConnections } from "./connector-store-state.js";
 import { withMainConversationId } from "./conversation-id.js";
@@ -472,6 +473,12 @@ export function createScheduledTaskRuntimeForMain(
           ? { conversationId: event.conversationId }
           : {}),
       });
+      if (event.status === "completed") {
+        notifyMobilePushWakeBestEffort(
+          "task_finished",
+          event.runId || event.scheduleId,
+        );
+      }
     },
     deps.openSchedule,
   );

@@ -255,14 +255,30 @@ export function prepareModelRequest(
     messages.length === 0 ||
     messages.length > MAX_MESSAGES ||
     !messages.every(isRecord) ||
-    (tools !== undefined && !Array.isArray(tools))
+    (tools !== undefined && (!Array.isArray(tools) || !tools.every(isRecord)))
   ) {
     return { code: "bad_request", message: "The request is not valid." };
   }
 
   let images = 0;
   let imageBytes = 0;
-  for (const { content } of messages) {
+  for (const message of messages) {
+    const role = message["role"];
+    if (
+      role === "tool" &&
+      (typeof message["tool_call_id"] !== "string" ||
+        message["tool_call_id"].trim().length === 0)
+    ) {
+      return { code: "bad_request", message: "The request is not valid." };
+    }
+    if (
+      message["tool_calls"] !== undefined &&
+      (!Array.isArray(message["tool_calls"]) ||
+        !message["tool_calls"].every(isRecord))
+    ) {
+      return { code: "bad_request", message: "The request is not valid." };
+    }
+    const { content } = message;
     if (!Array.isArray(content)) continue;
     for (const part of content) {
       if (!isRecord(part)) {
@@ -275,7 +291,9 @@ export function prepareModelRequest(
       if (
         part["type"] !== "image_url" ||
         typeof url !== "string" ||
-        !/^data:image\/(?:gif|jpeg|png|webp);base64,/u.test(url)
+        !/^data:image\/(?:gif|jpeg|png|webp);base64,[A-Za-z0-9+/][A-Za-z0-9+/=\s]*$/iu.test(
+          url,
+        )
       ) {
         return { code: "bad_request", message: "The request is not valid." };
       }

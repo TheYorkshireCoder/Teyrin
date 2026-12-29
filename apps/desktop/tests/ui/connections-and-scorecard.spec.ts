@@ -1010,3 +1010,257 @@ test("Claude Code Local Connectors card disables toggle and shows install note w
     "Install Claude Code CLI locally to use this option",
   );
 });
+
+test("Phase B: Desktop Connections UI shows opt-in cloud switch for Microsoft 365 and keeps Google Workspace desktop-only by default", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const promoted: Array<{
+      connectorId: string;
+      displayName: string;
+      enabled: boolean;
+      executionBadge: "Via Teyrin Cloud";
+      hasSecret: boolean;
+      providerKind: string;
+      updatedAt: string;
+      zdrRequired: boolean;
+    }> = [];
+    const calls: { promote: unknown[]; revoke: unknown[] } = {
+      promote: [],
+      revoke: [],
+    };
+    (window as unknown as Record<string, unknown>).__cloudConnCalls = calls;
+
+    Object.defineProperty(window, "teyrin", {
+      configurable: true,
+      value: {
+        cloudSync: {
+          listCloudConnectors: async () => ({
+            available: true,
+            cloudSyncEnabled: true,
+            connectors: [...promoted],
+            googleCloudConnectorsEnabled: false,
+            hasPaidPlan: true,
+          }),
+          promoteConnector: async (input: {
+            connectorId: string;
+            displayName?: string;
+            explicitOptIn: true;
+            providerKind: string;
+          }) => {
+            calls.promote.push(input);
+            const record = {
+              connectorId: input.connectorId,
+              displayName: input.displayName ?? input.connectorId,
+              enabled: true,
+              executionBadge: "Via Teyrin Cloud" as const,
+              hasSecret: true,
+              providerKind: input.providerKind,
+              updatedAt: "2026-12-29T16:00:00.000Z",
+              zdrRequired: false,
+            };
+            promoted.push(record);
+            return { connector: record, ok: true, promoted: true };
+          },
+          revokeCloudConnector: async (input: { connectorId: string }) => {
+            calls.revoke.push(input);
+            const idx = promoted.findIndex(
+              (c) => c.connectorId === input.connectorId,
+            );
+            if (idx >= 0) promoted.splice(idx, 1);
+            return {
+              connectorId: input.connectorId,
+              deleted: true,
+              ok: true,
+            };
+          },
+        },
+        connections: {
+          list: async () => [
+            {
+              connectionId: "goog_conn_1",
+              displayIdentity: "owner@gmail.com",
+              lifecycle: "connected",
+              provider: "google",
+            },
+          ],
+        },
+        connectors: { catalogue: async () => [] },
+        developer: {
+          getState: async () => null,
+          onDeviceCode: () => () => undefined,
+          refreshState: async () => null,
+        },
+        google: {
+          getState: async () => ({ resources: [] }),
+          oauthStatus: async () => ({
+            hasClientSecret: true,
+            hasCustomClientId: true,
+          }),
+          refresh: async () => ({ resources: [] }),
+        },
+        mcp: { list: async () => [] },
+        microsoft: {
+          getState: async () => ({
+            authorisationPending: false,
+            configured: true,
+            connections: [
+              {
+                capabilities: ["mail.read", "calendar.read"],
+                displayName: "Owner",
+                health: { status: "connected" },
+                id: "ms_conn_1",
+                status: "connected",
+                userPrincipalName: "owner@company.example",
+              },
+            ],
+          }),
+          oauthStatus: async () => ({
+            configured: true,
+            source: "builtin",
+            tenantId: "common",
+          }),
+        },
+      },
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "Connections" }).click();
+
+  // Open Microsoft 365 manage drawer and toggle "Also works on phone when PC is off (Via Teyrin Cloud)"
+  const msRow = page.locator('article[data-connector-id="microsoft"]');
+  await expect(msRow).toBeVisible();
+  await msRow.getByRole("button", { name: "Manage" }).click();
+
+  const msSwitch = msRow.getByRole("switch", {
+    name: "Also works on phone when PC is off (Via Teyrin Cloud)",
+  });
+  await expect(msSwitch).toBeVisible();
+  await expect(msSwitch).toBeEnabled();
+  await expect(msSwitch).not.toBeChecked();
+
+  await msSwitch.click();
+  await expect(msSwitch).toBeChecked();
+  await expect(msRow).toContainText("Via Teyrin Cloud");
+
+  await msSwitch.click();
+  await expect(msSwitch).not.toBeChecked();
+
+  const probe = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __cloudConnCalls: {
+            promote: Array<{
+              connectorId: string;
+              explicitOptIn: boolean;
+              providerKind: string;
+            }>;
+            revoke: Array<{ connectorId: string }>;
+          };
+        }
+      ).__cloudConnCalls,
+  );
+  expect(probe.promote).toHaveLength(1);
+  expect(probe.promote[0]).toMatchObject({
+    connectorId: "microsoft_365",
+    explicitOptIn: true,
+    providerKind: "microsoft_365",
+  });
+  expect(probe.revoke).toEqual([{ connectorId: "microsoft_365" }]);
+
+  // Open Google Drive manage drawer -> switch is present but disabled (desktop-only until CASA)
+  const googleRow = page.locator('article[data-connector-id="google_drive"]');
+  await googleRow.getByRole("button", { name: "Manage" }).click();
+  const googleSwitch = googleRow.getByRole("switch", {
+    name: "Also works on phone when PC is off (Via Teyrin Cloud)",
+  });
+  await expect(googleSwitch).toBeVisible();
+  await expect(googleSwitch).toBeDisabled();
+  await expect(googleRow).toContainText("Desktop only");
+});
+
+test("Finding 2: Cloud connector opt-in switch requires Cloud Sync to be enabled before toggling on", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "teyrin", {
+      configurable: true,
+      value: {
+        cloudSync: {
+          listCloudConnectors: async () => ({
+            available: true,
+            cloudSyncEnabled: false,
+            connectors: [],
+            googleCloudConnectorsEnabled: false,
+            hasPaidPlan: true,
+          }),
+          promoteConnector: async () => {
+            throw new Error("Should not promote while Cloud Sync is off");
+          },
+          revokeCloudConnector: async () => ({
+            connectorId: "microsoft_365",
+            deleted: true,
+            ok: true,
+          }),
+        },
+        connections: { list: async () => [] },
+        connectors: { catalogue: async () => [] },
+        developer: {
+          getState: async () => null,
+          onDeviceCode: () => () => undefined,
+          refreshState: async () => null,
+        },
+        google: {
+          getState: async () => ({ resources: [] }),
+          oauthStatus: async () => ({
+            hasClientSecret: false,
+            hasCustomClientId: false,
+          }),
+          refresh: async () => ({ resources: [] }),
+        },
+        mcp: { list: async () => [] },
+        microsoft: {
+          getState: async () => ({
+            authorisationPending: false,
+            configured: true,
+            connections: [
+              {
+                capabilities: ["mail.read"],
+                displayName: "Owner",
+                health: { status: "connected" },
+                id: "ms_conn_1",
+                status: "connected",
+                userPrincipalName: "owner@company.example",
+              },
+            ],
+          }),
+          oauthStatus: async () => ({
+            configured: true,
+            source: "builtin",
+            tenantId: "common",
+          }),
+        },
+      },
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "Connections" }).click();
+
+  const msRow = page.locator('article[data-connector-id="microsoft"]');
+  await expect(msRow).toBeVisible();
+  await msRow.getByRole("button", { name: "Manage" }).click();
+
+  const msSwitch = msRow.getByRole("switch", {
+    name: "Also works on phone when PC is off (Via Teyrin Cloud)",
+  });
+  await expect(msSwitch).toBeVisible();
+  await expect(msSwitch).toBeDisabled();
+  await expect(msRow).toContainText(
+    "Turn on Cloud Sync first so your phone shares your encrypted key.",
+  );
+});

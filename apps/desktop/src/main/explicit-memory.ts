@@ -89,6 +89,18 @@ export function inferCanonicalMemorySlot(text: string): {
       ),
     };
   }
+  const secondPersonLanguage = normalized
+    .match(
+      /^you prefer\s+((?:uk|us|british|american) english(?: spelling)?|english|[a-z]+ language)$/iu,
+    )?.[1]
+    ?.trim();
+  if (secondPersonLanguage) {
+    return {
+      category: "preference",
+      object: secondPersonLanguage,
+      predicate: "user.preference.language",
+    };
+  }
   const secondPersonStay = normalized
     .match(
       /^you are (?:currently )?staying\s+(?:in|near|at)\s+(.{2,80})$/iu,
@@ -113,15 +125,12 @@ export function inferCanonicalMemorySlot(text: string): {
       predicate: "user.family.household",
     };
   }
-  if (
-    /^(?:(?:my|your)\s+(?:daughters?|sons?|children|kids?)\s+(?:are|is)|(?:i|you)\s+have\s+(?:a\s+|two\s+|three\s+|\d+\s+)?(?:daughters?|sons?|children|kids?)\b)/iu.test(
-      normalized,
-    )
-  ) {
+  const childPredicate = inferFamilyChildPredicate(normalized);
+  if (childPredicate) {
     return {
       category: "fact",
       object: trimmed,
-      predicate: "user.family.children",
+      predicate: childPredicate,
     };
   }
   const petSpeciesMatch = normalized.match(
@@ -536,6 +545,123 @@ function replyStylePredicate(value: string): string {
     return "user.preference.tone";
   }
   return "user.preference.reply_style";
+}
+
+const NON_CHILD_NAME_TOKENS = new Set([
+  "a",
+  "an",
+  "the",
+  "my",
+  "your",
+  "our",
+  "in",
+  "at",
+  "on",
+  "to",
+  "for",
+  "with",
+  "from",
+  "very",
+  "quite",
+  "still",
+  "almost",
+  "nearly",
+  "about",
+  "around",
+  "turning",
+  "aged",
+  "born",
+  "allergic",
+  "intolerant",
+  "starting",
+  "going",
+  "studying",
+  "working",
+  "living",
+  "staying",
+  "playing",
+  "learning",
+  "loving",
+  "expecting",
+  "having",
+  "getting",
+  "doing",
+  "old",
+  "young",
+  "older",
+  "younger",
+  "eldest",
+  "oldest",
+  "youngest",
+  "first",
+  "second",
+  "third",
+]);
+
+function normaliseChildRole(raw: string): "child" | "daughter" | "son" {
+  const lower = raw.toLowerCase();
+  if (lower.startsWith("daughter")) return "daughter";
+  if (lower.startsWith("son")) return "son";
+  return "child";
+}
+
+function inferFamilyChildPredicate(normalized: string): string | undefined {
+  // Singular named child: "Your daughter is Maeve", "My son is called Tom",
+  // "Your daughter Maeve is 7", "My child is named Sam".
+  const singularNamed = normalized.match(
+    /^(?:my|your)\s+(daughter|son|child|kid)\s+(?:is\s+(?:(?:now\s+)?(?:called|named)\s+)?)?([\p{L}][\p{L}'’-]{1,40})(?:\s+(?:is|was|turns?|loves?|likes?|enjoys?|plays?|goes?|attends?)\b.*)?$/iu,
+  );
+  if (singularNamed?.[1] && singularNamed[2]) {
+    const role = normaliseChildRole(singularNamed[1]);
+    const candidateName = singularNamed[2].trim();
+    if (!NON_CHILD_NAME_TOKENS.has(candidateName.toLowerCase())) {
+      return canonicalSlugPredicate(`user.family.${role}`, candidateName);
+    }
+    return `user.family.${role}`;
+  }
+
+  // "I/You have a daughter/son/child [called/named Name]"
+  const haveSingular = normalized.match(
+    /^(?:i|you)\s+have\s+a\s+(daughter|son|child|kid)(?:\s+(?:called|named)\s+([\p{L}][\p{L}'’-]{1,40}))?\b/iu,
+  );
+  if (haveSingular?.[1]) {
+    const role = normaliseChildRole(haveSingular[1]);
+    const candidateName = haveSingular[2]?.trim();
+    if (
+      candidateName &&
+      !NON_CHILD_NAME_TOKENS.has(candidateName.toLowerCase())
+    ) {
+      return canonicalSlugPredicate(`user.family.${role}`, candidateName);
+    }
+    return `user.family.${role}`;
+  }
+
+  // Singular descriptive statement without a clean name ("Your daughter is 7", "My son is starting school")
+  const singularOther = normalized.match(
+    /^(?:my|your)\s+(daughter|son|child|kid)\s+is\b/iu,
+  );
+  if (singularOther?.[1]) {
+    return `user.family.${normaliseChildRole(singularOther[1])}`;
+  }
+
+  // Plural group statements: keep daughters, sons, and general children in
+  // separate slots so saving sons never overwrites daughters.
+  const pluralRole = normalized.match(
+    /^(?:(?:my|your)\s+(daughters|sons|children|kids)\s+(?:are|is)\b|(?:i|you)\s+have\s+(?:two|three|four|five|\d+)\s+(daughters|sons|children|kids)\b|(?:i|you)\s+have\s+(children|kids)\b)/iu,
+  );
+  if (pluralRole) {
+    const rawPlural = (
+      pluralRole[1] ??
+      pluralRole[2] ??
+      pluralRole[3] ??
+      "children"
+    ).toLowerCase();
+    if (rawPlural === "daughters") return "user.family.daughters";
+    if (rawPlural === "sons") return "user.family.sons";
+    return "user.family.children";
+  }
+
+  return undefined;
 }
 
 function canonicalSlugPredicate(prefix: string, value: string): string {

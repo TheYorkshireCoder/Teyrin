@@ -11,6 +11,7 @@ import type {
   ModelToolDefinition,
 } from "@teyrin/contracts" with { "resolution-mode": "import" };
 
+import type { CloudConnectorOAuthBundleV1 } from "./cloud-connector-promotion.js";
 import {
   MAX_WRITE_TEXT,
   writeResult,
@@ -410,6 +411,7 @@ export interface McpCallResultV1 {
 
 export interface McpConnectAuthOptionsV1 {
   readonly dnsLookup?: McpOAuthDnsLookupV1;
+  readonly forceRefreshOAuthAccessToken?: (serverId: string) => Promise<string>;
   readonly getOAuthAccessToken?: (serverId: string) => Promise<string>;
   readonly onUnauthorized?: (serverId: string) => void;
 }
@@ -421,8 +423,26 @@ export interface McpOAuthControllerV1 {
     readonly serverId: string;
     readonly serverUrl: string;
   }): Promise<McpOAuthStatusV1>;
+  exportStoredOAuthBundle?(serverId: string): Promise<
+    | {
+        readonly accessToken: string;
+        readonly clientId?: string;
+        readonly expiresAt?: string;
+        readonly refreshToken?: string;
+        readonly scope?: string;
+        readonly tokenEndpoint?: string;
+      }
+    | undefined
+  >;
   getOAuthStatus(serverId: string): McpOAuthStatusV1;
-  getValidAccessToken(serverId: string): Promise<string>;
+  getValidAccessToken(
+    serverId: string,
+    options?: { readonly forceRefresh?: boolean },
+  ): Promise<string>;
+  importHandedBackOAuthBundle?(
+    serverId: string,
+    bundle: CloudConnectorOAuthBundleV1,
+  ): Promise<boolean>;
   markNeedsReauth?(serverId: string): void;
 }
 
@@ -973,6 +993,112 @@ export class McpHub {
     );
   }
 
+  /**
+   * Main-process-only helper for explicit Phase B cloud connector promotion.
+   * Extracts the public HTTPS endpoint and OAuth bundle (or Bearer header
+   * secret) for an enabled remote HTTPS MCP server. Never allows stdio or
+   * non-public endpoints and never exposes secrets to the renderer.
+   */
+  async exportCloudConnectorCredential(serverIdOrSlug: string): Promise<
+    | {
+        readonly displayName: string;
+        readonly endpointUrl: string;
+        readonly oauthBundle?: {
+          readonly accessToken: string;
+          readonly clientId?: string;
+          readonly expiresAt?: string;
+          readonly refreshToken?: string;
+          readonly scope?: string;
+          readonly tokenEndpoint?: string;
+        };
+        readonly secret?: string;
+        readonly serverId: string;
+      }
+    | undefined
+  > {
+    const config = this.#findEnabledConfig(serverIdOrSlug);
+    if (!config || config.transport !== "http" || !config.url) {
+      return undefined;
+    }
+    const validatedUrl = assertPublicHttpsUrlSync(
+      config.url,
+      "Remote MCP endpoint URL",
+    );
+    if (validatedUrl.port && validatedUrl.port !== "443") {
+      throw new TypeError(
+        "Remote MCP cloud connectors must use standard HTTPS port 443.",
+      );
+    }
+
+    if (config.authMode === "oauth" && this.oauth?.exportStoredOAuthBundle) {
+      const oauthBundle = await this.oauth.exportStoredOAuthBundle(config.id);
+      if (oauthBundle) {
+        return {
+          displayName: config.name,
+          endpointUrl: validatedUrl.href,
+          oauthBundle,
+          serverId: config.id,
+        };
+      }
+    }
+
+    const headers = config.headers ?? {};
+    let secret: string | undefined;
+    for (const [headerName, headerValue] of Object.entries(headers)) {
+      const lower = headerName.trim().toLowerCase();
+      const trimmed = headerValue.trim();
+      if (!trimmed) continue;
+      if (lower === "authorization") {
+        secret = trimmed.replace(/^bearer\s+/iu, "").trim();
+        break;
+      }
+      if (
+        lower === "x-api-key" ||
+        lower === "api-key" ||
+        lower.endsWith("-token") ||
+        lower.endsWith("-key")
+      ) {
+        secret = trimmed;
+      }
+    }
+    if (!secret) return undefined;
+    return {
+      displayName: config.name,
+      endpointUrl: validatedUrl.href,
+      secret,
+      serverId: config.id,
+    };
+  }
+
+  /**
+   * Main-process-only helper for Finding 4 `/demote` handback.
+   * Restores rotated OAuth tokens handed back by Teyrin Cloud into the MCP
+   * server's OS-encrypted `safeStorage` token file.
+   */
+  async importHandedBackOAuthBundle(
+    serverIdOrSlug: string,
+    bundle: CloudConnectorOAuthBundleV1,
+  ): Promise<boolean> {
+    if (!this.oauth?.importHandedBackOAuthBundle) return false;
+    const trimmed = serverIdOrSlug.trim();
+    if (!trimmed) return false;
+    const unprefixed = trimmed.startsWith("mcp_") ? trimmed.slice(4) : trimmed;
+    const lowered = trimmed.toLowerCase();
+    const targetSlug = slug(trimmed);
+    const config = this.store
+      .load()
+      .find(
+        (candidate) =>
+          candidate.id === trimmed ||
+          candidate.id === unprefixed ||
+          candidate.name === trimmed ||
+          candidate.name.toLowerCase() === lowered ||
+          (targetSlug.length > 0 && slug(candidate.name) === targetSlug),
+      );
+    const targetId = config?.id ?? trimmed;
+    return this.oauth.importHandedBackOAuthBundle(targetId, bundle);
+  }
+
   #findEnabledConfig(serverName: string): McpServerConfigV1 | undefined {
     const trimmed = serverName.trim();
     if (!trimmed) return undefined;
@@ -1025,6 +1151,8 @@ export class McpHub {
         const authOptions: McpConnectAuthOptionsV1 | undefined =
           config.authMode === "oauth" && this.oauth
             ? {
+                forceRefreshOAuthAccessToken: (id) =>
+                  this.oauth!.getValidAccessToken(id, { forceRefresh: true }),
                 getOAuthAccessToken: (id) =>
                   this.oauth!.getValidAccessToken(id),
                 onUnauthorized: (id) => {

@@ -49,6 +49,21 @@ data class SyncPushResult(
     val skippedIds: List<String>,
 )
 
+data class CloudOwnerMigrateResult(
+    val ok: Boolean = true,
+    val connectors: Int = 0,
+    val approvals: Int = 0,
+    val briefings: Int = 0,
+    val briefingRuns: Int = 0,
+    val pushDevices: Int = 0,
+)
+
+class CloudSyncHttpException(
+    val statusCode: Int,
+    val errorCode: String? = null,
+    message: String,
+) : IOException(message)
+
 interface CloudSyncNetworkApi {
     suspend fun pull(
         baseUrl: String,
@@ -65,6 +80,20 @@ interface CloudSyncNetworkApi {
         keys: DerivedSyncKeys,
         records: List<SyncPlaintextRecordDto>,
     ): SyncPushResult
+
+    suspend fun migrateCloudOwner(
+        baseUrl: String,
+        licenceToken: String,
+        fromOwnerId: String,
+        targetOwnerId: String,
+    ): CloudOwnerMigrateResult = CloudOwnerMigrateResult(ok = true)
+
+    suspend fun deleteSyncedData(
+        baseUrl: String,
+        licenceToken: String,
+        ownerId: String?,
+        namespaceId: String?,
+    ): Boolean = true
 }
 
 /**
@@ -182,7 +211,86 @@ class OkHttpCloudSyncClient(
         SyncPushResult(accepted = totalAccepted, cursor = latestCursor, skippedIds = skippedIds)
     }
 
+    override suspend fun migrateCloudOwner(
+        baseUrl: String,
+        licenceToken: String,
+        fromOwnerId: String,
+        targetOwnerId: String,
+    ): CloudOwnerMigrateResult = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trimEnd('/')
+        val payload = buildJsonObject {
+            put("targetOwnerId", targetOwnerId.trim())
+        }.toString()
+        val req = Request.Builder()
+            .url("$cleanBase/v1/cloud-owner/migrate")
+            .post(payload.toRequestBody(jsonMediaType))
+            .header("Authorization", "Bearer $licenceToken")
+            .header("X-Teyrin-Owner-Id", fromOwnerId.trim())
+            .header("X-Teyrin-Platform", "android")
+            .build()
+        httpClient.newCall(req).execute().use { res ->
+            val text = res.body?.string().orEmpty()
+            val root = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            if (!res.isSuccessful) {
+                val errorCode = (root?.get("error") as? JsonPrimitive)?.contentOrNull?.trim()
+                    ?: text.trim().takeIf { it.equals("not_found", ignoreCase = true) }
+                val serverMessage = (root?.get("message") as? JsonPrimitive)?.contentOrNull?.trim()
+                val friendlyMessage = when {
+                    res.code == 404 || errorCode.equals("not_found", ignoreCase = true) ->
+                        CLOUD_MIGRATE_UNSUPPORTED_MESSAGE
+                    !serverMessage.isNullOrBlank() && !serverMessage.equals("not_found", ignoreCase = true) ->
+                        serverMessage
+                    else -> "Cloud owner migration failed (${res.code})."
+                }
+                throw CloudSyncHttpException(
+                    statusCode = res.code,
+                    errorCode = errorCode,
+                    message = friendlyMessage,
+                )
+            }
+            val migrated = root?.get("migrated") as? JsonObject
+            CloudOwnerMigrateResult(
+                ok = (root?.get("ok") as? JsonPrimitive)?.booleanOrNull ?: true,
+                connectors = (migrated?.get("connectors") as? JsonPrimitive)?.intOrNull ?: 0,
+                approvals = (migrated?.get("approvals") as? JsonPrimitive)?.intOrNull ?: 0,
+                briefings = (migrated?.get("briefings") as? JsonPrimitive)?.intOrNull ?: 0,
+                briefingRuns = (migrated?.get("briefingRuns") as? JsonPrimitive)?.intOrNull ?: 0,
+                pushDevices = (migrated?.get("pushDevices") as? JsonPrimitive)?.intOrNull ?: 0,
+            )
+        }
+    }
+
+    override suspend fun deleteSyncedData(
+        baseUrl: String,
+        licenceToken: String,
+        ownerId: String?,
+        namespaceId: String?,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trimEnd('/')
+        val nsParam = namespaceId?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { "?namespaceId=${URLEncoder.encode(it, "UTF-8")}" }
+            .orEmpty()
+        val req = Request.Builder()
+            .url("$cleanBase/v1/sync/data$nsParam")
+            .delete()
+            .header("Authorization", "Bearer $licenceToken")
+            .header("X-Teyrin-Platform", "android")
+            .apply {
+                ownerId?.trim()?.takeIf { it.isNotEmpty() }?.let { header("X-Teyrin-Owner-Id", it) }
+            }
+            .build()
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+                throw IOException("Could not delete synced cloud data (${res.code}).")
+            }
+            true
+        }
+    }
+
     companion object {
+        const val CLOUD_MIGRATE_UNSUPPORTED_MESSAGE =
+            "Cloud Sync on your server needs an update before cloud connections can be moved."
+
         internal fun reassembleChunkedRecords(
             records: List<SyncPlaintextRecordDto>,
         ): List<SyncPlaintextRecordDto> {
@@ -207,8 +315,17 @@ class OkHttpCloudSyncClient(
                 if (parts.size < count) continue
                 val first = parts[0] ?: continue
                 val mergedMessages = mutableListOf<JsonObject>()
+                var anyPrivateConnector = false
+                var anyUntrustedExternal = false
                 for (i in 0 until count) {
-                    val msgs = parts[i]?.payload?.get("messages") as? JsonArray ?: continue
+                    val partPayload = parts[i]?.payload ?: continue
+                    if ((partPayload["hasPrivateConnectorData"] as? JsonPrimitive)?.booleanOrNull == true) {
+                        anyPrivateConnector = true
+                    }
+                    if ((partPayload["hasUntrustedExternalContent"] as? JsonPrimitive)?.booleanOrNull == true) {
+                        anyUntrustedExternal = true
+                    }
+                    val msgs = partPayload["messages"] as? JsonArray ?: continue
                     for (m in msgs) {
                         val obj = m as? JsonObject ?: continue
                         val continued = (obj["_continuedFromPrev"] as? JsonPrimitive)?.booleanOrNull == true
@@ -234,9 +351,15 @@ class OkHttpCloudSyncClient(
                 }
                 val mergedPayload = buildJsonObject {
                     first.payload.forEach { (k, v) ->
-                        if (k !in setOf("_partOf", "_partIndex", "_partCount", "_partRevision", "messages")) {
+                        if (k !in setOf("_partOf", "_partIndex", "_partCount", "_partRevision", "messages", "hasPrivateConnectorData", "hasUntrustedExternalContent")) {
                             put(k, v)
                         }
+                    }
+                    if (anyPrivateConnector || first.payload.containsKey("hasPrivateConnectorData")) {
+                        put("hasPrivateConnectorData", anyPrivateConnector)
+                    }
+                    if (anyUntrustedExternal || anyPrivateConnector || first.payload.containsKey("hasUntrustedExternalContent")) {
+                        put("hasUntrustedExternalContent", anyUntrustedExternal || anyPrivateConnector)
                     }
                     put("messages", JsonArray(mergedMessages))
                 }

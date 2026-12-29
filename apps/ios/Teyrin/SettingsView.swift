@@ -3,11 +3,14 @@ import TeyrinCore
 
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(StoreKitSubscriptionManager.self) private var storeKitManager
     @Environment(\.dismiss) private var dismiss
     @AppStorage("theme") private var theme = Theme.system
     @State private var isUnpairing = false
     @State private var isConfirmingNoAsking = false
     @State private var isConfirmingKeySync = false
+    @State private var isConfirmingReclaimPlan = false
+    @State private var isConfirmingDeleteCloudData = false
     @State private var showPlanCodePrompt = false
     @State private var planCode = ""
     @State private var showRecoveryPrompt = false
@@ -16,6 +19,10 @@ struct SettingsView: View {
     @State private var selectedKeyProvider = "openai"
     @State private var apiKeyInput = ""
     @State private var pendingRemoveKeyProvider: String?
+    @State private var showStorePlansSheet = false
+    @State private var showCloudConnectorsSheet = false
+    @State private var showPersonalMemoriesSheet = false
+    @State private var showAutomationsSheet = false
 
     var body: some View {
         @Bindable var store = store
@@ -33,8 +40,58 @@ struct SettingsView: View {
                             }
                             .disabled(store.cloudSyncBusy)
                         }
-                        Button(store.cloudPlanName.map { "Teyrin \($0) active — enter new code" } ?? "Activate Teyrin plan") {
+                        Button(store.cloudPlanName.map { "Teyrin \($0) active — manage plans" } ?? "Subscribe to Teyrin") {
+                            showStorePlansSheet = true
+                        }
+                        if let mismatch = store.storeAccountMismatchMessage {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(mismatch)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.warning)
+                                Text("Reinstalled or replaced your phone? Moving your plan signs out the previous phone (up to 3 moves per 30 days).")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.muted)
+                                Button("Move my plan to this phone") {
+                                    isConfirmingReclaimPlan = true
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(storeKitManager.isPurchasing || store.cloudSyncBusy)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        Button("Enter desktop activation code") {
                             showPlanCodePrompt = true
+                        }
+                        if store.cloudPlanName != nil {
+                            Button("Add a computer (Get activation code)") {
+                                Task { await store.issueDesktopActivationCode() }
+                            }
+                            .disabled(store.cloudSyncBusy)
+                            Button("Transfer subscription to another phone") {
+                                Task { await store.issueStoreDeviceTransferCode() }
+                            }
+                            .disabled(store.cloudSyncBusy)
+                        }
+                        Toggle("Cloud Web Search in standalone chat", isOn: Binding(
+                            get: { store.cloudWebSearchEnabled },
+                            set: { store.setCloudWebSearchEnabled($0) }
+                        ))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle("Enhanced cloud voice", isOn: Binding(
+                                get: { store.enhancedCloudVoiceEnabled },
+                                set: { store.setEnhancedCloudVoiceEnabled($0) }
+                            ))
+                            .disabled(!store.hasPaidAiMediaPlan)
+                            Text(
+                                store.hasPaidAiMediaPlan
+                                    ? "Optional natural cloud voice for Voice Conversations. Automatically off in Incognito chats and falls back seamlessly to on-device Apple speech."
+                                    : "Included on Teyrin Plus, Pro, and Business plans. On-device Apple British English voice is always free and private."
+                            )
+                            .font(.caption)
+                            .foregroundStyle(Color.muted)
+                        }
+                        Button("24/7 Cloud Briefings & Automations (\(store.cloudBriefings.count))") {
+                            showAutomationsSheet = true
                         }
                         if store.cloudPlanName == nil && !store.freeStarterEnabled {
                             Button("Enable Teyrin Free Starter") {
@@ -46,6 +103,15 @@ struct SettingsView: View {
                                 get: { store.preferCloudChat },
                                 set: { store.setPreferCloudChat($0) }
                             ))
+                        }
+                        if store.hasConfiguredRecoveryKey {
+                            Toggle("Encrypted Cloud Sync", isOn: Binding(
+                                get: { store.cloudSyncEnabled },
+                                set: { next in
+                                    Task { await store.setCloudSyncEnabled(next) }
+                                }
+                            ))
+                            .disabled(store.cloudSyncBusy)
                         }
                         if store.cloudSyncEnabled {
                             Button(store.cloudSyncBusy ? "Syncing…" : "Sync Cloud Vault now") {
@@ -65,6 +131,25 @@ struct SettingsView: View {
                         Button("Manage own AI model API keys (\(store.configuredDirectProviders.count))") {
                             showApiKeySheet = true
                         }
+                        Button("Cloud Connectors (Opt-In · \(store.cloudConnectors.count))") {
+                            showCloudConnectorsSheet = true
+                        }
+                        Button(
+                            store.pendingMemorySuggestions.isEmpty
+                                ? "Personal memories (\(store.personalMemories.count))"
+                                : "Personal memories (\(store.personalMemories.count) · \(store.pendingMemorySuggestions.count) suggested)"
+                        ) {
+                            showPersonalMemoriesSheet = true
+                        }
+                        if store.storeSubscriptionOrigin == "apple" || store.consumptionConsentSyncState.isPending {
+                            AppleConsumptionConsentControl()
+                        }
+                        if store.cloudPlanName != nil {
+                            Button("Delete my synced cloud data", role: .destructive) {
+                                isConfirmingDeleteCloudData = true
+                            }
+                            .disabled(store.cloudSyncBusy)
+                        }
                         if store.cloudPlanName != nil || store.freeStarterEnabled || store.cloudSyncEnabled || !store.configuredDirectProviders.isEmpty {
                             Button("Clear cloud chat & keys on this iPhone", role: .destructive) {
                                 store.signOutCloudAccount()
@@ -75,16 +160,21 @@ struct SettingsView: View {
                 if store.phase == .paired || store.phase == .demo {
                     Section("Daily brief") {
                         if let briefing = store.chiefOfStaffBriefing {
+                            let presentation = briefing.formattedPresentation(
+                                hasAutomations: !store.automations.isEmpty
+                            )
                             VStack(alignment: .leading, spacing: 4) {
-                                if let headline = briefing.headline, !headline.isEmpty {
-                                    Text(headline).font(.headline)
+                                Text(presentation.headline).font(.headline)
+                                if !presentation.summary.isEmpty {
+                                    Text(presentation.summary).font(.subheadline).foregroundStyle(Color.muted)
                                 }
-                                Text(briefing.summary).font(.subheadline).foregroundStyle(Color.muted)
-                                if !briefing.coverage.isEmpty {
-                                    let label = briefing.coverage.map { item in
-                                        "\(item.source.capitalized): \(item.status.replacingOccurrences(of: "_", with: " "))"
-                                    }.joined(separator: " · ")
-                                    Text("Checked — \(label)")
+                                if let errorText = presentation.errorMessage {
+                                    Text(errorText)
+                                        .font(.caption)
+                                        .foregroundStyle(Color.danger)
+                                }
+                                if let mutedText = presentation.mutedStatusMessage {
+                                    Text(mutedText)
                                         .font(.caption)
                                         .foregroundStyle(Color.muted)
                                 }
@@ -179,7 +269,50 @@ struct SettingsView: View {
                         }
                     )) {
                         Text("Notifications")
-                        Text("Approvals, Cloud Chat replies and finished jobs.")
+                        Text("Zero-content alerts for briefings, approvals, Cloud Chat replies, and finished jobs.")
+                    }
+                    if store.notificationsEnabled {
+                        Toggle(isOn: Binding(
+                            get: { store.quietHoursEnabled },
+                            set: { next in
+                                Task {
+                                    await store.updateQuietHours(
+                                        enabled: next,
+                                        start: store.quietHoursStart,
+                                        end: store.quietHoursEnd
+                                    )
+                                }
+                            }
+                        )) {
+                            Text("Quiet hours")
+                            Text("Silence remote push alerts during overnight hours (\(TimeZone.current.abbreviation() ?? "Local")).")
+                        }
+                        if store.quietHoursEnabled {
+                            Picker("Quiet hours start", selection: Binding(
+                                get: { store.quietHoursStart },
+                                set: { next in
+                                    Task {
+                                        await store.updateQuietHours(enabled: true, start: next, end: store.quietHoursEnd)
+                                    }
+                                }
+                            )) {
+                                ForEach(0..<24, id: \.self) { hour in
+                                    Text(String(format: "%02d:00", hour)).tag(hour)
+                                }
+                            }
+                            Picker("Quiet hours end", selection: Binding(
+                                get: { store.quietHoursEnd },
+                                set: { next in
+                                    Task {
+                                        await store.updateQuietHours(enabled: true, start: store.quietHoursStart, end: next)
+                                    }
+                                }
+                            )) {
+                                ForEach(0..<24, id: \.self) { hour in
+                                    Text(String(format: "%02d:00", hour)).tag(hour)
+                                }
+                            }
+                        }
                     }
                     Toggle(isOn: Binding(
                         get: { store.locationSharingEnabled },
@@ -279,6 +412,69 @@ struct SettingsView: View {
             } message: {
                 Text("Your chats and projects are synced on this iPhone. Your computer also has Encrypted API Key Sync turned on. Do you want to import your synced model API keys into iOS Keychain too, or keep chats only?")
             }
+            .sheet(isPresented: $showStorePlansSheet) {
+                SubscriptionSheetView()
+            }
+            .sheet(isPresented: $showCloudConnectorsSheet) {
+                CloudConnectorsView()
+            }
+            .sheet(isPresented: $showPersonalMemoriesSheet) {
+                PersonalMemoriesView()
+            }
+            .sheet(isPresented: $showAutomationsSheet) {
+                AutomationsView()
+            }
+            .alert(
+                "Add a computer",
+                isPresented: Binding(
+                    get: { store.issuedDesktopActivationCode != nil },
+                    set: { if !$0 { store.dismissIssuedActivationCode() } }
+                )
+            ) {
+                if let code = store.issuedDesktopActivationCode {
+                    Button("Copy code") {
+                        UIPasteboard.general.string = code
+                        store.dismissIssuedActivationCode()
+                    }
+                }
+                Button("Done", role: .cancel) { store.dismissIssuedActivationCode() }
+            } message: {
+                Text("Open Teyrin Desktop → Settings → Plans & Usage → Enter activation code:\n\n\(store.issuedDesktopActivationCode ?? "")\n\nSingle-use code valid for 24 hours.")
+            }
+            .alert(
+                "Transfer subscription to another phone",
+                isPresented: Binding(
+                    get: { store.issuedStoreTransferCode != nil },
+                    set: { if !$0 { store.dismissIssuedStoreTransferCode() } }
+                )
+            ) {
+                if let code = store.issuedStoreTransferCode {
+                    Button("Copy code") {
+                        UIPasteboard.general.string = code
+                        store.dismissIssuedStoreTransferCode()
+                    }
+                }
+                Button("Done", role: .cancel) { store.dismissIssuedStoreTransferCode() }
+            } message: {
+                Text("On your other phone, open Teyrin Plans → enter this one-time transfer code and tap Restore purchases:\n\n\(store.issuedStoreTransferCode ?? "")\n\nSingle-use code valid for 10 minutes.")
+            }
+            .alert(
+                "Save your Sync Recovery Key",
+                isPresented: Binding(
+                    get: { store.generatedRecoveryKeyToBackup != nil },
+                    set: { if !$0 { store.dismissGeneratedRecoveryKey() } }
+                )
+            ) {
+                if let key = store.generatedRecoveryKeyToBackup {
+                    Button("Copy & saved") {
+                        UIPasteboard.general.string = key
+                        store.dismissGeneratedRecoveryKey()
+                    }
+                }
+                Button("Later", role: .cancel) { store.dismissGeneratedRecoveryKey() }
+            } message: {
+                Text("Save this recovery key in a password manager and enter it on your computer to sync chats end-to-end encrypted:\n\n\(store.generatedRecoveryKeyToBackup ?? "")")
+            }
             .sheet(isPresented: $showApiKeySheet) {
                 NavigationStack {
                     Form {
@@ -363,6 +559,33 @@ struct SettingsView: View {
             } message: {
                 Text("Teyrin will run commands and change files on your computer without checking with you first.")
             }
+            .confirmationDialog(
+                "Move your plan to this phone?",
+                isPresented: $isConfirmingReclaimPlan,
+                titleVisibility: .visible
+            ) {
+                Button("Move my plan to this phone", role: .destructive) {
+                    Task {
+                        let jwsList = await storeKitManager.collectCurrentEntitlementJws()
+                        _ = await store.reclaimAppleStorePurchases(signedTransactions: jwsList)
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Moving your plan signs out the previous phone linked to this App Store subscription and activates this iPhone instead. Limited to 3 moves per 30 days.")
+            }
+            .confirmationDialog(
+                "Delete your synced cloud data?",
+                isPresented: $isConfirmingDeleteCloudData,
+                titleVisibility: .visible
+            ) {
+                Button("Delete my synced cloud data", role: .destructive) {
+                    Task { _ = await store.deleteSyncedCloudData() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes only your own synced chats, memories, backups, cloud connectors, and briefings from Teyrin Cloud. On Team plans, teammates' data is untouched.")
+            }
         }
         .preferredColorScheme(theme.colorScheme)
     }
@@ -390,5 +613,103 @@ struct SettingsView: View {
 
     private func setNoAsking(_ on: Bool) {
         if on { isConfirmingNoAsking = true } else { Task { await store.setWorkingWithoutAsking(false) } }
+    }
+}
+
+/// Phase A — View, add, and delete encrypted Personal Memories synced across devices.
+private struct PersonalMemoriesView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var newText = ""
+    @State private var newCategory = "profile"
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("Personal memories help Teyrin remember helpful everyday context across your phone and computers. They sync end-to-end encrypted and are never used in Incognito, Local-only, or Google Workspace chats.")
+                        .font(.footnote)
+                        .foregroundStyle(Color.muted)
+                }
+
+                if !store.pendingMemorySuggestions.isEmpty {
+                    Section("Suggested memories (awaiting confirmation)") {
+                        ForEach(store.pendingMemorySuggestions) { suggestion in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(suggestion.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color.ink)
+                                Text("\(suggestion.category.capitalized) · \(suggestion.slot)")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.muted)
+                                HStack(spacing: 10) {
+                                    Button("Dismiss", role: .destructive) {
+                                        store.dismissPendingMemorySuggestion(id: suggestion.id)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .font(.caption.weight(.semibold))
+                                    Button("Save") {
+                                        Task { _ = await store.confirmPendingMemorySuggestion(id: suggestion.id) }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+
+                Section("Add memory") {
+                    Picker("Category", selection: $newCategory) {
+                        ForEach(PersonalMemoryRecord.allowedCategories, id: \.self) { cat in
+                            Text(cat.capitalized).tag(cat)
+                        }
+                    }
+                    TextField("e.g. Lives near Consett; has a dog called Mylo", text: $newText, axis: .vertical)
+                        .lineLimit(1...4)
+                    Button("Save memory") {
+                        let textToSave = newText
+                        let catToSave = newCategory
+                        newText = ""
+                        Task {
+                            _ = await store.savePersonalMemory(category: catToSave, text: textToSave)
+                        }
+                    }
+                    .disabled(newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                Section("Saved memories (\(store.personalMemories.count))") {
+                    if store.personalMemories.isEmpty {
+                        Text("No personal memories saved yet.")
+                            .foregroundStyle(Color.muted)
+                    } else {
+                        ForEach(store.personalMemories) { mem in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(mem.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color.ink)
+                                Text("\(mem.category.capitalized) · \(mem.slot)")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.muted)
+                            }
+                            .padding(.vertical, 2)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button("Delete", role: .destructive) {
+                                    Task { await store.deletePersonalMemory(id: mem.id) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Personal memories")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
     }
 }

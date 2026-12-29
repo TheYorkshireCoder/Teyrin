@@ -71,12 +71,58 @@ import {
   type BillingInterval,
 } from "./stripe.js";
 import {
+  executeCloudFetch,
   executeCloudSearch,
+  parseCloudFetchRequest,
   parseCloudSearchRequest,
   type CloudSearchCredentialsV1,
 } from "./search.js";
 import {
+  executeAudioTranscription,
+  executeImageGeneration,
+  executeSpeechSynthesis,
+  HOUR_MS,
+  IMAGE_HOURLY_RATE_LIMIT,
+  MediaRefusal,
+  parseImageGenerationRequest,
+  parseSpeechRequest,
+  parseTranscriptionRequest,
+  SPEECH_HOURLY_RATE_LIMIT,
+  TRANSCRIPTION_HOURLY_RATE_LIMIT,
+  type MediaConfigV1,
+} from "./media.js";
+import {
+  appleStoreExternalId,
+  DEFAULT_MOBILE_BUNDLE_ID,
+  findMobileStoreProduct,
+  MOBILE_STORE_PRODUCTS,
+  SANDBOX_STORE_ALLOWANCE_MICRO_USD,
+  googleSubscriptionId,
+  isValidGoogleWebhookSecret,
+  parseGoogleOrderSequence,
+  parseGoogleRtdnPubSubBody,
+  planRank,
+  sendAppleConsumptionInformation,
+  verifyAppleServerNotificationV2,
+  verifyAppleTransactionJws,
+  verifyGooglePlaySubscription,
+  verifyGooglePubSubOidcJwt,
+  type GoogleJwksCache,
+  type MobileStoresConfigV1,
+  type VerifiedAppleTransactionV1,
+  type VerifiedGoogleSubscriptionV1,
+} from "./mobile-stores.js";
+import {
+  isOwnerAlertConfigured,
+  sendOwnerSubscriptionAlert,
+  type OwnerAlertConfigV1,
+  type OwnerAlertEnvironmentV1,
+  type OwnerAlertStoreV1,
+  type OwnerSubscriptionAlertV1,
+} from "./owner-alerts.js";
+import {
   BillingStore,
+  type InternalBillingStatsV1,
   type SqlDatabase,
   type SubscriptionRow,
 } from "./store.js";
@@ -92,30 +138,53 @@ import {
 
 /** How long a computer can stay offline, and how long a late payment has. */
 const RENEW_WITHIN_MS = 30 * DAY_MS;
+const SANDBOX_LICENCE_LIFETIME_MS = DAY_MS;
 const LATE_PAYMENT_MS = 14 * DAY_MS;
 const FREE_PASS_LIFETIME_MS = 7 * DAY_MS;
 const TOP_UP_LINK_LIFETIME_MS = 30 * 60_000;
 const CODE_LIFETIME_MS = DAY_MS;
+const STORE_TRANSFER_CODE_LIFETIME_MS = 10 * 60_000;
+const STORE_TRANSFER_ATTEMPT_WINDOW_MS = 15 * 60_000;
+const MAX_FAILED_STORE_TRANSFER_ATTEMPTS = 5;
+const STORE_RECLAIM_WINDOW_MS = 30 * DAY_MS;
+const MAX_STORE_RECLAIMS_PER_WINDOW = 3;
 const MAX_REQUEST_BYTES = 8 * 1024;
+const MAX_IMAGE_REQUEST_BYTES = 16 * 1024;
+const MAX_SPEECH_REQUEST_BYTES = 24 * 1024;
+const MAX_TRANSCRIPTION_REQUEST_BYTES = 14_500_000;
 const MAX_WEBHOOK_BYTES = 256 * 1024;
 /** Room for a long chat with a few pictures in it. */
 const MAX_MODEL_REQUEST_BYTES = 12 * 1024 * 1024;
 /** No 0, 1, I or O. 32 letters, so 20 of them carry 100 bits. */
 const CODE_LETTERS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const MEDIA_ALLOWED_STATUSES = new Set([
+  "active",
+  "grace",
+  "past_due",
+  "trialing",
+]);
 
 export interface BillingOptions {
+  /** Optional dedicated secret gating `GET /v1/internal/stats`. */
+  readonly adminStatsSecret?: string;
   /** Whether annual billing intervals are offered publicly (defaults true when omitted). */
   readonly annualPlansEnabled?: boolean;
   readonly automaticTax?: boolean;
   readonly database: SqlDatabase;
   readonly fetcher?: typeof fetch;
+  /** Optional shared secret gating `GET /v1/internal/subscriptions/:id/status` for `services/sync` (and `/v1/internal/stats`). */
+  readonly internalSyncSecret?: string;
   readonly licencePrivateKey: KeyObject;
   /** True when a subscription or free-pass client has asked too often. */
   readonly isTooBusy?: (key: string) => Promise<boolean>;
   readonly managedPayments?: boolean;
+  /** Optional media endpoint configuration (defaults to `suppliers.deepinfra.apiKey`). */
+  readonly media?: MediaConfigV1;
   /** Legacy Cloudflare Workers AI binding (wrapped as a fallback supplier). */
   readonly models?: ModelSupplier;
   readonly now?: () => number;
+  /** Optional owner notification channel(s) for subscription lifecycle events. */
+  readonly ownerAlerts?: OwnerAlertConfigV1;
   /** Optional dedicated Stripe Customer Portal configuration ID (`bpc_...`). */
   readonly portalConfiguration?: string;
   /** Stripe price id to plan target (`professional`, `pro:annual`, `topup:8000000`, etc.). */
@@ -126,6 +195,8 @@ export interface BillingOptions {
   readonly stripeWebhookSecret: string;
   /** Optional commercial search credentials (Brave / Tavily) for `/v1/search`. */
   readonly search?: CloudSearchCredentialsV1;
+  /** Optional Apple StoreKit 2 & Google Play Billing verification configuration. */
+  readonly mobileStores?: MobileStoresConfigV1;
   /** Multi-provider zero-retention supplier configuration. */
   readonly suppliers?: UpstreamSuppliers;
   readonly testMode: boolean;
@@ -137,6 +208,7 @@ class Refusal extends Error {
     readonly code: string,
     message: string,
     readonly extra?: Readonly<Record<string, unknown>>,
+    readonly topLevel?: Readonly<Record<string, unknown>>,
   ) {
     super(message);
   }
@@ -176,6 +248,23 @@ function busy(): Refusal {
 
 function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const digestA = Buffer.from(sha256(a), "hex");
+  const digestB = Buffer.from(sha256(b), "hex");
+  return timingSafeEqual(digestA, digestB);
+}
+
+function timingSafeSha256Match(
+  secret: string,
+  expectedHashHex: string,
+): boolean {
+  const cleanHash = expectedHashHex.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/u.test(cleanHash)) return false;
+  const computed = Buffer.from(sha256(secret), "hex");
+  const expected = Buffer.from(cleanHash, "hex");
+  return timingSafeEqual(computed, expected);
 }
 
 function headOf(response: Response): Response {
@@ -263,6 +352,24 @@ function newActivationCode(): string {
     .map((byte) => CODE_LETTERS[byte % CODE_LETTERS.length])
     .join("");
   return letters.match(/.{5}/gu)!.join("-");
+}
+
+function newStoreTransferCode(): string {
+  return [...randomBytes(8)]
+    .map((byte) => CODE_LETTERS[byte % CODE_LETTERS.length])
+    .join("");
+}
+
+function normaliseStoreTransferCode(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    throw new Refusal(400, "bad_request", "Invalid transferCode.");
+  }
+  if (value.length > 64) return "";
+  const cleaned = value.toUpperCase().replace(/[\s-]/gu, "");
+  return new RegExp(`^[${CODE_LETTERS}]{8}$`, "u").test(cleaned) ? cleaned : "";
 }
 
 function fiveHourWindow(nowMs: number): {
@@ -571,13 +678,250 @@ export function createBillingHandler(
   const runFetch = options.fetcher ?? fetch;
   const suppliers = resolveSuppliers(options);
   const topUpSecret = options.stripeWebhookSecret;
+  const googleJwksCache: GoogleJwksCache = { expiresAt: 0, keys: [] };
+
+  function isActiveLikeStatus(status: string): boolean {
+    return status === "active" || status === "trialing";
+  }
+
+  function isCanceledLikeStatus(status: string): boolean {
+    return (
+      status === "canceled" ||
+      status === "paused" ||
+      status === "on_hold" ||
+      status === "incomplete_expired"
+    );
+  }
+
+  interface OwnerAlertDispatch {
+    readonly alert: OwnerSubscriptionAlertV1;
+    readonly dedupKey: string;
+  }
+
+  function determineSubscriptionAlert(
+    previous: SubscriptionRow | null,
+    updated: SubscriptionRow | null,
+    storeName: OwnerAlertStoreV1,
+    environment: OwnerAlertEnvironmentV1,
+    nowMs: number,
+    opts?: {
+      readonly cancelAtPeriodEnd?: boolean;
+      readonly periodEnd?: number;
+    },
+  ): OwnerAlertDispatch | undefined {
+    if (!updated) return undefined;
+    const timestamp = new Date(nowMs).toISOString();
+    const cancelPeriodKey =
+      opts?.periodEnd ?? previous?.paid_through ?? updated.paid_through;
+
+    if (updated.status === "unpaid" && previous?.status !== "unpaid") {
+      return {
+        alert: {
+          environment,
+          event: "unpaid",
+          plan: updated.plan,
+          seats: updated.seats,
+          store: storeName,
+          timestamp,
+        },
+        dedupKey: `${storeName}:${updated.id}:unpaid:${updated.paid_through}`,
+      };
+    }
+
+    if (!previous) {
+      if (isActiveLikeStatus(updated.status)) {
+        if (
+          opts?.cancelAtPeriodEnd &&
+          (opts.periodEnd === undefined ||
+            opts.periodEnd >= updated.paid_through)
+        ) {
+          return {
+            alert: {
+              environment,
+              event: "canceled",
+              plan: updated.plan,
+              seats: updated.seats,
+              store: storeName,
+              timestamp,
+            },
+            dedupKey: `${storeName}:${updated.id}:canceled:${cancelPeriodKey}`,
+          };
+        }
+        return {
+          alert: {
+            environment,
+            event: "subscribed",
+            plan: updated.plan,
+            seats: updated.seats,
+            store: storeName,
+            timestamp,
+          },
+          dedupKey: `${storeName}:${updated.id}:subscribed:${updated.paid_through}`,
+        };
+      }
+      return undefined;
+    }
+
+    if (
+      isCanceledLikeStatus(previous.status) &&
+      isActiveLikeStatus(updated.status)
+    ) {
+      return {
+        alert: {
+          environment,
+          event: "subscribed",
+          plan: updated.plan,
+          seats: updated.seats,
+          store: storeName,
+          timestamp,
+        },
+        dedupKey: `${storeName}:${updated.id}:subscribed:${updated.paid_through}`,
+      };
+    }
+
+    if (
+      !isCanceledLikeStatus(previous.status) &&
+      isCanceledLikeStatus(updated.status)
+    ) {
+      return {
+        alert: {
+          environment,
+          event: "canceled",
+          plan: updated.plan,
+          seats: updated.seats,
+          store: storeName,
+          timestamp,
+        },
+        dedupKey: `${storeName}:${updated.id}:canceled:${cancelPeriodKey}`,
+      };
+    }
+
+    if (
+      isActiveLikeStatus(updated.status) &&
+      (previous.plan !== updated.plan || previous.seats !== updated.seats)
+    ) {
+      const seatSuffix =
+        previous.plan === updated.plan
+          ? `:seats:${previous.seats}->${updated.seats}`
+          : "";
+      return {
+        alert: {
+          environment,
+          event: "plan_changed",
+          plan: updated.plan,
+          ...(previous.plan !== updated.plan
+            ? { previousPlan: previous.plan }
+            : {}),
+          seats: updated.seats,
+          store: storeName,
+          timestamp,
+        },
+        dedupKey: `${storeName}:${updated.id}:plan_changed:${previous.plan}:${updated.plan}:${updated.paid_through}${seatSuffix}`,
+      };
+    }
+
+    if (
+      isActiveLikeStatus(updated.status) &&
+      opts?.cancelAtPeriodEnd &&
+      (opts.periodEnd === undefined || opts.periodEnd >= updated.paid_through)
+    ) {
+      return {
+        alert: {
+          environment,
+          event: "canceled",
+          plan: updated.plan,
+          seats: updated.seats,
+          store: storeName,
+          timestamp,
+        },
+        dedupKey: `${storeName}:${updated.id}:canceled:${cancelPeriodKey}`,
+      };
+    }
+
+    return undefined;
+  }
+
+  async function notifyOwner(
+    dispatch: OwnerAlertDispatch | undefined,
+    waitUntil: WaitUntil,
+  ): Promise<void> {
+    if (!dispatch || !isOwnerAlertConfigured(options.ownerAlerts)) return;
+    if (
+      dispatch.alert.environment === "sandbox" &&
+      options.ownerAlerts?.includeSandbox !== true
+    ) {
+      return;
+    }
+    let claimed: boolean;
+    try {
+      claimed = await store.claimOwnerAlertEvent(dispatch.dedupKey, now());
+    } catch (error) {
+      console.error(
+        "owner alert dedup failed:",
+        error instanceof Error ? error.name : "error",
+      );
+      return;
+    }
+    if (!claimed) return;
+    waitUntil(
+      sendOwnerSubscriptionAlert(dispatch.alert, options.ownerAlerts, runFetch),
+    );
+  }
+
+  async function clearCanceledAlertDedup(
+    storeName: OwnerAlertStoreV1,
+    subscriptionId: string,
+    periodKeys: readonly (number | undefined)[],
+  ): Promise<void> {
+    if (!isOwnerAlertConfigured(options.ownerAlerts)) return;
+    const uniqueKeys = new Set<number>();
+    for (const key of periodKeys) {
+      if (typeof key === "number" && Number.isFinite(key)) {
+        uniqueKeys.add(key);
+      }
+    }
+    for (const periodKey of uniqueKeys) {
+      try {
+        await store.clearOwnerAlertEvent(
+          `${storeName}:${subscriptionId}:canceled:${periodKey}`,
+        );
+      } catch (error) {
+        console.error(
+          "owner alert dedup clear failed:",
+          error instanceof Error ? error.name : "error",
+        );
+      }
+    }
+  }
+
+  function isSandboxStoreSubscription(row: SubscriptionRow): boolean {
+    return (
+      row.id.startsWith("apple_sandbox_") ||
+      row.customer_id.startsWith("apple_sandbox:")
+    );
+  }
+
+  function mobileStoreAllowance(
+    plan: PaidPlanIdV1,
+    environment: "production" | "sandbox",
+  ): number {
+    const base = ALLOWANCE_PER_SEAT_BY_PLAN[plan];
+    return environment === "sandbox"
+      ? Math.min(base, SANDBOX_STORE_ALLOWANCE_MICRO_USD)
+      : base;
+  }
 
   function hasEnded(row: SubscriptionRow): boolean {
+    const graceWindow =
+      isSandboxStoreSubscription(row) && row.status !== "past_due"
+        ? 0
+        : LATE_PAYMENT_MS;
     return (
       row.status === "canceled" ||
       row.status === "paused" ||
+      row.status === "on_hold" ||
       row.status === "incomplete_expired" ||
-      now() >= row.paid_through + LATE_PAYMENT_MS
+      now() >= row.paid_through + graceWindow
     );
   }
 
@@ -623,13 +967,19 @@ export function createBillingHandler(
 
   function issue(row: SubscriptionRow, deviceId: string): Response {
     const issuedAt = now();
+    const isSandbox = isSandboxStoreSubscription(row);
+    const maxLifetime = isSandbox
+      ? SANDBOX_LICENCE_LIFETIME_MS
+      : RENEW_WITHIN_MS;
+    const graceWindow =
+      isSandbox && row.status !== "past_due" ? 0 : LATE_PAYMENT_MS;
     return json(200, {
       licence: signLicence(
         {
           deviceId,
           expiresAt: Math.min(
-            issuedAt + RENEW_WITHIN_MS,
-            row.paid_through + LATE_PAYMENT_MS,
+            issuedAt + maxLifetime,
+            row.paid_through + graceWindow,
           ),
           issuedAt,
           paidThrough: row.paid_through,
@@ -826,6 +1176,7 @@ export function createBillingHandler(
     return json(200, {
       freeModels: availableFreeModels,
       freeModelsAvailable: availableFreeModels.length > 0,
+      mobileStoreProducts: MOBILE_STORE_PRODUCTS,
       plans,
       topUpAvailable,
     });
@@ -846,6 +1197,7 @@ export function createBillingHandler(
       maxBudget: FREE_PASSES_PER_IP_PER_DAY,
       maxRequests: FREE_PASSES_PER_IP_PER_DAY,
       minReserve: 1,
+      recordDailyTotal: false,
       reserve: 1,
       subjectHash: sha256(`ip-mint:${ip}`),
     });
@@ -1060,8 +1412,8 @@ export function createBillingHandler(
         );
       }
       const settleAll = (cost: number, ok: boolean) =>
-        Promise.all(
-          freeGuards.map((guard) =>
+        Promise.all([
+          ...freeGuards.map((guard) =>
             store.settleFreeSpending({
               cost,
               dayKey: day.key,
@@ -1070,7 +1422,8 @@ export function createBillingHandler(
               subjectHash: guard.subjectHash,
             }),
           ),
-        ).then(async () => {
+          ...(!ok ? [store.refundFreeDailyTotal(day.key)] : []),
+        ]).then(async () => {
           const pool = await store.freeSpending(globalHash, day.key);
           if (pool.used >= Math.floor(GLOBAL_FREE_DAILY_BUDGET / 2)) {
             console.warn(
@@ -1116,8 +1469,11 @@ export function createBillingHandler(
 
     const { deviceId, row } = await fromLicence(token);
     requireCurrent(row);
-    if (!(await store.isWithinLimit(row.id, deviceId, computerLimit(row)))) {
-      throw tooManyComputers();
+    const deviceKind = await store.deviceKind(row.id, deviceId);
+    const deviceLimit =
+      deviceKind === "mobile" ? mobileDeviceLimit(row) : computerLimit(row);
+    if (!(await store.isWithinLimit(row.id, deviceId, deviceLimit))) {
+      throw tooManyComputers(deviceKind);
     }
     if (await options.isTooBusy?.(row.id)) throw busy();
     const prepared = prepareModelRequest(
@@ -1165,13 +1521,16 @@ export function createBillingHandler(
         );
       }
       const settleOverflow = (cost: number, ok: boolean) =>
-        store.settleFreeSpending({
-          cost,
-          dayKey: day.key,
-          refundRequest: !ok,
-          reserved: reservedResult.reserved,
-          subjectHash,
-        });
+        Promise.all([
+          store.settleFreeSpending({
+            cost,
+            dayKey: day.key,
+            refundRequest: !ok,
+            reserved: reservedResult.reserved,
+            subjectHash,
+          }),
+          ...(!ok ? [store.refundFreeDailyTotal(day.key)] : []),
+        ]).then(() => undefined);
       let activePrepared = prepared;
       if (reservedResult.reserved < reserveAmount) {
         const fitted = fitMaxOutputTokens(
@@ -1678,7 +2037,10 @@ export function createBillingHandler(
     });
   }
 
-  async function webhook(request: Request): Promise<Response> {
+  async function webhook(
+    request: Request,
+    waitUntil: WaitUntil,
+  ): Promise<Response> {
     const rawBody = await readText(request, MAX_WEBHOOK_BYTES);
     if (
       !isStripeSignatureValid({
@@ -1691,23 +2053,78 @@ export function createBillingHandler(
       throw new Refusal(401, "bad_signature", "The signature is not valid.");
     }
     const parsed: unknown = JSON.parse(rawBody);
+    const stripeEnv: OwnerAlertEnvironmentV1 = options.testMode
+      ? "sandbox"
+      : "production";
     const chargeLinks = readChargeLinkEvents(parsed);
     for (const link of chargeLinks) {
-      const linkedSubId = await store.recordChargeLink({ ...link, now: now() });
+      const linkNowMs = now();
+      const linkedSubId = await store.recordChargeLink({
+        ...link,
+        now: linkNowMs,
+      });
       if (linkedSubId) {
-        await store.reconcilePendingRefundsForSubscriptionCharge(
-          [link.paymentIntent, link.chargeId, link.invoiceId],
-          now(),
-        );
+        const reconciledRevoked =
+          await store.reconcilePendingRefundsForSubscriptionCharge(
+            [link.paymentIntent, link.chargeId, link.invoiceId],
+            linkNowMs,
+          );
+        for (const revokedEntry of reconciledRevoked) {
+          await notifyOwner(
+            {
+              alert: {
+                environment: stripeEnv,
+                event: "refunded",
+                plan: revokedEntry.row.plan,
+                seats: revokedEntry.row.seats,
+                store: "stripe",
+                timestamp: new Date(linkNowMs).toISOString(),
+              },
+              dedupKey: `stripe:${revokedEntry.row.id}:refunded:${revokedEntry.adjustmentId}`,
+            },
+            waitUntil,
+          );
+        }
       }
     }
     const change = readSubscriptionEvent(parsed, options.pricePlans);
     if (change) {
-      await store.apply(change, {
+      const changeNowMs = now();
+      const previous = await store.byId(change.id);
+      const appliedChange = await store.apply(change, {
         allowanceMicroUsd:
           change.seats * ALLOWANCE_PER_SEAT_BY_PLAN[change.plan],
-        now: now(),
+        now: changeNowMs,
       });
+      const updated = await store.byId(change.id);
+      if (
+        appliedChange &&
+        updated &&
+        isActiveLikeStatus(updated.status) &&
+        !change.cancelAtPeriodEnd
+      ) {
+        await clearCanceledAlertDedup("stripe", updated.id, [
+          change.periodEnd,
+          previous?.paid_through,
+          updated.paid_through,
+        ]);
+      }
+      await notifyOwner(
+        determineSubscriptionAlert(
+          previous,
+          updated,
+          "stripe",
+          stripeEnv,
+          changeNowMs,
+          {
+            ...(change.cancelAtPeriodEnd ? { cancelAtPeriodEnd: true } : {}),
+            ...(change.periodEnd !== undefined
+              ? { periodEnd: change.periodEnd }
+              : {}),
+          },
+        ),
+        waitUntil,
+      );
     }
     const topUp = readTopUpEvent(parsed, options.pricePlans);
     if (topUp) {
@@ -1808,18 +2225,52 @@ export function createBillingHandler(
                 }
               }
             }
+            const refundNowMs = now();
+            const unrevokedBefore = new Map<string, SubscriptionRow>();
+            for (const entry of linkedCharges) {
+              const preRow = await store.byId(entry.subscriptionId);
+              if (
+                preRow &&
+                !(await store.isSubscriptionRevoked(
+                  preRow.id,
+                  preRow.paid_through,
+                  refundNowMs,
+                ))
+              ) {
+                unrevokedBefore.set(preRow.id, preRow);
+              }
+            }
             const revokedSubIds = await store.revokeSubscriptionByCharge({
               ...(refund.chargeId ? { chargeId: refund.chargeId } : {}),
               ...(refund.customerId ? { customerId: refund.customerId } : {}),
               eventAt: refund.eventAt,
               ...(refund.invoiceId ? { invoiceId: refund.invoiceId } : {}),
-              now: now(),
+              now: refundNowMs,
               ...(refund.transactionId
                 ? { paymentIntent: refund.transactionId }
                 : {}),
               reason: refund.adjustmentId,
               ...(resolvedPeriodEnd !== undefined ? { resolvedPeriodEnd } : {}),
             });
+            for (const subId of revokedSubIds) {
+              const preRow = unrevokedBefore.get(subId);
+              if (preRow) {
+                await notifyOwner(
+                  {
+                    alert: {
+                      environment: stripeEnv,
+                      event: "refunded",
+                      plan: preRow.plan,
+                      seats: preRow.seats,
+                      store: "stripe",
+                      timestamp: new Date(refundNowMs).toISOString(),
+                    },
+                    dedupKey: `stripe:${subId}:refunded:${refund.adjustmentId}`,
+                  },
+                  waitUntil,
+                );
+              }
+            }
             // When a current-period full refund revokes a subscription, also
             // cancel it in Stripe so the customer is not billed again next month.
             if (refund.source === "refund") {
@@ -1921,29 +2372,32 @@ export function createBillingHandler(
   const SEARCH_UNIT_MICRO_USD = 5_000;
   const SEARCH_FREE_DAILY_REQUESTS = 15;
   const SEARCH_PAID_DAILY_REQUESTS = 150;
-  const SEARCH_GLOBAL_DAILY_REQUESTS = 2_500;
+  const SEARCH_FREE_GLOBAL_DAILY_REQUESTS = 1_000;
+  const SEARCH_PAID_GLOBAL_DAILY_REQUESTS = 2_500;
 
-  async function search(request: Request): Promise<Response> {
+  interface CloudWebSubjectGuard {
+    readonly dayKey: number;
+    readonly maxBudget: number;
+    readonly maxRequests: number;
+    readonly reserve: number;
+    readonly subjectHash: string;
+  }
+
+  async function authorizeCloudWebCaller(
+    request: Request,
+    authRequiredMessage: string,
+    dayKey: number,
+    nowMs: number,
+  ): Promise<{
+    readonly isFreeSubject: boolean;
+    readonly subjectGuard: CloudWebSubjectGuard;
+  }> {
     const token = /^Bearer (\S+)$/u.exec(
       request.headers.get("Authorization") ?? "",
     )?.[1];
     if (!token) {
-      throw new Refusal(
-        401,
-        "auth_required",
-        "Sign in with a Teyrin plan or free pass to use cloud search.",
-      );
+      throw new Refusal(401, "auth_required", authRequiredMessage);
     }
-    const nowMs = now();
-    const day = dayWindow(nowMs);
-    let subjectGuard: {
-      readonly dayKey: number;
-      readonly maxBudget: number;
-      readonly maxRequests: number;
-      readonly reserve: number;
-      readonly subjectHash: string;
-    };
-    let isFreeSubject = false;
 
     const freePass = verifyFreePass(token, publicKey);
     if (freePass) {
@@ -1957,75 +2411,102 @@ export function createBillingHandler(
       if (await options.isTooBusy?.(`search:dev:${freePass.deviceId}`)) {
         throw busy();
       }
-      isFreeSubject = true;
-      subjectGuard = {
-        dayKey: day.key,
-        maxBudget: SEARCH_FREE_DAILY_REQUESTS * SEARCH_UNIT_MICRO_USD,
-        maxRequests: SEARCH_FREE_DAILY_REQUESTS,
-        reserve: SEARCH_UNIT_MICRO_USD,
-        subjectHash: sha256(`search:free:dev:${freePass.deviceId}`),
+      return {
+        isFreeSubject: true,
+        subjectGuard: {
+          dayKey,
+          maxBudget: SEARCH_FREE_DAILY_REQUESTS * SEARCH_UNIT_MICRO_USD,
+          maxRequests: SEARCH_FREE_DAILY_REQUESTS,
+          reserve: SEARCH_UNIT_MICRO_USD,
+          subjectHash: sha256(`search:free:dev:${freePass.deviceId}`),
+        },
       };
-    } else {
-      const { deviceId, row } = await fromLicence(token);
-      requireCurrent(row);
-      if (!(await store.isWithinLimit(row.id, deviceId, computerLimit(row)))) {
-        throw tooManyComputers();
-      }
-      if (await options.isTooBusy?.(`search:sub:${row.id}`)) {
-        throw busy();
-      }
-      subjectGuard = {
-        dayKey: day.key,
+    }
+
+    const { deviceId, row } = await fromLicence(token);
+    requireCurrent(row);
+    const kind = await store.deviceKind(row.id, deviceId);
+    const limit =
+      kind === "mobile" ? mobileDeviceLimit(row) : computerLimit(row);
+    if (!(await store.isWithinLimit(row.id, deviceId, limit))) {
+      throw tooManyComputers(kind);
+    }
+    if (await options.isTooBusy?.(`search:sub:${row.id}`)) {
+      throw busy();
+    }
+    return {
+      isFreeSubject: false,
+      subjectGuard: {
+        dayKey,
         maxBudget: SEARCH_PAID_DAILY_REQUESTS * SEARCH_UNIT_MICRO_USD,
         maxRequests: SEARCH_PAID_DAILY_REQUESTS,
         reserve: SEARCH_UNIT_MICRO_USD,
         subjectHash: sha256(`search:paid:sub:${row.id}`),
-      };
-    }
-    if (!options.search?.braveApiKey && !options.search?.tavilyApiKey) {
-      throw new Refusal(
-        503,
-        "search_unconfigured",
-        "Teyrin Cloud web search is not configured on this deployment yet.",
-      );
-    }
-    const parsed = parseCloudSearchRequest(await readBody(request));
-    if ("code" in parsed) {
-      throw new Refusal(400, parsed.code, parsed.message);
-    }
+      },
+    };
+  }
 
+  /**
+   * Reserves per-subject and tier-isolated daily global quotas for cloud
+   * search/fetch so free-pass traffic can never exhaust paid subscribers' pool.
+   */
+  async function reserveCloudWebAllowance(params: {
+    readonly day: { readonly key: number; readonly resetsAt: number };
+    readonly isFreeSubject: boolean;
+    readonly messages: {
+      readonly freeDailyLimit: string;
+      readonly freeGlobalLimit: string;
+      readonly paidDailyLimit: string;
+      readonly paidGlobalLimit: string;
+    };
+    readonly subjectGuard: CloudWebSubjectGuard;
+  }): Promise<() => Promise<void>> {
+    const { day, isFreeSubject, messages, subjectGuard } = params;
+    const globalRequests = isFreeSubject
+      ? SEARCH_FREE_GLOBAL_DAILY_REQUESTS
+      : SEARCH_PAID_GLOBAL_DAILY_REQUESTS;
     const globalGuard = {
       dayKey: day.key,
-      maxBudget: SEARCH_GLOBAL_DAILY_REQUESTS * SEARCH_UNIT_MICRO_USD,
-      maxRequests: SEARCH_GLOBAL_DAILY_REQUESTS,
-      reason: "global_search_cap",
+      maxBudget: globalRequests * SEARCH_UNIT_MICRO_USD,
+      maxRequests: globalRequests,
+      reason: isFreeSubject
+        ? "global_free_search_cap"
+        : "global_paid_search_cap",
       reserve: SEARCH_UNIT_MICRO_USD,
-      subjectHash: sha256("search:global"),
+      subjectHash: sha256(
+        isFreeSubject ? "search:global:free" : "search:global:paid",
+      ),
     };
-    const reserved = await store.reserveFreeSpendingMulti([
-      subjectGuard,
-      globalGuard,
-    ]);
+    const reserved = await store.reserveFreeSpendingMulti(
+      [subjectGuard, globalGuard],
+      { recordDailyTotal: isFreeSubject },
+    );
     if (!reserved.ok) {
-      if (reserved.reason === "global_search_cap") {
+      if (reserved.reason === "global_free_search_cap") {
+        throw new Refusal(
+          429,
+          "search_free_global_limit",
+          messages.freeGlobalLimit,
+          { resetsAt: day.resetsAt },
+        );
+      }
+      if (reserved.reason === "global_paid_search_cap") {
         throw new Refusal(
           503,
           "search_daily_budget_exhausted",
-          "Teyrin Cloud search reached today's safety cap. Built-in fallback search remains available.",
+          messages.paidGlobalLimit,
           { resetsAt: day.resetsAt },
         );
       }
       throw new Refusal(
         429,
         isFreeSubject ? "search_free_daily_limit" : "search_daily_limit",
-        isFreeSubject
-          ? "Today's free cloud search allowance is used up. Built-in search still works, or upgrade for a higher daily allowance."
-          : "Today's cloud search allowance is used up. It resets tomorrow UTC, and built-in fallback search still works.",
+        isFreeSubject ? messages.freeDailyLimit : messages.paidDailyLimit,
         { resetsAt: day.resetsAt },
       );
     }
 
-    const refundSearch = async () => {
+    return async () => {
       await Promise.all([
         store.settleFreeSpending({
           cost: 0,
@@ -2041,8 +2522,47 @@ export function createBillingHandler(
           reserved: SEARCH_UNIT_MICRO_USD,
           subjectHash: globalGuard.subjectHash,
         }),
+        ...(isFreeSubject ? [store.refundFreeDailyTotal(day.key)] : []),
       ]);
     };
+  }
+
+  async function search(request: Request): Promise<Response> {
+    const nowMs = now();
+    const day = dayWindow(nowMs);
+    const { isFreeSubject, subjectGuard } = await authorizeCloudWebCaller(
+      request,
+      "Sign in with a Teyrin plan or free pass to use cloud search.",
+      day.key,
+      nowMs,
+    );
+    if (!options.search?.braveApiKey && !options.search?.tavilyApiKey) {
+      throw new Refusal(
+        503,
+        "search_unconfigured",
+        "Teyrin Cloud web search is not configured on this deployment yet.",
+      );
+    }
+    const parsed = parseCloudSearchRequest(await readBody(request));
+    if ("code" in parsed) {
+      throw new Refusal(400, parsed.code, parsed.message);
+    }
+
+    const refundSearch = await reserveCloudWebAllowance({
+      day,
+      isFreeSubject,
+      messages: {
+        freeDailyLimit:
+          "Today's free cloud search allowance is used up. Built-in search still works, or upgrade for a higher daily allowance.",
+        freeGlobalLimit:
+          "Today's free shared cloud search allowance is full. Built-in fallback search still works, or upgrade for a dedicated daily allowance.",
+        paidDailyLimit:
+          "Today's cloud search allowance is used up. It resets tomorrow UTC, and built-in fallback search still works.",
+        paidGlobalLimit:
+          "Teyrin Cloud search reached today's safety cap. Built-in fallback search remains available.",
+      },
+      subjectGuard,
+    });
 
     try {
       const response = await executeCloudSearch(
@@ -2069,6 +2589,3054 @@ export function createBillingHandler(
         "search_upstream_unavailable",
         "Teyrin Cloud web search is temporarily unavailable. Built-in fallback search remains available.",
       );
+    }
+  }
+
+  async function fetchPublicPage(request: Request): Promise<Response> {
+    const nowMs = now();
+    const day = dayWindow(nowMs);
+    const { isFreeSubject, subjectGuard } = await authorizeCloudWebCaller(
+      request,
+      "Sign in with a Teyrin plan or free pass to fetch public web pages.",
+      day.key,
+      nowMs,
+    );
+
+    const parsed = parseCloudFetchRequest(await readBody(request));
+    if ("code" in parsed) {
+      throw new Refusal(400, parsed.code, parsed.message);
+    }
+
+    const refundFetch = await reserveCloudWebAllowance({
+      day,
+      isFreeSubject,
+      messages: {
+        freeDailyLimit:
+          "Today's free cloud web allowance is used up. It resets tomorrow UTC, or upgrade for a higher daily allowance.",
+        freeGlobalLimit:
+          "Today's free shared cloud web allowance is full. It resets tomorrow UTC, or upgrade for a dedicated daily allowance.",
+        paidDailyLimit:
+          "Today's cloud web allowance is used up. It resets tomorrow UTC.",
+        paidGlobalLimit:
+          "Teyrin Cloud web fetch reached today's safety cap. Try again tomorrow UTC.",
+      },
+      subjectGuard,
+    });
+
+    try {
+      const result = await executeCloudFetch(
+        parsed,
+        options.fetcher ?? fetch,
+        nowMs,
+      );
+      return json(200, result);
+    } catch (error) {
+      await refundFetch();
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Could not fetch that public web page.";
+      const isValidation =
+        message.includes("HTTPS") ||
+        message.includes("Private") ||
+        message.includes("credentials") ||
+        message.includes("port") ||
+        message.includes("readable");
+      throw new Refusal(
+        isValidation ? 400 : 502,
+        isValidation ? "bad_url" : "fetch_failed",
+        message,
+      );
+    }
+  }
+
+  function resolveDeepInfraApiKey(): string | undefined {
+    const key =
+      options.media?.deepinfraApiKey ?? suppliers.deepinfra?.apiKey ?? "";
+    const trimmed = key.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+
+  async function readMediaBody(
+    request: Request,
+    limit: number,
+  ): Promise<Record<string, unknown>> {
+    const contentLengthHeader = request.headers.get("Content-Length");
+    if (contentLengthHeader) {
+      const parsedLen = Number(contentLengthHeader);
+      if (Number.isFinite(parsedLen) && parsedLen > limit) {
+        throw new MediaRefusal(
+          413,
+          "payload_too_large",
+          "The request is too large.",
+        );
+      }
+    }
+    try {
+      return await readBody(request, limit);
+    } catch (error) {
+      if (error instanceof Refusal) {
+        throw new MediaRefusal(
+          error.status,
+          error.status === 413 ? "payload_too_large" : error.code,
+          error.message,
+        );
+      }
+      throw new MediaRefusal(400, "bad_request", "The request is not valid.");
+    }
+  }
+
+  async function authenticatePaidMedia(
+    token: unknown,
+    freeTierGate: { readonly errorCode: string; readonly message: string },
+    nowMs: number,
+  ): Promise<{
+    readonly deviceId: string;
+    readonly isSandbox: boolean;
+    readonly limit: number;
+    readonly row: SubscriptionRow;
+  }> {
+    if (typeof token !== "string" || token.trim().length === 0) {
+      throw new MediaRefusal(
+        401,
+        "auth_required",
+        "Sign in with an active Teyrin paid plan to use this feature.",
+      );
+    }
+    const cleanToken = token.trim();
+    const freePass = verifyFreePass(cleanToken, publicKey);
+    if (freePass) {
+      if (!isFreePassActive(freePass, nowMs)) {
+        throw new MediaRefusal(
+          401,
+          "free_pass_expired",
+          "Your free starter session has expired.",
+        );
+      }
+      throw new MediaRefusal(403, freeTierGate.errorCode, freeTierGate.message);
+    }
+
+    const licence = verifyLicence(cleanToken, publicKey);
+    if (!licence) {
+      throw new MediaRefusal(
+        401,
+        "invalid_licence",
+        "The Teyrin licence is not valid.",
+      );
+    }
+    if (nowMs >= licence.expiresAt) {
+      throw new MediaRefusal(
+        401,
+        "licence_expired",
+        "Your Teyrin licence has expired. Renew it and try again.",
+      );
+    }
+
+    const row = await store.byId(licence.subscriptionId);
+    if (!row || !(await store.hasDevice(row.id, licence.deviceId))) {
+      throw new MediaRefusal(
+        401,
+        "not_recognised",
+        "This device is not registered on the subscription.",
+      );
+    }
+    if (await store.isSubscriptionRevoked(row.id, row.paid_through, nowMs)) {
+      throw new MediaRefusal(
+        403,
+        "subscription_revoked",
+        "This subscription has been revoked.",
+      );
+    }
+
+    const rawPlan = row.plan as string;
+    if (
+      rawPlan === "free" ||
+      rawPlan === "personal" ||
+      rawPlan === "cloud_sync"
+    ) {
+      throw new MediaRefusal(403, freeTierGate.errorCode, freeTierGate.message);
+    }
+
+    const isSandbox =
+      isSandboxStoreSubscription(row) ||
+      (await store.hasSandboxStoreRecord(row.id));
+    const graceWindow =
+      isSandbox && row.status !== "past_due" && row.status !== "grace"
+        ? 0
+        : LATE_PAYMENT_MS;
+    if (
+      !MEDIA_ALLOWED_STATUSES.has(row.status) ||
+      nowMs >= row.paid_through + graceWindow
+    ) {
+      throw new MediaRefusal(
+        410,
+        "subscription_ended",
+        "This subscription is not active.",
+      );
+    }
+
+    const kind = await store.deviceKind(row.id, licence.deviceId);
+    const deviceLimit =
+      kind === "mobile" ? mobileDeviceLimit(row) : computerLimit(row);
+    if (!(await store.isWithinLimit(row.id, licence.deviceId, deviceLimit))) {
+      throw new MediaRefusal(
+        409,
+        "too_many_computers",
+        kind === "mobile"
+          ? "Every companion phone place on this subscription is in use. Remove a phone first."
+          : "Every place on this subscription is in use. Remove a computer first.",
+      );
+    }
+
+    const baseAllowance = monthlyAllowance(row);
+    const limit = isSandbox
+      ? Math.min(baseAllowance, SANDBOX_STORE_ALLOWANCE_MICRO_USD)
+      : baseAllowance;
+    if (limit <= 0) {
+      throw new MediaRefusal(403, freeTierGate.errorCode, freeTierGate.message);
+    }
+
+    return {
+      deviceId: licence.deviceId,
+      isSandbox,
+      limit,
+      row,
+    };
+  }
+
+  async function parseAndAuthMediaRequest(
+    request: Request,
+    maxBodyBytes: number,
+    freeTierGate: { readonly errorCode: string; readonly message: string },
+    nowMs: number,
+  ): Promise<{
+    readonly auth: {
+      readonly deviceId: string;
+      readonly isSandbox: boolean;
+      readonly limit: number;
+      readonly row: SubscriptionRow;
+    };
+    readonly body: Record<string, unknown>;
+  }> {
+    const authHeader = (request.headers.get("Authorization") ?? "").trim();
+    const bearerMatch = /^Bearer\s+(\S+)$/iu.exec(authHeader);
+    const headerToken = bearerMatch?.[1];
+    if (headerToken) {
+      const auth = await authenticatePaidMedia(
+        headerToken,
+        freeTierGate,
+        nowMs,
+      );
+      const body = await readMediaBody(request, maxBodyBytes);
+      return { auth, body };
+    }
+    const body = await readMediaBody(request, maxBodyBytes);
+    const bodyToken = body["licence"] ?? body["freePass"];
+    const auth = await authenticatePaidMedia(bodyToken, freeTierGate, nowMs);
+    return { auth, body };
+  }
+
+  async function withMediaAccounting<T>(params: {
+    readonly hourLimit: number;
+    readonly limit: number;
+    readonly nowMs: number;
+    readonly rateBucket: "images" | "speech" | "transcriptions";
+    readonly reserveMicroUsd: number;
+    readonly row: SubscriptionRow;
+    readonly runUpstream: () => Promise<{
+      readonly actualCostMicroUsd: number;
+      readonly result: T;
+    }>;
+  }): Promise<{ readonly costMicroUsd: number; readonly result: T }> {
+    if (
+      await options.isTooBusy?.(`media:${params.rateBucket}:${params.row.id}`)
+    ) {
+      throw new MediaRefusal(
+        429,
+        "rate_limited",
+        "Too many requests. Try again in a moment.",
+      );
+    }
+
+    const hourKey = Math.floor(params.nowMs / HOUR_MS);
+    const rateSubjectHash = sha256(
+      `media:${params.rateBucket}:${params.row.id}`,
+    );
+    const withinRate = await store.reserveMediaRateLimit({
+      hourKey,
+      maxRequests: params.hourLimit,
+      subjectHash: rateSubjectHash,
+    });
+    if (!withinRate) {
+      throw new MediaRefusal(
+        429,
+        "rate_limited",
+        params.rateBucket === "images"
+          ? "Hourly image generation limit reached (30 per hour). Try again later."
+          : "Hourly neural voice limit reached. Try again later.",
+        { resetsAt: (hourKey + 1) * HOUR_MS },
+      );
+    }
+
+    const period = allowancePeriod(params.row, params.nowMs);
+    const fiveHour = fiveHourWindow(params.nowMs);
+    const week = weekWindow(params.nowMs);
+    const reservationId = randomBytes(16).toString("hex");
+    const reservation = await store.reservePlanSpending({
+      amount: params.reserveMicroUsd,
+      fiveHourKey: fiveHour.key,
+      fiveHourLimit: params.limit,
+      minAmount: params.reserveMicroUsd,
+      monthlyLimit: params.limit,
+      now: params.nowMs,
+      period,
+      reservationId,
+      subscriptionId: params.row.id,
+      ttlMs: RESERVATION_TTL_MS,
+      weekKey: week.key,
+      weekLimit: params.limit,
+    });
+    if (!reservation.ok) {
+      await store
+        .releaseMediaRateLimit({ hourKey, subjectHash: rateSubjectHash })
+        .catch(() => undefined);
+      throw new MediaRefusal(
+        402,
+        "allowance_exceeded",
+        "Your monthly included AI allowance has been reached.",
+        { resetsAt: period },
+      );
+    }
+
+    let settled = false;
+    const settleOnce = async (cost: number): Promise<void> => {
+      if (settled) return;
+      settled = true;
+      await store.settleReservation({
+        cost,
+        fiveHourKey: fiveHour.key,
+        now: now(),
+        period,
+        reservationId,
+        source: "plan",
+        subscriptionId: params.row.id,
+        weekKey: week.key,
+      });
+    };
+
+    try {
+      const { actualCostMicroUsd, result } = await params.runUpstream();
+      await settleOnce(actualCostMicroUsd);
+      return { costMicroUsd: actualCostMicroUsd, result };
+    } catch (error) {
+      if (error instanceof MediaRefusal && error.keepReservedCost) {
+        await settleOnce(params.reserveMicroUsd).catch(() => undefined);
+      } else {
+        await settleOnce(0).catch(() => undefined);
+        await store
+          .releaseMediaRateLimit({ hourKey, subjectHash: rateSubjectHash })
+          .catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
+  async function generateImage(request: Request): Promise<Response> {
+    const nowMs = now();
+    const { auth, body } = await parseAndAuthMediaRequest(
+      request,
+      MAX_IMAGE_REQUEST_BYTES,
+      {
+        errorCode: "image_generation_requires_paid_plan",
+        message:
+          "Image generation is included on Teyrin Pro, Max, and Team plans.",
+      },
+      nowMs,
+    );
+    const parsed = parseImageGenerationRequest(body);
+    const apiKey = resolveDeepInfraApiKey();
+    if (!apiKey) {
+      throw new MediaRefusal(
+        503,
+        "media_unconfigured",
+        "Image generation is not configured on this deployment yet.",
+      );
+    }
+
+    const { costMicroUsd, result } = await withMediaAccounting({
+      hourLimit: IMAGE_HOURLY_RATE_LIMIT,
+      limit: auth.limit,
+      nowMs,
+      rateBucket: "images",
+      reserveMicroUsd: parsed.costMicroUsd,
+      row: auth.row,
+      runUpstream: async () => {
+        const generated = await executeImageGeneration(
+          parsed,
+          {
+            apiKey,
+            ...(options.media?.imagesUrl
+              ? { url: options.media.imagesUrl }
+              : {}),
+          },
+          runFetch,
+        );
+        return {
+          actualCostMicroUsd: parsed.costMicroUsd,
+          result: generated,
+        };
+      },
+    });
+
+    return json(200, {
+      height: result.height,
+      id: result.id,
+      imageBase64: result.imageBase64,
+      mimeType: result.mimeType,
+      model: result.model,
+      ok: true,
+      usage: { costMicroUsd },
+      width: result.width,
+    });
+  }
+
+  async function synthesizeSpeech(request: Request): Promise<Response> {
+    const nowMs = now();
+    const { auth, body } = await parseAndAuthMediaRequest(
+      request,
+      MAX_SPEECH_REQUEST_BYTES,
+      {
+        errorCode: "neural_voice_requires_paid_plan",
+        message:
+          "Enhanced neural voice is included on Teyrin Pro, Max, and Team plans.",
+      },
+      nowMs,
+    );
+    const parsed = parseSpeechRequest(body);
+    const apiKey = resolveDeepInfraApiKey();
+    if (!apiKey) {
+      throw new MediaRefusal(
+        503,
+        "media_unconfigured",
+        "Neural voice synthesis is not configured on this deployment yet.",
+      );
+    }
+
+    const { costMicroUsd, result } = await withMediaAccounting({
+      hourLimit: SPEECH_HOURLY_RATE_LIMIT,
+      limit: auth.limit,
+      nowMs,
+      rateBucket: "speech",
+      reserveMicroUsd: parsed.costMicroUsd,
+      row: auth.row,
+      runUpstream: async () => {
+        const bytes = await executeSpeechSynthesis(
+          parsed,
+          {
+            apiKey,
+            ...(options.media?.speechUrl
+              ? { url: options.media.speechUrl }
+              : {}),
+          },
+          runFetch,
+        );
+        return {
+          actualCostMicroUsd: parsed.costMicroUsd,
+          result: bytes,
+        };
+      },
+    });
+
+    return new Response(new Uint8Array(result), {
+      headers: {
+        "Cache-Control": "no-store",
+        "Content-Type": parsed.format === "wav" ? "audio/wav" : "audio/mpeg",
+        "X-Content-Type-Options": "nosniff",
+        "X-Teyrin-Cost-Micro-Usd": String(costMicroUsd),
+      },
+      status: 200,
+    });
+  }
+
+  async function transcribeAudio(request: Request): Promise<Response> {
+    const nowMs = now();
+    const { auth, body } = await parseAndAuthMediaRequest(
+      request,
+      MAX_TRANSCRIPTION_REQUEST_BYTES,
+      {
+        errorCode: "neural_voice_requires_paid_plan",
+        message:
+          "Enhanced neural voice is included on Teyrin Pro, Max, and Team plans.",
+      },
+      nowMs,
+    );
+    const parsed = parseTranscriptionRequest(body);
+    const apiKey = resolveDeepInfraApiKey();
+    if (!apiKey) {
+      throw new MediaRefusal(
+        503,
+        "media_unconfigured",
+        "Audio transcription is not configured on this deployment yet.",
+      );
+    }
+
+    const { costMicroUsd, result } = await withMediaAccounting({
+      hourLimit: TRANSCRIPTION_HOURLY_RATE_LIMIT,
+      limit: auth.limit,
+      nowMs,
+      rateBucket: "transcriptions",
+      reserveMicroUsd: parsed.reserveMicroUsd,
+      row: auth.row,
+      runUpstream: async () => {
+        const transcribed = await executeAudioTranscription(
+          parsed,
+          {
+            apiKey,
+            ...(options.media?.transcriptionsUrl
+              ? { url: options.media.transcriptionsUrl }
+              : {}),
+          },
+          runFetch,
+        );
+        return {
+          actualCostMicroUsd: transcribed.costMicroUsd,
+          result: transcribed,
+        };
+      },
+    });
+
+    return json(200, {
+      ...(result.durationSeconds !== undefined
+        ? { durationSeconds: result.durationSeconds }
+        : {}),
+      ...(result.language !== undefined ? { language: result.language } : {}),
+      ok: true,
+      text: result.text,
+      usage: { costMicroUsd },
+    });
+  }
+
+  const ACCOUNT_MISMATCH_MESSAGE =
+    "This subscription belongs to another device or account. Sign in with your recovery key or enter a transfer code from your first device.";
+  const RECLAIM_IN_PROGRESS_MESSAGE =
+    "Another device is currently moving this plan. Please try again in a moment.";
+  const RECLAIM_LIMIT_MESSAGE =
+    "This plan has been moved too many times recently. Please try again later or use a transfer code from a linked device.";
+  const TOO_MANY_TRANSFER_ATTEMPTS_MESSAGE =
+    "Too many incorrect transfer codes. Wait 15 minutes before trying again.";
+
+  function parseOptionalReclaimDevice(raw: unknown): boolean {
+    if (raw === undefined || raw === null) return false;
+    if (typeof raw !== "boolean") {
+      throw new Refusal(400, "bad_request", "Invalid reclaimDevice.");
+    }
+    return raw;
+  }
+
+  function parseOptionalAccountToken(raw: unknown): string | undefined {
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    if (typeof raw !== "string") {
+      throw new Refusal(400, "bad_request", "Invalid appAccountToken.");
+    }
+    const clean = raw.trim().toLowerCase();
+    if (clean.length === 0) return undefined;
+    if (clean.length > 128) {
+      throw new Refusal(400, "bad_request", "Invalid appAccountToken.");
+    }
+    return clean;
+  }
+
+  function parseOptionalAccountSecret(raw: unknown): string | undefined {
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    if (typeof raw !== "string") {
+      throw new Refusal(
+        400,
+        "bad_request",
+        "Invalid accountSecret. Provide a secret of at least 16 characters.",
+      );
+    }
+    const clean = raw.trim();
+    if (clean.length === 0) return undefined;
+    if (clean.length < 16 || clean.length > 256) {
+      throw new Refusal(
+        400,
+        "bad_request",
+        "Invalid accountSecret. Provide a secret of at least 16 characters.",
+      );
+    }
+    return clean;
+  }
+
+  async function verifyStoreOwnership(input: {
+    readonly existingAccountSecretHash?: string;
+    readonly existingAppAccountToken?: string;
+    readonly existingDeviceOwned: boolean;
+    readonly hasAnyDevice: boolean;
+    readonly nowMs: number;
+    readonly preAuthorizedByTransfer?: boolean;
+    readonly receiptAccountToken?: string;
+    readonly reclaimDevice?: boolean;
+    readonly recordedFailedTransferSubs?: Set<string>;
+    readonly requestAccountSecret?: string;
+    readonly requestAccountToken?: string;
+    readonly requestTransferCode?: string;
+    readonly subscriptionId: string;
+  }): Promise<{
+    readonly accountSecretHashToStore?: string;
+    readonly appAccountTokenToStore?: string;
+    readonly consumeTransferCodeHash?: string;
+    readonly performReclaim?: boolean;
+    readonly replaceAccountSecret?: boolean;
+    readonly replaceAppAccountToken?: boolean;
+  }> {
+    const requestSecretHash = input.requestAccountSecret
+      ? sha256(input.requestAccountSecret)
+      : undefined;
+    const hasTransferCodeAttempt = input.requestTransferCode !== undefined;
+    const transferCodeHash =
+      input.requestTransferCode && input.requestTransferCode.length > 0
+        ? sha256(input.requestTransferCode)
+        : undefined;
+
+    const hasExistingOwner =
+      Boolean(input.existingAccountSecretHash) || input.hasAnyDevice;
+
+    // Already-registered device on this subscription restores/renews cleanly,
+    // and updates account_secret_hash whenever it sends a valid accountSecret
+    // (e.g. after Recovery Key creation or rotation on that known device).
+    if (input.existingDeviceOwned) {
+      const appToken =
+        input.existingAppAccountToken ??
+        input.receiptAccountToken ??
+        input.requestAccountToken;
+      return {
+        ...(requestSecretHash
+          ? {
+              accountSecretHashToStore: requestSecretHash,
+              replaceAccountSecret: true,
+            }
+          : {}),
+        ...(appToken ? { appAccountTokenToStore: appToken } : {}),
+      };
+    }
+
+    // First activation of a subscription (no bound secret and no devices yet).
+    if (!hasExistingOwner) {
+      if (
+        input.receiptAccountToken &&
+        input.requestAccountToken &&
+        input.receiptAccountToken !== input.requestAccountToken
+      ) {
+        throw new Refusal(
+          403,
+          "account_mismatch",
+          "This store receipt belongs to a different account.",
+        );
+      }
+      const effectiveToken =
+        input.receiptAccountToken ?? input.requestAccountToken;
+      if (
+        input.existingAppAccountToken &&
+        effectiveToken !== undefined &&
+        effectiveToken !== input.existingAppAccountToken
+      ) {
+        throw new Refusal(403, "account_mismatch", ACCOUNT_MISMATCH_MESSAGE);
+      }
+      const appToken = input.existingAppAccountToken ?? effectiveToken;
+      return {
+        ...(requestSecretHash
+          ? { accountSecretHashToStore: requestSecretHash }
+          : {}),
+        ...(appToken ? { appAccountTokenToStore: appToken } : {}),
+      };
+    }
+
+    // Explicit reinstall recovery ("Move my plan to this phone"):
+    // removes all previous mobile devices so this does not add an extra phone
+    // slot, subject to cryptographic store verification, active/unrevoked
+    // status, and the rolling 3-per-30-days reclaim cap.
+    if (input.reclaimDevice === true) {
+      const appToken =
+        input.requestAccountToken ??
+        input.receiptAccountToken ??
+        input.existingAppAccountToken;
+      return {
+        ...(requestSecretHash
+          ? { accountSecretHashToStore: requestSecretHash }
+          : {}),
+        ...(appToken ? { appAccountTokenToStore: appToken } : {}),
+        performReclaim: true,
+        replaceAccountSecret: true,
+        ...(input.requestAccountToken ? { replaceAppAccountToken: true } : {}),
+      };
+    }
+
+    // Subsequent activation/restore from a DIFFERENT deviceId:
+    // appAccountToken alone is NOT sufficient because it is plaintext in the JWS.
+    const secretMatches = Boolean(
+      input.existingAccountSecretHash &&
+      input.requestAccountSecret &&
+      timingSafeSha256Match(
+        input.requestAccountSecret,
+        input.existingAccountSecretHash,
+      ),
+    );
+    if (secretMatches) {
+      const appToken =
+        input.existingAppAccountToken ??
+        input.receiptAccountToken ??
+        input.requestAccountToken;
+      return {
+        ...(appToken ? { appAccountTokenToStore: appToken } : {}),
+      };
+    }
+
+    if (input.preAuthorizedByTransfer) {
+      const appToken =
+        input.existingAppAccountToken ??
+        input.receiptAccountToken ??
+        input.requestAccountToken;
+      return {
+        ...(!input.existingAccountSecretHash && requestSecretHash
+          ? { accountSecretHashToStore: requestSecretHash }
+          : {}),
+        ...(appToken ? { appAccountTokenToStore: appToken } : {}),
+      };
+    }
+
+    if (hasTransferCodeAttempt) {
+      const recentFailures = await store.countRecentFailedStoreTransferAttempts(
+        {
+          now: input.nowMs,
+          subscriptionId: input.subscriptionId,
+          windowMs: STORE_TRANSFER_ATTEMPT_WINDOW_MS,
+        },
+      );
+      if (recentFailures >= MAX_FAILED_STORE_TRANSFER_ATTEMPTS) {
+        await store.invalidateStoreTransferCodes(
+          input.subscriptionId,
+          input.nowMs,
+        );
+        throw new Refusal(
+          429,
+          "too_many_transfer_attempts",
+          TOO_MANY_TRANSFER_ATTEMPTS_MESSAGE,
+        );
+      }
+      if (
+        transferCodeHash &&
+        (await store.hasValidStoreTransferCode({
+          codeHash: transferCodeHash,
+          now: input.nowMs,
+          subscriptionId: input.subscriptionId,
+        }))
+      ) {
+        const appToken =
+          input.existingAppAccountToken ??
+          input.receiptAccountToken ??
+          input.requestAccountToken;
+        return {
+          ...(!input.existingAccountSecretHash && requestSecretHash
+            ? { accountSecretHashToStore: requestSecretHash }
+            : {}),
+          ...(appToken ? { appAccountTokenToStore: appToken } : {}),
+          consumeTransferCodeHash: transferCodeHash,
+        };
+      }
+      if (!input.recordedFailedTransferSubs?.has(input.subscriptionId)) {
+        input.recordedFailedTransferSubs?.add(input.subscriptionId);
+        const newFailures = await store.recordFailedStoreTransferAttempt({
+          now: input.nowMs,
+          subscriptionId: input.subscriptionId,
+          windowMs: STORE_TRANSFER_ATTEMPT_WINDOW_MS,
+        });
+        if (newFailures > MAX_FAILED_STORE_TRANSFER_ATTEMPTS) {
+          await store.invalidateStoreTransferCodes(
+            input.subscriptionId,
+            input.nowMs,
+          );
+          throw new Refusal(
+            429,
+            "too_many_transfer_attempts",
+            TOO_MANY_TRANSFER_ATTEMPTS_MESSAGE,
+          );
+        }
+      }
+    }
+
+    throw new Refusal(403, "account_mismatch", ACCOUNT_MISMATCH_MESSAGE);
+  }
+
+  function appleCustomerId(tx: VerifiedAppleTransactionV1): string {
+    return tx.environment === "sandbox"
+      ? `apple_sandbox:${tx.originalTransactionId}`
+      : `apple:${tx.originalTransactionId}`;
+  }
+
+  function appleTransactionEventMs(tx: VerifiedAppleTransactionV1): number {
+    return tx.signedDate ?? tx.purchaseDate;
+  }
+
+  function isStaleAppleUpdate(
+    existing: SubscriptionRow | null,
+    tx: VerifiedAppleTransactionV1,
+    nowMs: number,
+  ): boolean {
+    return Boolean(
+      existing &&
+      existing.status === "active" &&
+      existing.paid_through > nowMs &&
+      tx.expiresDate < existing.paid_through,
+    );
+  }
+
+  async function applyVerifiedAppleTransaction(
+    tx: VerifiedAppleTransactionV1,
+    opts?: {
+      readonly consumptionConsent?: boolean;
+      readonly deviceId?: string;
+      readonly onTransferConsumed?: (subscriptionId: string) => void;
+      readonly preAuthorizedTransferSubs?: ReadonlySet<string>;
+      readonly reclaimDevice?: boolean;
+      readonly recordedFailedTransferSubs?: Set<string>;
+      readonly requestAccountSecret?: string;
+      readonly requestAccountToken?: string;
+      readonly requestTransferCode?: string;
+      readonly waitUntil?: WaitUntil;
+    },
+  ): Promise<{ readonly reclaimed: boolean; readonly row: SubscriptionRow }> {
+    const nowMs = now();
+    const externalId = appleStoreExternalId(
+      tx.originalTransactionId,
+      tx.environment,
+    );
+    const existingStore = await store.findStoreSubscription(
+      "apple",
+      externalId,
+    );
+    const existingSub = await store.byId(tx.subscriptionId);
+
+    let accountSecretHashToStore: string | undefined;
+    let boundAccountToken: string | undefined =
+      existingStore?.appAccountToken ??
+      tx.appAccountToken ??
+      opts?.requestAccountToken;
+    let consumeTransferCodeHash: string | undefined;
+    let performReclaim = false;
+    let replaceAccountSecret = false;
+    let replaceAppAccountToken = false;
+
+    if (opts?.deviceId) {
+      const [existingDeviceOwned, hasAnyDevice, subSecretHash] =
+        await Promise.all([
+          store.hasDevice(tx.subscriptionId, opts.deviceId),
+          store.hasAnyDevice(tx.subscriptionId),
+          existingStore?.accountSecretHash
+            ? Promise.resolve(existingStore.accountSecretHash)
+            : store.findStoreAccountSecretHashBySubscription(tx.subscriptionId),
+        ]);
+      const ownership = await verifyStoreOwnership({
+        ...(subSecretHash ? { existingAccountSecretHash: subSecretHash } : {}),
+        ...(existingStore?.appAccountToken
+          ? { existingAppAccountToken: existingStore.appAccountToken }
+          : {}),
+        existingDeviceOwned,
+        hasAnyDevice,
+        nowMs,
+        ...(opts.preAuthorizedTransferSubs?.has(tx.subscriptionId)
+          ? { preAuthorizedByTransfer: true }
+          : {}),
+        ...(tx.appAccountToken
+          ? { receiptAccountToken: tx.appAccountToken }
+          : {}),
+        ...(opts.reclaimDevice ? { reclaimDevice: true } : {}),
+        ...(opts.recordedFailedTransferSubs
+          ? { recordedFailedTransferSubs: opts.recordedFailedTransferSubs }
+          : {}),
+        ...(opts.requestAccountSecret
+          ? { requestAccountSecret: opts.requestAccountSecret }
+          : {}),
+        ...(opts.requestAccountToken
+          ? { requestAccountToken: opts.requestAccountToken }
+          : {}),
+        ...(opts.requestTransferCode !== undefined
+          ? { requestTransferCode: opts.requestTransferCode }
+          : {}),
+        subscriptionId: tx.subscriptionId,
+      });
+      accountSecretHashToStore = ownership.accountSecretHashToStore;
+      boundAccountToken = ownership.appAccountTokenToStore;
+      consumeTransferCodeHash = ownership.consumeTransferCodeHash;
+      performReclaim = ownership.performReclaim === true;
+      replaceAccountSecret = ownership.replaceAccountSecret === true;
+      replaceAppAccountToken = ownership.replaceAppAccountToken === true;
+    }
+
+    const eventIso = new Date(appleTransactionEventMs(tx)).toISOString();
+    if (tx.revocationDate !== undefined) {
+      const isHistoricalRevocation = Boolean(
+        existingSub &&
+        existingSub.status === "active" &&
+        existingSub.paid_through > nowMs &&
+        tx.expiresDate > 0 &&
+        tx.expiresDate < existingSub.paid_through &&
+        (!existingStore?.latestTransactionId ||
+          tx.transactionId !== existingStore.latestTransactionId),
+      );
+      if (isHistoricalRevocation) {
+        await store.recordStoreRefundHistory({
+          expiresDate: tx.expiresDate,
+          externalId,
+          id: `apple:${externalId}:${tx.transactionId}:tx_revoked`,
+          reason: "apple_historical_revoked_transaction",
+          recordedAt: nowMs,
+          revoked: false,
+          store: "apple",
+          subscriptionId: tx.subscriptionId,
+          transactionId: tx.transactionId,
+        });
+        throw new Refusal(
+          410,
+          "transaction_expired_or_historical",
+          "This older App Store transaction was refunded, while your current subscription remains active.",
+          undefined,
+          {
+            currentSubscriptionActive: true,
+            finishTransaction: true,
+            genuineExpired: true,
+            historicalRefund: true,
+            transactionId: tx.transactionId,
+          },
+        );
+      }
+      const wasAlreadyRevoked = await store.isSubscriptionRevoked(
+        tx.subscriptionId,
+        existingSub?.paid_through ?? tx.expiresDate,
+        nowMs,
+      );
+      await store.revokeStoreSubscription({
+        eventAt: eventIso,
+        now: nowMs,
+        reason: "apple_revoked",
+        revokedThrough: Math.max(nowMs, tx.expiresDate),
+        subscriptionId: tx.subscriptionId,
+      });
+      await store.recordStoreRefundHistory({
+        ...(tx.expiresDate > 0 ? { expiresDate: tx.expiresDate } : {}),
+        externalId,
+        id: `apple:${externalId}:${tx.transactionId}:tx_revoked`,
+        reason: "apple_revoked",
+        recordedAt: nowMs,
+        revoked: true,
+        store: "apple",
+        subscriptionId: tx.subscriptionId,
+        transactionId: tx.transactionId,
+      });
+      if (!wasAlreadyRevoked && opts?.waitUntil) {
+        await notifyOwner(
+          {
+            alert: {
+              environment: tx.environment,
+              event: "refunded",
+              plan: existingSub?.plan ?? tx.plan,
+              seats: existingSub?.seats ?? 1,
+              store: "apple",
+              timestamp: new Date(nowMs).toISOString(),
+            },
+            dedupKey: `apple:${tx.subscriptionId}:refunded:${tx.transactionId}`,
+          },
+          opts.waitUntil,
+        );
+      }
+      throw new Refusal(
+        403,
+        "store_purchase_revoked",
+        "This App Store subscription was refunded or revoked.",
+      );
+    }
+
+    if (tx.expiresDate <= nowMs) {
+      const currentSubscriptionActive = Boolean(
+        existingSub &&
+        existingSub.status === "active" &&
+        existingSub.paid_through > nowMs,
+      );
+      throw new Refusal(
+        410,
+        "subscription_ended",
+        "This App Store transaction has expired.",
+        undefined,
+        {
+          ...(currentSubscriptionActive
+            ? { currentSubscriptionActive: true }
+            : {}),
+          finishTransaction: true,
+          genuineExpired: true,
+          transactionId: tx.transactionId,
+        },
+      );
+    }
+
+    if (consumeTransferCodeHash) {
+      const consumed = await store.consumeStoreTransferCode({
+        codeHash: consumeTransferCodeHash,
+        now: nowMs,
+        subscriptionId: tx.subscriptionId,
+      });
+      if (!consumed) {
+        throw new Refusal(403, "account_mismatch", ACCOUNT_MISMATCH_MESSAGE);
+      }
+      opts?.onTransferConsumed?.(tx.subscriptionId);
+    }
+
+    if (isStaleAppleUpdate(existingSub, tx, nowMs)) {
+      let didReclaim = false;
+      if (performReclaim && opts?.deviceId) {
+        if (
+          await store.isSubscriptionRevoked(
+            existingSub!.id,
+            existingSub!.paid_through,
+            nowMs,
+          )
+        ) {
+          throw new Refusal(
+            403,
+            "store_purchase_revoked",
+            "This App Store subscription was refunded or revoked.",
+          );
+        }
+        const reclaimResult = await store.reclaimMobileDevice({
+          ...(accountSecretHashToStore
+            ? { accountSecretHash: accountSecretHashToStore }
+            : {}),
+          ...(boundAccountToken ? { appAccountToken: boundAccountToken } : {}),
+          maxReclaims: MAX_STORE_RECLAIMS_PER_WINDOW,
+          newDeviceId: opts.deviceId,
+          now: nowMs,
+          ...(replaceAppAccountToken ? { replaceAppAccountToken: true } : {}),
+          subscriptionId: tx.subscriptionId,
+          windowMs: STORE_RECLAIM_WINDOW_MS,
+        });
+        if (reclaimResult === "limit_reached") {
+          throw new Refusal(
+            429,
+            "reclaim_limit_reached",
+            RECLAIM_LIMIT_MESSAGE,
+          );
+        }
+        if (reclaimResult === "in_progress") {
+          throw new Refusal(
+            409,
+            "reclaim_in_progress",
+            RECLAIM_IN_PROGRESS_MESSAGE,
+          );
+        }
+        didReclaim = true;
+      }
+      if (
+        !didReclaim &&
+        (accountSecretHashToStore ||
+          replaceAccountSecret ||
+          replaceAppAccountToken) &&
+        existingStore
+      ) {
+        await store.upsertStoreSubscription({
+          ...(accountSecretHashToStore
+            ? { accountSecretHash: accountSecretHashToStore }
+            : {}),
+          ...(boundAccountToken ? { appAccountToken: boundAccountToken } : {}),
+          environment: tx.environment,
+          externalId,
+          now: nowMs,
+          productId: existingStore.productId,
+          ...(replaceAccountSecret ? { replaceAccountSecret: true } : {}),
+          ...(replaceAppAccountToken ? { replaceAppAccountToken: true } : {}),
+          store: "apple",
+          subscriptionId: tx.subscriptionId,
+        });
+      }
+      return { reclaimed: didReclaim, row: existingSub! };
+    }
+
+    await store.apply(
+      {
+        customerId: appleCustomerId(tx),
+        eventAt: eventIso,
+        id: tx.subscriptionId,
+        paidThrough: tx.expiresDate,
+        plan: tx.plan,
+        priceId: tx.productId,
+        seats: 1,
+        status: "active",
+      },
+      {
+        allowanceMicroUsd: mobileStoreAllowance(tx.plan, tx.environment),
+        now: nowMs,
+      },
+    );
+    const row = await store.byId(tx.subscriptionId);
+    if (!row) {
+      throw new Refusal(
+        403,
+        "store_purchase_revoked",
+        "This App Store subscription is no longer active.",
+      );
+    }
+    let didReclaim = false;
+    if (performReclaim && opts?.deviceId) {
+      if (await store.isSubscriptionRevoked(row.id, row.paid_through, nowMs)) {
+        throw new Refusal(
+          403,
+          "store_purchase_revoked",
+          "This App Store subscription was refunded or revoked.",
+        );
+      }
+      requireCurrent(row);
+      const reclaimResult = await store.reclaimMobileDevice({
+        ...(accountSecretHashToStore
+          ? { accountSecretHash: accountSecretHashToStore }
+          : {}),
+        ...(boundAccountToken ? { appAccountToken: boundAccountToken } : {}),
+        maxReclaims: MAX_STORE_RECLAIMS_PER_WINDOW,
+        newDeviceId: opts.deviceId,
+        now: nowMs,
+        ...(replaceAppAccountToken ? { replaceAppAccountToken: true } : {}),
+        subscriptionId: tx.subscriptionId,
+        windowMs: STORE_RECLAIM_WINDOW_MS,
+      });
+      if (reclaimResult === "limit_reached") {
+        throw new Refusal(429, "reclaim_limit_reached", RECLAIM_LIMIT_MESSAGE);
+      }
+      if (reclaimResult === "in_progress") {
+        throw new Refusal(
+          409,
+          "reclaim_in_progress",
+          RECLAIM_IN_PROGRESS_MESSAGE,
+        );
+      }
+      didReclaim = true;
+    }
+    await store.upsertStoreSubscription({
+      ...(!didReclaim || !existingStore
+        ? accountSecretHashToStore
+          ? { accountSecretHash: accountSecretHashToStore }
+          : {}
+        : {}),
+      ...(!didReclaim || !existingStore
+        ? boundAccountToken
+          ? { appAccountToken: boundAccountToken }
+          : {}
+        : {}),
+      ...(opts?.consumptionConsent !== undefined
+        ? { consumptionConsent: opts.consumptionConsent }
+        : {}),
+      environment: tx.environment,
+      externalId,
+      latestTransactionId: tx.transactionId,
+      now: nowMs,
+      productId: tx.productId,
+      ...(!didReclaim && replaceAccountSecret
+        ? { replaceAccountSecret: true }
+        : {}),
+      ...(!didReclaim && replaceAppAccountToken
+        ? { replaceAppAccountToken: true }
+        : {}),
+      store: "apple",
+      subscriptionId: tx.subscriptionId,
+    });
+    if (opts?.waitUntil) {
+      await notifyOwner(
+        determineSubscriptionAlert(
+          existingSub,
+          row,
+          "apple",
+          tx.environment,
+          nowMs,
+        ),
+        opts.waitUntil,
+      );
+    }
+    return { reclaimed: didReclaim, row };
+  }
+
+  async function applyVerifiedGoogleSubscription(
+    sub: VerifiedGoogleSubscriptionV1,
+    purchaseToken: string,
+    opts?: {
+      readonly deviceId?: string;
+      readonly googleNotificationType?: number;
+      readonly ignoreIfRetired?: boolean;
+      readonly onTransferConsumed?: (subscriptionId: string) => void;
+      readonly preAuthorizedTransferSubs?: ReadonlySet<string>;
+      readonly reclaimDevice?: boolean;
+      readonly recordedFailedTransferSubs?: Set<string>;
+      readonly requestAccountSecret?: string;
+      readonly requestAccountToken?: string;
+      readonly requestTransferCode?: string;
+      readonly waitUntil?: WaitUntil;
+    },
+  ): Promise<{
+    readonly alert?: OwnerAlertDispatch;
+    readonly existingSub: SubscriptionRow | null;
+    readonly reclaimed: boolean;
+    readonly row: SubscriptionRow;
+  } | null> {
+    const nowMs = now();
+    const existingCurrent = await store.findStoreSubscription(
+      "google",
+      sub.externalId,
+    );
+    if (existingCurrent?.retiredAt !== undefined) {
+      if (opts?.ignoreIfRetired) return null;
+      throw new Refusal(
+        409,
+        "store_token_retired",
+        "This Google Play purchase token was replaced by a newer plan change.",
+      );
+    }
+
+    const existingLinked = sub.linkedExternalId
+      ? await store.findStoreSubscription("google", sub.linkedExternalId)
+      : null;
+    let canonicalSubscriptionId =
+      existingCurrent?.subscriptionId ?? existingLinked?.subscriptionId;
+    if (!canonicalSubscriptionId && sub.linkedPurchaseToken) {
+      const legacyLinkedSubId = googleSubscriptionId(sub.linkedPurchaseToken);
+      if (await store.byId(legacyLinkedSubId)) {
+        canonicalSubscriptionId = legacyLinkedSubId;
+      }
+    }
+    canonicalSubscriptionId ??= sub.subscriptionId;
+
+    const existingAccountBound =
+      existingCurrent?.appAccountToken ?? existingLinked?.appAccountToken;
+    const existingAccountSecretHash =
+      existingCurrent?.accountSecretHash ??
+      existingLinked?.accountSecretHash ??
+      (await store.findStoreAccountSecretHashBySubscription(
+        canonicalSubscriptionId,
+      ));
+
+    let accountSecretHashToStore: string | undefined =
+      existingAccountSecretHash;
+    let boundAccountToken: string | undefined =
+      existingAccountBound ?? sub.appAccountToken ?? opts?.requestAccountToken;
+    let consumeTransferCodeHash: string | undefined;
+    let performReclaim = false;
+    let replaceAccountSecret = false;
+    let replaceAppAccountToken = false;
+
+    if (opts?.deviceId) {
+      const [existingDeviceOwned, hasAnyDevice] = await Promise.all([
+        store.hasDevice(canonicalSubscriptionId, opts.deviceId),
+        store.hasAnyDevice(canonicalSubscriptionId),
+      ]);
+      const ownership = await verifyStoreOwnership({
+        ...(existingAccountSecretHash ? { existingAccountSecretHash } : {}),
+        ...(existingAccountBound
+          ? { existingAppAccountToken: existingAccountBound }
+          : {}),
+        existingDeviceOwned,
+        hasAnyDevice,
+        nowMs,
+        ...(opts.preAuthorizedTransferSubs?.has(canonicalSubscriptionId)
+          ? { preAuthorizedByTransfer: true }
+          : {}),
+        ...(sub.appAccountToken
+          ? { receiptAccountToken: sub.appAccountToken }
+          : {}),
+        ...(opts.reclaimDevice ? { reclaimDevice: true } : {}),
+        ...(opts.recordedFailedTransferSubs
+          ? { recordedFailedTransferSubs: opts.recordedFailedTransferSubs }
+          : {}),
+        ...(opts.requestAccountSecret
+          ? { requestAccountSecret: opts.requestAccountSecret }
+          : {}),
+        ...(opts.requestAccountToken
+          ? { requestAccountToken: opts.requestAccountToken }
+          : {}),
+        ...(opts.requestTransferCode !== undefined
+          ? { requestTransferCode: opts.requestTransferCode }
+          : {}),
+        subscriptionId: canonicalSubscriptionId,
+      });
+      replaceAccountSecret = ownership.replaceAccountSecret === true;
+      replaceAppAccountToken = ownership.replaceAppAccountToken === true;
+      accountSecretHashToStore = replaceAccountSecret
+        ? ownership.accountSecretHashToStore
+        : (ownership.accountSecretHashToStore ?? existingAccountSecretHash);
+      boundAccountToken = ownership.appAccountTokenToStore;
+      consumeTransferCodeHash = ownership.consumeTransferCodeHash;
+      performReclaim = ownership.performReclaim === true;
+    }
+
+    if (
+      consumeTransferCodeHash &&
+      (sub.status === "active" || sub.status === "past_due")
+    ) {
+      const consumed = await store.consumeStoreTransferCode({
+        codeHash: consumeTransferCodeHash,
+        now: nowMs,
+        subscriptionId: canonicalSubscriptionId,
+      });
+      if (!consumed) {
+        throw new Refusal(403, "account_mismatch", ACCOUNT_MISMATCH_MESSAGE);
+      }
+      opts?.onTransferConsumed?.(canonicalSubscriptionId);
+    }
+
+    const existingSub = await store.byId(canonicalSubscriptionId);
+    const customerId =
+      existingSub?.customer_id ??
+      `google:${sub.linkedExternalId ?? sub.externalId}`;
+    await store.apply(
+      {
+        customerId,
+        eventAt: new Date(nowMs).toISOString(),
+        id: canonicalSubscriptionId,
+        paidThrough: sub.expiryTimeMs,
+        plan: sub.plan,
+        priceId: sub.productId,
+        seats: 1,
+        status: sub.status,
+      },
+      {
+        allowanceMicroUsd: mobileStoreAllowance(sub.plan, sub.environment),
+        now: nowMs,
+      },
+    );
+    const row = await store.byId(canonicalSubscriptionId);
+    if (!row) {
+      throw new Refusal(
+        403,
+        "store_purchase_revoked",
+        "This Google Play subscription is no longer active.",
+      );
+    }
+    let didReclaim = false;
+    if (performReclaim && opts?.deviceId) {
+      if (await store.isSubscriptionRevoked(row.id, row.paid_through, nowMs)) {
+        throw new Refusal(
+          403,
+          "store_purchase_revoked",
+          "This Google Play subscription was refunded or revoked.",
+        );
+      }
+      requireCurrent(row);
+      const reclaimResult = await store.reclaimMobileDevice({
+        ...(accountSecretHashToStore
+          ? { accountSecretHash: accountSecretHashToStore }
+          : {}),
+        ...(boundAccountToken ? { appAccountToken: boundAccountToken } : {}),
+        maxReclaims: MAX_STORE_RECLAIMS_PER_WINDOW,
+        newDeviceId: opts.deviceId,
+        now: nowMs,
+        ...(replaceAppAccountToken ? { replaceAppAccountToken: true } : {}),
+        subscriptionId: canonicalSubscriptionId,
+        windowMs: STORE_RECLAIM_WINDOW_MS,
+      });
+      if (reclaimResult === "limit_reached") {
+        throw new Refusal(429, "reclaim_limit_reached", RECLAIM_LIMIT_MESSAGE);
+      }
+      if (reclaimResult === "in_progress") {
+        throw new Refusal(
+          409,
+          "reclaim_in_progress",
+          RECLAIM_IN_PROGRESS_MESSAGE,
+        );
+      }
+      didReclaim = true;
+    }
+    const preservePostReclaim = didReclaim && Boolean(existingCurrent);
+    await store.upsertStoreSubscription({
+      ...(!preservePostReclaim && accountSecretHashToStore
+        ? { accountSecretHash: accountSecretHashToStore }
+        : {}),
+      ...(!preservePostReclaim && boundAccountToken
+        ? { appAccountToken: boundAccountToken }
+        : {}),
+      environment: sub.environment,
+      externalId: sub.externalId,
+      ...(sub.orderId ? { latestTransactionId: sub.orderId } : {}),
+      now: nowMs,
+      productId: sub.productId,
+      purchaseToken,
+      ...(!didReclaim && replaceAccountSecret
+        ? { replaceAccountSecret: true }
+        : {}),
+      ...(!didReclaim && replaceAppAccountToken
+        ? { replaceAppAccountToken: true }
+        : {}),
+      store: "google",
+      subscriptionId: canonicalSubscriptionId,
+    });
+    if (sub.linkedExternalId && sub.linkedExternalId !== sub.externalId) {
+      await store.retireStoreSubscriptionToken({
+        ...(!didReclaim && accountSecretHashToStore
+          ? { accountSecretHash: accountSecretHashToStore }
+          : {}),
+        ...(!didReclaim && boundAccountToken
+          ? { appAccountToken: boundAccountToken }
+          : {}),
+        environment: sub.environment,
+        now: nowMs,
+        oldExternalId: sub.linkedExternalId,
+        productId: existingLinked?.productId ?? sub.productId,
+        ...(!didReclaim && replaceAccountSecret
+          ? { replaceAccountSecret: true }
+          : {}),
+        ...(!didReclaim && replaceAppAccountToken
+          ? { replaceAppAccountToken: true }
+          : {}),
+        replacedByExternalId: sub.externalId,
+        store: "google",
+        subscriptionId: canonicalSubscriptionId,
+      });
+    }
+    if (
+      sub.subscriptionState === "SUBSCRIPTION_STATE_ACTIVE" &&
+      opts?.googleNotificationType !== 3 &&
+      opts?.googleNotificationType !== 10 &&
+      opts?.googleNotificationType !== 12 &&
+      opts?.googleNotificationType !== 13
+    ) {
+      await clearCanceledAlertDedup("google", canonicalSubscriptionId, [
+        sub.expiryTimeMs,
+        existingSub?.paid_through,
+        row.paid_through,
+      ]);
+    }
+    const alert = determineSubscriptionAlert(
+      existingSub,
+      row,
+      "google",
+      sub.environment,
+      nowMs,
+      { periodEnd: sub.expiryTimeMs },
+    );
+    if (opts?.waitUntil) {
+      await notifyOwner(alert, opts.waitUntil);
+    }
+    return {
+      ...(alert ? { alert } : {}),
+      existingSub,
+      reclaimed: didReclaim,
+      row,
+    };
+  }
+
+  async function issueMobileStoreLicence(
+    row: SubscriptionRow,
+    deviceId: string,
+    productId: string,
+    storeName: "apple" | "google",
+    environment: "production" | "sandbox",
+    opts?: { readonly reclaimed?: boolean },
+  ): Promise<Response> {
+    requireCurrent(row);
+    if (opts?.reclaimed) {
+      if (!(await store.hasDevice(row.id, deviceId))) {
+        throw new Refusal(
+          409,
+          "device_reclaimed",
+          "This plan was just moved to another device. Try again if you want to move it here.",
+        );
+      }
+    } else {
+      const added = await store.addDevice({
+        deviceId,
+        deviceKind: "mobile",
+        limit: mobileDeviceLimit(row),
+        now: now(),
+        subscriptionId: row.id,
+      });
+      if (!added) throw tooManyComputers("mobile");
+    }
+    const issuedAt = now();
+    const isSandbox =
+      environment === "sandbox" || isSandboxStoreSubscription(row);
+    const maxLifetime = isSandbox
+      ? SANDBOX_LICENCE_LIFETIME_MS
+      : RENEW_WITHIN_MS;
+    const graceWindow =
+      isSandbox && row.status !== "past_due" ? 0 : LATE_PAYMENT_MS;
+    const expiresAt = Math.min(
+      issuedAt + maxLifetime,
+      row.paid_through + graceWindow,
+    );
+    const licence = signLicence(
+      {
+        deviceId,
+        expiresAt,
+        issuedAt,
+        paidThrough: row.paid_through,
+        plan: row.plan,
+        seats: row.seats,
+        subscriptionId: row.id,
+        v: 1,
+      },
+      options.licencePrivateKey,
+    );
+    return json(200, {
+      licence,
+      subscription: {
+        environment,
+        id: row.id,
+        paidThrough: row.paid_through,
+        plan: row.plan,
+        productId,
+        seats: row.seats,
+        status: row.status,
+        store: storeName,
+      },
+    });
+  }
+
+  async function updateAppleConsumptionConsent(
+    request: Request,
+  ): Promise<Response> {
+    const body = await readBody(request);
+    const authBearer = /^Bearer (\S+)$/u.exec(
+      request.headers.get("Authorization") ?? "",
+    )?.[1];
+    const { row } = await fromLicence(body["licence"] ?? authBearer);
+    if (typeof body["consumptionConsent"] !== "boolean") {
+      throw new Refusal(
+        400,
+        "bad_request",
+        "Provide consumptionConsent as a boolean.",
+      );
+    }
+    const consumptionConsent = body["consumptionConsent"];
+    const updated = await store.updateStoreConsumptionConsent({
+      consumptionConsent,
+      now: now(),
+      store: "apple",
+      subscriptionId: row.id,
+    });
+    if (!updated) {
+      throw new Refusal(
+        404,
+        "store_subscription_not_found",
+        "No Apple App Store subscription was found for this licence.",
+      );
+    }
+    return json(200, { consumptionConsent, ok: true });
+  }
+
+  async function issueStoreDeviceTransferCode(
+    request: Request,
+  ): Promise<Response> {
+    const authHeader = (request.headers.get("Authorization") ?? "").trim();
+    const bearerToken = /^Bearer\s+(\S+)$/iu.exec(authHeader)?.[1];
+    let bodyToken: unknown;
+    if (!bearerToken) {
+      const body = await readBody(request);
+      bodyToken = body["licence"];
+    } else {
+      const text = await readText(request, MAX_REQUEST_BYTES);
+      if (text.trim().length > 0) {
+        try {
+          const parsed: unknown = JSON.parse(text);
+          if (
+            typeof parsed === "object" &&
+            parsed !== null &&
+            !Array.isArray(parsed)
+          ) {
+            bodyToken = (parsed as Record<string, unknown>)["licence"];
+          } else {
+            throw new Refusal(400, "bad_request", "The request is not valid.");
+          }
+        } catch (error) {
+          if (error instanceof Refusal) throw error;
+          throw new Refusal(400, "bad_request", "The request is not valid.");
+        }
+      }
+    }
+    const { deviceId, row } = await fromLicence(bearerToken ?? bodyToken);
+    const nowMs = now();
+    if (await store.isSubscriptionRevoked(row.id, row.paid_through, nowMs)) {
+      throw new Refusal(
+        410,
+        "subscription_ended",
+        "This subscription has been revoked.",
+      );
+    }
+    requireCurrent(row);
+    const kind = await store.deviceKind(row.id, deviceId);
+    const limit =
+      kind === "mobile" ? mobileDeviceLimit(row) : computerLimit(row);
+    if (!(await store.isWithinLimit(row.id, deviceId, limit))) {
+      throw tooManyComputers(kind);
+    }
+    const transferCode = newStoreTransferCode();
+    const expiresAt = nowMs + STORE_TRANSFER_CODE_LIFETIME_MS;
+    await store.saveStoreTransferCode({
+      codeHash: sha256(transferCode),
+      createdByDeviceId: deviceId,
+      expiresAt,
+      now: nowMs,
+      subscriptionId: row.id,
+    });
+    return json(200, { expiresAt, ok: true, transferCode });
+  }
+
+  async function internalSubscriptionStatus(
+    request: Request,
+    rawSubscriptionId: string,
+  ): Promise<Response> {
+    const expectedSecret = options.internalSyncSecret?.trim();
+    if (!expectedSecret) {
+      throw new Refusal(404, "not_found", "Not found.");
+    }
+    const authHeader = (request.headers.get("Authorization") ?? "").trim();
+    const bearerToken = /^Bearer\s+(\S+)$/iu.exec(authHeader)?.[1];
+    if (!bearerToken || !timingSafeEqualStrings(bearerToken, expectedSecret)) {
+      throw new Refusal(401, "unauthorized", "Internal authorization failed.");
+    }
+    let subscriptionId: string;
+    try {
+      subscriptionId = decodeURIComponent(rawSubscriptionId).trim();
+    } catch {
+      throw new Refusal(400, "bad_request", "Invalid subscriptionId.");
+    }
+    if (!subscriptionId || subscriptionId.length > 128) {
+      throw new Refusal(400, "bad_request", "Invalid subscriptionId.");
+    }
+
+    const nowMs = now();
+    const row = await store.byId(subscriptionId);
+    if (!row) {
+      const revoked = await store.isSubscriptionRevoked(
+        subscriptionId,
+        0,
+        nowMs,
+      );
+      return json(404, {
+        active: false,
+        error: {
+          code: "subscription_not_found",
+          message: "Subscription not found.",
+        },
+        inGrace: false,
+        paidThrough: 0,
+        plan: null,
+        revoked,
+        status: "not_found",
+        subscriptionId,
+      });
+    }
+
+    const revoked = await store.isSubscriptionRevoked(
+      row.id,
+      row.paid_through,
+      nowMs,
+    );
+    const isGraceEligibleStatus =
+      row.status === "active" ||
+      row.status === "past_due" ||
+      row.status === "trialing";
+    const active =
+      !revoked &&
+      isGraceEligibleStatus &&
+      row.paid_through + LATE_PAYMENT_MS > nowMs;
+    const inGrace =
+      active && (row.status === "past_due" || row.paid_through <= nowMs);
+
+    return json(200, {
+      active,
+      inGrace,
+      paidThrough: row.paid_through,
+      plan: row.plan,
+      revoked,
+      status: row.status,
+      subscriptionId: row.id,
+    });
+  }
+
+  async function internalStats(request: Request): Promise<Response> {
+    const allowedSecrets = [
+      options.adminStatsSecret?.trim(),
+      options.internalSyncSecret?.trim(),
+    ].filter((secret): secret is string => Boolean(secret));
+    if (allowedSecrets.length === 0) {
+      throw new Refusal(404, "not_found", "Not found.");
+    }
+    const authHeader = (request.headers.get("Authorization") ?? "").trim();
+    const bearerToken = /^Bearer\s+(\S+)$/iu.exec(authHeader)?.[1];
+    let matched = false;
+    if (bearerToken) {
+      for (const expectedSecret of allowedSecrets) {
+        if (timingSafeEqualStrings(bearerToken, expectedSecret)) {
+          matched = true;
+        }
+      }
+    }
+    if (!matched) {
+      throw new Refusal(401, "unauthorized", "Internal authorization failed.");
+    }
+    const stats: InternalBillingStatsV1 = await store.internalStats({
+      latePaymentMs: LATE_PAYMENT_MS,
+      nowMs: now(),
+    });
+    return json(200, stats);
+  }
+
+  async function verifyAppleStorePurchaseBody(
+    body: Record<string, unknown>,
+    waitUntil: WaitUntil,
+    opts?: { readonly forcedReclaim?: boolean },
+  ): Promise<Response> {
+    const signedTransactionInfo =
+      typeof body["signedTransactionInfo"] === "string"
+        ? body["signedTransactionInfo"].trim()
+        : "";
+    const deviceId = body["deviceId"];
+    const consumptionConsent =
+      typeof body["consumptionConsent"] === "boolean"
+        ? body["consumptionConsent"]
+        : undefined;
+    const requestAccountToken = parseOptionalAccountToken(
+      body["appAccountToken"],
+    );
+    const requestAccountSecret = parseOptionalAccountSecret(
+      body["accountSecret"],
+    );
+    const requestTransferCode = normaliseStoreTransferCode(
+      body["transferCode"],
+    );
+    const reclaimDevice =
+      opts?.forcedReclaim === true ||
+      parseOptionalReclaimDevice(body["reclaimDevice"]);
+    if (!signedTransactionInfo || !isDeviceId(deviceId)) {
+      throw new Refusal(
+        400,
+        "bad_request",
+        "Provide a valid signedTransactionInfo and deviceId.",
+      );
+    }
+    const appleConfig = {
+      allowSandbox: options.mobileStores?.apple?.allowSandbox ?? true,
+      ...(options.mobileStores?.apple ?? {}),
+    };
+    let tx: VerifiedAppleTransactionV1;
+    try {
+      tx = verifyAppleTransactionJws(signedTransactionInfo, appleConfig, now());
+    } catch (error) {
+      throw new Refusal(
+        400,
+        "invalid_apple_transaction",
+        error instanceof Error
+          ? error.message
+          : "App Store transaction verification failed.",
+      );
+    }
+    const { reclaimed, row } = await applyVerifiedAppleTransaction(tx, {
+      ...(consumptionConsent !== undefined ? { consumptionConsent } : {}),
+      deviceId,
+      ...(reclaimDevice ? { reclaimDevice: true } : {}),
+      ...(requestAccountSecret ? { requestAccountSecret } : {}),
+      ...(requestAccountToken ? { requestAccountToken } : {}),
+      ...(requestTransferCode !== undefined ? { requestTransferCode } : {}),
+      waitUntil,
+    });
+    return issueMobileStoreLicence(
+      row,
+      deviceId,
+      tx.productId,
+      "apple",
+      tx.environment,
+      { reclaimed },
+    );
+  }
+
+  async function verifyAppleStorePurchase(
+    request: Request,
+    waitUntil: WaitUntil,
+  ): Promise<Response> {
+    const body = await readBody(request, MAX_WEBHOOK_BYTES);
+    return verifyAppleStorePurchaseBody(body, waitUntil);
+  }
+
+  async function verifyGoogleStorePurchaseBody(
+    body: Record<string, unknown>,
+    waitUntil: WaitUntil,
+    opts?: { readonly forcedReclaim?: boolean },
+  ): Promise<Response> {
+    const purchaseToken =
+      typeof body["purchaseToken"] === "string"
+        ? body["purchaseToken"].trim()
+        : "";
+    const productId =
+      typeof body["productId"] === "string"
+        ? body["productId"].trim()
+        : undefined;
+    const deviceId = body["deviceId"];
+    const requestAccountToken = parseOptionalAccountToken(
+      body["appAccountToken"],
+    );
+    const requestAccountSecret = parseOptionalAccountSecret(
+      body["accountSecret"],
+    );
+    const requestTransferCode = normaliseStoreTransferCode(
+      body["transferCode"],
+    );
+    const reclaimDevice =
+      opts?.forcedReclaim === true ||
+      parseOptionalReclaimDevice(body["reclaimDevice"]);
+    if (!purchaseToken || !isDeviceId(deviceId)) {
+      throw new Refusal(
+        400,
+        "bad_request",
+        "Provide a valid purchaseToken and deviceId.",
+      );
+    }
+    const googleConfig = options.mobileStores?.google;
+    if (
+      !googleConfig?.serviceAccountEmail ||
+      !googleConfig?.serviceAccountPrivateKeyPem
+    ) {
+      throw new Refusal(
+        503,
+        "google_play_unconfigured",
+        "Google Play Billing verification is not configured on this deployment yet.",
+      );
+    }
+    let verified: VerifiedGoogleSubscriptionV1;
+    try {
+      verified = await verifyGooglePlaySubscription({
+        allowSandbox: googleConfig.allowSandbox ?? options.testMode,
+        config: googleConfig,
+        ...(productId ? { expectedProductId: productId } : {}),
+        fetcher: options.fetcher ?? fetch,
+        nowMs: now(),
+        purchaseToken,
+      });
+    } catch (error) {
+      throw new Refusal(
+        400,
+        "invalid_google_purchase",
+        error instanceof Error
+          ? error.message
+          : "Google Play subscription verification failed.",
+      );
+    }
+    const applied = await applyVerifiedGoogleSubscription(
+      verified,
+      purchaseToken,
+      {
+        deviceId,
+        ...(reclaimDevice ? { reclaimDevice: true } : {}),
+        ...(requestAccountSecret ? { requestAccountSecret } : {}),
+        ...(requestAccountToken ? { requestAccountToken } : {}),
+        ...(requestTransferCode !== undefined ? { requestTransferCode } : {}),
+        waitUntil,
+      },
+    );
+    if (!applied) {
+      throw new Refusal(
+        409,
+        "store_token_retired",
+        "This Google Play purchase token was replaced by a newer plan change.",
+      );
+    }
+    return issueMobileStoreLicence(
+      applied.row,
+      deviceId,
+      verified.productId,
+      "google",
+      verified.environment,
+      { reclaimed: applied.reclaimed },
+    );
+  }
+
+  async function verifyGoogleStorePurchase(
+    request: Request,
+    waitUntil: WaitUntil,
+  ): Promise<Response> {
+    const body = await readBody(request, MAX_WEBHOOK_BYTES);
+    return verifyGoogleStorePurchaseBody(body, waitUntil);
+  }
+
+  async function restoreMobileStorePurchasesBody(
+    body: Record<string, unknown>,
+    waitUntil: WaitUntil,
+    forcedStore?: "apple" | "google",
+    opts?: { readonly forcedReclaim?: boolean },
+  ): Promise<Response> {
+    const storeName = forcedStore ?? body["store"];
+    const deviceId = body["deviceId"];
+    const requestAccountToken = parseOptionalAccountToken(
+      body["appAccountToken"],
+    );
+    const requestAccountSecret = parseOptionalAccountSecret(
+      body["accountSecret"],
+    );
+    const requestTransferCode = normaliseStoreTransferCode(
+      body["transferCode"],
+    );
+    const reclaimDevice =
+      opts?.forcedReclaim === true ||
+      parseOptionalReclaimDevice(body["reclaimDevice"]);
+    if (
+      (storeName !== "apple" && storeName !== "google") ||
+      !isDeviceId(deviceId)
+    ) {
+      throw new Refusal(
+        400,
+        "bad_request",
+        "Provide a valid store ('apple' or 'google') and deviceId.",
+      );
+    }
+    const nowMs = now();
+    let best:
+      | {
+          readonly environment: "production" | "sandbox";
+          readonly productId: string;
+          readonly reclaimed: boolean;
+          readonly row: SubscriptionRow;
+        }
+      | undefined;
+    let sawAccountMismatch = false;
+    let reclaimInProgressError: Refusal | undefined;
+    let reclaimLimitError: Refusal | undefined;
+    let transferRateLimitError: Refusal | undefined;
+    const transferAuthorizedSubs = new Set<string>();
+    const recordedFailedTransferSubs = new Set<string>();
+
+    if (storeName === "apple") {
+      const signed = Array.isArray(body["signedTransactions"])
+        ? body["signedTransactions"]
+            .filter(
+              (s): s is string => typeof s === "string" && s.trim().length > 0,
+            )
+            .slice(0, 10)
+        : [];
+      if (signed.length === 0) {
+        throw new Refusal(
+          404,
+          "no_active_store_subscription",
+          "No active App Store subscriptions were found to restore.",
+        );
+      }
+      const consumptionConsent =
+        typeof body["consumptionConsent"] === "boolean"
+          ? body["consumptionConsent"]
+          : undefined;
+      const appleConfig = {
+        allowSandbox: options.mobileStores?.apple?.allowSandbox ?? true,
+        ...(options.mobileStores?.apple ?? {}),
+      };
+      for (const jws of signed) {
+        try {
+          const tx = verifyAppleTransactionJws(jws, appleConfig, nowMs);
+          if (tx.revocationDate !== undefined || tx.expiresDate <= nowMs) {
+            continue;
+          }
+          const { reclaimed, row } = await applyVerifiedAppleTransaction(tx, {
+            ...(consumptionConsent !== undefined ? { consumptionConsent } : {}),
+            deviceId,
+            onTransferConsumed: (subId) => {
+              transferAuthorizedSubs.add(subId);
+            },
+            preAuthorizedTransferSubs: transferAuthorizedSubs,
+            ...(reclaimDevice ? { reclaimDevice: true } : {}),
+            recordedFailedTransferSubs,
+            ...(requestAccountSecret ? { requestAccountSecret } : {}),
+            ...(requestAccountToken ? { requestAccountToken } : {}),
+            ...(requestTransferCode !== undefined
+              ? { requestTransferCode }
+              : {}),
+            waitUntil,
+          });
+          if (hasEnded(row)) continue;
+          if (
+            !best ||
+            planRank(row.plan) > planRank(best.row.plan) ||
+            (planRank(row.plan) === planRank(best.row.plan) &&
+              row.paid_through > best.row.paid_through)
+          ) {
+            best = {
+              environment: tx.environment,
+              productId: tx.productId,
+              reclaimed,
+              row,
+            };
+          }
+        } catch (error) {
+          if (error instanceof Refusal) {
+            if (error.code === "reclaim_limit_reached") {
+              reclaimLimitError = error;
+            } else if (error.code === "reclaim_in_progress") {
+              reclaimInProgressError = error;
+            } else if (error.code === "too_many_transfer_attempts") {
+              transferRateLimitError = error;
+            } else if (error.code === "account_mismatch") {
+              sawAccountMismatch = true;
+            }
+          }
+          // Skip invalid/expired historical transactions while checking others
+        }
+      }
+    } else {
+      const googleConfig = options.mobileStores?.google;
+      if (
+        !googleConfig?.serviceAccountEmail ||
+        !googleConfig?.serviceAccountPrivateKeyPem
+      ) {
+        throw new Refusal(
+          503,
+          "google_play_unconfigured",
+          "Google Play Billing verification is not configured on this deployment yet.",
+        );
+      }
+      const purchases = Array.isArray(body["purchases"])
+        ? body["purchases"].slice(0, 10)
+        : [];
+      if (purchases.length === 0) {
+        throw new Refusal(
+          404,
+          "no_active_store_subscription",
+          "No active Google Play subscriptions were found to restore.",
+        );
+      }
+      for (const rawItem of purchases) {
+        if (!rawItem || typeof rawItem !== "object") continue;
+        const item = rawItem as Record<string, unknown>;
+        const purchaseToken =
+          typeof item["purchaseToken"] === "string"
+            ? item["purchaseToken"].trim()
+            : "";
+        const productId =
+          typeof item["productId"] === "string"
+            ? item["productId"].trim()
+            : undefined;
+        if (!purchaseToken) continue;
+        try {
+          const verified = await verifyGooglePlaySubscription({
+            allowSandbox: googleConfig.allowSandbox ?? options.testMode,
+            config: googleConfig,
+            ...(productId ? { expectedProductId: productId } : {}),
+            fetcher: options.fetcher ?? fetch,
+            nowMs,
+            purchaseToken,
+          });
+          const applied = await applyVerifiedGoogleSubscription(
+            verified,
+            purchaseToken,
+            {
+              deviceId,
+              ignoreIfRetired: true,
+              onTransferConsumed: (subId) => {
+                transferAuthorizedSubs.add(subId);
+              },
+              preAuthorizedTransferSubs: transferAuthorizedSubs,
+              ...(reclaimDevice ? { reclaimDevice: true } : {}),
+              recordedFailedTransferSubs,
+              ...(requestAccountSecret ? { requestAccountSecret } : {}),
+              ...(requestAccountToken ? { requestAccountToken } : {}),
+              ...(requestTransferCode !== undefined
+                ? { requestTransferCode }
+                : {}),
+              waitUntil,
+            },
+          );
+          if (!applied || hasEnded(applied.row)) continue;
+          if (
+            !best ||
+            planRank(applied.row.plan) > planRank(best.row.plan) ||
+            (planRank(applied.row.plan) === planRank(best.row.plan) &&
+              applied.row.paid_through > best.row.paid_through)
+          ) {
+            best = {
+              environment: verified.environment,
+              productId: verified.productId,
+              reclaimed: applied.reclaimed,
+              row: applied.row,
+            };
+          }
+        } catch (error) {
+          if (error instanceof Refusal) {
+            if (error.code === "reclaim_limit_reached") {
+              reclaimLimitError = error;
+            } else if (error.code === "reclaim_in_progress") {
+              reclaimInProgressError = error;
+            } else if (error.code === "too_many_transfer_attempts") {
+              transferRateLimitError = error;
+            } else if (error.code === "account_mismatch") {
+              sawAccountMismatch = true;
+            }
+          }
+          // Continue checking remaining purchases
+        }
+      }
+    }
+
+    if (!best) {
+      if (reclaimInProgressError) {
+        throw reclaimInProgressError;
+      }
+      if (reclaimLimitError) {
+        throw reclaimLimitError;
+      }
+      if (transferRateLimitError) {
+        throw transferRateLimitError;
+      }
+      if (sawAccountMismatch) {
+        throw new Refusal(403, "account_mismatch", ACCOUNT_MISMATCH_MESSAGE);
+      }
+      throw new Refusal(
+        404,
+        "no_active_store_subscription",
+        "No active mobile store subscription was found to restore.",
+      );
+    }
+    return issueMobileStoreLicence(
+      best.row,
+      deviceId,
+      best.productId,
+      storeName,
+      best.environment,
+      { reclaimed: best.reclaimed },
+    );
+  }
+
+  async function restoreMobileStorePurchases(
+    request: Request,
+    waitUntil: WaitUntil,
+    forcedStore?: "apple" | "google",
+  ): Promise<Response> {
+    const body = await readBody(request, MAX_WEBHOOK_BYTES);
+    return restoreMobileStorePurchasesBody(body, waitUntil, forcedStore);
+  }
+
+  async function reclaimAppleStorePurchase(
+    request: Request,
+    waitUntil: WaitUntil,
+  ): Promise<Response> {
+    const body = await readBody(request, MAX_WEBHOOK_BYTES);
+    if (
+      typeof body["signedTransactionInfo"] === "string" &&
+      body["signedTransactionInfo"].trim().length > 0
+    ) {
+      return verifyAppleStorePurchaseBody(body, waitUntil, {
+        forcedReclaim: true,
+      });
+    }
+    if (Array.isArray(body["signedTransactions"])) {
+      return restoreMobileStorePurchasesBody(body, waitUntil, "apple", {
+        forcedReclaim: true,
+      });
+    }
+    throw new Refusal(
+      400,
+      "bad_request",
+      "Provide a valid signedTransactionInfo or signedTransactions and deviceId.",
+    );
+  }
+
+  async function reclaimGoogleStorePurchase(
+    request: Request,
+    waitUntil: WaitUntil,
+  ): Promise<Response> {
+    const body = await readBody(request, MAX_WEBHOOK_BYTES);
+    if (
+      typeof body["purchaseToken"] === "string" &&
+      body["purchaseToken"].trim().length > 0
+    ) {
+      return verifyGoogleStorePurchaseBody(body, waitUntil, {
+        forcedReclaim: true,
+      });
+    }
+    if (Array.isArray(body["purchases"])) {
+      return restoreMobileStorePurchasesBody(body, waitUntil, "google", {
+        forcedReclaim: true,
+      });
+    }
+    throw new Refusal(
+      400,
+      "bad_request",
+      "Provide a valid purchaseToken or purchases and deviceId.",
+    );
+  }
+
+  async function appleStoreWebhook(
+    request: Request,
+    waitUntil: WaitUntil,
+  ): Promise<Response> {
+    const body = await readBody(request, MAX_WEBHOOK_BYTES);
+    const signedPayload =
+      typeof body["signedPayload"] === "string"
+        ? body["signedPayload"].trim()
+        : "";
+    if (!signedPayload) {
+      throw new Refusal(
+        400,
+        "bad_webhook",
+        "Missing signedPayload in App Store Server Notification.",
+      );
+    }
+    const appleConfig = {
+      allowSandbox: options.mobileStores?.apple?.allowSandbox ?? true,
+      ...(options.mobileStores?.apple ?? {}),
+    };
+    const nowMs = now();
+    let event;
+    try {
+      event = verifyAppleServerNotificationV2(
+        signedPayload,
+        appleConfig,
+        nowMs,
+      );
+    } catch (error) {
+      throw new Refusal(
+        400,
+        "invalid_apple_webhook",
+        error instanceof Error
+          ? error.message
+          : "App Store notification signature check failed.",
+      );
+    }
+
+    const claimState = await store.beginStoreWebhookEvent(
+      "apple",
+      event.notificationUUID,
+      nowMs,
+    );
+    if (claimState === "completed") {
+      return json(200, { duplicate: true, ok: true });
+    }
+    if (claimState === "in_progress") {
+      return json(503, {
+        error: {
+          code: "webhook_in_progress",
+          message: "App Store notification is currently being processed.",
+        },
+        retry: true,
+      });
+    }
+
+    try {
+      const tx = event.transaction;
+      if (!tx) {
+        await store.completeStoreWebhookEvent(
+          "apple",
+          event.notificationUUID,
+          now(),
+        );
+        return json(200, { ignored: true, ok: true });
+      }
+
+      const type = event.notificationType.toUpperCase();
+      const externalId = appleStoreExternalId(
+        tx.originalTransactionId,
+        tx.environment,
+      );
+      const eventIso = new Date(
+        event.signedDate || appleTransactionEventMs(tx),
+      ).toISOString();
+
+      if (type === "REFUND" || type === "REVOKE") {
+        const subRow = await store.byId(tx.subscriptionId);
+        const existingStore = await store.findStoreSubscription(
+          "apple",
+          externalId,
+        );
+        const isHistoricalRefund = Boolean(
+          subRow &&
+          subRow.status === "active" &&
+          subRow.paid_through > nowMs &&
+          tx.expiresDate > 0 &&
+          tx.expiresDate < subRow.paid_through &&
+          (!existingStore?.latestTransactionId ||
+            tx.transactionId !== existingStore.latestTransactionId),
+        );
+        if (isHistoricalRefund) {
+          await store.recordStoreRefundHistory({
+            expiresDate: tx.expiresDate,
+            externalId,
+            id: `apple:${event.notificationUUID}`,
+            reason: `apple_historical_${type.toLowerCase()}`,
+            recordedAt: nowMs,
+            revoked: false,
+            store: "apple",
+            subscriptionId: tx.subscriptionId,
+            transactionId: tx.transactionId,
+          });
+          await store.completeStoreWebhookEvent(
+            "apple",
+            event.notificationUUID,
+            now(),
+          );
+          return json(200, {
+            historicalRefund: true,
+            ok: true,
+            revoked: false,
+          });
+        }
+        const wasAlreadyRevoked = await store.isSubscriptionRevoked(
+          tx.subscriptionId,
+          subRow?.paid_through ?? tx.expiresDate,
+          nowMs,
+        );
+        await store.revokeStoreSubscription({
+          eventAt: eventIso,
+          now: nowMs,
+          reason: `apple_${type.toLowerCase()}`,
+          revokedThrough: Math.max(nowMs, tx.expiresDate),
+          subscriptionId: tx.subscriptionId,
+        });
+        await store.recordStoreRefundHistory({
+          ...(tx.expiresDate > 0 ? { expiresDate: tx.expiresDate } : {}),
+          externalId,
+          id: `apple:${event.notificationUUID}`,
+          reason: `apple_${type.toLowerCase()}`,
+          recordedAt: nowMs,
+          revoked: true,
+          store: "apple",
+          subscriptionId: tx.subscriptionId,
+          transactionId: tx.transactionId,
+        });
+        await store.completeStoreWebhookEvent(
+          "apple",
+          event.notificationUUID,
+          now(),
+        );
+        if (!wasAlreadyRevoked) {
+          await notifyOwner(
+            {
+              alert: {
+                environment: tx.environment,
+                event: "refunded",
+                plan: subRow?.plan ?? tx.plan,
+                seats: subRow?.seats ?? 1,
+                store: "apple",
+                timestamp: new Date(nowMs).toISOString(),
+              },
+              dedupKey: `apple:${tx.subscriptionId}:refunded:${tx.transactionId}`,
+            },
+            waitUntil,
+          );
+        }
+        return json(200, { ok: true, revoked: true });
+      }
+
+      if (type === "REFUND_REVERSED") {
+        const restored = await store.restoreReversedStoreRefund({
+          allowanceMicroUsd: mobileStoreAllowance(tx.plan, tx.environment),
+          customerId: appleCustomerId(tx),
+          eventAt: eventIso,
+          expiresDate: tx.expiresDate,
+          now: nowMs,
+          plan: tx.plan,
+          priceId: tx.productId,
+          subscriptionId: tx.subscriptionId,
+        });
+        if (restored) {
+          await store.upsertStoreSubscription({
+            ...(tx.appAccountToken
+              ? { appAccountToken: tx.appAccountToken }
+              : {}),
+            environment: tx.environment,
+            externalId,
+            latestTransactionId: tx.transactionId,
+            now: nowMs,
+            productId: tx.productId,
+            store: "apple",
+            subscriptionId: tx.subscriptionId,
+          });
+        }
+        await store.completeStoreWebhookEvent(
+          "apple",
+          event.notificationUUID,
+          now(),
+        );
+        return json(200, { ok: true, restored });
+      }
+
+      if (type === "CONSUMPTION_REQUEST") {
+        const stored = await store.findStoreSubscription("apple", externalId);
+        let delivered = false;
+        if (stored?.consumptionConsent) {
+          const subRow = await store.byId(tx.subscriptionId);
+          const monthlyCap = subRow
+            ? mobileStoreAllowance(tx.plan, tx.environment)
+            : 0;
+          const periodKey =
+            tx.expiresDate > 0
+              ? tx.expiresDate
+              : subRow
+                ? allowancePeriod(subRow, nowMs)
+                : 0;
+          const used =
+            subRow && monthlyCap > 0 && periodKey > 0
+              ? await store.spending(subRow.id, periodKey)
+              : 0;
+          const ratio =
+            monthlyCap > 0 ? Math.min(1, Math.max(0, used / monthlyCap)) : 0;
+          delivered = await sendAppleConsumptionInformation({
+            accountCreatedAtMs: stored.createdAt,
+            ...(stored.appAccountToken
+              ? { appAccountToken: stored.appAccountToken }
+              : {}),
+            config: appleConfig,
+            environment: event.environment,
+            fetcher: options.fetcher ?? fetch,
+            nowMs,
+            transactionId: tx.transactionId,
+            usedAllowanceRatio: ratio,
+          }).catch(() => false);
+        }
+        await store.completeStoreWebhookEvent(
+          "apple",
+          event.notificationUUID,
+          now(),
+        );
+        return json(200, {
+          consumptionSent: delivered,
+          ok: true,
+        });
+      }
+
+      if (
+        type === "SUBSCRIBED" ||
+        type === "DID_RENEW" ||
+        type === "OFFER_REDEEMED" ||
+        type === "RENEWAL_EXTENDED" ||
+        type === "DID_CHANGE_RENEWAL_PREF"
+      ) {
+        const existingSub = await store.byId(tx.subscriptionId);
+        if (isStaleAppleUpdate(existingSub, tx, nowMs)) {
+          await store.completeStoreWebhookEvent(
+            "apple",
+            event.notificationUUID,
+            now(),
+          );
+          return json(200, { ignored: true, ok: true });
+        }
+        await store.apply(
+          {
+            customerId: appleCustomerId(tx),
+            eventAt: eventIso,
+            id: tx.subscriptionId,
+            paidThrough: tx.expiresDate,
+            plan: tx.plan,
+            priceId: tx.productId,
+            seats: 1,
+            status: tx.expiresDate > nowMs ? "active" : "canceled",
+          },
+          {
+            allowanceMicroUsd: mobileStoreAllowance(tx.plan, tx.environment),
+            now: nowMs,
+          },
+        );
+        const updatedSub = await store.byId(tx.subscriptionId);
+        await store.upsertStoreSubscription({
+          ...(tx.appAccountToken
+            ? { appAccountToken: tx.appAccountToken }
+            : {}),
+          environment: tx.environment,
+          externalId,
+          latestTransactionId: tx.transactionId,
+          now: nowMs,
+          productId: tx.productId,
+          store: "apple",
+          subscriptionId: tx.subscriptionId,
+        });
+        // RENEWAL_EXTENDED (developer-granted extension) and DID_CHANGE_RENEWAL_PREF
+        // do not re-enable auto-renew, so they never clear a pending cancel key.
+        if (
+          tx.expiresDate > nowMs &&
+          type !== "DID_CHANGE_RENEWAL_PREF" &&
+          type !== "RENEWAL_EXTENDED"
+        ) {
+          await clearCanceledAlertDedup("apple", tx.subscriptionId, [
+            tx.expiresDate,
+            existingSub?.paid_through,
+            updatedSub?.paid_through,
+          ]);
+        }
+        await store.completeStoreWebhookEvent(
+          "apple",
+          event.notificationUUID,
+          now(),
+        );
+        await notifyOwner(
+          determineSubscriptionAlert(
+            existingSub,
+            updatedSub,
+            "apple",
+            tx.environment,
+            nowMs,
+          ),
+          waitUntil,
+        );
+        return json(200, { ok: true });
+      }
+
+      if (type === "DID_CHANGE_RENEWAL_STATUS") {
+        const existingSub = await store.byId(tx.subscriptionId);
+        if (isStaleAppleUpdate(existingSub, tx, nowMs)) {
+          await store.completeStoreWebhookEvent(
+            "apple",
+            event.notificationUUID,
+            now(),
+          );
+          return json(200, { ignored: true, ok: true });
+        }
+        await store.apply(
+          {
+            customerId: appleCustomerId(tx),
+            eventAt: eventIso,
+            id: tx.subscriptionId,
+            paidThrough: tx.expiresDate,
+            plan: tx.plan,
+            priceId: tx.productId,
+            seats: 1,
+            status: tx.expiresDate > nowMs ? "active" : "canceled",
+          },
+          {
+            allowanceMicroUsd: mobileStoreAllowance(tx.plan, tx.environment),
+            now: nowMs,
+          },
+        );
+        const updatedSub = await store.byId(tx.subscriptionId);
+        await store.upsertStoreSubscription({
+          ...(tx.appAccountToken
+            ? { appAccountToken: tx.appAccountToken }
+            : {}),
+          environment: tx.environment,
+          externalId,
+          latestTransactionId: tx.transactionId,
+          now: nowMs,
+          productId: tx.productId,
+          store: "apple",
+          subscriptionId: tx.subscriptionId,
+        });
+        const subtype = (event.subtype ?? "").toUpperCase();
+        if (subtype === "AUTO_RENEW_ENABLED" && tx.expiresDate > nowMs) {
+          await clearCanceledAlertDedup("apple", tx.subscriptionId, [
+            tx.expiresDate,
+            existingSub?.paid_through,
+            updatedSub?.paid_through,
+          ]);
+        }
+        await store.completeStoreWebhookEvent(
+          "apple",
+          event.notificationUUID,
+          now(),
+        );
+        await notifyOwner(
+          determineSubscriptionAlert(
+            existingSub,
+            updatedSub,
+            "apple",
+            tx.environment,
+            nowMs,
+            {
+              ...(subtype === "AUTO_RENEW_DISABLED"
+                ? { cancelAtPeriodEnd: true }
+                : {}),
+              periodEnd: tx.expiresDate,
+            },
+          ),
+          waitUntil,
+        );
+        return json(200, { ok: true });
+      }
+
+      if (type === "DID_FAIL_TO_RENEW") {
+        const existingSub = await store.byId(tx.subscriptionId);
+        if (isStaleAppleUpdate(existingSub, tx, nowMs)) {
+          await store.completeStoreWebhookEvent(
+            "apple",
+            event.notificationUUID,
+            now(),
+          );
+          return json(200, { ignored: true, ok: true });
+        }
+        await store.apply(
+          {
+            customerId: appleCustomerId(tx),
+            eventAt: eventIso,
+            id: tx.subscriptionId,
+            paidThrough: tx.expiresDate,
+            plan: tx.plan,
+            priceId: tx.productId,
+            seats: 1,
+            status: "past_due",
+          },
+          {
+            allowanceMicroUsd: mobileStoreAllowance(tx.plan, tx.environment),
+            now: nowMs,
+          },
+        );
+        await store.completeStoreWebhookEvent(
+          "apple",
+          event.notificationUUID,
+          now(),
+        );
+        return json(200, { ok: true });
+      }
+
+      if (type === "EXPIRED" || type === "GRACE_PERIOD_EXPIRED") {
+        const existingSub = await store.byId(tx.subscriptionId);
+        if (isStaleAppleUpdate(existingSub, tx, nowMs)) {
+          await store.completeStoreWebhookEvent(
+            "apple",
+            event.notificationUUID,
+            now(),
+          );
+          return json(200, { ignored: true, ok: true });
+        }
+        await store.apply(
+          {
+            customerId: appleCustomerId(tx),
+            eventAt: eventIso,
+            id: tx.subscriptionId,
+            paidThrough: Math.min(nowMs, tx.expiresDate),
+            plan: tx.plan,
+            priceId: tx.productId,
+            seats: 1,
+            status: "canceled",
+          },
+          {
+            allowanceMicroUsd: mobileStoreAllowance(tx.plan, tx.environment),
+            now: nowMs,
+          },
+        );
+        const updatedSub = await store.byId(tx.subscriptionId);
+        await store.completeStoreWebhookEvent(
+          "apple",
+          event.notificationUUID,
+          now(),
+        );
+        await notifyOwner(
+          determineSubscriptionAlert(
+            existingSub,
+            updatedSub,
+            "apple",
+            tx.environment,
+            nowMs,
+            { periodEnd: tx.expiresDate },
+          ),
+          waitUntil,
+        );
+        return json(200, { ok: true });
+      }
+
+      await store.completeStoreWebhookEvent(
+        "apple",
+        event.notificationUUID,
+        now(),
+      );
+      return json(200, { ignored: true, ok: true });
+    } catch (error) {
+      await store
+        .releaseStoreWebhookEvent("apple", event.notificationUUID)
+        .catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async function googlePlayWebhook(
+    request: Request,
+    waitUntil: WaitUntil,
+  ): Promise<Response> {
+    const googleConfig = options.mobileStores?.google;
+    const url = new URL(request.url);
+    const authHeader = request.headers.get("Authorization") ?? "";
+    const bearerMatch = /^Bearer\s+(\S+)$/iu.exec(authHeader.trim());
+    const bearerToken = bearerMatch?.[1];
+    const expectedOidcEmail =
+      googleConfig?.pubsubServiceAccountEmail?.trim() ||
+      googleConfig?.serviceAccountEmail?.trim();
+
+    let authorized = false;
+    if (
+      bearerToken &&
+      bearerToken.split(".").length === 3 &&
+      expectedOidcEmail
+    ) {
+      const expectedAudience =
+        googleConfig?.pubsubAudience?.trim() || `${url.origin}${url.pathname}`;
+      authorized = await verifyGooglePubSubOidcJwt({
+        expectedAudience,
+        expectedEmail: expectedOidcEmail,
+        fetcher: runFetch,
+        jwksCache: googleJwksCache,
+        ...(googleConfig?.pubsubJwksUrl
+          ? { jwksUrl: googleConfig.pubsubJwksUrl }
+          : {}),
+        nowMs: now(),
+        token: bearerToken,
+      });
+    }
+    if (!authorized && googleConfig?.webhookSecret) {
+      const candidates = [
+        request.headers.get("X-Teyrin-Webhook-Secret"),
+        url.searchParams.get("token"),
+        request.headers.get("Authorization"),
+      ];
+      authorized = candidates.some((candidate) =>
+        isValidGoogleWebhookSecret(candidate, googleConfig.webhookSecret),
+      );
+    }
+    if (!authorized) {
+      throw new Refusal(
+        401,
+        "invalid_google_webhook",
+        "Google Play notification authorisation failed.",
+      );
+    }
+
+    const body = await readBody(request, MAX_WEBHOOK_BYTES);
+    const parsed = parseGoogleRtdnPubSubBody(body);
+    if (!parsed) {
+      throw new Refusal(
+        400,
+        "bad_webhook",
+        "Malformed Google Play Pub/Sub notification.",
+      );
+    }
+    const expectedPkg =
+      googleConfig?.packageName?.trim() || DEFAULT_MOBILE_BUNDLE_ID;
+    if (parsed.packageName && parsed.packageName !== expectedPkg) {
+      return json(200, { ignored: true, ok: true });
+    }
+
+    const nowMs = now();
+    const claimState = await store.beginStoreWebhookEvent(
+      "google",
+      parsed.messageId,
+      nowMs,
+    );
+    if (claimState === "completed") {
+      return json(200, { duplicate: true, ok: true });
+    }
+    if (claimState === "in_progress") {
+      return json(503, {
+        error: {
+          code: "webhook_in_progress",
+          message: "Google Play notification is currently being processed.",
+        },
+        retry: true,
+      });
+    }
+
+    try {
+      if (parsed.voidedPurchaseNotification) {
+        const token = parsed.voidedPurchaseNotification.purchaseToken;
+        const voidedOrderId = parsed.voidedPurchaseNotification.orderId.trim();
+        const tokenHash = sha256(token);
+        const existingStore = await store.findStoreSubscription(
+          "google",
+          tokenHash,
+        );
+        if (existingStore?.retiredAt !== undefined) {
+          await store.recordStoreRefundHistory({
+            externalId: tokenHash,
+            id: `google:${parsed.messageId}`,
+            reason: "google_retired_token_voided",
+            recordedAt: nowMs,
+            revoked: false,
+            store: "google",
+            subscriptionId: existingStore.subscriptionId,
+            ...(voidedOrderId ? { transactionId: voidedOrderId } : {}),
+          });
+          await store.completeStoreWebhookEvent(
+            "google",
+            parsed.messageId,
+            now(),
+          );
+          return json(200, {
+            historicalRefund: true,
+            ok: true,
+            revoked: false,
+          });
+        }
+        const subId =
+          existingStore?.subscriptionId ?? googleSubscriptionId(token);
+        const subRow = await store.byId(subId);
+
+        let isHistoricalVoid = false;
+        if (
+          existingStore?.latestTransactionId &&
+          voidedOrderId &&
+          voidedOrderId !== existingStore.latestTransactionId
+        ) {
+          const voidSeq = parseGoogleOrderSequence(voidedOrderId);
+          const latestSeq = parseGoogleOrderSequence(
+            existingStore.latestTransactionId,
+          );
+          const isStrictlyNewerOrder = Boolean(
+            voidSeq &&
+            latestSeq &&
+            voidSeq.base === latestSeq.base &&
+            voidSeq.seq > latestSeq.seq,
+          );
+          if (!isStrictlyNewerOrder) {
+            if (
+              googleConfig?.serviceAccountEmail &&
+              googleConfig?.serviceAccountPrivateKeyPem
+            ) {
+              const verified = await verifyGooglePlaySubscription({
+                allowSandbox: googleConfig.allowSandbox ?? options.testMode,
+                config: googleConfig,
+                fetcher: options.fetcher ?? fetch,
+                nowMs,
+                purchaseToken: token,
+              });
+              if (
+                verified.status === "active" &&
+                verified.expiryTimeMs > nowMs &&
+                (!verified.orderId || verified.orderId !== voidedOrderId)
+              ) {
+                isHistoricalVoid = true;
+              }
+            } else if (
+              subRow &&
+              subRow.status === "active" &&
+              subRow.paid_through > nowMs
+            ) {
+              isHistoricalVoid = true;
+            }
+          }
+        }
+
+        if (isHistoricalVoid) {
+          await store.recordStoreRefundHistory({
+            externalId: tokenHash,
+            id: `google:${parsed.messageId}`,
+            reason: "google_historical_voided_purchase",
+            recordedAt: nowMs,
+            revoked: false,
+            store: "google",
+            subscriptionId: subId,
+            transactionId: voidedOrderId,
+          });
+          await store.completeStoreWebhookEvent(
+            "google",
+            parsed.messageId,
+            now(),
+          );
+          return json(200, {
+            historicalRefund: true,
+            ok: true,
+            revoked: false,
+          });
+        }
+
+        const wasAlreadyRevoked = await store.isSubscriptionRevoked(
+          subId,
+          subRow?.paid_through ?? nowMs,
+          nowMs,
+        );
+        await store.revokeStoreSubscription({
+          now: nowMs,
+          reason: "google_voided_purchase",
+          revokedThrough: nowMs + 365 * DAY_MS,
+          subscriptionId: subId,
+        });
+        await store.recordStoreRefundHistory({
+          externalId: tokenHash,
+          id: `google:${parsed.messageId}`,
+          reason: "google_voided_purchase",
+          recordedAt: nowMs,
+          revoked: true,
+          store: "google",
+          subscriptionId: subId,
+          ...(voidedOrderId ? { transactionId: voidedOrderId } : {}),
+        });
+        await store.completeStoreWebhookEvent(
+          "google",
+          parsed.messageId,
+          now(),
+        );
+        if (!wasAlreadyRevoked) {
+          const refundedPlan =
+            subRow?.plan ??
+            (existingStore?.productId
+              ? findMobileStoreProduct(existingStore.productId)?.plan
+              : undefined);
+          if (refundedPlan) {
+            const refundKey =
+              voidedOrderId ||
+              existingStore?.latestTransactionId ||
+              parsed.messageId;
+            await notifyOwner(
+              {
+                alert: {
+                  environment:
+                    existingStore?.environment ??
+                    (options.testMode ? "sandbox" : "production"),
+                  event: "refunded",
+                  plan: refundedPlan,
+                  seats: subRow?.seats ?? 1,
+                  store: "google",
+                  timestamp: new Date(nowMs).toISOString(),
+                },
+                dedupKey: `google:${subId}:refunded:${refundKey}`,
+              },
+              waitUntil,
+            );
+          }
+        }
+        return json(200, { ok: true, revoked: true });
+      }
+
+      if (parsed.subscriptionNotification) {
+        const { notificationType, purchaseToken } =
+          parsed.subscriptionNotification;
+        const tokenHash = sha256(purchaseToken);
+        const existingStore = await store.findStoreSubscription(
+          "google",
+          tokenHash,
+        );
+        // Ignore delayed lifecycle notifications (including CANCELED, EXPIRED, and
+        // replacement-triggered REVOKED) for an old token that was already retired
+        // by a linkedPurchaseToken plan change.
+        if (existingStore?.retiredAt !== undefined) {
+          if (notificationType === 12) {
+            await store.recordStoreRefundHistory({
+              externalId: tokenHash,
+              id: `google:${parsed.messageId}`,
+              reason: "google_retired_token_revoked",
+              recordedAt: nowMs,
+              revoked: false,
+              store: "google",
+              subscriptionId: existingStore.subscriptionId,
+            });
+          }
+          await store.completeStoreWebhookEvent(
+            "google",
+            parsed.messageId,
+            now(),
+          );
+          return json(200, { ignored: true, ok: true });
+        }
+        // 12 = SUBSCRIPTION_REVOKED (refund/chargeback/admin revoke)
+        if (notificationType === 12) {
+          const subId =
+            existingStore?.subscriptionId ??
+            googleSubscriptionId(purchaseToken);
+          const subRow = await store.byId(subId);
+          const wasAlreadyRevoked = await store.isSubscriptionRevoked(
+            subId,
+            subRow?.paid_through ?? nowMs,
+            nowMs,
+          );
+          await store.revokeStoreSubscription({
+            now: nowMs,
+            reason: "google_revoked",
+            revokedThrough: nowMs + 365 * DAY_MS,
+            subscriptionId: subId,
+          });
+          await store.recordStoreRefundHistory({
+            externalId: tokenHash,
+            id: `google:${parsed.messageId}`,
+            reason: "google_revoked",
+            recordedAt: nowMs,
+            revoked: true,
+            store: "google",
+            subscriptionId: subId,
+          });
+          await store.completeStoreWebhookEvent(
+            "google",
+            parsed.messageId,
+            now(),
+          );
+          if (!wasAlreadyRevoked) {
+            const refundedPlan =
+              subRow?.plan ??
+              (existingStore?.productId
+                ? findMobileStoreProduct(existingStore.productId)?.plan
+                : undefined);
+            if (refundedPlan) {
+              const refundKey =
+                existingStore?.latestTransactionId || parsed.messageId;
+              await notifyOwner(
+                {
+                  alert: {
+                    environment:
+                      existingStore?.environment ??
+                      (options.testMode ? "sandbox" : "production"),
+                    event: "refunded",
+                    plan: refundedPlan,
+                    seats: subRow?.seats ?? 1,
+                    store: "google",
+                    timestamp: new Date(nowMs).toISOString(),
+                  },
+                  dedupKey: `google:${subId}:refunded:${refundKey}`,
+                },
+                waitUntil,
+              );
+            }
+          }
+          return json(200, { ok: true, revoked: true });
+        }
+        if (
+          !googleConfig?.serviceAccountEmail ||
+          !googleConfig?.serviceAccountPrivateKeyPem
+        ) {
+          throw new Error(
+            "Google Play Billing verification is not configured.",
+          );
+        }
+        const verified = await verifyGooglePlaySubscription({
+          allowSandbox: googleConfig.allowSandbox ?? options.testMode,
+          config: googleConfig,
+          fetcher: options.fetcher ?? fetch,
+          nowMs,
+          purchaseToken,
+        });
+        const applied = await applyVerifiedGoogleSubscription(
+          verified,
+          purchaseToken,
+          {
+            googleNotificationType: notificationType,
+            ignoreIfRetired: true,
+          },
+        );
+        await store.completeStoreWebhookEvent(
+          "google",
+          parsed.messageId,
+          now(),
+        );
+        if (applied) {
+          if (applied.alert) {
+            await notifyOwner(applied.alert, waitUntil);
+          } else if (
+            notificationType === 3 &&
+            applied.existingSub &&
+            !isCanceledLikeStatus(applied.existingSub.status)
+          ) {
+            await notifyOwner(
+              {
+                alert: {
+                  environment: verified.environment,
+                  event: "canceled",
+                  plan: applied.row.plan,
+                  seats: applied.row.seats,
+                  store: "google",
+                  timestamp: new Date(nowMs).toISOString(),
+                },
+                dedupKey: `google:${applied.row.id}:canceled:${applied.row.paid_through}`,
+              },
+              waitUntil,
+            );
+          }
+        }
+        return json(200, { ok: true });
+      }
+
+      await store.completeStoreWebhookEvent("google", parsed.messageId, now());
+      return json(200, { ignored: true, ok: true });
+    } catch (error) {
+      await store
+        .releaseStoreWebhookEvent("google", parsed.messageId)
+        .catch(() => undefined);
+      throw error;
     }
   }
 
@@ -2365,7 +5933,7 @@ export function createBillingHandler(
       checkoutUrl.searchParams.set("sig", sig);
       return json(200, { url: checkoutUrl.href });
     }
-    if (key === "POST /v1/webhooks/stripe") return webhook(request);
+    if (key === "POST /v1/webhooks/stripe") return webhook(request, waitUntil);
     if (key === "POST /v1/free-pass") {
       requireSandboxAccess(request, url);
       return issueFreePass(request);
@@ -2423,8 +5991,63 @@ export function createBillingHandler(
     if (key === "POST /v1/chat/completions") {
       return chat(request, waitUntil);
     }
+    if (key === "POST /v1/images") {
+      return generateImage(request);
+    }
+    if (key === "POST /v1/audio/speech") {
+      return synthesizeSpeech(request);
+    }
+    if (key === "POST /v1/audio/transcriptions") {
+      return transcribeAudio(request);
+    }
     if (key === "POST /v1/search") {
       return search(request);
+    }
+    if (key === "POST /v1/fetch") {
+      return fetchPublicPage(request);
+    }
+    if (key === "POST /v1/store/apple/verify") {
+      return verifyAppleStorePurchase(request, waitUntil);
+    }
+    if (key === "POST /v1/store/apple/restore") {
+      return restoreMobileStorePurchases(request, waitUntil, "apple");
+    }
+    if (key === "POST /v1/store/apple/reclaim") {
+      return reclaimAppleStorePurchase(request, waitUntil);
+    }
+    if (key === "POST /v1/store/apple/consumption-consent") {
+      return updateAppleConsumptionConsent(request);
+    }
+    if (key === "POST /v1/store/google/verify") {
+      return verifyGoogleStorePurchase(request, waitUntil);
+    }
+    if (key === "POST /v1/store/google/restore") {
+      return restoreMobileStorePurchases(request, waitUntil, "google");
+    }
+    if (key === "POST /v1/store/google/reclaim") {
+      return reclaimGoogleStorePurchase(request, waitUntil);
+    }
+    if (key === "POST /v1/store/restore") {
+      return restoreMobileStorePurchases(request, waitUntil);
+    }
+    if (key === "POST /v1/store/device-transfer-code") {
+      return issueStoreDeviceTransferCode(request);
+    }
+    if (key === "POST /v1/webhooks/apple") {
+      return appleStoreWebhook(request, waitUntil);
+    }
+    if (key === "POST /v1/webhooks/google") {
+      return googlePlayWebhook(request, waitUntil);
+    }
+    if (key === "GET /v1/internal/stats") {
+      return internalStats(request);
+    }
+    if (request.method === "GET") {
+      const internalSubMatch =
+        /^\/v1\/internal\/subscriptions\/([^/]+)\/status$/u.exec(url.pathname);
+      if (internalSubMatch) {
+        return internalSubscriptionStatus(request, internalSubMatch[1]!);
+      }
     }
     if (key === "POST /v1/usage") return usage(request);
     if (key === "POST /v1/portal") {
@@ -2438,8 +6061,16 @@ export function createBillingHandler(
     try {
       return await route(request, waitUntil);
     } catch (error) {
+      if (error instanceof MediaRefusal) {
+        return json(error.status, {
+          error: error.errorCode,
+          message: error.message,
+          ...(error.extra ?? {}),
+        });
+      }
       if (error instanceof Refusal) {
         return json(error.status, {
+          ...(error.topLevel ?? {}),
           error: {
             code: error.code,
             message: error.message,
@@ -2461,6 +6092,8 @@ export function createBillingHandler(
 
 /** Values set in Cloudflare. Those marked secret never go in wrangler.toml. */
 export interface BillingEnvironment {
+  /** Secret (optional). Dedicated bearer secret gating `GET /v1/internal/stats`. */
+  readonly ADMIN_STATS_SECRET?: string;
   readonly AI?: ModelSupplier;
   readonly ANNUAL_PLANS_ENABLED?: string;
   /** Secret (optional). Enables fast Brave Web & Image search on `/v1/search`. */
@@ -2477,6 +6110,16 @@ export interface BillingEnvironment {
   };
   /** Who may be sent requests, first choice first. A key alone isn't enough. */
   readonly MODEL_SUPPLIERS: string;
+  /** Optional owner alert email address (used with `RESEND_API_KEY`). */
+  readonly OWNER_ALERT_EMAIL?: string;
+  /** Optional sender address for Resend owner alerts (defaults to `alerts@teyrin.app`). */
+  readonly OWNER_ALERT_FROM?: string;
+  /** Set `"true"` to also emit owner alerts for sandbox/test subscription events. */
+  readonly OWNER_ALERT_INCLUDE_SANDBOX?: string;
+  /** Secret (optional). Slack/Discord/ntfy/custom HTTPS webhook URL for owner alerts. */
+  readonly OWNER_ALERT_WEBHOOK_URL?: string;
+  /** Secret (optional). Resend API key for owner email alerts. */
+  readonly RESEND_API_KEY?: string;
   /** Secret. Required when STRIPE_TEST_MODE !== "false". */
   readonly SANDBOX_ACCESS_KEY?: string;
   readonly STRIPE_AUTOMATIC_TAX?: string;
@@ -2488,8 +6131,26 @@ export interface BillingEnvironment {
   readonly STRIPE_TEST_MODE: string;
   /** Secret. */
   readonly STRIPE_WEBHOOK_SECRET: string;
+  /** Secret (optional). Shared secret gating internal sync entitlement lookups. */
+  readonly SYNC_BILLING_INTERNAL_SECRET?: string;
   /** Secret (optional). Enables Tavily web & image search on `/v1/search`. */
   readonly TAVILY_API_KEY?: string;
+  /** Optional Apple App Store Server API & bundle settings for StoreKit 2. */
+  readonly APPLE_ALLOW_SANDBOX?: string;
+  readonly APPLE_BUNDLE_ID?: string;
+  readonly APPLE_API_ISSUER_ID?: string;
+  readonly APPLE_API_KEY_ID?: string;
+  /** Secret (optional). PKCS#8 ES256 private key PEM for Apple Consumption API. */
+  readonly APPLE_API_PRIVATE_KEY?: string;
+  /** Optional Google Play Billing service account & RTDN Pub/Sub OIDC / secret settings. */
+  readonly GOOGLE_PLAY_PACKAGE_NAME?: string;
+  readonly GOOGLE_PLAY_PUBSUB_AUDIENCE?: string;
+  readonly GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT_EMAIL?: string;
+  readonly GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL?: string;
+  /** Secret (optional). RSA PKCS#8 private key PEM for Android Publisher API. */
+  readonly GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY?: string;
+  /** Secret (optional). Shared secret fallback for Google Play Pub/Sub RTDN push webhooks. */
+  readonly GOOGLE_PLAY_WEBHOOK_SECRET?: string;
 }
 
 export function billingOptionsFrom(env: BillingEnvironment): BillingOptions {
@@ -2549,14 +6210,38 @@ export function billingOptionsFrom(env: BillingEnvironment): BillingOptions {
       `Not every supplier in MODEL_SUPPLIERS has its key set (${missingSuppliers.join(", ")}).`,
     );
   }
+  const ownerAlerts: OwnerAlertConfigV1 = {
+    ...(env.OWNER_ALERT_EMAIL?.trim()
+      ? { email: env.OWNER_ALERT_EMAIL.trim() }
+      : {}),
+    ...(env.OWNER_ALERT_FROM?.trim()
+      ? { fromEmail: env.OWNER_ALERT_FROM.trim() }
+      : {}),
+    includeSandbox: env.OWNER_ALERT_INCLUDE_SANDBOX === "true",
+    ...(env.RESEND_API_KEY?.trim()
+      ? { resendApiKey: env.RESEND_API_KEY.trim() }
+      : {}),
+    ...(env.OWNER_ALERT_WEBHOOK_URL?.trim()
+      ? { webhookUrl: env.OWNER_ALERT_WEBHOOK_URL.trim() }
+      : {}),
+  };
   return {
+    ...(env.ADMIN_STATS_SECRET?.trim()
+      ? { adminStatsSecret: env.ADMIN_STATS_SECRET.trim() }
+      : {}),
     annualPlansEnabled: env.ANNUAL_PLANS_ENABLED !== "false",
     automaticTax: env.STRIPE_AUTOMATIC_TAX === "true",
     database: env.DB,
+    ...(env.SYNC_BILLING_INTERNAL_SECRET?.trim()
+      ? { internalSyncSecret: env.SYNC_BILLING_INTERNAL_SECRET.trim() }
+      : {}),
     isTooBusy: async (key) =>
       !(await env.MODEL_REQUESTS.limit({ key })).success,
     licencePrivateKey: createPrivateKey(env.LICENCE_PRIVATE_KEY),
     managedPayments: env.STRIPE_MANAGED_PAYMENTS === "true",
+    ...(isOwnerAlertConfigured(ownerAlerts) || ownerAlerts.includeSandbox
+      ? { ownerAlerts }
+      : {}),
     ...(portalConfiguration ? { portalConfiguration } : {}),
     pricePlans,
     ...(env.SANDBOX_ACCESS_KEY
@@ -2572,12 +6257,62 @@ export function billingOptionsFrom(env: BillingEnvironment): BillingOptions {
           },
         }
       : {}),
+    mobileStores: {
+      apple: {
+        // Default true even in live mode so Apple App Review & TestFlight succeed
+        // (sandbox purchases are isolated with a $0.25 cap and 24h licence lifetime).
+        allowSandbox: env.APPLE_ALLOW_SANDBOX !== "false",
+        ...(env.APPLE_API_ISSUER_ID
+          ? { apiIssuerId: env.APPLE_API_ISSUER_ID }
+          : {}),
+        ...(env.APPLE_API_KEY_ID ? { apiKeyId: env.APPLE_API_KEY_ID } : {}),
+        ...(env.APPLE_API_PRIVATE_KEY
+          ? { apiPrivateKeyPem: env.APPLE_API_PRIVATE_KEY }
+          : {}),
+        ...(env.APPLE_BUNDLE_ID ? { bundleId: env.APPLE_BUNDLE_ID } : {}),
+      },
+      google: {
+        ...(env.GOOGLE_PLAY_PACKAGE_NAME
+          ? { packageName: env.GOOGLE_PLAY_PACKAGE_NAME }
+          : {}),
+        ...(env.GOOGLE_PLAY_PUBSUB_AUDIENCE
+          ? { pubsubAudience: env.GOOGLE_PLAY_PUBSUB_AUDIENCE }
+          : {}),
+        ...(env.GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT_EMAIL
+          ? {
+              pubsubServiceAccountEmail:
+                env.GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT_EMAIL,
+            }
+          : {}),
+        ...(env.GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL
+          ? { serviceAccountEmail: env.GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL }
+          : {}),
+        ...(env.GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY
+          ? {
+              serviceAccountPrivateKeyPem:
+                env.GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY,
+            }
+          : {}),
+        ...(env.GOOGLE_PLAY_WEBHOOK_SECRET
+          ? { webhookSecret: env.GOOGLE_PLAY_WEBHOOK_SECRET }
+          : {}),
+      },
+    },
     stripeSecretKey: env.STRIPE_SECRET_KEY,
     stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET,
     suppliers,
     testMode,
   };
 }
+
+export type {
+  OwnerAlertConfigV1,
+  OwnerAlertEnvironmentV1,
+  OwnerAlertEventTypeV1,
+  OwnerAlertStoreV1,
+  OwnerSubscriptionAlertV1,
+} from "./owner-alerts.js";
+export type { InternalBillingStatsV1 } from "./store.js";
 
 export default {
   fetch(

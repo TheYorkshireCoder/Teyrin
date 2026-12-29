@@ -4,6 +4,17 @@ import Testing
 
 @Suite("Cloud Sync, Opt-In Key Vault, Standalone Chat & Location")
 struct CloudSyncAndDirectAiTests {
+    @MainActor
+    private static func waitUntil(
+        timeoutMs: Int = 3_000,
+        pollMs: Int = 10,
+        _ condition: () -> Bool
+    ) async {
+        let deadline = ContinuousClock.now + .milliseconds(timeoutMs)
+        while !condition() && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(pollMs))
+        }
+    }
 
     @Test("CloudSyncCrypto matches exact TypeScript HKDF, HMAC and AES-256-GCM cross-platform vectors")
     func crossPlatformCryptoVectors() throws {
@@ -120,6 +131,9 @@ struct CloudSyncAndDirectAiTests {
             }
             func push(baseUrl: String, licenceToken: String, deviceName: String, keys: DerivedSyncKeys, records: [SyncPlaintextRecord]) async throws -> SyncPushResult {
                 SyncPushResult(accepted: records.count, cursor: 5, skippedIds: [])
+            }
+            func migrateCloudOwner(baseUrl: String, licenceToken: String, currentOwnerId: String, targetOwnerId: String) async throws -> CloudOwnerMigrationResult {
+                CloudOwnerMigrationResult(ok: true)
             }
         }
 
@@ -242,14 +256,14 @@ struct CloudSyncAndDirectAiTests {
         )
         await store.startFreeStarter()
 
-        let cases: [(TeyrinCore.Attachment, String)] = [
-            (TeyrinCore.Attachment(fileName: "notes.txt", mimeType: "text/plain", data: Data("MARKER-IOS-991".utf8)), ""),
-            (TeyrinCore.Attachment(fileName: "photo.jpg", mimeType: "image/jpeg", data: Data([0xFF, 0xD8, 0xFF])), ""),
-            (TeyrinCore.Attachment(fileName: "brief.pdf", mimeType: "application/pdf", data: Data("%PDF-1.4".utf8)), ""),
-            (TeyrinCore.Attachment(fileName: "mixed.txt", mimeType: "text/plain", data: Data("MIXED-IOS-42".utf8)), "Inspect this file please"),
+        let cases: [(TeyrinCore.Attachment, String, String)] = [
+            (TeyrinCore.Attachment(fileName: "archive.bin", mimeType: "application/octet-stream", data: Data([0x00, 0x01, 0x02, 0x03])), "", "cannot read"),
+            (TeyrinCore.Attachment(fileName: "photo.jpg", mimeType: "image/jpeg", data: Data([0xFF, 0xD8, 0xFF])), "", "vision-capable model"),
+            (TeyrinCore.Attachment(fileName: "corrupt.pdf", mimeType: "application/pdf", data: Data("%PDF-broken".utf8)), "", "Could not open PDF"),
+            (TeyrinCore.Attachment(fileName: "installer.dmg", mimeType: "application/x-apple-diskimage", data: Data("BIN".utf8)), "Inspect this file please", "cannot read"),
         ]
 
-        for (att, draft) in cases {
+        for (att, draft, expectedFragment) in cases {
             store.chat.attachments = [att]
             store.chat.draft = draft
             await store.send()
@@ -258,7 +272,7 @@ struct CloudSyncAndDirectAiTests {
             #expect(store.chat.attachments.first?.fileName == att.fileName)
             #expect(store.chat.draft == draft)
             #expect(store.chat.messages.isEmpty)
-            #expect((store.notice ?? "").contains("This chat supports text only"))
+            #expect((store.notice ?? "").contains(expectedFragment))
             store.notice = nil
         }
 
@@ -266,7 +280,7 @@ struct CloudSyncAndDirectAiTests {
         store.chat.attachments = []
         store.chat.draft = "Text only prompt"
         let sendTask = Task { await store.send() }
-        try await Task.sleep(for: .milliseconds(30))
+        await Self.waitUntil { store.chat.isSending && store.chat.activeRunId != nil }
         await store.stop()
         await sendTask.value
         #expect(store.chat.activeRunId == nil)
@@ -441,7 +455,10 @@ struct CloudSyncAndDirectAiTests {
         #expect(store1.projects.contains(where: { $0.id == "proj_beta" && $0.name == "Project Beta" }))
         #expect(store1.configuredDirectProviders == ["mistral", "openai"])
         #expect(store1.activeSendDestinationLabel.hasPrefix("Cloud ·"))
-        #expect(store1.activeSendDestinationLabel.hasSuffix(" · Text only"))
+        #expect(!store1.activeSendDestinationLabel.hasSuffix(" · Text only"))
+        store1.selectedModel = "direct:teyrin:glm-5.3"
+        #expect(store1.activeSendDestinationLabel.hasSuffix(" · Text & docs"))
+        store1.selectedModel = "direct:teyrin:deepseek-v4.1-flash"
 
         // 2. P1-7: Location freshness cap (30 min) and visible approximate place preview.
         let now = Date.now
@@ -609,6 +626,9 @@ struct CloudSyncAndDirectAiTests {
             func push(baseUrl: String, licenceToken: String, deviceName: String, keys: DerivedSyncKeys, records: [SyncPlaintextRecord]) async throws -> SyncPushResult {
                 SyncPushResult(accepted: records.count, cursor: 3, skippedIds: [])
             }
+            func migrateCloudOwner(baseUrl: String, licenceToken: String, currentOwnerId: String, targetOwnerId: String) async throws -> CloudOwnerMigrationResult {
+                CloudOwnerMigrationResult(ok: true)
+            }
         }
 
         let recoveryKey = CloudSyncCrypto.generateRecoveryKey()
@@ -655,7 +675,7 @@ struct CloudSyncAndDirectAiTests {
             cloudCache: InMemoryCloudCacheStore()
         )
         store.activate()
-        try await Task.sleep(for: .milliseconds(30))
+        await Self.waitUntil { store.connection == .connected }
 
         // Import -> chats imported, key sync stays OFF, separate phone prompt raised!
         await store.importCloudFromPairedComputer()
@@ -774,6 +794,15 @@ struct CloudSyncAndDirectAiTests {
                 records: [SyncPlaintextRecord]
             ) async throws -> SyncPushResult {
                 SyncPushResult(accepted: records.count, cursor: 9, skippedIds: [])
+            }
+
+            func migrateCloudOwner(
+                baseUrl: String,
+                licenceToken: String,
+                currentOwnerId: String,
+                targetOwnerId: String
+            ) async throws -> CloudOwnerMigrationResult {
+                CloudOwnerMigrationResult(ok: true)
             }
         }
 
@@ -1211,7 +1240,11 @@ struct CloudSyncAndDirectAiTests {
             cloudCache: cache
         )
         store.activate()
-        try await Task.sleep(for: .milliseconds(250))
+        await Self.waitUntil {
+            store.connection == .connected &&
+                store.hasLoaded &&
+                store.conversations.contains(where: { $0.id == "conv_comp_only" })
+        }
         await store.syncCloudVaultNow(silent: false)
 
         // All 3 conversations are visible: computer-only, shared, and Vault A cloud-only.
@@ -1264,7 +1297,11 @@ struct CloudSyncAndDirectAiTests {
 
         // 5. Finding 2: Open cloud-only chat on paired iPhone, then sign out of Cloud Account!
         coldOnB.activate()
-        try await Task.sleep(for: .milliseconds(250))
+        await Self.waitUntil {
+            coldOnB.connection == .connected &&
+                coldOnB.hasLoaded &&
+                coldOnB.conversations.contains(where: { $0.id == "conv_comp_only" })
+        }
         if let cloudSummary = coldOnB.conversations.first(where: { $0.id == "conv_a_only" }) {
             coldOnB.open(cloudSummary)
         }
@@ -1992,7 +2029,7 @@ struct CloudSyncAndDirectAiTests {
         let delayed = DelayedBriefComputer()
         let store = AppStore(vault: vault, defaults: defaults, appVersion: "1.0.0", connect: { _ in delayed })
         store.activate()
-        try await Task.sleep(for: .milliseconds(30))
+        await Self.waitUntil { store.connection == .connected }
 
         // Start a brief request on Computer A, then unpair before it returns.
         let briefTask = Task { await store.runChiefOfStaffBrief() }
@@ -2026,7 +2063,7 @@ struct CloudSyncAndDirectAiTests {
         vault.creds = Credentials(serverUrl: "https://comp-a.ts.net", accessToken: "tok", deviceId: "comp-a", hostName: "Computer A", fingerprint: "fp")
         let store2 = AppStore(vault: vault, defaults: defaults, appVersion: "1.0.0", connect: { _ in delayed })
         store2.activate()
-        try await Task.sleep(for: .milliseconds(30))
+        await Self.waitUntil { store2.connection == .connected }
         let prop = try JSONDecoder().decode(
             ChiefOfStaffProposal.self,
             from: Data(#"{"id":"prop_1","targetAgentId":"a1","targetAgentName":"PA","objective":"Check mail","rationale":"Unread","estimatedCostUsdCents":10,"requiresOwnerApproval":true}"#.utf8)

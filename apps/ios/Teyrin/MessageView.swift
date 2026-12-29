@@ -2,11 +2,43 @@ import SwiftUI
 import TeyrinCore
 
 struct MessageView: View {
+    @Environment(AppStore.self) private var store
     let message: ChatMessage
     let isLive: Bool
+    let canEditUser: Bool
+    let canRegenerateAssistant: Bool
     let open: (ArtifactRef) -> Void
+    let openDocument: (DetectedArtifact) -> Void
+    let openGeneratedImage: (GeneratedImageAttachment, URL) -> Void
+    let editUser: (() -> Void)?
+    let regenerateAssistant: (() -> Void)?
     let report: () -> Void
     @State private var hasCopied = false
+    @State private var showSourcesSheet = false
+
+    init(
+        message: ChatMessage,
+        isLive: Bool,
+        canEditUser: Bool = false,
+        canRegenerateAssistant: Bool = false,
+        open: @escaping (ArtifactRef) -> Void,
+        openDocument: @escaping (DetectedArtifact) -> Void = { _ in },
+        openGeneratedImage: @escaping (GeneratedImageAttachment, URL) -> Void = { _, _ in },
+        editUser: (() -> Void)? = nil,
+        regenerateAssistant: (() -> Void)? = nil,
+        report: @escaping () -> Void
+    ) {
+        self.message = message
+        self.isLive = isLive
+        self.canEditUser = canEditUser
+        self.canRegenerateAssistant = canRegenerateAssistant
+        self.open = open
+        self.openDocument = openDocument
+        self.openGeneratedImage = openGeneratedImage
+        self.editUser = editUser
+        self.regenerateAssistant = regenerateAssistant
+        self.report = report
+    }
 
     var body: some View {
         if message.role == "user" {
@@ -16,8 +48,26 @@ struct MessageView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 11)
                     .background(Color.sunken, in: .rect(cornerRadius: 20))
+                    .contextMenu {
+                        Button("Copy", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = message.content
+                        }
+                        if canEditUser, let editUser {
+                            Button("Edit & resend", systemImage: "pencil", action: editUser)
+                        }
+                    }
                 ForEach(message.attachedNames, id: \.self) {
                     Label($0, systemImage: "paperclip").font(.footnote).foregroundStyle(Color.muted)
+                }
+                if canEditUser, let editUser {
+                    Button {
+                        editUser()
+                    } label: {
+                        Label("Edit & resend", systemImage: "pencil")
+                            .font(.caption)
+                            .foregroundStyle(Color.muted)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.leading, 40)
@@ -25,14 +75,57 @@ struct MessageView: View {
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 if !steps.isEmpty { ActivityView(steps: steps) }
-                if !message.content.isEmpty { MarkdownView(text: message.content) }
+                if !message.generatedImages.isEmpty {
+                    GeneratedImagesStrip(images: message.generatedImages) { attachment, url in
+                        openGeneratedImage(attachment, url)
+                    }
+                }
+                if !message.content.isEmpty {
+                    MarkdownView(text: message.content, citations: message.citations)
+                }
+                if !isLive, let detected = ArtifactDetector.detect(messageId: message.id, content: message.content) {
+                    Button {
+                        openDocument(detected)
+                    } label: {
+                        Label("Open as document", systemImage: "doc.richtext")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Color.surface, in: Capsule())
+                            .overlay { Capsule().strokeBorder(Color.accentColor.opacity(0.35)) }
+                    }
+                    .buttonStyle(.plain)
+                }
                 ForEach(message.artifacts) { artifact in
                     Button { open(artifact) } label: { ArtifactRow(artifact: artifact) }.buttonStyle(.plain)
                 }
-                if !message.citations.isEmpty { SourcesView(citations: message.citations) }
-                if !isLive, !message.content.isEmpty { footer }
+                if !message.citations.isEmpty {
+                    SourcesPillButton(citations: message.citations) {
+                        showSourcesSheet = true
+                    }
+                }
+                if !isLive, (!message.content.isEmpty || !message.generatedImages.isEmpty) { footer }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .sheet(isPresented: $showSourcesSheet) {
+                SourcesSheetView(citations: message.citations)
+            }
+            .contextMenu {
+                if !message.content.isEmpty {
+                    Button("Copy", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = message.content
+                    }
+                }
+                if !isLive, let detected = ArtifactDetector.detect(messageId: message.id, content: message.content) {
+                    Button("Open as document", systemImage: "doc.richtext") {
+                        openDocument(detected)
+                    }
+                }
+                if canRegenerateAssistant, let regenerateAssistant {
+                    Button("Regenerate", systemImage: "arrow.clockwise", action: regenerateAssistant)
+                }
+            }
         }
     }
 
@@ -52,6 +145,9 @@ struct MessageView: View {
                 }
             }
             ShareLink(item: message.content) { icon("square.and.arrow.up") }.accessibilityLabel("Share")
+            if canRegenerateAssistant, let regenerateAssistant {
+                action("Regenerate reply", "arrow.clockwise", regenerateAssistant)
+            }
             action("Report this reply", "flag", report)
             Spacer()
             Text(facts).font(.caption).lineLimit(1)
@@ -114,6 +210,48 @@ private struct ActivityView: View {
     }
 }
 
+private struct GeneratedImagesStrip: View {
+    @Environment(AppStore.self) private var store
+    let images: [GeneratedImageAttachment]
+    let onTap: (GeneratedImageAttachment, URL) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(images) { item in
+                if let url = store.generatedImageURL(for: item),
+                   let uiImage = UIImage(contentsOfFile: url.path)
+                {
+                    Button {
+                        onTap(item, url)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Image(uiImage: uiImage)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 360, maxHeight: 360)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .strokeBorder(Color.line)
+                                }
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.caption2)
+                                Text("\(item.model) · Tap to preview, save or share")
+                                    .font(.caption)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(Color.muted)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Generated image: \(item.prompt)")
+                }
+            }
+        }
+    }
+}
+
 private struct ArtifactRow: View {
     let artifact: ArtifactRef
 
@@ -136,35 +274,198 @@ private struct ArtifactRow: View {
     }
 }
 
-private struct SourcesView: View {
+/// Sleek compact rounded `Sources` pill replacing the legacy disclosure list.
+private struct SourcesPillButton: View {
     let citations: [Citation]
+    let action: () -> Void
+
+    private var previewDomains: [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for cite in citations {
+            let domain = cite.shortDomain
+            if seen.insert(domain).inserted {
+                out.append(domain)
+                if out.count >= 2 { break }
+            }
+        }
+        return out
+    }
 
     var body: some View {
-        DisclosureGroup(citations.count == 1 ? "1 source" : "\(citations.count) sources") {
-            VStack(alignment: .leading, spacing: 10) {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "globe")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.muted)
+                Text("Sources")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Color.ink)
+                if !previewDomains.isEmpty {
+                    Text(previewDomains.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(Color.muted)
+                        .lineLimit(1)
+                }
+                Text("\(citations.count)")
+                    .font(.caption2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.muted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.sunken, in: Capsule())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Color.surface, in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.line) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(citations.count == 1 ? "View 1 source" : "View \(citations.count) sources")
+    }
+}
+
+private struct SourcesSheetView: View {
+    let citations: [Citation]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
                 ForEach(citations) { citation in
-                    if let url = URL(string: citation.locator), ["http", "https"].contains(url.scheme) {
+                    if let url = URL(string: citation.locator), ["http", "https"].contains(url.scheme?.lowercased()) {
                         Link(destination: url) {
-                            VStack(alignment: .leading) {
-                                Text(citation.title).multilineTextAlignment(.leading)
-                                Text(url.host() ?? "").font(.footnote).foregroundStyle(Color.muted)
+                            HStack(spacing: 12) {
+                                Image(systemName: "globe")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color.muted)
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(citation.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(Color.ink)
+                                        .multilineTextAlignment(.leading)
+                                    Text(citation.shortDomain)
+                                        .font(.caption)
+                                        .foregroundStyle(Color.muted)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.muted)
                             }
+                            .padding(.vertical, 2)
                         }
                     } else {
-                        Text(citation.title)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(citation.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.ink)
+                            Text(citation.shortDomain)
+                                .font(.caption)
+                                .foregroundStyle(Color.muted)
+                        }
+                        .padding(.vertical, 2)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 8)
+            .listStyle(.insetGrouped)
+            .navigationTitle(citations.count == 1 ? "1 source" : "\(citations.count) sources")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
-        .font(.subheadline)
-        .tint(Color.muted)
+        .presentationDetents([.medium, .large])
+    }
+}
+
+/// Renders calm rounded domain citation pills (`alnwickcastle.com +1`) as crisp
+/// retina inline capsule images so they sit naturally right after the full stop
+/// on the exact same line (matching ChatGPT iOS) in both light and dark modes.
+@MainActor
+private enum CitationPillRenderer {
+    static func image(label: String, colorScheme: ColorScheme, scale: CGFloat) -> UIImage {
+        let isDark = (colorScheme == .dark)
+        let fillColor = isDark
+            ? UIColor(red: 0x23 / 255.0, green: 0x25 / 255.0, blue: 0x28 / 255.0, alpha: 1)
+            : UIColor(red: 0xEF / 255.0, green: 0xED / 255.0, blue: 0xE6 / 255.0, alpha: 1)
+        let strokeColor = isDark
+            ? UIColor(red: 0x2B / 255.0, green: 0x2D / 255.0, blue: 0x31 / 255.0, alpha: 1)
+            : UIColor(red: 0xE3 / 255.0, green: 0xE0 / 255.0, blue: 0xD8 / 255.0, alpha: 1)
+        let textColor = isDark
+            ? UIColor(red: 0xA2 / 255.0, green: 0xA4 / 255.0, blue: 0xA8 / 255.0, alpha: 1)
+            : UIColor(red: 0x52 / 255.0, green: 0x55 / 255.0, blue: 0x5E / 255.0, alpha: 1)
+
+        let baseFont = UIFont.preferredFont(forTextStyle: .caption2)
+        let font = UIFont.systemFont(ofSize: min(12, max(10, baseFont.pointSize)), weight: .medium)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: textColor,
+        ]
+        let textSize = (label as NSString).size(withAttributes: attrs)
+        let hPad: CGFloat = 7
+        let vPad: CGFloat = 2
+        let size = CGSize(width: ceil(textSize.width + hPad * 2), height: ceil(textSize.height + vPad * 2))
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(2, scale)
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: rect.height / 2)
+            fillColor.setFill()
+            path.fill()
+            strokeColor.setStroke()
+            path.lineWidth = 0.75
+            path.stroke()
+            let textOrigin = CGPoint(
+                x: (size.width - textSize.width) / 2,
+                y: (size.height - textSize.height) / 2
+            )
+            (label as NSString).draw(at: textOrigin, withAttributes: attrs)
+        }
+    }
+}
+
+private struct InlineCitedText: View {
+    let text: String
+    let citations: [Citation]
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let segments = MarkdownBlock.inlineSegments(text, citations: citations)
+        if segments.isEmpty {
+            Text(MarkdownBlock.inline(text))
+        } else {
+            segments.reduce(Text("")) { partial, segment in
+                switch segment {
+                case .text(let chunk):
+                    return partial + Text(MarkdownBlock.inline(chunk))
+                case .citationGroup(let group):
+                    let pill = CitationPillRenderer.image(
+                        label: group.pillLabel,
+                        colorScheme: colorScheme,
+                        scale: displayScale
+                    )
+                    return partial + Text(" ") + Text(Image(uiImage: pill)).baselineOffset(-2.5)
+                }
+            }
+        }
     }
 }
 
 struct MarkdownView: View {
     let text: String
+    let citations: [Citation]
+
+    init(text: String, citations: [Citation] = []) {
+        self.text = text
+        self.citations = citations
+    }
 
     var body: some View {
         let blocks = MarkdownBlock.parse(text)
@@ -178,20 +479,21 @@ struct MarkdownView: View {
     @ViewBuilder private func draw(_ block: MarkdownBlock) -> some View {
         switch block {
         case .heading(let level, let text):
-            Text(MarkdownBlock.inline(text))
+            InlineCitedText(text: text, citations: citations)
                 .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
                 .padding(.top, 4)
                 .accessibilityAddTraits(.isHeader)
-        case .paragraph(let text): Text(MarkdownBlock.inline(text)).lineSpacing(4)
+        case .paragraph(let text):
+            InlineCitedText(text: text, citations: citations).lineSpacing(4)
         case .item(let depth, let marker, let text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(marker).foregroundStyle(Color.muted).monospacedDigit()
-                Text(MarkdownBlock.inline(text)).lineSpacing(4)
+                InlineCitedText(text: text, citations: citations).lineSpacing(4)
             }
             .padding(.leading, CGFloat(depth) * 18)
             .accessibilityElement(children: .combine)
         case .quote(let text):
-            Text(MarkdownBlock.inline(text)).foregroundStyle(Color.muted).padding(.leading, 14)
+            InlineCitedText(text: text, citations: citations).foregroundStyle(Color.muted).padding(.leading, 14)
                 .overlay(alignment: .leading) { Capsule().fill(Color.line).frame(width: 3) }
         case .code(let language, let code):
             switch language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -216,7 +518,8 @@ struct MarkdownView: View {
             default:
                 CodeView(language: language, code: code)
             }
-        case .table(let header, let rows): TableView(header: header, rows: rows)
+        case .table(let header, let rows):
+            TableView(header: header, rows: rows, citations: citations)
         case .rule: Rectangle().fill(Color.line).frame(height: 1)
         }
     }
@@ -242,29 +545,99 @@ private struct CodeView: View {
     }
 }
 
+/// Non-clipping mobile Markdown table:
+/// - 1–2 columns: constrained 100% inside the available viewport width with clean multi-line wrapping.
+/// - 3+ columns: rendered as clean stacked cards (bold header label + wrapped value per field) so
+///   wide comparison tables never overflow off-screen on narrow iPhones.
 private struct TableView: View {
     let header: [String]
     let rows: [[String]]
+    let citations: [Citation]
 
     var body: some View {
-        ScrollView(.horizontal) {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 20, verticalSpacing: 10) {
-                GridRow { cells(header) }.fontWeight(.semibold)
-                ForEach(rows.indices, id: \.self) { index in
-                    Rectangle().fill(Color.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-                    GridRow { cells(rows[index]) }
+        switch MarkdownTableLayout.style(columnCount: header.count) {
+        case .compactColumns:
+            compactTwoColumnTable
+        case .stackedCards:
+            stackedCardsTable
+        }
+    }
+
+    private var compactTwoColumnTable: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+            GridRow {
+                compactRowCells(header, isHeader: true)
+            }
+            ForEach(rows.indices, id: \.self) { index in
+                Rectangle().fill(Color.line).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                GridRow {
+                    compactRowCells(rows[index], isHeader: false)
                 }
             }
-            .font(.subheadline)
-            .padding(14)
         }
-        .scrollIndicators(.hidden)
+        .font(.subheadline)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.surface, in: .rect(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.line) }
     }
 
-    private func cells(_ row: [String]) -> some View {
-        ForEach(row.indices, id: \.self) { Text(MarkdownBlock.inline(row[$0])).frame(maxWidth: 260, alignment: .leading) }
+    @ViewBuilder
+    private func compactRowCells(_ row: [String], isHeader: Bool) -> some View {
+        if header.count <= 1 {
+            let text = row.first ?? ""
+            InlineCitedText(text: text, citations: citations)
+                .fontWeight(isHeader ? .semibold : .regular)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            let first = row.indices.contains(0) ? row[0] : ""
+            let second = row.indices.contains(1) ? row[1] : ""
+            InlineCitedText(text: first, citations: citations)
+                .fontWeight(isHeader ? .semibold : .medium)
+                .foregroundStyle(isHeader ? Color.ink : Color.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: 76, maxWidth: 126, alignment: .leading)
+            InlineCitedText(text: second, citations: citations)
+                .fontWeight(isHeader ? .semibold : .regular)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var stackedCardsTable: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(rows.indices, id: \.self) { rowIndex in
+                let row = rows[rowIndex]
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(header.indices, id: \.self) { col in
+                        let label = header[col].trimmingCharacters(in: .whitespacesAndNewlines)
+                        let value = col < row.count ? row[col].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                        if !value.isEmpty {
+                            VStack(alignment: .leading, spacing: 2) {
+                                if !label.isEmpty {
+                                    Text(MarkdownBlock.inline(label))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.muted)
+                                }
+                                InlineCitedText(text: value, citations: citations)
+                                    .font(col == 0 ? .subheadline.weight(.semibold) : .subheadline)
+                                    .foregroundStyle(Color.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.line)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -295,7 +668,7 @@ private struct WeatherForecastCardView: View {
                 }
                 Spacer()
                 HStack(spacing: 8) {
-                    Image(systemName: symbol(card.hourly.first?.icon ?? "partly_cloudy"))
+                    Image(systemName: symbol(card.headerIcon))
                         .font(.title2)
                         .foregroundStyle(Color.accentColor)
                     Text(card.tempRangeC).font(.title3.bold())
@@ -318,7 +691,7 @@ private struct WeatherForecastCardView: View {
                             Text(WeatherCardData.formatHourShort(slot.time))
                                 .font(.caption)
                                 .foregroundStyle(Color.muted)
-                            Image(systemName: symbol(slot.icon))
+                            Image(systemName: symbol(WeatherCardData.normalizedIcon(slot.icon, rainPct: slot.rainPct)))
                                 .font(.body)
                                 .foregroundStyle(Color.accentColor)
                             Text("\(slot.tempC)°")
@@ -354,6 +727,7 @@ private struct WeatherForecastCardView: View {
         switch kind.lowercased() {
         case "sun": "sun.max.fill"
         case "partly_cloudy": "cloud.sun.fill"
+        case "drizzle": "cloud.drizzle.fill"
         case "rain": "cloud.rain.fill"
         case "storm": "cloud.bolt.rain.fill"
         case "snow": "cloud.snow.fill"
@@ -363,38 +737,209 @@ private struct WeatherForecastCardView: View {
     }
 }
 
+/// Exact 60/40 horizontal split layout for ChatGPT's editorial 3-photo bento
+/// collage (1 large hero left + 2 stacked right) with zero GeometryReader height bugs.
+private struct BentoSplitLayout: Layout {
+    let spacing: CGFloat
+    let leftRatio: CGFloat
+    let totalHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 320
+        return CGSize(width: width, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 2 else {
+            subviews.first?.place(
+                at: bounds.origin,
+                proposal: ProposedViewSize(width: bounds.width, height: totalHeight)
+            )
+            return
+        }
+        let usable = max(0, bounds.width - spacing)
+        let leftWidth = floor(usable * leftRatio)
+        let rightWidth = max(0, usable - leftWidth)
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            proposal: ProposedViewSize(width: leftWidth, height: totalHeight)
+        )
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX + leftWidth + spacing, y: bounds.minY),
+            proposal: ProposedViewSize(width: rightWidth, height: totalHeight)
+        )
+    }
+}
+
+private struct GalleryLightboxSelection: Identifiable {
+    let startIndex: Int
+    var id: Int { startIndex }
+}
+
 private struct ImageGalleryCardView: View {
     let card: GalleryCardData
-    private let columns = [GridItem(.flexible(), spacing: 3), GridItem(.flexible(), spacing: 3)]
+    @State private var lightboxSelection: GalleryLightboxSelection?
+
+    private let tileGap: CGFloat = 3
+    private let bentoHeight: CGFloat = 220
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            LazyVGrid(columns: card.images.count == 1 ? [GridItem(.flexible())] : columns, spacing: 3) {
-                ForEach(card.images) { item in
-                    let tile = AsyncImage(url: item.url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        default:
-                            Color.sunken
-                        }
-                    }
-                    .frame(height: 118)
-                    .clipped()
-
-                    if let sourceUrl = item.sourceUrl {
-                        Link(destination: sourceUrl) { tile }
-                    } else {
-                        tile
-                    }
+            collageBody
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.line)
                 }
-            }
-            .clipShape(.rect(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.line) }
 
             let footer = [card.title, card.images.first?.attribution].compactMap { $0 }.joined(separator: " · ")
             if !footer.isEmpty {
-                Text(footer).font(.caption).foregroundStyle(Color.muted).lineLimit(1)
+                Text(footer)
+                    .font(.caption)
+                    .foregroundStyle(Color.muted)
+                    .lineLimit(1)
+            }
+        }
+        .sheet(item: $lightboxSelection) { selection in
+            GalleryLightboxSheet(card: card, startIndex: selection.startIndex)
+        }
+    }
+
+    @ViewBuilder
+    private var collageBody: some View {
+        switch card.images.count {
+        case 0:
+            EmptyView()
+        case 1:
+            photoTile(index: 0, height: 210)
+        case 2:
+            BentoSplitLayout(spacing: tileGap, leftRatio: 0.5, totalHeight: 170) {
+                photoTile(index: 0, height: 170)
+                photoTile(index: 1, height: 170)
+            }
+        default:
+            let rightTileHeight = (bentoHeight - tileGap) / 2
+            let overflowCount = max(0, card.images.count - 3)
+            BentoSplitLayout(spacing: tileGap, leftRatio: 0.6, totalHeight: bentoHeight) {
+                photoTile(index: 0, height: bentoHeight)
+                VStack(spacing: tileGap) {
+                    photoTile(index: 1, height: rightTileHeight)
+                    photoTile(index: 2, height: rightTileHeight, extraCountBadge: overflowCount)
+                }
+            }
+        }
+    }
+
+    private func photoTile(index: Int, height: CGFloat, extraCountBadge: Int = 0) -> some View {
+        let item = card.images[index]
+        return Button {
+            lightboxSelection = GalleryLightboxSelection(startIndex: index)
+        } label: {
+            ZStack {
+                Color.sunken
+                AsyncImage(url: item.url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    default:
+                        Color.sunken
+                    }
+                }
+                if extraCountBadge > 0 {
+                    Color.black.opacity(0.42)
+                    Text("+\(extraCountBadge)")
+                        .font(.title3.bold())
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.35), in: Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .clipped()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            extraCountBadge > 0
+                ? "\(item.alt), plus \(extraCountBadge) more photos"
+                : item.alt
+        )
+    }
+}
+
+private struct GalleryLightboxSheet: View {
+    let card: GalleryCardData
+    @State private var selectedIndex: Int
+    @Environment(\.dismiss) private var dismiss
+
+    init(card: GalleryCardData, startIndex: Int) {
+        self.card = card
+        let safeIdx = max(0, min(max(0, card.images.count - 1), startIndex))
+        _selectedIndex = State(initialValue: safeIdx)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                TabView(selection: $selectedIndex) {
+                    ForEach(card.images.indices, id: \.self) { idx in
+                        let item = card.images[idx]
+                        VStack(spacing: 12) {
+                            Spacer(minLength: 0)
+                            AsyncImage(url: item.url) { phase in
+                                switch phase {
+                                case .success(let image):
+                                    image
+                                        .resizable()
+                                        .scaledToFit()
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                case .failure:
+                                    Image(systemName: "photo")
+                                        .font(.largeTitle)
+                                        .foregroundStyle(Color.muted)
+                                default:
+                                    ProgressView()
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            Spacer(minLength: 0)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(item.alt)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color.ink)
+                                HStack {
+                                    if let attr = item.attribution ?? item.sourceTitle {
+                                        Text(attr)
+                                            .font(.caption)
+                                            .foregroundStyle(Color.muted)
+                                    }
+                                    Spacer()
+                                    if let sourceUrl = item.sourceUrl {
+                                        Link("Open source", destination: sourceUrl)
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 24)
+                        }
+                        .tag(idx)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .automatic))
+            }
+            .background(Color.canvas)
+            .navigationTitle(card.title ?? "Photos (\(selectedIndex + 1)/\(card.images.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
             }
         }
     }

@@ -80,6 +80,50 @@ public enum JSONValue: Codable, Equatable, Sendable {
     public var double: Double? { if case .number(let value) = self { value } else { nil } }
     public var int: Int? { double.flatMap { Int(exactly: $0.rounded()) } }
     public var array: [JSONValue]? { if case .array(let value) = self { value } else { nil } }
+    public var object: [String: JSONValue]? { if case .object(let value) = self { value } else { nil } }
+
+    public var foundationObject: Any {
+        switch self {
+        case .null: return NSNull()
+        case .bool(let v): return v
+        case .number(let v): return v
+        case .string(let v): return v
+        case .array(let list): return list.map(\.foundationObject)
+        case .object(let dict): return dict.mapValues(\.foundationObject)
+        }
+    }
+
+    public var displayString: String {
+        switch self {
+        case .null: return "null"
+        case .bool(let v): return v ? "true" : "false"
+        case .number(let v):
+            if v.rounded() == v, let i = Int64(exactly: v) { return String(i) }
+            return String(v)
+        case .string(let v): return v
+        case .array, .object:
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? encoder.encode(self), let text = String(data: data, encoding: .utf8) {
+                return text
+            }
+            return ""
+        }
+    }
+
+    public static func from(foundationObject value: Any) -> JSONValue {
+        if value is NSNull { return .null }
+        if let num = value as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return .bool(num.boolValue)
+            }
+            return .number(num.doubleValue)
+        }
+        if let str = value as? String { return .string(str) }
+        if let arr = value as? [Any] { return .array(arr.map(from(foundationObject:))) }
+        if let dict = value as? [String: Any] { return .object(dict.mapValues(from(foundationObject:))) }
+        return .string(String(describing: value))
+    }
 
     public func decoded<Value: Decodable>(as type: Value.Type) -> Value? {
         guard let data = try? JSONEncoder().encode(self) else { return nil }

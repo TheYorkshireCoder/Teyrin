@@ -649,3 +649,658 @@ test("D1 real-SQLite sync hardening: dual-device conflict preservation, per-reco
     db.close();
   }
 });
+
+test("Wave 7 vault device membership tracking: read-only second device join, empty typo-namespace guard, snapshot-backed vaults, revocation & deletion cleanup (InMemory & Real SQLite D1)", async () => {
+  for (const mode of ["in-memory", "sqlite-d1"] as const) {
+    const sqlite = mode === "sqlite-d1" ? createSqliteD1Adapter() : undefined;
+    try {
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      let nowMs = Date.parse("2026-12-29T17:00:00.000Z");
+      const storage = sqlite
+        ? new D1SyncStorageV1(sqlite.d1)
+        : new InMemorySyncStorageV1();
+      const handler = createSyncHandler({
+        licencePublicKey: publicKey,
+        now: () => nowMs,
+        storage,
+      });
+
+      const localFetch: typeof fetch = async (input, init) =>
+        handler.fetch(new Request(String(input), init));
+
+      const subId = "sub_wave7_vault_members";
+      const makeLicence = (
+        deviceId: string,
+        opts?: {
+          readonly plan?: "business" | "pro";
+          readonly seats?: number;
+          readonly subscriptionId?: string;
+        },
+      ) =>
+        signLicence(
+          {
+            deviceId,
+            expiresAt: nowMs + 60 * 86_400_000,
+            issuedAt: nowMs,
+            paidThrough: nowMs + 60 * 86_400_000,
+            plan: opts?.plan ?? "pro",
+            seats: opts?.seats ?? 1,
+            subscriptionId: opts?.subscriptionId ?? subId,
+            v: 1,
+          },
+          privateKey,
+        );
+
+      const pullRaw = async (input: {
+        readonly cursor?: number;
+        readonly deviceId: string;
+        readonly deviceName: string;
+        readonly namespaceId: string;
+        readonly platform: "android" | "ios" | "macos" | "windows";
+        readonly subscriptionId?: string;
+      }): Promise<{
+        readonly envelopes: readonly unknown[];
+        readonly nextCursor: number;
+        readonly otherDevicesPresent: boolean;
+        readonly vaultDeviceCount: number;
+      }> => {
+        const res = await handler.fetch(
+          new Request(
+            `https://sync.teyrin.app/v1/sync/pull?namespaceId=${encodeURIComponent(input.namespaceId)}&cursor=${input.cursor ?? 0}&limit=200`,
+            {
+              headers: {
+                Authorization: `Bearer ${makeLicence(input.deviceId, {
+                  ...(input.subscriptionId
+                    ? { subscriptionId: input.subscriptionId }
+                    : {}),
+                })}`,
+                "X-Teyrin-Device-Name": input.deviceName,
+                "X-Teyrin-Platform": input.platform,
+              },
+              method: "GET",
+            },
+          ),
+        );
+        assert.equal(res.status, 200);
+        return (await res.json()) as {
+          readonly envelopes: readonly unknown[];
+          readonly nextCursor: number;
+          readonly otherDevicesPresent: boolean;
+          readonly vaultDeviceCount: number;
+        };
+      };
+
+      const countStoredMembers = async (
+        subscriptionId: string,
+        namespaceId?: string,
+      ): Promise<number> => {
+        const listed = await storage.listVaultMembers!(
+          subscriptionId,
+          namespaceId,
+        );
+        if (sqlite) {
+          const sqlCount =
+            namespaceId !== undefined
+              ? (
+                  sqlite.db
+                    .prepare(
+                      "SELECT COUNT(*) AS cnt FROM sync_vault_members WHERE subscription_id = ? AND namespace_id = ?",
+                    )
+                    .get(subscriptionId, namespaceId) as { cnt: number }
+                ).cnt
+              : (
+                  sqlite.db
+                    .prepare(
+                      "SELECT COUNT(*) AS cnt FROM sync_vault_members WHERE subscription_id = ?",
+                    )
+                    .get(subscriptionId) as { cnt: number }
+                ).cnt;
+          assert.equal(listed.length, sqlCount);
+        }
+        return listed.length;
+      };
+
+      const dev1 = "11111111-1111-4111-8111-111111111111";
+      const dev2 = "22222222-2222-4222-8222-222222222222";
+      const phone3 = "33333333-3333-4333-8333-333333333333";
+
+      const vaultKeys = deriveSyncKeys(generateSyncRecoveryKey());
+      const typoKeys = deriveSyncKeys(generateSyncRecoveryKey());
+
+      // 1. Device 2 probing a non-existent empty namespaceId writes ZERO rows into sync_vault_members!
+      const preProbe = await pullRaw({
+        deviceId: dev2,
+        deviceName: "Second Mac",
+        namespaceId: typoKeys.namespaceId,
+        platform: "macos",
+      });
+      assert.deepEqual(preProbe.envelopes, []);
+      assert.equal(preProbe.nextCursor, 0);
+      assert.equal(preProbe.otherDevicesPresent, false);
+      assert.equal(preProbe.vaultDeviceCount, 0);
+      assert.equal(await countStoredMembers(subId), 0);
+
+      // 2. Device 1 pushes vault_manifest and pulls: otherDevicesPresent === false, vaultDeviceCount === 1.
+      const dev1Client = new SyncClientV1({
+        baseUrl: "https://sync.teyrin.app",
+        deviceName: "Primary Mac",
+        fetcher: localFetch,
+        keys: vaultKeys,
+        licenceToken: makeLicence(dev1),
+        platform: "macos",
+      });
+      const manifestPush = await dev1Client.push([
+        {
+          id: "manifest",
+          kind: "vault_manifest",
+          payload: { createdAt: new Date(nowMs).toISOString(), version: 1 },
+          revision: 1,
+          updatedAt: new Date(nowMs).toISOString(),
+        },
+      ]);
+      assert.equal(manifestPush.accepted, 1);
+      assert.equal(await countStoredMembers(subId, vaultKeys.namespaceId), 1);
+
+      const dev1InitialPull = await pullRaw({
+        deviceId: dev1,
+        deviceName: "Primary Mac",
+        namespaceId: vaultKeys.namespaceId,
+        platform: "macos",
+      });
+      assert.equal(dev1InitialPull.envelopes.length, 1);
+      assert.equal(dev1InitialPull.otherDevicesPresent, false);
+      assert.equal(dev1InitialPull.vaultDeviceCount, 1);
+
+      // Probing a mistyped namespaceId AFTER Vault A exists still returns 0 devices and writes 0 rows for typoKeys!
+      const postTypoProbe = await pullRaw({
+        deviceId: dev2,
+        deviceName: "Second Mac",
+        namespaceId: typoKeys.namespaceId,
+        platform: "macos",
+      });
+      assert.deepEqual(postTypoProbe.envelopes, []);
+      assert.equal(postTypoProbe.otherDevicesPresent, false);
+      assert.equal(postTypoProbe.vaultDeviceCount, 0);
+      assert.equal(await countStoredMembers(subId, typoKeys.namespaceId), 0);
+      assert.equal(await countStoredMembers(subId, vaultKeys.namespaceId), 1);
+
+      // 3. Device 2 calls ONLY GET /v1/sync/pull?namespaceId=...&cursor=0 (ZERO pushes!):
+      //    Device 2 receives otherDevicesPresent === true, vaultDeviceCount === 2,
+      //    AND Device 1's very next GET /v1/sync/pull (both cursor=0 and cursor=manifestPush.cursor)
+      //    ALSO receives otherDevicesPresent === true, vaultDeviceCount === 2!
+      nowMs += 5_000;
+      const dev2JoinPull = await pullRaw({
+        cursor: 0,
+        deviceId: dev2,
+        deviceName: "Second Mac",
+        namespaceId: vaultKeys.namespaceId,
+        platform: "macos",
+      });
+      assert.equal(dev2JoinPull.envelopes.length, 1);
+      assert.equal(dev2JoinPull.otherDevicesPresent, true);
+      assert.equal(dev2JoinPull.vaultDeviceCount, 2);
+      assert.equal(await countStoredMembers(subId, vaultKeys.namespaceId), 2);
+
+      nowMs += 5_000;
+      const dev1IncrementalPull = await pullRaw({
+        cursor: manifestPush.cursor,
+        deviceId: dev1,
+        deviceName: "Primary Mac",
+        namespaceId: vaultKeys.namespaceId,
+        platform: "macos",
+      });
+      assert.equal(dev1IncrementalPull.envelopes.length, 0);
+      assert.equal(dev1IncrementalPull.nextCursor, manifestPush.cursor);
+      assert.equal(dev1IncrementalPull.otherDevicesPresent, true);
+      assert.equal(dev1IncrementalPull.vaultDeviceCount, 2);
+
+      const dev1FullPull = await pullRaw({
+        cursor: 0,
+        deviceId: dev1,
+        deviceName: "Primary Mac",
+        namespaceId: vaultKeys.namespaceId,
+        platform: "macos",
+      });
+      assert.equal(dev1FullPull.otherDevicesPresent, true);
+      assert.equal(dev1FullPull.vaultDeviceCount, 2);
+
+      // 4. Phone 3 also pulls read-only -> vaultDeviceCount === 3; revoking Phone 3 & Device 2 cleans up sync_vault_members!
+      const phoneJoinPull = await pullRaw({
+        cursor: 0,
+        deviceId: phone3,
+        deviceName: "iPhone",
+        namespaceId: vaultKeys.namespaceId,
+        platform: "ios",
+      });
+      assert.equal(phoneJoinPull.otherDevicesPresent, true);
+      assert.equal(phoneJoinPull.vaultDeviceCount, 3);
+      assert.equal(await countStoredMembers(subId, vaultKeys.namespaceId), 3);
+
+      await dev1Client.revokeDevice(phone3);
+      assert.equal(await countStoredMembers(subId, vaultKeys.namespaceId), 2);
+      const afterPhoneRevoke = await pullRaw({
+        cursor: manifestPush.cursor,
+        deviceId: dev1,
+        deviceName: "Primary Mac",
+        namespaceId: vaultKeys.namespaceId,
+        platform: "macos",
+      });
+      assert.equal(afterPhoneRevoke.otherDevicesPresent, true);
+      assert.equal(afterPhoneRevoke.vaultDeviceCount, 2);
+
+      await dev1Client.revokeDevice(dev2);
+      assert.equal(await countStoredMembers(subId, vaultKeys.namespaceId), 1);
+      const afterDev2Revoke = await pullRaw({
+        cursor: manifestPush.cursor,
+        deviceId: dev1,
+        deviceName: "Primary Mac",
+        namespaceId: vaultKeys.namespaceId,
+        platform: "macos",
+      });
+      assert.equal(afterDev2Revoke.otherDevicesPresent, false);
+      assert.equal(afterDev2Revoke.vaultDeviceCount, 1);
+
+      // Even if another device pushed an envelope into sync_envelopes and is later revoked,
+      // revoking it cleans up sync_vault_members and excludes it from active vaultDeviceCount!
+      const phonePusher = "77777777-7777-4777-8777-777777777777";
+      const phonePusherClient = new SyncClientV1({
+        baseUrl: "https://sync.teyrin.app",
+        deviceName: "Android Companion",
+        fetcher: localFetch,
+        keys: vaultKeys,
+        licenceToken: makeLicence(phonePusher),
+        platform: "android",
+      });
+      await phonePusherClient.push([
+        {
+          id: "conv_from_phone",
+          kind: "conversation_delta",
+          payload: { title: "Quick note" },
+          revision: 1,
+          updatedAt: new Date(nowMs).toISOString(),
+        },
+      ]);
+      assert.equal(await countStoredMembers(subId, vaultKeys.namespaceId), 2);
+      const beforePusherRevoke = await pullRaw({
+        cursor: 0,
+        deviceId: dev1,
+        deviceName: "Primary Mac",
+        namespaceId: vaultKeys.namespaceId,
+        platform: "macos",
+      });
+      assert.equal(beforePusherRevoke.otherDevicesPresent, true);
+      assert.equal(beforePusherRevoke.vaultDeviceCount, 2);
+
+      await dev1Client.revokeDevice(phonePusher);
+      assert.equal(await countStoredMembers(subId, vaultKeys.namespaceId), 1);
+      const afterPusherRevoke = await pullRaw({
+        cursor: 0,
+        deviceId: dev1,
+        deviceName: "Primary Mac",
+        namespaceId: vaultKeys.namespaceId,
+        platform: "macos",
+      });
+      assert.equal(afterPusherRevoke.otherDevicesPresent, false);
+      assert.equal(afterPusherRevoke.vaultDeviceCount, 1);
+
+      // Separate Worker isolate (independent D1SyncStorageV1 + createSyncHandler over the same SQLite DB)
+      // sees exact membership state with zero in-memory state sharing:
+      if (sqlite) {
+        const isolate2Handler = createSyncHandler({
+          licencePublicKey: publicKey,
+          now: () => nowMs,
+          storage: new D1SyncStorageV1(sqlite.d1),
+        });
+        const isolate3Handler = createSyncHandler({
+          licencePublicKey: publicKey,
+          now: () => nowMs,
+          storage: new D1SyncStorageV1(sqlite.d1),
+        });
+        const freshComputer = "88888888-8888-4888-8888-888888888888";
+        const joinViaIsolate2 = await isolate2Handler.fetch(
+          new Request(
+            `https://sync.teyrin.app/v1/sync/pull?namespaceId=${encodeURIComponent(vaultKeys.namespaceId)}&cursor=0&limit=200`,
+            {
+              headers: {
+                Authorization: `Bearer ${makeLicence(freshComputer)}`,
+                "X-Teyrin-Device-Name": "Studio Mac",
+                "X-Teyrin-Platform": "macos",
+              },
+              method: "GET",
+            },
+          ),
+        );
+        const joinIso2Body = (await joinViaIsolate2.json()) as {
+          readonly otherDevicesPresent: boolean;
+          readonly vaultDeviceCount: number;
+        };
+        assert.equal(joinIso2Body.otherDevicesPresent, true);
+        assert.equal(joinIso2Body.vaultDeviceCount, 2);
+
+        const checkViaIsolate3 = await isolate3Handler.fetch(
+          new Request(
+            `https://sync.teyrin.app/v1/sync/pull?namespaceId=${encodeURIComponent(vaultKeys.namespaceId)}&cursor=0&limit=200`,
+            {
+              headers: {
+                Authorization: `Bearer ${makeLicence(dev1)}`,
+                "X-Teyrin-Device-Name": "Primary Mac",
+                "X-Teyrin-Platform": "macos",
+              },
+              method: "GET",
+            },
+          ),
+        );
+        const checkIso3Body = (await checkViaIsolate3.json()) as {
+          readonly otherDevicesPresent: boolean;
+          readonly vaultDeviceCount: number;
+        };
+        assert.equal(checkIso3Body.otherDevicesPresent, true);
+        assert.equal(checkIso3Body.vaultDeviceCount, 2);
+
+        await dev1Client.revokeDevice(freshComputer);
+      }
+
+      // 5. Snapshot-only vault: uncommitted pending chunked snapshot does NOT admit members,
+      //    while a completed snapshot DOES count as an existing vault!
+      const snapOnlyKeys = deriveSyncKeys(generateSyncRecoveryKey());
+      const startPendingRes = await handler.fetch(
+        new Request("https://sync.teyrin.app/v1/sync/snapshots/start", {
+          body: JSON.stringify({
+            kind: "manual",
+            label: "Pending backup",
+            namespaceId: snapOnlyKeys.namespaceId,
+          }),
+          headers: {
+            Authorization: `Bearer ${makeLicence(dev1)}`,
+            "Content-Type": "application/json",
+            "X-Teyrin-Device-Name": "Primary Mac",
+            "X-Teyrin-Platform": "macos",
+          },
+          method: "POST",
+        }),
+      );
+      assert.equal(startPendingRes.status, 201);
+      const startedSnap = (await startPendingRes.json()) as {
+        readonly snapshotId: string;
+      };
+
+      const thirdComputer = "44444444-4444-4444-8444-444444444444";
+      const pendingProbe = await pullRaw({
+        deviceId: thirdComputer,
+        deviceName: "Linux Desktop",
+        namespaceId: snapOnlyKeys.namespaceId,
+        platform: "windows",
+      });
+      assert.equal(pendingProbe.otherDevicesPresent, false);
+      assert.equal(pendingProbe.vaultDeviceCount, 0);
+      assert.equal(
+        await countStoredMembers(subId, snapOnlyKeys.namespaceId),
+        0,
+      );
+
+      const commitSnapRes = await handler.fetch(
+        new Request(
+          `https://sync.teyrin.app/v1/sync/snapshots/${encodeURIComponent(startedSnap.snapshotId)}/commit`,
+          {
+            body: JSON.stringify({
+              namespaceId: snapOnlyKeys.namespaceId,
+              recordCount: 0,
+            }),
+            headers: {
+              Authorization: `Bearer ${makeLicence(dev1)}`,
+              "Content-Type": "application/json",
+              "X-Teyrin-Device-Name": "Primary Mac",
+              "X-Teyrin-Platform": "macos",
+            },
+            method: "POST",
+          },
+        ),
+      );
+      assert.equal(commitSnapRes.status, 201);
+
+      const committedSnapJoin = await pullRaw({
+        deviceId: thirdComputer,
+        deviceName: "Linux Desktop",
+        namespaceId: snapOnlyKeys.namespaceId,
+        platform: "windows",
+      });
+      assert.equal(committedSnapJoin.otherDevicesPresent, true);
+      assert.equal(committedSnapJoin.vaultDeviceCount, 2);
+      assert.equal(
+        await countStoredMembers(subId, snapOnlyKeys.namespaceId),
+        2,
+      );
+
+      // 6. Team member namespace deletion cleans up only that namespace's sync_vault_members,
+      //    and full subscription deletion cleans up all sync_vault_members!
+      const teamSubId = "sub_wave7_team_cleanup";
+      const memberAKeys = deriveSyncKeys(generateSyncRecoveryKey());
+      const memberBKeys = deriveSyncKeys(generateSyncRecoveryKey());
+      const teamClientA = new SyncClientV1({
+        baseUrl: "https://sync.teyrin.app",
+        deviceName: "Member A Mac",
+        fetcher: localFetch,
+        keys: memberAKeys,
+        licenceToken: makeLicence(dev1, {
+          plan: "business",
+          seats: 3,
+          subscriptionId: teamSubId,
+        }),
+        platform: "macos",
+      });
+      const teamClientB = new SyncClientV1({
+        baseUrl: "https://sync.teyrin.app",
+        deviceName: "Member B Mac",
+        fetcher: localFetch,
+        keys: memberBKeys,
+        licenceToken: makeLicence(dev2, {
+          plan: "business",
+          seats: 3,
+          subscriptionId: teamSubId,
+        }),
+        platform: "macos",
+      });
+      await teamClientA.push([
+        {
+          id: "manifest",
+          kind: "vault_manifest",
+          payload: { version: 1 },
+          revision: 1,
+          updatedAt: new Date(nowMs).toISOString(),
+        },
+      ]);
+      await teamClientB.push([
+        {
+          id: "manifest",
+          kind: "vault_manifest",
+          payload: { version: 1 },
+          revision: 1,
+          updatedAt: new Date(nowMs).toISOString(),
+        },
+      ]);
+      // Member B's vault on the same Team subscription does NOT leak into Member A's vaultDeviceCount!
+      const memberAPull = await handler.fetch(
+        new Request(
+          `https://sync.teyrin.app/v1/sync/pull?namespaceId=${encodeURIComponent(memberAKeys.namespaceId)}&cursor=0&limit=200`,
+          {
+            headers: {
+              Authorization: `Bearer ${makeLicence(dev1, {
+                plan: "business",
+                seats: 3,
+                subscriptionId: teamSubId,
+              })}`,
+              "X-Teyrin-Device-Name": "Member A Mac",
+              "X-Teyrin-Platform": "macos",
+            },
+            method: "GET",
+          },
+        ),
+      );
+      const memberABody = (await memberAPull.json()) as {
+        readonly otherDevicesPresent: boolean;
+        readonly vaultDeviceCount: number;
+      };
+      assert.equal(memberABody.otherDevicesPresent, false);
+      assert.equal(memberABody.vaultDeviceCount, 1);
+
+      const delMemberARes = await handler.fetch(
+        new Request(
+          `https://sync.teyrin.app/v1/sync/data?namespaceId=${encodeURIComponent(memberAKeys.namespaceId)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${makeLicence(dev1, {
+                plan: "business",
+                seats: 3,
+                subscriptionId: teamSubId,
+              })}`,
+              "X-Teyrin-Owner-Id": "team_member_a_owner_scope_001",
+              "X-Teyrin-Platform": "macos",
+            },
+            method: "DELETE",
+          },
+        ),
+      );
+      assert.equal(delMemberARes.status, 200);
+      assert.equal(
+        await countStoredMembers(teamSubId, memberAKeys.namespaceId),
+        0,
+      );
+      assert.equal(
+        await countStoredMembers(teamSubId, memberBKeys.namespaceId),
+        1,
+      );
+
+      // Full subscription deletion cleans up all remaining sync_vault_members for subId!
+      await dev1Client.deleteAllSyncedData();
+      assert.equal(await countStoredMembers(subId), 0);
+    } finally {
+      sqlite?.db.close();
+    }
+  }
+});
+
+test("Wave 7 D1SyncStorageV1 auto-migrates sync_vault_members on legacy SQLite databases initialized without the table and unions pre-existing sync_envelopes device IDs", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const rawSchema = readFileSync(
+      new URL("../schema.sql", import.meta.url),
+      "utf8",
+    );
+    const legacySchema = rawSchema.replace(
+      /CREATE TABLE IF NOT EXISTS sync_vault_members[\s\S]*?\);\s*/u,
+      "",
+    );
+    assert.equal(legacySchema.includes("sync_vault_members"), false);
+    db.exec(legacySchema);
+
+    const d1: SyncD1Database = {
+      prepare(sql: string): SyncD1Statement {
+        let bound: (number | string | null)[] = [];
+        const stmt: SyncD1Statement = {
+          bind(...values) {
+            bound = [...values];
+            return stmt;
+          },
+          async all<T>() {
+            const rows = db.prepare(sql).all(...bound) as T[];
+            return { results: rows };
+          },
+          async first<T>() {
+            const row = db.prepare(sql).get(...bound) as T | undefined;
+            return row ?? null;
+          },
+          async run() {
+            const info = db.prepare(sql).run(...bound);
+            return { meta: { changes: Number(info.changes ?? 0) } };
+          },
+        };
+        return stmt;
+      },
+    };
+
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const nowMs = Date.parse("2026-12-29T18:00:00.000Z");
+    const keys = deriveSyncKeys(generateSyncRecoveryKey());
+    const legacyDev1 = "aaaaaaaa-1111-4111-8111-111111111111";
+    const joiningDev2 = "bbbbbbbb-2222-4222-8222-222222222222";
+    const subId = "sub_legacy_pre_wave7";
+
+    // Seed a pre-Wave-7 envelope directly into sync_envelopes BEFORE sync_vault_members even exists!
+    db.prepare(
+      `INSERT INTO sync_envelopes
+         (subscription_id, namespace_id, record_id, record_kind, revision, device_id, envelope_json, updated_at)
+       VALUES (?, ?, 'manifest', 'vault_manifest', 1, ?, ?, ?)`,
+    ).run(
+      subId,
+      keys.namespaceId,
+      legacyDev1,
+      JSON.stringify({
+        ciphertextBase64: "AA==",
+        id: "manifest",
+        ivBase64: "AAAAAAAAAAAAAAAA",
+        kind: "vault_manifest",
+        namespaceId: keys.namespaceId,
+        revision: 1,
+        schemaVersion: 1,
+        tagBase64: "AAAAAAAAAAAAAAAAAAAAAA==",
+        updatedAt: new Date(nowMs).toISOString(),
+      }),
+      new Date(nowMs).toISOString(),
+    );
+
+    const storage = new D1SyncStorageV1(d1);
+    const handler = createSyncHandler({
+      licencePublicKey: publicKey,
+      now: () => nowMs,
+      storage,
+    });
+    const dev2Licence = signLicence(
+      {
+        deviceId: joiningDev2,
+        expiresAt: nowMs + 30 * 86_400_000,
+        issuedAt: nowMs,
+        paidThrough: nowMs + 30 * 86_400_000,
+        plan: "pro",
+        seats: 1,
+        subscriptionId: subId,
+        v: 1,
+      },
+      privateKey,
+    );
+
+    const pullRes = await handler.fetch(
+      new Request(
+        `https://sync.teyrin.app/v1/sync/pull?namespaceId=${encodeURIComponent(keys.namespaceId)}&cursor=0&limit=100`,
+        {
+          headers: {
+            Authorization: `Bearer ${dev2Licence}`,
+            "X-Teyrin-Device-Name": "Joining Windows PC",
+            "X-Teyrin-Platform": "windows",
+          },
+          method: "GET",
+        },
+      ),
+    );
+    assert.equal(pullRes.status, 200);
+    const pulled = (await pullRes.json()) as {
+      readonly envelopes: readonly unknown[];
+      readonly otherDevicesPresent: boolean;
+      readonly vaultDeviceCount: number;
+    };
+    assert.equal(pulled.envelopes.length, 1);
+    assert.equal(pulled.otherDevicesPresent, true);
+    assert.equal(pulled.vaultDeviceCount, 2);
+
+    const migratedRows = db
+      .prepare(
+        "SELECT device_id FROM sync_vault_members WHERE subscription_id = ? AND namespace_id = ?",
+      )
+      .all(subId, keys.namespaceId) as { device_id: string }[];
+    assert.deepEqual(
+      migratedRows.map((r) => r.device_id),
+      [joiningDev2],
+    );
+  } finally {
+    db.close();
+  }
+});

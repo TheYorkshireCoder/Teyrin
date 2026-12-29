@@ -64,7 +64,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.teyrin.companion.data.CompanionUiState
+import com.teyrin.companion.data.ConversationSearchMatch
 import com.teyrin.companion.data.ConversationSummaryDto
+import com.teyrin.companion.data.filterConversationsWithSnippets
 import java.time.Duration
 import java.time.Instant
 
@@ -85,6 +87,17 @@ fun ChatsScreen(
     modifier: Modifier = Modifier,
     onlyActiveProject: Boolean = false,
     onShowOnlyActiveProject: (Boolean) -> Unit = {},
+    onSearchLocal: (String, Boolean, Boolean) -> List<ConversationSearchMatch> = { q, archived, projectOnly ->
+        filterConversationsWithSnippets(
+            conversations = state.conversations,
+            messagesByConversationId = emptyMap(),
+            projectNames = state.projects.associate { it.id to it.name },
+            workspaceNames = state.codeWorkspaces.associate { it.id to it.name },
+            query = q,
+            showArchived = archived,
+            activeProjectId = if (projectOnly) state.activeProjectId else null,
+        )
+    },
 ) {
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -113,7 +126,7 @@ fun ChatsScreen(
         else projectNames[state.activeProjectId] ?: "No project"
     }
 
-    val filtered = remember(
+    val searchMatches = remember(
         state.conversations,
         searchQuery,
         filterToActiveProject,
@@ -122,24 +135,12 @@ fun ChatsScreen(
         workspacesById,
         showArchived,
     ) {
-        val q = searchQuery.trim().lowercase()
-        state.conversations.filter { conv ->
-            if (showArchived != conv.archived) return@filter false
-            val convProjectId = conv.projectId ?: "workspace_root"
-            val matchesScope = !filterToActiveProject || convProjectId == state.activeProjectId
-            val matchesQuery = if (q.isEmpty()) {
-                true
-            } else {
-                val pName = if (convProjectId == "workspace_root") "no project" else projectNames[convProjectId].orEmpty().lowercase()
-                val wsName = conv.codeWorkspaceId?.let { workspacesById[it]?.name }.orEmpty().lowercase()
-                conv.title.lowercase().contains(q) ||
-                    conv.preview.lowercase().contains(q) ||
-                    pName.contains(q) ||
-                    wsName.contains(q)
-            }
-            matchesScope && matchesQuery
-        }
+        onSearchLocal(searchQuery, showArchived, filterToActiveProject)
     }
+    val snippetByConvId = remember(searchMatches) {
+        searchMatches.mapNotNull { m -> m.matchedSnippet?.let { m.conversation.id to it } }.toMap()
+    }
+    val filtered = remember(searchMatches) { searchMatches.map { it.conversation } }
     val pinned = remember(filtered) { filtered.filter { it.pinned } }
     val recent = remember(filtered) { filtered.filterNot { it.pinned } }
     val visibleIds = remember(filtered) { filtered.map { it.id }.toSet() }
@@ -151,6 +152,7 @@ fun ChatsScreen(
         val isSelected = conv.id in activeSelectedIds
         ConversationRow(
             conv = conv,
+            matchedSnippet = snippetByConvId[conv.id],
             place = listOfNotNull(
                 conv.projectId?.takeUnless { it.isBlank() || it == "workspace_root" }?.let { projectNames[it] ?: it },
                 conv.codeWorkspaceId?.let { workspacesById[it]?.name },
@@ -322,7 +324,7 @@ fun ChatsScreen(
                 TextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search titles, projects and folders") },
+                    placeholder = { Text("Search chats, messages and projects") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(999.dp),
@@ -523,6 +525,7 @@ fun ChatsScreen(
 private fun ConversationRow(
     conv: ConversationSummaryDto,
     place: String,
+    matchedSnippet: String? = null,
     selectMode: Boolean = false,
     selected: Boolean = false,
     onClick: () -> Unit,
@@ -580,6 +583,14 @@ private fun ConversationRow(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
+                )
+            } else if (!matchedSnippet.isNullOrBlank()) {
+                Text(
+                    text = matchedSnippet,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             } else if (conv.preview.isNotBlank()) {
                 Text(

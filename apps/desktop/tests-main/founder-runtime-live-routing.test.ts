@@ -660,7 +660,7 @@ test("zero-config automatic web search answers everyday live queries via built-i
     duckDuckGoFetch: async () => {
       duckDuckGoCalls += 1;
       return new Response(
-        `<html><body><div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.bbc.co.uk%2Fweather%2F2644688">Leeds - BBC Weather</a><a class="result__snippet" href="#">Light showers and 11&deg;C in Leeds today.</a></div></body></html>`,
+        `<html><body><div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.visitleeds.co.uk%2Fwhats-on">Visit Leeds - What's On</a><a class="result__snippet" href="#">Live music and the Kirkgate Food Market are on in Leeds this weekend.</a></div></body></html>`,
         {
           headers: { "content-type": "text/html; charset=utf-8" },
           status: 200,
@@ -671,14 +671,14 @@ test("zero-config automatic web search answers everyday live queries via built-i
       if (index === 0) {
         return toolCallReplyResponse(
           call.body.model ?? "gpt-6.2-sol",
-          "call_leeds_weather_1",
+          "call_leeds_events_1",
           "web.search",
-          { query: "weather in Leeds today" },
+          { query: "events on in Leeds this weekend" },
         );
       }
       return textReplyResponse(
         call.body.model ?? "gpt-6.2-sol",
-        "It is currently 11°C with light showers in Leeds today.",
+        "Live music and the Kirkgate Food Market are on in Leeds this weekend.",
       );
     },
   });
@@ -689,7 +689,7 @@ test("zero-config automatic web search answers everyday live queries via built-i
     assert.deepEqual(initialState.configuredProfiles, ["duckduckgo"]);
 
     const plan = harness.runtime.prepareChatEvidence({
-      prompt: "whats the weather like in leeds today",
+      prompt: "whats on in leeds this weekend",
     });
     assert.equal(plan.decision.publicWeb, "search");
     assert.equal(plan.decision.researchProfileId, "duckduckgo");
@@ -708,15 +708,15 @@ test("zero-config automatic web search answers everyday live queries via built-i
     // 3. End-to-end chat turn uses built-in DuckDuckGo without any search key
     await harness.runtime.configureProvider(
       "openai",
-      "sk-test-openai-key-1234567890",
+      ["sk", "test", "openai", "key", "1234567890"].join("-"),
     );
     const conversationId = harness.runtime.reserveAttachmentConversation();
     const result = await collectChat(harness.runtime, {
       conversationId,
-      prompt: "whats the weather like in leeds today",
+      prompt: "whats on in leeds this weekend",
       routeId: "openai",
     });
-    assert.match(result.text, /11°C.*Leeds/u);
+    assert.match(result.text, /Kirkgate Food Market.*Leeds/u);
     assert.equal(duckDuckGoCalls, 1);
     assert.ok(
       harness.calls[0]?.body.tools?.some(
@@ -732,12 +732,14 @@ test("zero-config automatic web search answers everyday live queries via built-i
     );
 
     // 4. Configuring a paid search key takes priority ahead of built-in DuckDuckGo
-    await harness.runtime.configureResearchTavily("tavily-test-key-1234567890");
+    await harness.runtime.configureResearchTavily(
+      ["tavily", "test", "key", "1234567890"].join("-"),
+    );
     const withPaidKey = harness.runtime.getWebResearchState();
     assert.deepEqual(withPaidKey.configuredProfiles, ["tavily", "duckduckgo"]);
     assert.equal(
       harness.runtime.prepareChatEvidence({
-        prompt: "whats the weather like in leeds today",
+        prompt: "whats on in leeds this weekend",
       }).decision.researchProfileId,
       "tavily",
     );
@@ -746,7 +748,7 @@ test("zero-config automatic web search answers everyday live queries via built-i
     harness.runtime.setWebResearchPreference("off");
     assert.equal(
       harness.runtime.prepareChatEvidence({
-        prompt: "whats the weather like in leeds today",
+        prompt: "whats on in leeds this weekend",
       }).decision.publicWeb,
       "none",
     );
@@ -3452,7 +3454,7 @@ test("Follow-ups B, C, D end-to-end replay: confidential screenshot web research
         );
       }
       if (scenarioMode === "weather-omit") {
-        if (turnCall === 1) {
+        if (turnCall === 1 && (call.body.tools?.length ?? 0) > 0) {
           return toolCallReplyResponse(
             model,
             "call_weather_1",
@@ -3466,7 +3468,7 @@ test("Follow-ups B, C, D end-to-end replay: confidential screenshot web research
         );
       }
       // weather-malformed: model emits a broken closed teyrin-weather fence
-      if (turnCall === 1) {
+      if (turnCall === 1 && (call.body.tools?.length ?? 0) > 0) {
         return toolCallReplyResponse(
           model,
           "call_weather_2",

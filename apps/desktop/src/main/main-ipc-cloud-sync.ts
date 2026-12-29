@@ -3,6 +3,27 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import {
+  clampCloudBriefingRunsLimit,
+  deleteCloudBriefing,
+  listCloudBriefingRuns,
+  listCloudBriefings,
+  normalizeCloudBriefingId,
+  runCloudBriefingNow,
+  saveCloudBriefing,
+  validateCloudBriefingSaveInput,
+} from "./cloud-briefings-client.js";
+import {
+  isGoogleCloudConnectorsEnabled,
+  isValidCloudConnectorProviderKind,
+  listPromotedCloudConnectors,
+  normalizeCloudConnectorId,
+  promoteConnectorToCloud,
+  revokeCloudConnector,
+  type CloudConnectorOAuthBundleV1,
+  type CloudConnectorProviderKindV1,
+} from "./connected-services.js";
+import { registerDesktopCloudTokenAuthorityProvider } from "./cloud-connector-token-vault.js";
+import {
   CloudSyncRuntime,
   readSyncChannel,
   skillRecordToSaveInput,
@@ -23,10 +44,28 @@ export function getCloudSyncRuntime(): Promise<CloudSyncRuntime> | undefined {
   return sharedCloudSyncLoading;
 }
 
+/**
+ * Best-effort, non-blocking zero-content mobile push wake ping (`POST /v1/push/notify`).
+ * Strictly sends ONLY `{ kind, targetId }` when Cloud Sync is enabled and the
+ * user has not disabled phone wake alerts in Settings. Never throws or blocks.
+ */
+export function notifyMobilePushWakeBestEffort(
+  kind: "approval_needed" | "task_finished",
+  targetId?: string,
+): void {
+  const loading = sharedCloudSyncLoading;
+  if (!loading) return;
+  void loading
+    .then((runtime) => runtime.notifyMobileWake(kind, targetId))
+    .catch(() => undefined);
+}
+
 export function registerCloudSyncIpc(ctx: MainIpcContext): void {
   const {
     getCompanionServer,
+    getDeveloperRuntime,
     getFounderRuntime,
+    getMicrosoftRuntime,
     getPrimaryWindow,
     getWorkspaceRuntime,
     openSecureKeyEntry,
@@ -42,6 +81,14 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
         return { action: "unchanged", conversationId: record.id };
       }
       return runtime.applyCloudSyncConversation(record, options);
+    },
+
+    applyMemory(record, options) {
+      const runtime = getFounderRuntime();
+      if (!runtime) {
+        return { action: "unchanged", changed: false, slot: record.slot };
+      }
+      return runtime.applyCloudSyncMemory(record, options);
     },
 
     applyProject(record: CloudSyncProjectRecordV1) {
@@ -76,16 +123,22 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
           !existing ||
           Date.parse(record.updatedAt) >
             Date.parse(currentSettings.updatedAt || "1970-01-01T00:00:00Z");
+        const nextPreferredModelId = record.preserveUnspecifiedPreferences
+          ? currentSettings.preferredModelId
+          : record.preferredModelId;
+        const nextPreferredRouteId = record.preserveUnspecifiedPreferences
+          ? currentSettings.preferredRouteId
+          : record.preferredRouteId;
         if (
           remoteNewer &&
           (record.instructions !== currentSettings.instructions ||
-            record.preferredModelId !== currentSettings.preferredModelId ||
-            record.preferredRouteId !== currentSettings.preferredRouteId)
+            nextPreferredModelId !== currentSettings.preferredModelId ||
+            nextPreferredRouteId !== currentSettings.preferredRouteId)
         ) {
           runtime.saveProjectSettings(localProjectId, {
             instructions: record.instructions,
-            preferredModelId: record.preferredModelId ?? null,
-            preferredRouteId: record.preferredRouteId ?? null,
+            preferredModelId: nextPreferredModelId ?? null,
+            preferredRouteId: nextPreferredRouteId ?? null,
           });
           changed = true;
         }
@@ -113,6 +166,12 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
       const runtime = getFounderRuntime();
       if (!runtime) return [];
       return runtime.exportCloudSyncConversations(projectIds);
+    },
+
+    exportMemories() {
+      const runtime = getFounderRuntime();
+      if (!runtime) return [];
+      return runtime.exportCloudSyncMemories();
     },
 
     exportProjects() {
@@ -210,6 +269,9 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
     getPaidLicence: async () => (await openSubscription()).paidLicence(),
   });
   sharedCloudSyncLoading = loading;
+  registerDesktopCloudTokenAuthorityProvider(
+    async () => (await loading).tokenAuthority,
+  );
 
   if (channel) {
     const runBackgroundSync = () =>
@@ -224,15 +286,35 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
     (await loading).status(),
   );
 
-  secureHandle("teyrin:cloud-sync:setup-new", "workspace.configure", async () =>
-    (await loading).setupNewVault(),
+  secureHandle(
+    "teyrin:cloud-sync:check-shared-before-switch",
+    "workspace.read",
+    async () => (await loading).checkSharedVaultBeforeSwitch(),
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:setup-new",
+    "workspace.configure",
+    async (raw) => {
+      const migrateSharedConnectors =
+        raw &&
+        typeof raw === "object" &&
+        (raw as Record<string, unknown>)["migrateSharedConnectors"] === true;
+      return (await loading).setupNewVault(
+        migrateSharedConnectors ? { migrateSharedConnectors: true } : undefined,
+      );
+    },
   );
 
   secureHandle(
     "teyrin:cloud-sync:connect-existing",
     "workspace.configure",
-    () =>
-      openSecureKeyEntry(
+    (raw) => {
+      const migrateSharedConnectors =
+        raw &&
+        typeof raw === "object" &&
+        (raw as Record<string, unknown>)["migrateSharedConnectors"] === true;
+      return openSecureKeyEntry(
         {
           confirmation:
             "Connect this computer to your existing encrypted Cloud Sync vault with the recovery key you entered? Your chats, projects, and custom skills will sync end-to-end encrypted.",
@@ -242,8 +324,21 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
           secretKind: "password",
           target: "cloud_sync_recovery_key",
         },
-        async (rawKey) => (await loading).connectExistingVault(rawKey),
-      ),
+        async (rawKey) =>
+          (await loading).connectExistingVault(
+            rawKey,
+            migrateSharedConnectors
+              ? { migrateSharedConnectors: true }
+              : undefined,
+          ),
+      );
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:pause-previous-briefings",
+    "workspace.configure",
+    async () => (await loading).pausePreviousVaultBriefings(),
   );
 
   secureHandle(
@@ -273,6 +368,20 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
           ? ((raw as Record<string, unknown>)["enabled"] as boolean)
           : true;
       return (await loading).setSyncDeletions(enabled);
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:set-phone-wake-alerts",
+    "workspace.configure",
+    async (raw) => {
+      const enabled =
+        raw &&
+        typeof raw === "object" &&
+        typeof (raw as Record<string, unknown>)["enabled"] === "boolean"
+          ? ((raw as Record<string, unknown>)["enabled"] as boolean)
+          : true;
+      return (await loading).setPhoneWakeAlerts(enabled);
     },
   );
 
@@ -402,6 +511,487 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
         "Permanently delete every encrypted chat, project, skill, cloud backup, and connected device record from Teyrin's sync server? Everything stored locally on this computer stays untouched.",
       );
       return (await loading).deleteAllCloudData();
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:create-device-transfer-code",
+    "workspace.configure",
+    async () => (await openSubscription()).createDeviceTransferCode(),
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:list-cloud-connectors",
+    "workspace.read",
+    async () => {
+      const googleCloudConnectorsEnabled = isGoogleCloudConnectorsEnabled();
+      if (!channel) {
+        return {
+          available: false,
+          cloudSyncEnabled: false,
+          connectors: [],
+          googleCloudConnectorsEnabled,
+          hasPaidPlan: false,
+        };
+      }
+      const paid = await (await openSubscription()).paidLicence();
+      if (!paid) {
+        return {
+          available: true,
+          cloudSyncEnabled: false,
+          connectors: [],
+          googleCloudConnectorsEnabled,
+          hasPaidPlan: false,
+        };
+      }
+      const runtime = await loading;
+      const cloudSyncEnabled = await runtime.isCloudSyncEnabled();
+      try {
+        const ownerId = await runtime.getCloudOwnerId();
+        const connectors = await listPromotedCloudConnectors({
+          licenceToken: paid.token,
+          ownerId,
+          serviceUrl: channel.serviceUrl,
+        });
+        await runtime
+          .reconcilePromotedCloudConnectors(connectors)
+          .catch(() => undefined);
+        return {
+          available: true,
+          cloudSyncEnabled,
+          connectors,
+          googleCloudConnectorsEnabled,
+          hasPaidPlan: true,
+        };
+      } catch (error) {
+        return {
+          available: true,
+          cloudSyncEnabled,
+          connectors: [],
+          error:
+            error instanceof Error
+              ? error.message
+              : "Could not load cloud connector status.",
+          googleCloudConnectorsEnabled,
+          hasPaidPlan: true,
+        };
+      }
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:promote-connector",
+    "workspace.configure",
+    async (raw) => {
+      if (!channel) {
+        throw new Error("Teyrin Cloud is not configured in this build.");
+      }
+      const paid = await (await openSubscription()).paidLicence();
+      if (!paid) {
+        throw new Error(
+          "Using connectors on your phone when this computer is off requires a Cloud Sync, Plus, or Pro plan.",
+        );
+      }
+      const runtime = await loading;
+      if (!(await runtime.isCloudSyncEnabled())) {
+        throw new Error(
+          "Turn on Cloud Sync first so your phone shares your encrypted key.",
+        );
+      }
+      const input =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : {};
+      const explicitOptIn = input["explicitOptIn"] === true;
+      if (!explicitOptIn) {
+        throw new Error(
+          "Explicit opt-in is required before promoting a connector to Teyrin Cloud.",
+        );
+      }
+      const rawConnectorId =
+        typeof input["connectorId"] === "string" ? input["connectorId"] : "";
+      const rawProviderKind = input["providerKind"];
+      if (!isValidCloudConnectorProviderKind(rawProviderKind)) {
+        throw new TypeError("Unsupported cloud connector provider kind.");
+      }
+      const connectorId = normalizeCloudConnectorId(rawConnectorId);
+      const googleCloudConnectorsEnabled = isGoogleCloudConnectorsEnabled();
+      if (
+        rawProviderKind === "google_workspace" &&
+        !googleCloudConnectorsEnabled
+      ) {
+        throw new Error(
+          "Google Workspace stays desktop-only until Google Cloud (CASA) verification is enabled.",
+        );
+      }
+      const requestedDisplayName =
+        typeof input["displayName"] === "string" && input["displayName"].trim()
+          ? input["displayName"].trim().slice(0, 80)
+          : connectorId;
+      const mcpServerId =
+        typeof input["mcpServerId"] === "string" && input["mcpServerId"].trim()
+          ? input["mcpServerId"].trim()
+          : undefined;
+
+      await requireNativeConfirmation(
+        `Allow ${requestedDisplayName} on your phone when this computer is off?`,
+        `Teyrin will store an encrypted copy of your ${requestedDisplayName} connection credentials in Teyrin Cloud so your phone can use it via Teyrin Cloud when this computer is off.\n\nRead-only checks run in Teyrin Cloud; sending messages, making changes, deletions, and payments still require your explicit approval. Turn this switch off at any time to immediately wipe the cloud copy without affecting this computer.`,
+      );
+
+      let providerKind: CloudConnectorProviderKindV1 = rawProviderKind;
+      let displayName: string;
+      let endpointUrl: string | undefined;
+      let oauthBundle: CloudConnectorOAuthBundleV1 | undefined;
+      let resolvedMcpServerId: string | undefined = mcpServerId;
+      let secret: string | undefined;
+
+      if (rawProviderKind === "microsoft_365") {
+        const exported =
+          await getMicrosoftRuntime()?.exportCloudConnectorCredential();
+        if (!exported) {
+          throw new Error(
+            "Connect Microsoft 365 on this computer first before enabling phone cloud access.",
+          );
+        }
+        displayName = exported.displayName;
+        oauthBundle = exported.oauthBundle;
+      } else if (rawProviderKind === "github") {
+        const exported =
+          await getDeveloperRuntime()?.exportCloudConnectorCredential("github");
+        if (!exported) {
+          throw new Error(
+            "Connect GitHub on this computer first before enabling phone cloud access.",
+          );
+        }
+        displayName = exported.displayName;
+        oauthBundle = exported.oauthBundle;
+      } else if (rawProviderKind === "notion") {
+        const nativeExported =
+          await getDeveloperRuntime()?.exportCloudConnectorCredential("notion");
+        if (nativeExported) {
+          displayName = nativeExported.displayName;
+          oauthBundle = nativeExported.oauthBundle;
+        } else {
+          const mcpExported =
+            await getFounderRuntime()?.exportMcpCloudConnectorCredential(
+              mcpServerId ?? "notion",
+            );
+          if (!mcpExported) {
+            throw new Error(
+              "Connect Notion on this computer first before enabling phone cloud access.",
+            );
+          }
+          providerKind = "remote_mcp";
+          displayName = mcpExported.displayName;
+          endpointUrl = mcpExported.endpointUrl;
+          oauthBundle = mcpExported.oauthBundle;
+          resolvedMcpServerId = mcpExported.serverId;
+          secret = mcpExported.secret;
+        }
+      } else if (
+        rawProviderKind === "linear" ||
+        rawProviderKind === "stripe" ||
+        rawProviderKind === "remote_mcp"
+      ) {
+        const mcpExported =
+          await getFounderRuntime()?.exportMcpCloudConnectorCredential(
+            mcpServerId ?? connectorId,
+          );
+        if (!mcpExported) {
+          throw new Error(
+            `Connect ${requestedDisplayName} as a remote HTTPS connector on this computer first before enabling phone cloud access.`,
+          );
+        }
+        // Hosted MCP OAuth/header connectors execute via their public HTTPS MCP endpoint.
+        providerKind = "remote_mcp";
+        displayName = mcpExported.displayName;
+        endpointUrl = mcpExported.endpointUrl;
+        oauthBundle = mcpExported.oauthBundle;
+        resolvedMcpServerId = mcpExported.serverId;
+        secret = mcpExported.secret;
+      } else {
+        throw new Error(
+          "Google Workspace desktop-to-cloud promotion is not enabled in this build.",
+        );
+      }
+
+      const ownerId = await runtime.getCloudOwnerId();
+      const promoted = await promoteConnectorToCloud({
+        connectorId,
+        displayName,
+        ...(endpointUrl ? { endpointUrl } : {}),
+        explicitOptIn: true,
+        googleCloudConnectorsEnabled,
+        licenceToken: paid.token,
+        ...(oauthBundle ? { oauthBundle } : {}),
+        ownerId,
+        providerKind,
+        ...(secret ? { secret } : {}),
+        serviceUrl: channel.serviceUrl,
+      });
+      const usesCloudTokenVault = Boolean(
+        oauthBundle &&
+        (oauthBundle.refreshToken || oauthBundle.expiresAt !== undefined),
+      );
+      await runtime.recordPromotedCloudConnector({
+        connectorId: promoted.connector.connectorId,
+        ...(resolvedMcpServerId ? { mcpServerId: resolvedMcpServerId } : {}),
+        providerKind: promoted.connector.providerKind,
+        updatedAt: promoted.connector.updatedAt,
+        usesCloudTokenVault,
+      });
+      return promoted;
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:revoke-cloud-connector",
+    "workspace.configure",
+    async (raw) => {
+      if (!channel) {
+        throw new Error("Teyrin Cloud is not configured in this build.");
+      }
+      const paid = await (await openSubscription()).paidLicence();
+      const deletionLic =
+        paid ?? (await (await openSubscription()).anyLicenceForDeletion());
+      if (!deletionLic) {
+        throw new Error(
+          "No subscription licence was found on this computer to remove cloud connector credentials.",
+        );
+      }
+      const rawConnectorId =
+        raw &&
+        typeof raw === "object" &&
+        !Array.isArray(raw) &&
+        typeof (raw as Record<string, unknown>)["connectorId"] === "string"
+          ? ((raw as Record<string, unknown>)["connectorId"] as string)
+          : "";
+      const connectorId = normalizeCloudConnectorId(rawConnectorId);
+      const runtime = await loading;
+      const existingBinding =
+        await runtime.getPromotedCloudConnector(connectorId);
+      const ownerId = await runtime.getCloudOwnerId();
+
+      // Smaller Point #1 — Two-phase safe `/demote` handback:
+      // 1) POST /demote { commitAfterSave: true } returns any rotated OAuth
+      //    bundle + commitToken WITHOUT deleting the cloud copy yet.
+      // 2) Save into Desktop OS safeStorage and verify `saved === true`.
+      // 3) ONLY AFTER verified local save does `revokeCloudConnector` call
+      //    POST /demote-confirm { commitToken } to wipe the cloud copy!
+      const revoked = await revokeCloudConnector({
+        connectorId,
+        licenceToken: deletionLic.token,
+        ownerId,
+        saveHandedBackOAuthBundle: async (oauthBundle) => {
+          if (
+            connectorId === "microsoft_365" ||
+            existingBinding?.providerKind === "microsoft_365"
+          ) {
+            const msRuntime = getMicrosoftRuntime();
+            if (!msRuntime) return false;
+            return (
+              (await msRuntime.importHandedBackOAuthBundle(oauthBundle)) ===
+              true
+            );
+          }
+          if (
+            connectorId === "github" ||
+            existingBinding?.providerKind === "github"
+          ) {
+            const devRuntime = getDeveloperRuntime();
+            if (!devRuntime) return false;
+            return (
+              (await devRuntime.importHandedBackGitHubOAuthBundle(
+                oauthBundle,
+              )) === true
+            );
+          }
+          const founderRuntime = getFounderRuntime();
+          if (!founderRuntime) return false;
+          return (
+            (await founderRuntime.importMcpHandedBackOAuthBundle(
+              existingBinding?.mcpServerId ?? connectorId,
+              oauthBundle,
+            )) === true
+          );
+        },
+        serviceUrl: channel.serviceUrl,
+      });
+
+      await runtime.removePromotedCloudConnector(connectorId);
+
+      // Rule 1: NEVER return `oauthBundle` or any token across IPC to renderer.
+      return {
+        connectorId: revoked.connectorId,
+        deleted: true as const,
+        ok: true as const,
+      };
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:list-cloud-briefings",
+    "workspace.read",
+    async () => {
+      if (!channel) {
+        return {
+          available: false,
+          briefings: [],
+          hasPaidPlan: false,
+        };
+      }
+      const paid = await (await openSubscription()).paidLicence();
+      if (!paid) {
+        return {
+          available: true,
+          briefings: [],
+          hasPaidPlan: false,
+        };
+      }
+      try {
+        const ownerId = await (await loading).getCloudOwnerId();
+        const result = await listCloudBriefings({
+          licenceToken: paid.token,
+          ownerId,
+          serviceUrl: channel.serviceUrl,
+        });
+        return {
+          available: true,
+          briefings: result.briefings,
+          hasPaidPlan: true,
+        };
+      } catch (error) {
+        return {
+          available: true,
+          briefings: [],
+          error:
+            error instanceof Error
+              ? error.message
+              : "Could not load 24/7 cloud briefings.",
+          hasPaidPlan: true,
+        };
+      }
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:save-cloud-briefing",
+    "workspace.configure",
+    async (raw) => {
+      if (!channel) {
+        throw new Error("Teyrin Cloud is not configured in this build.");
+      }
+      const paid = await (await openSubscription()).paidLicence();
+      if (!paid) {
+        throw new Error(
+          "24/7 Cloud Briefings require an active Teyrin Cloud plan.",
+        );
+      }
+      const googleCloudConnectorsEnabled = isGoogleCloudConnectorsEnabled();
+      const validated = validateCloudBriefingSaveInput(raw, {
+        googleCloudConnectorsEnabled,
+      });
+      const ownerId = await (await loading).getCloudOwnerId();
+      return saveCloudBriefing(
+        {
+          googleCloudConnectorsEnabled,
+          licenceToken: paid.token,
+          ownerId,
+          serviceUrl: channel.serviceUrl,
+        },
+        {
+          ...validated.body,
+          id: validated.id,
+        },
+      );
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:delete-cloud-briefing",
+    "workspace.configure",
+    async (raw) => {
+      if (!channel) {
+        throw new Error("Teyrin Cloud is not configured in this build.");
+      }
+      const paid = await (await openSubscription()).paidLicence();
+      if (!paid) {
+        throw new Error(
+          "24/7 Cloud Briefings require an active Teyrin Cloud plan.",
+        );
+      }
+      const rawId =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)["id"]
+          : "";
+      const id = normalizeCloudBriefingId(rawId);
+      const ownerId = await (await loading).getCloudOwnerId();
+      return deleteCloudBriefing(
+        {
+          licenceToken: paid.token,
+          ownerId,
+          serviceUrl: channel.serviceUrl,
+        },
+        id,
+      );
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:list-cloud-briefing-runs",
+    "workspace.read",
+    async (raw) => {
+      if (!channel) {
+        return { runs: [] };
+      }
+      const paid = await (await openSubscription()).paidLicence();
+      if (!paid) {
+        return { runs: [] };
+      }
+      const rawLimit =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)["limit"]
+          : undefined;
+      const limit = clampCloudBriefingRunsLimit(rawLimit);
+      const ownerId = await (await loading).getCloudOwnerId();
+      return listCloudBriefingRuns(
+        {
+          licenceToken: paid.token,
+          ownerId,
+          serviceUrl: channel.serviceUrl,
+        },
+        limit,
+      );
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:run-cloud-briefing-now",
+    "workspace.configure",
+    async (raw) => {
+      if (!channel) {
+        throw new Error("Teyrin Cloud is not configured in this build.");
+      }
+      const paid = await (await openSubscription()).paidLicence();
+      if (!paid) {
+        throw new Error(
+          "24/7 Cloud Briefings require an active Teyrin Cloud plan.",
+        );
+      }
+      const rawId =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)["id"]
+          : "";
+      const id = normalizeCloudBriefingId(rawId);
+      const ownerId = await (await loading).getCloudOwnerId();
+      return runCloudBriefingNow(
+        {
+          licenceToken: paid.token,
+          ownerId,
+          serviceUrl: channel.serviceUrl,
+        },
+        id,
+      );
     },
   );
 }

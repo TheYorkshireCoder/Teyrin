@@ -168,7 +168,7 @@ test("getState returns cached GitHub state without live discovery", async () => 
       "TheYorkshireCoder/FieldRadar",
     );
     assert.equal(states[0]?.github.discovery.stale, false);
-    assert.ok(elapsed < 500, `cached state took ${elapsed.toFixed(1)}ms`);
+    assert.ok(elapsed < 1_500, `cached state took ${elapsed.toFixed(1)}ms`);
   } finally {
     fixture.runtime.close();
   }

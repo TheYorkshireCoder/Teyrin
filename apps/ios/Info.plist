@@ -21,6 +21,25 @@
 	<string>Teyrin checks it's you before you approve something.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Teyrin uses your approximate location only when you turn on location sharing in Settings, to answer nearby questions like local weather or places.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Teyrin uses the microphone so you can speak naturally during Voice Conversations.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Teyrin saves generated images to your Photos library when you tap Save.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Teyrin uses speech recognition to transcribe what you speak during Voice Conversations.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.teyrin.companion.deeplink</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>teyrin</string>
+			</array>
+		</dict>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 </dict>

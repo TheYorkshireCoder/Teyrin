@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   extractExplicitUserMemories,
   extractExplicitUserMemory,
+  inferCanonicalMemorySlot,
 } from "../src/main/explicit-memory.js";
 
 test("extracts an explicit first-person name as durable user memory", () => {
@@ -116,4 +117,39 @@ test("keeps safe clauses while rejecting high-risk personal clauses", () => {
         /concise Friday updates/iu.test(n.object),
     ),
   );
+});
+
+test("Codex #13: assigns separate canonical family child slots so saving a son never overwrites a daughter and multiple children coexist", () => {
+  const maeve = inferCanonicalMemorySlot("Your daughter is Maeve");
+  const etta = inferCanonicalMemorySlot("Your daughter is Etta");
+  const tom = inferCanonicalMemorySlot("Your son is Tom");
+  const leo = inferCanonicalMemorySlot("My son is called Leo.");
+  const maeveUpdated = inferCanonicalMemorySlot(
+    "Your daughter is called Maeve.",
+  );
+  const daughters = inferCanonicalMemorySlot(
+    "Your daughters are Maeve and Etta.",
+  );
+  const sons = inferCanonicalMemorySlot("Your sons are Tom and Leo.");
+  const children = inferCanonicalMemorySlot("Your children are Maeve and Tom.");
+
+  assert.equal(maeve.predicate, "user.family.daughter.maeve");
+  assert.equal(maeveUpdated.predicate, "user.family.daughter.maeve");
+  assert.equal(etta.predicate, "user.family.daughter.etta");
+  assert.equal(tom.predicate, "user.family.son.tom");
+  assert.equal(leo.predicate, "user.family.son.leo");
+  assert.equal(daughters.predicate, "user.family.daughters");
+  assert.equal(sons.predicate, "user.family.sons");
+  assert.equal(children.predicate, "user.family.children");
+
+  const distinctSlots = new Set([
+    maeve.predicate,
+    etta.predicate,
+    tom.predicate,
+    leo.predicate,
+    daughters.predicate,
+    sons.predicate,
+    children.predicate,
+  ]);
+  assert.equal(distinctSlots.size, 7);
 });

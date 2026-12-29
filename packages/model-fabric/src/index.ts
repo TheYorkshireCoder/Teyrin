@@ -74,6 +74,7 @@ export {
 export { createDirectAnthropicAdapter } from "./anthropic.js";
 export { createDirectGeminiAdapter } from "./gemini.js";
 export {
+  DEFAULT_OLLAMA_THINKING_STALL_TIMEOUT_MS,
   createDirectOpenAiAdapter,
   createDirectDeepSeekAdapter,
   createBoundedProviderAdapter,
@@ -81,6 +82,7 @@ export {
   estimateRequestTokens,
   estimateTextTokens,
   type BoundedProviderAdapterOptions,
+  type OpenAiCompatibleBoundedAdapterOptions,
   createOpenRouterAdapter,
   type FetchImplementation,
   type ProviderAdapter,

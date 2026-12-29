@@ -9,7 +9,11 @@ import type * as LicensingModule from "@teyrin/licensing" with {
   "resolution-mode": "import",
 };
 
-import { SubscriptionRuntime } from "../src/main/subscription.js";
+import {
+  CLOUD_SEARCH_PASS_FAILURE_COOLDOWN_MS,
+  CLOUD_SEARCH_PASS_TIMEOUT_MS,
+  SubscriptionRuntime,
+} from "../src/main/subscription.js";
 
 let signLicence: (typeof LicensingModule)["signLicence"];
 let signFreePass: (typeof LicensingModule)["signFreePass"];
@@ -612,4 +616,372 @@ test("Finding 9: toggling free starter models on and off after a plan ends prese
       assert.match(opened[0]!, /prev=sub_1.*sig=kept/u);
     },
   );
+});
+
+test("Finding 1: createDeviceTransferCode mints a single-use phone transfer code using Bearer licence auth", async () => {
+  const seenRequests: {
+    readonly auth: string | null;
+    readonly method: string;
+    readonly path: string;
+  }[] = [];
+  const folder = mkdtempSync(join(tmpdir(), "teyrin-transfer-code-"));
+  const file = join(folder, "secure", "subscription.enc");
+  let mode: "bad_shape" | "error_403" | "ok" = "ok";
+  const expiresAt = START + 15 * 60_000;
+  try {
+    const runtime = await SubscriptionRuntime.create({
+      channel: {
+        publicKeyPem: publicKey
+          .export({ format: "pem", type: "spki" })
+          .toString(),
+        schemaVersion: 1,
+        serviceUrl: "https://billing.example",
+      },
+      encryption: {
+        decryptString: (value) =>
+          Buffer.from(value.toString(), "base64").toString(),
+        encryptString: (value) =>
+          Buffer.from(Buffer.from(value).toString("base64")),
+      },
+      fetcher: (async (url: URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        seenRequests.push({
+          auth: headers.get("Authorization"),
+          method: init?.method ?? "GET",
+          path: url.pathname,
+        });
+        if (url.pathname === "/v1/activate") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            readonly deviceId: string;
+          };
+          return Response.json(licenceFor(body.deviceId));
+        }
+        if (url.pathname === "/v1/store/device-transfer-code") {
+          if (mode === "error_403") {
+            return Response.json(
+              {
+                error: {
+                  code: "not_recognised",
+                  message: "This computer is not linked to an active plan.",
+                },
+              },
+              { status: 403 },
+            );
+          }
+          if (mode === "bad_shape") {
+            return Response.json({ ok: true, transferCode: "!!" });
+          }
+          return Response.json({
+            expiresAt,
+            ok: true,
+            transferCode: "abcd2345",
+          });
+        }
+        return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      }) as unknown as typeof fetch,
+      file,
+      now: () => START,
+      openExternal: async () => undefined,
+    });
+
+    // Without a paid plan, fails locally without contacting billing.
+    await assert.rejects(runtime.createDeviceTransferCode(), /no plan/u);
+    assert.equal(seenRequests.length, 0);
+
+    // Activate this computer on the plan, then mint a transfer code.
+    await runtime.activateWithCode("ABCDE");
+    const issued = await runtime.createDeviceTransferCode();
+    assert.equal(issued.transferCode, "ABCD2345");
+    assert.equal(issued.expiresAt, expiresAt);
+    const transferReq = seenRequests.find(
+      (r) => r.path === "/v1/store/device-transfer-code",
+    );
+    assert.ok(transferReq);
+    assert.equal(transferReq.method, "POST");
+    assert.match(transferReq.auth ?? "", /^Bearer \S+/u);
+
+    // Billing refusal surfaces the safe error message.
+    mode = "error_403";
+    await assert.rejects(
+      runtime.createDeviceTransferCode(),
+      /not linked to an active plan/u,
+    );
+
+    // Malformed payload is rejected safely.
+    mode = "bad_shape";
+    await assert.rejects(
+      runtime.createDeviceTransferCode(),
+      /answer Teyrin can't use/u,
+    );
+  } finally {
+    rmSync(folder, { force: true, recursive: true });
+  }
+});
+
+test("Wave 9 Finding 1: cloudSearchAccess() is strictly opt-in, enforces 1.5s timeout, and applies 10-min failure cooldown", async () => {
+  assert.equal(CLOUD_SEARCH_PASS_TIMEOUT_MS, 1_500);
+  assert.equal(CLOUD_SEARCH_PASS_FAILURE_COOLDOWN_MS, 10 * 60_000);
+
+  // 1. Fresh install (nothing turned on): 0 billing requests!
+  await withRuntime(
+    {
+      "free-pass": () => {
+        throw new Error("Must never contact billing on fresh install");
+      },
+    },
+    async ({ asked, file, runtime }) => {
+      assert.equal(await runtime.cloudSearchAccess(), undefined);
+      assert.equal(await runtime.cloudSearchAccess(), undefined);
+      assert.deepEqual(asked, []);
+      assert.equal(existsSync(file), false);
+    },
+  );
+
+  // 2. Free Starter turned on, then turned off (and even with an older cached freePass on disk): 0 billing requests!
+  {
+    const folder = mkdtempSync(join(tmpdir(), "teyrin-cloudsearch-off-"));
+    const file = join(folder, "secure", "subscription.enc");
+    const asked: string[] = [];
+    const enc = {
+      decryptString: (value: Buffer) =>
+        Buffer.from(value.toString(), "base64").toString(),
+      encryptString: (value: string) =>
+        Buffer.from(Buffer.from(value).toString("base64")),
+    };
+    try {
+      const runtime = await SubscriptionRuntime.create({
+        channel: {
+          publicKeyPem: publicKey
+            .export({ format: "pem", type: "spki" })
+            .toString(),
+          schemaVersion: 1,
+          serviceUrl: "https://billing.example",
+        },
+        encryption: enc,
+        fetcher: (async (url: URL, init?: RequestInit) => {
+          const action = url.pathname.replace("/v1/", "");
+          asked.push(action);
+          const payload = init?.body
+            ? (JSON.parse(String(init.body)) as { deviceId: string })
+            : { deviceId: "dev" };
+          if (action === "free-pass") {
+            return Response.json({
+              freePass: signFreePass(
+                {
+                  deviceId: payload.deviceId,
+                  expiresAt: START + 7 * DAY,
+                  issuedAt: START,
+                  v: 1,
+                },
+                privateKey,
+              ),
+            });
+          }
+          return Response.json({}, { status: 404 });
+        }) as unknown as typeof fetch,
+        file,
+        now: () => START,
+        openExternal: async () => undefined,
+      });
+
+      await runtime.setFreeModelsEnabled(true);
+      assert.equal(asked.length, 1);
+      const enabledAccess = await runtime.cloudSearchAccess();
+      assert.ok(enabledAccess);
+      assert.equal(asked.length, 1);
+
+      await runtime.setFreeModelsEnabled(false);
+      asked.length = 0;
+      assert.equal(await runtime.cloudSearchAccess(), undefined);
+      assert.deepEqual(asked, []);
+
+      // Even if a legacy saved state has an active freePass with freeModelsEnabled=false, NEVER return it or call billing!
+      const rawSaved = JSON.parse(
+        enc.decryptString(readFileSync(file)),
+      ) as Record<string, unknown>;
+      rawSaved["freePass"] = enabledAccess.bearerToken;
+      rawSaved["freeModelsEnabled"] = false;
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(file, enc.encryptString(JSON.stringify(rawSaved)));
+      assert.equal(await runtime.cloudSearchAccess(), undefined);
+      assert.deepEqual(asked, []);
+    } finally {
+      rmSync(folder, { force: true, recursive: true });
+    }
+  }
+
+  // 3. Free Starter turned on, billing refuses across 4 searches: contacts billing 1 time only (next 3 hit 10-min cooldown)!
+  {
+    const folder = mkdtempSync(join(tmpdir(), "teyrin-cloudsearch-cooldown-"));
+    const file = join(folder, "secure", "subscription.enc");
+    const clock = { now: START };
+    let freePassCalls = 0;
+    let shouldRefuse = false;
+    try {
+      const runtime = await SubscriptionRuntime.create({
+        channel: {
+          publicKeyPem: publicKey
+            .export({ format: "pem", type: "spki" })
+            .toString(),
+          schemaVersion: 1,
+          serviceUrl: "https://billing.example",
+        },
+        encryption: {
+          decryptString: (value) =>
+            Buffer.from(value.toString(), "base64").toString(),
+          encryptString: (value) =>
+            Buffer.from(Buffer.from(value).toString("base64")),
+        },
+        fetcher: (async (url: URL, init?: RequestInit) => {
+          const action = url.pathname.replace("/v1/", "");
+          const payload = init?.body
+            ? (JSON.parse(String(init.body)) as { deviceId: string })
+            : { deviceId: "dev" };
+          if (action === "free-pass") {
+            freePassCalls += 1;
+            if (shouldRefuse) {
+              return Response.json(
+                { error: { code: "rate_limited", message: "Busy." } },
+                { status: 429 },
+              );
+            }
+            return Response.json({
+              freePass: signFreePass(
+                {
+                  deviceId: payload.deviceId,
+                  expiresAt: START + 10_000,
+                  issuedAt: START,
+                  v: 1,
+                },
+                privateKey,
+              ),
+            });
+          }
+          if (action === "activate") {
+            return Response.json(licenceFor(payload.deviceId));
+          }
+          return Response.json({}, { status: 404 });
+        }) as unknown as typeof fetch,
+        file,
+        now: () => clock.now,
+        openExternal: async () => undefined,
+      });
+
+      await runtime.setFreeModelsEnabled(true);
+      assert.equal(freePassCalls, 1);
+
+      // Advance clock past short freePass expiry so cloudSearchAccess must mint again, and make billing refuse:
+      clock.now = START + 20_000;
+      shouldRefuse = true;
+      freePassCalls = 0;
+
+      for (let i = 0; i < 4; i += 1) {
+        assert.equal(await runtime.cloudSearchAccess(), undefined);
+      }
+      assert.equal(
+        freePassCalls,
+        1,
+        "Billing refusal must trigger 10-minute cooldown after 1 attempt",
+      );
+
+      // After 10-minute cooldown elapses, billing may be tried again; if paid plan is activated, returns immediately!
+      clock.now += CLOUD_SEARCH_PASS_FAILURE_COOLDOWN_MS + 1;
+      shouldRefuse = false;
+      const recovered = await runtime.cloudSearchAccess();
+      assert.ok(recovered);
+      assert.equal(freePassCalls, 2);
+
+      // Paid licence always bypasses cooldown and returns with 0 billing calls:
+      clock.now += 20_000;
+      shouldRefuse = true;
+      assert.equal(await runtime.cloudSearchAccess(), undefined);
+      await runtime.activateWithCode("ABCDE");
+      const paidAccess = await runtime.cloudSearchAccess();
+      assert.ok(paidAccess);
+      assert.match(paidAccess.bearerToken, /^teyrin1\./u);
+    } finally {
+      rmSync(folder, { force: true, recursive: true });
+    }
+  }
+
+  // 4. Free Starter turned on, billing stalls: first search returns <= 2s (1.5s cap), second search loses 0ms & 0 calls!
+  {
+    const folder = mkdtempSync(join(tmpdir(), "teyrin-cloudsearch-stall-"));
+    const file = join(folder, "secure", "subscription.enc");
+    const clock = { now: START };
+    let freePassCalls = 0;
+    let stallBilling = false;
+    try {
+      const runtime = await SubscriptionRuntime.create({
+        channel: {
+          publicKeyPem: publicKey
+            .export({ format: "pem", type: "spki" })
+            .toString(),
+          schemaVersion: 1,
+          serviceUrl: "https://billing.example",
+        },
+        encryption: {
+          decryptString: (value) =>
+            Buffer.from(value.toString(), "base64").toString(),
+          encryptString: (value) =>
+            Buffer.from(Buffer.from(value).toString("base64")),
+        },
+        fetcher: (async (url: URL, init?: RequestInit) => {
+          const action = url.pathname.replace("/v1/", "");
+          const payload = init?.body
+            ? (JSON.parse(String(init.body)) as { deviceId: string })
+            : { deviceId: "dev" };
+          if (action === "free-pass") {
+            freePassCalls += 1;
+            if (stallBilling) {
+              // Deliberately ignore AbortSignal too, verifying SubscriptionRuntime's strict timeout wrapper!
+              return new Promise<Response>(() => undefined);
+            }
+            return Response.json({
+              freePass: signFreePass(
+                {
+                  deviceId: payload.deviceId,
+                  expiresAt: START + 10_000,
+                  issuedAt: START,
+                  v: 1,
+                },
+                privateKey,
+              ),
+            });
+          }
+          return Response.json({}, { status: 404 });
+        }) as unknown as typeof fetch,
+        file,
+        now: () => clock.now,
+        openExternal: async () => undefined,
+      });
+
+      await runtime.setFreeModelsEnabled(true);
+      clock.now = START + 20_000;
+      stallBilling = true;
+      freePassCalls = 0;
+
+      const t0 = performance.now();
+      const first = await runtime.cloudSearchAccess();
+      const firstElapsedMs = performance.now() - t0;
+      assert.equal(first, undefined);
+      assert.equal(freePassCalls, 1);
+      assert.ok(
+        firstElapsedMs <= 2_000,
+        `Stalled billing must cap within 1.5s (<= 2000ms), took ${Math.round(firstElapsedMs)}ms`,
+      );
+
+      const t1 = performance.now();
+      const second = await runtime.cloudSearchAccess();
+      const secondElapsedMs = performance.now() - t1;
+      assert.equal(second, undefined);
+      assert.equal(freePassCalls, 1);
+      assert.ok(
+        secondElapsedMs < 100,
+        `Cooldown search must return immediately with 0ms lost, took ${Math.round(secondElapsedMs)}ms`,
+      );
+    } finally {
+      rmSync(folder, { force: true, recursive: true });
+    }
+  }
 });

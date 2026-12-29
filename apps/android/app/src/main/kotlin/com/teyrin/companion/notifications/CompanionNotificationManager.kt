@@ -24,6 +24,18 @@ internal fun neutralApprovalNotificationText(): Pair<String, String> =
     "Teyrin needs your permission" to "Open Teyrin to review and decide."
 
 /**
+ * Fixed zero-content notification titles and bodies for cloud push kinds.
+ * Never embeds private message text, email snippets, or briefing contents.
+ */
+fun zeroContentPushNotificationText(kind: String): Pair<String, String>? = when (kind.trim().lowercase()) {
+    "approval_needed" -> "Approval needed in Teyrin" to "Open Teyrin to review and approve."
+    "briefing_ready" -> "Your briefing is ready" to "Open Teyrin to read your latest briefing."
+    "task_finished" -> "Task finished" to "Open Teyrin to view the result."
+    "chat_reply" -> "New reply in Teyrin" to "Open Teyrin to continue."
+    else -> null
+}
+
+/**
  * Pure diff helper computing which approval alerts to post and which resolved IDs to cancel.
  */
 fun computeApprovalNotificationDiff(
@@ -234,6 +246,46 @@ class CompanionNotificationManager(private val context: Context) {
         try {
             NotificationManagerCompat.from(context)
                 .notify(briefingNotificationId(briefing.runId), notification)
+        } catch (_: SecurityException) {
+            // Permission can be revoked after the check above.
+        }
+    }
+
+    /** Zero-content lock-screen-safe alert for allowlisted cloud push kinds. */
+    fun notifyZeroContentPush(kind: String, targetId: String? = null) {
+        val copy = zeroContentPushNotificationText(kind) ?: return
+        ensureChannels()
+        if (!hasPostPermission()) return
+        val normalizedKind = kind.trim().lowercase()
+        val channel = when (normalizedKind) {
+            "approval_needed" -> CHANNEL_APPROVALS
+            "briefing_ready", "task_finished" -> CHANNEL_BRIEFINGS
+            else -> CHANNEL_CHAT
+        }
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(CompanionIntentExtras.EXTRA_PUSH_KIND, normalizedKind)
+            if (!targetId.isNullOrBlank()) {
+                putExtra(CompanionIntentExtras.EXTRA_PUSH_TARGET_ID, targetId.trim())
+            }
+        }
+        val notifId = 400_000 + ("$normalizedKind:${targetId.orEmpty()}".hashCode().absoluteValue % 50_000)
+        val tapPending = PendingIntent.getActivity(
+            context,
+            notifId,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_teyrin_tile)
+            .setContentTitle(copy.first)
+            .setContentText(copy.second)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(tapPending)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
         } catch (_: SecurityException) {
             // Permission can be revoked after the check above.
         }

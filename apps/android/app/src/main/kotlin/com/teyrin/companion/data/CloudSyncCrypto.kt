@@ -371,6 +371,44 @@ object CloudSyncCrypto {
             .digest(value.toByteArray(Charsets.UTF_8))
             .toHexLower()
 
+    fun generateRandomHexSecret(byteCount: Int = 32): String {
+        val bytes = ByteArray(byteCount.coerceAtLeast(16))
+        secureRandom.nextBytes(bytes)
+        return bytes.toHexLower()
+    }
+
+    /**
+     * Derives the stable personal 64-hex `X-Teyrin-Owner-Id` header value for `services/sync`.
+     * Uses `sha256("teyrin-owner-v1:" + recoveryKey)` when a Cloud Sync Recovery Key is present
+     * (matching Desktop and iOS across the owner's own devices), or `sha256(personalOwnerSecret)`
+     * from the persisted 32-byte KeystoreVault secret otherwise.
+     */
+    fun deriveOwnerId(recoveryKey: String?, personalOwnerSecret: String): String {
+        val cleanKey = recoveryKey?.trim()?.uppercase()?.replace(Regex("""\s+"""), "")
+            ?.takeIf { it.isNotEmpty() }
+        return if (cleanKey != null) {
+            sha256Hex("teyrin-owner-v1:$cleanKey")
+        } else {
+            sha256Hex(personalOwnerSecret.trim())
+        }
+    }
+
+    /**
+     * Derives the high-entropy store `accountSecret` sent to `services/billing` on Google Play
+     * verify/restore (NEVER embedded in store receipts). When an E2EE Recovery Key is set,
+     * derives deterministically from the Recovery Key so the owner's second phone matches
+     * automatically; otherwise returns the persisted 32-byte KeystoreVault secret.
+     */
+    fun deriveStoreAccountSecret(recoveryKey: String?, persistedStoreAccountSecret: String): String {
+        val cleanKey = recoveryKey?.trim()?.uppercase()?.replace(Regex("""\s+"""), "")
+            ?.takeIf { it.isNotEmpty() }
+        return if (cleanKey != null) {
+            sha256Hex("teyrin-store-account-secret-v1:$cleanKey")
+        } else {
+            persistedStoreAccountSecret.trim()
+        }
+    }
+
     private fun buildAad(namespaceId: String, kind: String, id: String, revision: Int): ByteArray =
         "v1|$namespaceId|$kind|$id|$revision".toByteArray(Charsets.UTF_8)
 

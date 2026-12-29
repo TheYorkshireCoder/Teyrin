@@ -42,12 +42,18 @@ const DESTRUCTIVE_GRAPHQL_RE =
   /\b(?:delete|remove|destroy|purge|drop|terminate|placeOrder|createPayment|createRefund|createInvoice|bookFlight)[A-Z]\w*\s*(?:\(|\{)/u;
 
 function floorFromShell(
-  payload: ToolWriteRequestV1["payload"],
+  request: Pick<ToolWriteRequestV1, "fields" | "payload">,
 ): ApprovalSafetyFloorV1 | undefined {
+  const { payload } = request;
   const command = text(payload["command"]);
   if (!command) return undefined;
+  const cwd =
+    text(payload["cwd"]) ??
+    text(request.fields?.find((field) => field.label === "Folder")?.value);
   if (shellCommandSpendsMoney(command)) return "payment";
-  return shellCommandDeletes(command) ? "data_deletion" : undefined;
+  return shellCommandDeletes(command, cwd ? { cwd } : undefined)
+    ? "data_deletion"
+    : undefined;
 }
 
 /** Splits "stripe.createPayment_link" into lower-case words. */
@@ -332,7 +338,7 @@ export function approvalSafetyFloor(
       request.toolName,
     )
   ) {
-    return floorFromShell(payload);
+    return floorFromShell(detail);
   }
   return request.kind === "mcp.tool.call" ? floorFromMcp(payload) : undefined;
 }

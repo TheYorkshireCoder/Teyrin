@@ -114,6 +114,8 @@ export const GalleryCard = memo(function GalleryCard({
   const [failedUrls, setFailedUrls] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [expanded, setExpanded] = useState(false);
+
   if (!closed) {
     return (
       <div className="rich-card-loading" role="status">
@@ -125,71 +127,158 @@ export const GalleryCard = memo(function GalleryCard({
   if (!data) return <>{fallback}</>;
   const visible = data.images.filter((img) => !failedUrls.has(img.url));
   if (visible.length === 0) return null;
-  const shown = visible.slice(0, 4);
+
+  const primary = visible.slice(0, 3);
+  const extraImages = visible.slice(3);
+  const overflowCount = extraImages.length;
+  const isBento = primary.length === 3;
+  const showOverflowOverlay = isBento && overflowCount > 0 && !expanded;
+
   const gridClass =
-    shown.length === 1
+    primary.length === 1
       ? "gallery-card__grid gallery-card__grid--single"
-      : shown.length === 2
+      : primary.length === 2
         ? "gallery-card__grid gallery-card__grid--pair"
-        : "gallery-card__grid";
+        : "gallery-card__grid gallery-card__grid--bento";
+
+  const layoutKind =
+    primary.length === 1 ? "single" : primary.length === 2 ? "pair" : "bento";
+
+  const handleImageError = (url: string) => {
+    setFailedUrls((prev) => new Set([...prev, url]));
+  };
+
+  const renderTileMedia = (img: GalleryImageItem) =>
+    img.sourceUrl ? (
+      <a
+        className="gallery-card__link"
+        href={img.sourceUrl}
+        onClick={(event) => {
+          if (onOpenLink) {
+            event.preventDefault();
+            onOpenLink(img.sourceUrl!);
+          }
+        }}
+        rel="noopener noreferrer"
+        target="_blank"
+        title={img.sourceTitle ?? img.alt}
+      >
+        <img
+          alt={img.alt}
+          className="gallery-card__img"
+          loading="lazy"
+          onError={() => handleImageError(img.url)}
+          referrerPolicy="no-referrer"
+          src={img.dataUrl ?? img.url}
+        />
+      </a>
+    ) : (
+      <img
+        alt={img.alt}
+        className="gallery-card__img"
+        loading="lazy"
+        onError={() => handleImageError(img.url)}
+        referrerPolicy="no-referrer"
+        src={img.dataUrl ?? img.url}
+      />
+    );
 
   return (
     <section
       aria-label={data.title ? `Photos of ${data.title}` : "Photo gallery"}
       className="gallery-card"
+      data-gallery-layout={layoutKind}
+      data-gallery-total={visible.length}
     >
       <div className={gridClass} role="list">
-        {shown.map((img) => (
-          <div className="gallery-card__tile" key={img.url} role="listitem">
-            {img.sourceUrl ? (
-              <a
-                className="gallery-card__link"
-                href={img.sourceUrl}
-                onClick={(event) => {
-                  if (onOpenLink) {
-                    event.preventDefault();
-                    onOpenLink(img.sourceUrl!);
-                  }
-                }}
-                rel="noopener noreferrer"
-                target="_blank"
-                title={img.sourceTitle ?? img.alt}
-              >
-                <img
-                  alt={img.alt}
-                  className="gallery-card__img"
-                  loading="lazy"
-                  onError={() =>
-                    setFailedUrls((prev) => new Set([...prev, img.url]))
-                  }
-                  referrerPolicy="no-referrer"
-                  src={img.dataUrl ?? img.url}
-                />
-              </a>
-            ) : (
-              <img
-                alt={img.alt}
-                className="gallery-card__img"
-                loading="lazy"
-                onError={() =>
-                  setFailedUrls((prev) => new Set([...prev, img.url]))
-                }
-                referrerPolicy="no-referrer"
-                src={img.dataUrl ?? img.url}
-              />
+        {primary.map((img, index) => {
+          const isHero = isBento && index === 0;
+          const isOverflowTile = showOverflowOverlay && index === 2;
+          const tileClass = isHero
+            ? "gallery-card__tile gallery-card__tile--hero"
+            : isBento
+              ? "gallery-card__tile gallery-card__tile--stack"
+              : "gallery-card__tile";
+          return (
+            <div className={tileClass} key={img.url} role="listitem">
+              {isOverflowTile ? (
+                <button
+                  aria-label={`Show ${overflowCount} more photo${overflowCount === 1 ? "" : "s"}`}
+                  className="gallery-card__more-btn"
+                  data-testid="gallery-overflow-btn"
+                  onClick={() => setExpanded(true)}
+                  type="button"
+                >
+                  <img
+                    alt={img.alt}
+                    className="gallery-card__img"
+                    loading="lazy"
+                    onError={() => handleImageError(img.url)}
+                    referrerPolicy="no-referrer"
+                    src={img.dataUrl ?? img.url}
+                  />
+                  <span aria-hidden="true" className="gallery-card__overflow">
+                    <span
+                      className="gallery-card__overflow-badge"
+                      data-testid="gallery-overflow-badge"
+                    >
+                      +{overflowCount}
+                    </span>
+                  </span>
+                </button>
+              ) : (
+                renderTileMedia(img)
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {expanded && extraImages.length > 0 && (
+        <div
+          className={
+            extraImages.length === 1
+              ? "gallery-card__extra-grid gallery-card__extra-grid--single"
+              : extraImages.length === 2
+                ? "gallery-card__extra-grid gallery-card__extra-grid--pair"
+                : "gallery-card__extra-grid"
+          }
+          data-testid="gallery-extra-grid"
+          role="list"
+        >
+          {extraImages.map((img) => (
+            <div
+              className="gallery-card__tile gallery-card__tile--extra"
+              key={img.url}
+              role="listitem"
+            >
+              {renderTileMedia(img)}
+            </div>
+          ))}
+        </div>
+      )}
+      {(data.title ||
+        primary[0]?.attribution ||
+        (expanded && overflowCount > 0)) && (
+        <div className="gallery-card__footer">
+          <div className="gallery-card__meta">
+            {data.title && (
+              <span className="gallery-card__title">{data.title}</span>
+            )}
+            {primary[0]?.attribution && (
+              <span className="gallery-card__attribution">
+                {primary[0].attribution}
+              </span>
             )}
           </div>
-        ))}
-      </div>
-      {(data.title || shown[0]?.attribution) && (
-        <div className="gallery-card__footer">
-          {data.title && (
-            <span className="gallery-card__title">{data.title}</span>
-          )}
-          {shown[0]?.attribution && (
-            <span className="gallery-card__attribution">
-              {shown[0].attribution}
-            </span>
+          {expanded && overflowCount > 0 && (
+            <button
+              className="gallery-card__collapse-btn"
+              data-testid="gallery-collapse-btn"
+              onClick={() => setExpanded(false)}
+              type="button"
+            >
+              Show fewer
+            </button>
           )}
         </div>
       )}

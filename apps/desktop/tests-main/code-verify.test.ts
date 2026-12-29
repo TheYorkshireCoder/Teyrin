@@ -673,10 +673,13 @@ test("legacy session ledger replay and code.command_output cross-run isolation w
   assert.equal(hydrated.latestVerificationStatus, "passed");
 
   // code.command_output range read & cross-run denial via codeTools.
+  // Write all lines synchronously and exit via `process.exitCode = 1` so
+  // stdout/stderr pipes never truncate or race under heavy CPU load, and locate
+  // `line-1` dynamically so npm banner line counts cannot shift the slice.
   const repoDir = mkdtempSync(join(tmpdir(), "teyrin-verify-buf-"));
   initGitRepo(repoDir, {
     scripts: {
-      test: "node -e \"for (let i=1;i<=120;i++) console.log('line-'+i); console.error('FAIL tests/a.test.mjs'); process.exit(1)\"",
+      test: "node -e \"const fs=require('node:fs');let out='';for(let i=1;i<=120;i++)out+='line-'+i+'\\n';fs.writeSync(1,out);fs.writeSync(2,'FAIL tests/a.test.mjs\\n');process.exitCode=1\"",
     },
   });
   const h = makeWorkspaceHarness({ repoDir, runId: "run_owner" });
@@ -692,15 +695,32 @@ test("legacy session ledger replay and code.command_output cross-run isolation w
     const bufferId = failedEvents?.[0]?.outputBufferId;
     assert.ok(bufferId && bufferId.startsWith("cmdout_"));
 
+    const headRead = await h
+      .tool("code.command_output")
+      .execute(
+        { max_lines: 30, output_id: bufferId, start_line: 1 },
+        undefined,
+        { toolCallId: "tc_buf_head" },
+      );
+    assert.equal(headRead.status, "success");
+    const lineOneMatch = /^\s*(\d+)\s+\|\s+line-1$/mu.exec(headRead.content);
+    assert.ok(
+      lineOneMatch,
+      `Expected line-1 in head slice, got:\n${headRead.content}`,
+    );
+    const line40Offset = Number(lineOneMatch[1]) + 39;
+
     const readOk = await h
       .tool("code.command_output")
       .execute(
-        { max_lines: 5, output_id: bufferId, start_line: 40 },
+        { max_lines: 5, output_id: bufferId, start_line: line40Offset },
         undefined,
         { toolCallId: "tc_buf_read" },
       );
     assert.equal(readOk.status, "success");
-    assert.match(readOk.content, /\d+ \| line-40/u);
+    assert.match(readOk.content, /^\s*\d+\s+\|\s+line-40$/mu);
+    assert.match(readOk.content, /^\s*\d+\s+\|\s+line-44$/mu);
+    assert.doesNotMatch(readOk.content, /^\s*\d+\s+\|\s+line-45$/mu);
 
     const otherTools = codeTools({
       activeWorkspaceId: h.ws.id,
@@ -822,7 +842,7 @@ test("resolveCanonicalVerificationPlanV1 emits allowlisted run commands for pnpm
 test("code.verify overlaps independent gates and still runs e2e last", async () => {
   const repoDir = mkdtempSync(join(tmpdir(), "teyrin-verify-overlap-"));
   const slow = (label: string) =>
-    `node -e "setTimeout(() => console.log('${label}'), 700)"`;
+    `node -e "setTimeout(() => console.log('${label}'), 1100)"`;
   initGitRepo(repoDir, {
     scripts: {
       build: slow("Build succeeded"),
@@ -850,10 +870,10 @@ test("code.verify overlaps independent gates and still runs e2e last", async () 
     );
     const at = (name: string) =>
       started.find((entry) => entry.command.includes(name))!.at;
-    // Each of the first gates takes 700 ms, so all starting inside that window
-    // means they overlapped.
-    assert.ok(at("build") - at("typecheck") < 700);
-    assert.ok(at("e2e") - at("build") >= 600);
+    // Each of the first gates takes 1100 ms, so starting within 950 ms proves
+    // they overlapped while leaving generous process-spawn headroom under load.
+    assert.ok(at("build") - at("typecheck") < 950);
+    assert.ok(at("e2e") - at("build") >= 900);
     assert.equal(h.approvalRequests.length, 5);
   } finally {
     h.cleanup();

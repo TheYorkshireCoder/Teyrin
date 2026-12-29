@@ -318,6 +318,7 @@ export type FounderScheduledTaskEngineV1 = Pick<
 
 export interface FounderDesktopRuntimeCreateOptions {
   readonly createBoundedProviderAdapter?: typeof ModelFabricModule.createBoundedProviderAdapter;
+  readonly createBraveAdapter?: typeof ResearchFabricModule.createBraveAdapter;
   readonly createCodeSandbox?: typeof createCodeSandbox;
   readonly createDuckDuckGoAdapter?: typeof ResearchFabricModule.createDuckDuckGoAdapter;
   readonly fetchPublicResearchSource?: typeof ResearchFabricModule.fetchPublicResearchSourceV1;
@@ -759,6 +760,7 @@ export interface PersistedExtendedChatRunMetadataV1 {
   readonly chatMode?: FounderChatModeV1;
   readonly errorMessage?: string;
   readonly orchestration?: OrchestrationSummaryViewV1;
+  readonly researchProviderId?: "auto" | ResearchProviderKind;
   readonly routeDecision?: TaskRouteDecisionV1;
   readonly supersededArtifactIds?: readonly string[];
   readonly verificationReason?: string;
@@ -792,6 +794,8 @@ export const HOUSE_ANSWER_STYLE_SYSTEM_GUIDANCE_V1 = [
   "Answer style: Lead with the direct answer first, then provide supporting details.",
   "Use headings only for longer, multi-part answers and tables only when comparison is the point.",
   "Use remembered facts about the person only when they change the answer, and then mention them naturally in a few words. Do not add a separate personal section or 'What this means for you' line, and never bring up personal facts the question did not call for.",
+  "When a short follow-up corrects an earlier word or typo (for example 'I meant X', 'soz I meant X', 'sorry, X', or 'no, A or B'), substitute the mistaken or closest-sounding word (not the main subject), drop the discarded mistaken subject completely (never drag it back into the summary or verdict), and answer the corrected 'A over B' / 'A or B' comparison directly head-to-head with clear trade-offs and when to pick one over the other.",
+  "Never output placeholder citation tags.",
 ].join(" ");
 
 export const MEMORY_STOPWORDS = new Set<string>([
@@ -939,6 +943,7 @@ export interface FounderRuntimeState {
   unloadOllamaModel: typeof ModelFabricModule.unloadOllamaModel;
   ToolCallStreamFilter: typeof ModelFabricModule.ToolCallStreamFilter;
   usesCustomOllamaProbe: boolean;
+  createBraveAdapter: typeof ResearchFabricModule.createBraveAdapter;
   createDuckDuckGoAdapter: typeof ResearchFabricModule.createDuckDuckGoAdapter;
   createPerplexityAdapter: typeof ResearchFabricModule.createPerplexityAdapter;
   createTavilyAdapter: typeof ResearchFabricModule.createTavilyAdapter;

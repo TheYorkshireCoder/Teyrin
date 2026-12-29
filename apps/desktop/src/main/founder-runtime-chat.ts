@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import type {
+  BoundedChatLoopContextMessageV1,
   ChatLoopVerificationStatusV1,
   CodingVerificationEvaluationV1,
   ResolvedModelRoute,
@@ -16,6 +17,7 @@ import type {
   ModelExecutionPolicyV2,
   ModelRequest,
   ModelRequirements,
+  SourceCitation,
 } from "@teyrin/contracts" with {
   "resolution-mode": "import",
 };
@@ -47,7 +49,9 @@ import { resolveExternalEngineAccounting } from "./external-engine-accounting.js
 import {
   type FounderRouteProviderId,
   type RuntimeProviderDefinition,
+  classifyModelTierForTelemetry,
   estimateRuntimeScheduledCostUsdCents,
+  isFastTierModelV1,
   isKnownFreeCliModel,
   isLocalCliProviderId,
   isSubscriptionBackedCliProvider,
@@ -111,16 +115,20 @@ import {
 import {
   extractPlaceGallerySubjectV1,
   fetchPublicPlaceGalleryV1,
+  type PlaceGalleryWebEvidenceV1,
 } from "./place-images.js";
 import {
   extractValidatedRichCardsFromToolOutput,
   mergeValidatedRichCardsIntoReply,
+  sanitizeModelRequestInlineDataImages,
+  stripInlineDataImagesFromText,
   type ValidatedRichCardV1,
 } from "./rich-answer-cards.js";
 import {
   AsyncEventQueue,
   applyHouseAnswerStyleAndLocalMemoryGuard,
   classifyPersonalChatContextV1,
+  formatExplicitTodayTomorrowGroundingV1,
   isEverydayPersonalOutingOrLifePrompt,
   assertFounderChatInput,
   createEphemeralLoopPersistence,
@@ -229,6 +237,11 @@ import {
   rtRecordVerifiedScorecardOutcome,
 } from "./founder-runtime-workspaces.js";
 import { startStepTimer, type StepTimerV1 } from "./step-timing.js";
+import { buildWeatherTools } from "./weather-tools.js";
+import {
+  isDegradedWikipediaFallbackSearchV1,
+  isWikipediaReferenceLocatorV1,
+} from "./web-research-session.js";
 
 const LOCAL_ASK_EXPLICIT_TOOL_CUE_PATTERNS: readonly RegExp[] = [
   // File paths, extensions, or explicit workspace/file actions
@@ -374,6 +387,45 @@ function googleBlockedProviderLabel(providerId: string): string {
   }
   return providerId;
 }
+
+import {
+  PLACE_GALLERY_COMPLETION_WAIT_MS,
+  QUICK_CANDIDATE_HARD_REJECT_RE,
+  QUICK_PREFETCH_TIMEOUT_MS,
+  type QuickEverydayPrefetchFactKindV1,
+  type QuickEverydayPublicPrefetchPlanV1,
+  type QuickWeatherFastPathPlanV1,
+  applyQuickEverydayOllamaReasoningEffortV1,
+  extractConfirmedPublicPlacesFromRecentMessagesV1,
+  formatPrefetchedPublicWebContextMessage,
+  hasPrefetchedKeyFactsV1,
+  isConfirmedPublicDestinationV1,
+  isPossessivePersonalNameWithoutPublicVenueV1,
+  isWeatherThresholdFollowUpV1,
+  planQuickEverydayPublicPrefetchV1,
+  planQuickWeatherFastPathV1,
+  resolveKnownOfficialVenueUrlV1,
+  sanitizeAssistantSourceTagsV1,
+  stripLeadingSocialOrPersonPrepositionClauseV1,
+} from "./everyday-public-prefetch.js";
+export {
+  PLACE_GALLERY_COMPLETION_WAIT_MS,
+  type QuickEverydayPrefetchFactKindV1,
+  type QuickEverydayPublicPrefetchPlanV1,
+  type QuickWeatherFastPathPlanV1,
+  applyQuickEverydayOllamaReasoningEffortV1,
+  extractConfirmedPublicPlacesFromRecentMessagesV1,
+  formatPrefetchedPublicWebContextMessage,
+  hasPrefetchedKeyFactsV1,
+  isConfirmedPublicDestinationV1,
+  isPossessivePersonalNameWithoutPublicVenueV1,
+  isWeatherThresholdFollowUpV1,
+  planQuickEverydayPublicPrefetchV1,
+  planQuickWeatherFastPathV1,
+  resolveKnownOfficialVenueUrlV1,
+  sanitizeAssistantSourceTagsV1,
+  stripLeadingSocialOrPersonPrepositionClauseV1,
+};
 
 export async function* streamChat(
   rawCtx: FounderRuntimeContext,
@@ -768,6 +820,7 @@ async function* streamTimedChat(
         readonly name?: string;
       }) => void;
       readonly signal?: AbortSignal;
+      readonly thinkingStallTimeoutMs?: number;
     },
   ): AsyncIterable<ModelEvent> => {
     const provider = createAdapterFor(definition, policy);
@@ -997,7 +1050,10 @@ async function* streamTimedChat(
           : (ctx.state.privateVault?.getConversation(resolvedConversationId)
               ?.messages ?? []);
       return turns.slice(-6).map((turn) => ({
-        content: turn.content,
+        content:
+          turn.role === "assistant"
+            ? stripInlineDataImagesFromText(turn.content)
+            : turn.content,
         role: turn.role,
         ...(turn.sensitivity ? { sensitivity: turn.sensitivity } : {}),
       }));
@@ -1016,7 +1072,10 @@ async function* streamTimedChat(
         )
         .slice(-6)
         .map((entry) => ({
-          content: entry.message.content,
+          content:
+            entry.message.role === "assistant"
+              ? stripInlineDataImagesFromText(entry.message.content)
+              : entry.message.content,
           role: entry.message.role as "assistant" | "user",
           ...(entry.message.sensitivity
             ? { sensitivity: entry.message.sensitivity }
@@ -1271,12 +1330,18 @@ async function* streamTimedChat(
         inputClassification: inputClassification.classification,
         limits: loopLimits,
         nowIso: new Date(ctx.state.now()).toISOString(),
-        priorMessages:
-          privacyMode === "incognito"
-            ? (ctx.state.incognitoSessions.get(resolvedConversationId)?.turns ??
-              [])
-            : (ctx.state.privateVault?.getConversation(resolvedConversationId)
-                ?.messages ?? []),
+        priorMessages: (privacyMode === "incognito"
+          ? (ctx.state.incognitoSessions.get(resolvedConversationId)?.turns ??
+            [])
+          : (ctx.state.privateVault?.getConversation(resolvedConversationId)
+              ?.messages ?? [])
+        ).map((turn) => ({
+          ...turn,
+          content:
+            turn.role === "assistant"
+              ? stripInlineDataImagesFromText(turn.content)
+              : turn.content,
+        })),
         prompt: chat.prompt,
         scope: ctx.state.session.scope,
       })
@@ -1329,6 +1394,7 @@ async function* streamTimedChat(
           options?.allowAutomaticWebSearch === true,
           codingSessionActive || allowPublicWebForAttachedImage,
           options?.scheduledReadOnly !== true,
+          { isCodingSession: codingSessionActive },
         );
   // Tools are offered only when a tool-capable route exists for this data;
   // otherwise the request is an ordinary answer.
@@ -1435,11 +1501,14 @@ async function* streamTimedChat(
   const capturedMemorySaved: FounderStateModule.PersistedMemorySavedV1[] = [];
   const capturedMemoryUsed: FounderStateModule.PersistedMemoryUsedV1[] = [];
   const capturedRichCards: ValidatedRichCardV1[] = [];
-  const capturedWebSearchEvidence: {
-    readonly content?: string;
-    readonly query: string;
-  }[] = [];
+  const capturedWebSearchEvidence: PlaceGalleryWebEvidenceV1[] = [];
   let placeGalleryPromise: Promise<ValidatedRichCardV1 | undefined> | undefined;
+  const startPlaceGalleryForSubject = (subject: string) => {
+    if (placeGalleryPromise) return;
+    placeGalleryPromise = fetchPublicPlaceGalleryV1(subject, {
+      ...(options?.signal ? { signal: options.signal } : {}),
+    }).catch(() => undefined);
+  };
   const maybeStartPlaceGalleryLookup = () => {
     if (placeGalleryPromise) return;
     if (
@@ -1452,7 +1521,7 @@ async function* streamTimedChat(
     }
     const personalKind = classifyPersonalChatContextV1(
       chat.prompt,
-      recentTurnMessages,
+      precomputedRecentTurnMessages,
       {
         activeCodeWorkspace: Boolean(activeCodeWorkspace),
         codingSessionActive,
@@ -1464,10 +1533,14 @@ async function* streamTimedChat(
       prompt: chat.prompt,
       webSearchEvidence: capturedWebSearchEvidence,
     });
-    if (!subject) return;
-    placeGalleryPromise = fetchPublicPlaceGalleryV1(subject, {
-      ...(options?.signal ? { signal: options.signal } : {}),
-    }).catch(() => undefined);
+    if (
+      !subject ||
+      QUICK_CANDIDATE_HARD_REJECT_RE.test(subject) ||
+      isPossessivePersonalNameWithoutPublicVenueV1(chat.prompt, subject)
+    ) {
+      return;
+    }
+    startPlaceGalleryForSubject(subject);
   };
   turnState.hasSeenUntrustedToolOutput =
     conversationFiles.length > 0 || attachedImages.length > 0;
@@ -1539,6 +1612,9 @@ async function* streamTimedChat(
         prevRoute.providerId,
         permittedModels,
       );
+      if (isFastTierModelV1(prevRoute.providerId, prevRoute.model)) {
+        return false;
+      }
       return Boolean(fastModel && prevRoute.model !== fastModel);
     } catch {
       return false;
@@ -1547,6 +1623,471 @@ async function* streamTimedChat(
   const priorTurnUsedStrongerModel = didPriorConversationUseStrongerModel(
     requestedChat.routeId,
   );
+  // Start Wikimedia place photos proactively when the user's own prompt already
+  // names a confirmed public landmark (never private names/addresses).
+  maybeStartPlaceGalleryLookup();
+
+  // Fast path for quick everyday public factual/outing questions (e.g.
+  // "Can dogs go to Alnwick castle"): run 1-2 focused public searches +
+  // Wikimedia place photo lookup IN PARALLEL before the first AI call, then
+  // answer in ONE fast AI call with tools omitted (falling back cleanly to the
+  // normal tool loop if any key fact is missing or web search fails).
+  const activePresetForPrefetch = ctx.state.founderState.loadRoutingPreset?.();
+  const quickPrefetchAutoQuickEligible = isAutoQuickGeneralChatV1({
+    ...(activePresetForPrefetch
+      ? { activeRoutingPreset: activePresetForPrefetch }
+      : {}),
+    attachedImagesCount: attachedImages.length,
+    codingSessionActive,
+    conversationFilesCount: conversationFiles.length,
+    effectiveChatMode: precomputedChatMode,
+    heavyWorkflow: precomputedHeavyWorkflow,
+    ...(chat.intent ? { intent: chat.intent } : {}),
+    ...(chat.pace ? { pace: chat.pace } : {}),
+    priorTurns: precomputedRecentTurnMessages,
+    priorTurnUsedStrongerModel,
+    prompt: chat.prompt,
+    reviewOnly,
+  });
+  const confirmedConversationPlaces =
+    extractConfirmedPublicPlacesFromRecentMessagesV1(
+      precomputedRecentTurnMessages,
+    );
+  const prefetchGuardInput = {
+    attachedImagesCount: attachedImages.length,
+    classification: runClassification,
+    codingSessionActive,
+    ...(confirmedConversationPlaces.length > 0
+      ? { confirmedConversationPlaces }
+      : {}),
+    conversationFilesCount: conversationFiles.length,
+    effectiveChatMode: precomputedChatMode,
+    googleWorkspaceIsolated:
+      persistedGoogleIsolated ||
+      googleWorkspaceRoutingRequired ||
+      turnState.googleWorkspaceIsolated === true,
+    hasActiveCodeWorkspace: Boolean(activeCodeWorkspace),
+    hasExtraTools: Boolean(options?.tools && options.tools.length > 0),
+    hasSlashExpansion: Boolean(slashExpansion),
+    heavyWorkflow: precomputedHeavyWorkflow,
+    ...(chat.intent ? { intent: chat.intent } : {}),
+    isPrivate,
+    ...(chat.pace ? { pace: chat.pace } : {}),
+    prompt: chat.prompt,
+    reviewOnly,
+    scheduledReadOnly: options?.scheduledReadOnly === true,
+  };
+  const quickWeatherPlan =
+    quickPrefetchAutoQuickEligible &&
+    toolsAvailable &&
+    webSession &&
+    webSession.hasInitialConsent()
+      ? planQuickWeatherFastPathV1(prefetchGuardInput)
+      : undefined;
+  const quickPrefetchPlan =
+    !quickWeatherPlan &&
+    quickPrefetchAutoQuickEligible &&
+    toolsAvailable &&
+    webSession &&
+    webSession.hasInitialConsent() &&
+    webSession.hasRemainingSearches()
+      ? planQuickEverydayPublicPrefetchV1(prefetchGuardInput)
+      : undefined;
+  const weatherThresholdFollowUp =
+    !quickWeatherPlan &&
+    !quickPrefetchPlan &&
+    quickPrefetchAutoQuickEligible &&
+    !isPrivate &&
+    !codingSessionActive &&
+    !activeCodeWorkspace &&
+    attachedImages.length === 0 &&
+    conversationFiles.length === 0 &&
+    isWeatherThresholdFollowUpV1(chat.prompt, precomputedRecentTurnMessages);
+
+  let prefetchedPublicContextMessage:
+    BoundedChatLoopContextMessageV1 | undefined;
+  let useQuickEverydayFastPath = false;
+  if (weatherThresholdFollowUp) {
+    useQuickEverydayFastPath = true;
+    const dateLine = formatExplicitTodayTomorrowGroundingV1(nowMs())
+      .replace(/^Today is /u, "Today: ")
+      .replace(/\. Tomorrow is /u, ". Tomorrow: ");
+    prefetchedPublicContextMessage = {
+      classification: "public",
+      message: {
+        content: [
+          {
+            text: [
+              dateLine,
+              "The venue, date, and weather context are already established in the preceding conversation above.",
+              "Keep the exact same venue and day without running another full web search. Answer directly for heavy/pouring rain: clearly recommend whether to switch to a sheltered/indoor option suitable for the stated context (such as a dog or children — verify from the established evidence that dogs are allowed inside the café before suggesting indoor café seating as the rainy fallback, and do not recommend a specific entry hour unless confirmed open) or skip the visit, and give one practical fallback.",
+            ].join("\n"),
+            type: "text",
+          },
+        ],
+        id: `followup_weather_threshold_${createHash("sha256")
+          .update(requestId, "utf8")
+          .digest("hex")
+          .slice(0, 20)}`,
+        role: "user",
+        sourceTrust: "user",
+      },
+    };
+  } else if (quickWeatherPlan) {
+    const weatherSignal = options?.signal
+      ? AbortSignal.any([
+          options.signal,
+          AbortSignal.timeout(QUICK_PREFETCH_TIMEOUT_MS),
+        ])
+      : AbortSignal.timeout(QUICK_PREFETCH_TIMEOUT_MS);
+    const weatherStarted = nowMs();
+    try {
+      const [weatherTool] = buildWeatherTools();
+      const weatherResult = weatherTool
+        ? await weatherTool.execute(
+            {
+              day: quickWeatherPlan.day,
+              location: quickWeatherPlan.location,
+              ...(quickWeatherPlan.period
+                ? { period: quickWeatherPlan.period }
+                : {}),
+              rejectForeignOnlyIfUnspecified: true,
+              requireExactNameMatch: true,
+            },
+            weatherSignal,
+          )
+        : undefined;
+      timing.recordTool?.(
+        "weather.forecast",
+        Math.max(0, nowMs() - weatherStarted),
+        weatherResult?.status === "success" ? "ok" : "error",
+      );
+      if (weatherResult?.status === "success") {
+        const weatherCards = extractValidatedRichCardsFromToolOutput(
+          weatherResult.content,
+        );
+        for (const card of weatherCards) {
+          if (
+            !capturedRichCards.some(
+              (existing) => existing.dedupeKey === card.dedupeKey,
+            )
+          ) {
+            capturedRichCards.push(card);
+          }
+        }
+        const plainWeatherSummary = weatherResult.content
+          .replace(/```teyrin-weather[\s\S]*?```/gu, "")
+          .trim();
+        useQuickEverydayFastPath = true;
+        prefetchedPublicContextMessage = {
+          classification: "public",
+          message: {
+            content: [
+              {
+                text: [
+                  "[Live weather forecast already gathered via Open-Meteo for this question.]",
+                  "Answer directly and warmly in plain English using this forecast. Teyrin automatically displays the visual Weather Forecast Card from this result — do NOT hand-type raw JSON.",
+                  "",
+                  plainWeatherSummary,
+                ].join("\n"),
+                type: "text",
+              },
+            ],
+            id: `prefetched_weather_${createHash("sha256")
+              .update(requestId, "utf8")
+              .digest("hex")
+              .slice(0, 20)}`,
+            role: "user",
+            sourceTrust: "external",
+          },
+        };
+      }
+    } catch {
+      timing.recordTool?.(
+        "weather.forecast",
+        Math.max(0, nowMs() - weatherStarted),
+        "error",
+      );
+    }
+  } else if (quickPrefetchPlan && webSession) {
+    if (quickPrefetchPlan.placeSubject) {
+      startPlaceGalleryForSubject(quickPrefetchPlan.placeSubject);
+    }
+    const prefetchSignal = options?.signal
+      ? AbortSignal.any([
+          options.signal,
+          AbortSignal.timeout(QUICK_PREFETCH_TIMEOUT_MS),
+        ])
+      : AbortSignal.timeout(QUICK_PREFETCH_TIMEOUT_MS);
+    const weatherLookup = quickPrefetchPlan.weatherLookup;
+    const [weatherOutcome, searchOutcomes] = await Promise.all([
+      weatherLookup
+        ? (async () => {
+            const weatherStarted = nowMs();
+            try {
+              const [weatherTool] = buildWeatherTools();
+              const res = weatherTool
+                ? await weatherTool.execute(
+                    {
+                      day: weatherLookup.day,
+                      location: weatherLookup.location,
+                      rejectForeignOnlyIfUnspecified: true,
+                      requireExactNameMatch: true,
+                    },
+                    prefetchSignal,
+                  )
+                : undefined;
+              timing.recordTool?.(
+                "weather.forecast",
+                Math.max(0, nowMs() - weatherStarted),
+                res?.status === "success" ? "ok" : "error",
+              );
+              return res;
+            } catch {
+              timing.recordTool?.(
+                "weather.forecast",
+                Math.max(0, nowMs() - weatherStarted),
+                "error",
+              );
+              return undefined;
+            }
+          })()
+        : Promise.resolve(undefined),
+      Promise.all(
+        quickPrefetchPlan.queries.map(async (query, idx) => {
+          const started = nowMs();
+          const callId = `prefetch_web_${idx + 1}_${requestId.replace(/[^A-Za-z0-9_-]/gu, "").slice(0, 24)}`;
+          recordWebSearchToolRoundV1(webSession, callId, 0);
+          try {
+            const result = await webSession.search({ query }, prefetchSignal, {
+              currentClassification: "public",
+              toolCallId: callId,
+            });
+            timing.recordTool?.(
+              "web.search",
+              Math.max(0, nowMs() - started),
+              result.status === "error" ? "error" : "ok",
+            );
+            return { callId, query, result };
+          } catch {
+            timing.recordTool?.(
+              "web.search",
+              Math.max(0, nowMs() - started),
+              "error",
+            );
+            return undefined;
+          }
+        }),
+      ),
+    ]);
+
+    let plainWeatherSummary: string | undefined;
+    if (weatherOutcome?.status === "success") {
+      const weatherCards = extractValidatedRichCardsFromToolOutput(
+        weatherOutcome.content,
+      );
+      for (const card of weatherCards) {
+        if (
+          !capturedRichCards.some(
+            (existing) => existing.dedupeKey === card.dedupeKey,
+          )
+        ) {
+          capturedRichCards.push(card);
+        }
+      }
+      plainWeatherSummary = weatherOutcome.content
+        .replace(/```teyrin-weather[\s\S]*?```/gu, "")
+        .trim();
+    }
+
+    const prefetchedCitations: SourceCitation[] = [];
+    const seenCitationIds = new Set<string>();
+    const formattedEntries: {
+      readonly query: string;
+      readonly results: readonly {
+        readonly snippet: string;
+        readonly sourceId: string;
+        readonly title: string;
+        readonly url?: string;
+      }[];
+    }[] = [];
+    const perResultTexts: string[] = [];
+    let prefetchDegradedWikipediaOnly = false;
+
+    for (const outcome of searchOutcomes) {
+      if (!outcome || outcome.result.status !== "success") continue;
+      const resultCitations = outcome.result.citations ?? [];
+      const isDegradedOutcome =
+        webSession.isDegradedSearchCall(outcome.callId) ||
+        isDegradedWikipediaFallbackSearchV1(outcome.query, resultCitations);
+      if (isDegradedOutcome) {
+        prefetchDegradedWikipediaOnly = true;
+      }
+      const citationUrlBySourceId = new Map<string, string>();
+      for (const citation of resultCitations) {
+        citationUrlBySourceId.set(citation.sourceId, citation.locator);
+        if (!seenCitationIds.has(citation.sourceId)) {
+          seenCitationIds.add(citation.sourceId);
+          prefetchedCitations.push(citation);
+        }
+      }
+      capturedWebSearchEvidence.push({
+        ...(resultCitations.length > 0
+          ? {
+              citations: resultCitations.map((c) => ({
+                title: c.title,
+                url: c.locator,
+              })),
+            }
+          : {}),
+        content: outcome.result.content.slice(0, 4_000),
+        query: outcome.query,
+      });
+      try {
+        const parsed = JSON.parse(outcome.result.content) as unknown;
+        if (!Array.isArray(parsed) || parsed.length === 0) continue;
+        const entryResults: {
+          readonly snippet: string;
+          readonly sourceId: string;
+          readonly title: string;
+          readonly url?: string;
+        }[] = [];
+        for (const rawItem of parsed.slice(0, 4)) {
+          if (!rawItem || typeof rawItem !== "object") continue;
+          const record = rawItem as Record<string, unknown>;
+          const sourceId =
+            typeof record["sourceId"] === "string" ? record["sourceId"] : "";
+          const title =
+            typeof record["title"] === "string" ? record["title"] : "";
+          const snippet =
+            typeof record["snippet"] === "string" ? record["snippet"] : "";
+          if (!sourceId || !snippet.trim()) continue;
+          const url = citationUrlBySourceId.get(sourceId);
+          entryResults.push({
+            snippet: snippet.slice(0, 700),
+            sourceId,
+            title: title || url || sourceId,
+            ...(url ? { url } : {}),
+          });
+          // Smaller Point #4: NEVER count Wikipedia-only fallback snippets as
+          // decisive opening-hours or live visitor-policy fast-path evidence!
+          if (
+            !isDegradedOutcome ||
+            (quickPrefetchPlan.factKind !== "hours" &&
+              quickPrefetchPlan.factKind !== "dogs" &&
+              quickPrefetchPlan.factKind !== "weather_outing")
+          ) {
+            // Finding 4: Treat URLs strictly as locators, NEVER as fact evidence!
+            perResultTexts.push(`${title} ${snippet}`);
+          }
+        }
+        if (entryResults.length > 0) {
+          formattedEntries.push({
+            query: outcome.query,
+            results: entryResults,
+          });
+        }
+      } catch {
+        // Ignore malformed non-array search output (e.g. dedup/capped notes).
+      }
+    }
+
+    // Start Wikimedia photo lookup immediately (non-blocking/optional) if
+    // search results confirmed a public attraction domain (e.g. Cragside / Gibside).
+    maybeStartPlaceGalleryLookup();
+
+    const prefetchNowMs = nowMs();
+    const officialFallbackUrl = resolveKnownOfficialVenueUrlV1(
+      quickPrefetchPlan.targetSubject ?? chat.prompt,
+    );
+    const hasSufficientWebFacts =
+      formattedEntries.length > 0 &&
+      prefetchedCitations.length > 0 &&
+      hasPrefetchedKeyFactsV1(quickPrefetchPlan, perResultTexts, {
+        nowMs: prefetchNowMs,
+      });
+    const hasSufficientWeatherIfRequested =
+      !weatherLookup || Boolean(plainWeatherSummary);
+
+    if (hasSufficientWebFacts && hasSufficientWeatherIfRequested) {
+      useQuickEverydayFastPath = true;
+      prefetchedPublicContextMessage = {
+        citations: prefetchedCitations,
+        classification: "public",
+        message: {
+          content: [
+            {
+              text: formatPrefetchedPublicWebContextMessage(formattedEntries, {
+                ...(prefetchDegradedWikipediaOnly
+                  ? { degradedSearchFallback: true }
+                  : {}),
+                nowMs: prefetchNowMs,
+                ...(officialFallbackUrl
+                  ? { officialWebsiteUrl: officialFallbackUrl }
+                  : {}),
+                plan: quickPrefetchPlan,
+                ...(plainWeatherSummary
+                  ? { weatherSummary: plainWeatherSummary }
+                  : {}),
+              }),
+              type: "text",
+            },
+          ],
+          id: `prefetched_public_web_${createHash("sha256")
+            .update(requestId, "utf8")
+            .digest("hex")
+            .slice(0, 20)}`,
+          role: "user",
+          sourceTrust: "external",
+        },
+      };
+    } else if (
+      formattedEntries.length > 0 ||
+      plainWeatherSummary ||
+      prefetchDegradedWikipediaOnly
+    ) {
+      // Finding 4 & Smaller Point #4: Prefetched snippets were inadequate or
+      // search fell back to Wikipedia-only — keep tools OPEN so the model can
+      // fetch an official source directly instead of guessing.
+      useQuickEverydayFastPath = false;
+      prefetchedPublicContextMessage = {
+        ...(prefetchedCitations.length > 0
+          ? { citations: prefetchedCitations }
+          : {}),
+        classification: "public",
+        message: {
+          content: [
+            {
+              text: formatPrefetchedPublicWebContextMessage(formattedEntries, {
+                ...(prefetchDegradedWikipediaOnly
+                  ? { degradedSearchFallback: true }
+                  : {}),
+                insufficientEvidence: true,
+                nowMs: prefetchNowMs,
+                ...(officialFallbackUrl
+                  ? { officialWebsiteUrl: officialFallbackUrl }
+                  : {}),
+                plan: quickPrefetchPlan,
+                ...(plainWeatherSummary
+                  ? { weatherSummary: plainWeatherSummary }
+                  : {}),
+              }),
+              type: "text",
+            },
+          ],
+          id: `prefetched_partial_web_${createHash("sha256")
+            .update(requestId, "utf8")
+            .digest("hex")
+            .slice(0, 20)}`,
+          role: "user",
+          sourceTrust: "external",
+        },
+      };
+    }
+  }
+  const effectiveToolsAvailableForLoop = useQuickEverydayFastPath
+    ? false
+    : toolsAvailable;
   const {
     buildRouteIdentity,
     chatLoopPolicy,
@@ -1617,11 +2158,14 @@ async function* streamTimedChat(
     taskEvents,
     taskId,
     timing,
-    toolsAvailable,
+    toolsAvailable: effectiveToolsAvailableForLoop,
     turnState,
     usageCostUsd,
     webSession,
   });
+  const effectiveInitialContext = prefetchedPublicContextMessage
+    ? [...initialContext, prefetchedPublicContextMessage]
+    : initialContext;
 
   timing.mark("request_prepared");
   // Pre-query hybrid semantic + BM25 recall off-blocking-path (bounded so
@@ -1751,7 +2295,16 @@ async function* streamTimedChat(
             context.toolName === "web.search" &&
             typeof context.argumentsValue?.["query"] === "string"
           ) {
+            const toolCitations = context.result.citations ?? [];
             capturedWebSearchEvidence.push({
+              ...(toolCitations.length > 0
+                ? {
+                    citations: toolCitations.map((c) => ({
+                      title: c.title,
+                      url: c.locator,
+                    })),
+                  }
+                : {}),
               content: context.result.content.slice(0, 4_000),
               query: context.argumentsValue["query"],
             });
@@ -2035,8 +2588,85 @@ async function* streamTimedChat(
   const baseFounderState = ephemeralPersistence
     ? ephemeralPersistence.founderState
     : ctx.state.founderState;
+  const conversationProxyToRaw = new WeakMap<object, object>();
+  const wrapConversationForHistorySanitization = <T extends object>(
+    rawConversation: T,
+  ): T => {
+    const sanitizeEntries = <
+      E extends {
+        readonly message: { readonly content: string; readonly role: string };
+      },
+    >(
+      entries: readonly E[],
+    ): readonly E[] =>
+      entries.map((entry) => {
+        if (entry.message.role !== "assistant") return entry;
+        const cleaned = stripInlineDataImagesFromText(entry.message.content);
+        if (cleaned === entry.message.content) return entry;
+        return {
+          ...entry,
+          message: {
+            ...entry.message,
+            content: cleaned,
+          },
+        };
+      });
+    const proxy = new Proxy(rawConversation, {
+      get(target, prop, receiver) {
+        if (prop === "project") {
+          return (...args: unknown[]) => {
+            const fn = Reflect.get(target, prop, target) as (
+              ...a: unknown[]
+            ) => readonly {
+              readonly message: {
+                readonly content: string;
+                readonly role: string;
+              };
+            }[];
+            return sanitizeEntries(fn.apply(target, args));
+          };
+        }
+        if (prop === "recentWindow") {
+          return (...args: unknown[]) => {
+            const fn = Reflect.get(target, prop, target) as (
+              ...a: unknown[]
+            ) => readonly {
+              readonly message: {
+                readonly content: string;
+                readonly role: string;
+              };
+            }[];
+            return sanitizeEntries(fn.apply(target, args));
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    conversationProxyToRaw.set(proxy, rawConversation);
+    return proxy;
+  };
   const escalationSafeFounderState = new Proxy(baseFounderState, {
     get(target, prop, receiver) {
+      if (prop === "loadConversation") {
+        return (
+          ...args: Parameters<typeof baseFounderState.loadConversation>
+        ) =>
+          wrapConversationForHistorySanitization(
+            target.loadConversation(...args),
+          );
+      }
+      if (prop === "saveConversation") {
+        return (
+          ...args: Parameters<typeof baseFounderState.saveConversation>
+        ) => {
+          const [conversation, ...rest] = args;
+          const unwrapped =
+            (conversationProxyToRaw.get(conversation as unknown as object) as
+              typeof conversation | undefined) ?? conversation;
+          return target.saveConversation(unwrapped, ...rest);
+        };
+      }
       if (prop === "appendChatRunInTransaction") {
         return (
           ...args: Parameters<
@@ -2046,13 +2676,19 @@ async function* streamTimedChat(
           if (escalationTriggered && !options?.signal?.aborted) {
             return args[1];
           }
-          return target.appendChatRunInTransaction(...args);
+          const [conversation, ...rest] = args;
+          const unwrapped =
+            (conversationProxyToRaw.get(conversation as unknown as object) as
+              typeof conversation | undefined) ?? conversation;
+          return target.appendChatRunInTransaction(unwrapped, ...rest);
         };
       }
       const value = Reflect.get(target, prop, receiver);
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+  let aiCalls = 0;
+  let lastModelTier: "fast" | "strong" = "strong";
   const runtime = new ctx.state.DesktopChatRuntime({
     classifySteeringNote: (note) => classifyUserPrompt(note).classification,
     compactMidLoop,
@@ -2086,18 +2722,32 @@ async function* streamTimedChat(
       ? {}
       : {
           recall: (query, recallOptions) => {
+            const sanitizeHits = <
+              T extends { readonly content: string; readonly role?: string },
+            >(
+              hits: readonly T[],
+            ): readonly T[] =>
+              hits.map((hit) => {
+                if (hit.role !== "assistant") return hit;
+                const cleaned = stripInlineDataImagesFromText(hit.content);
+                return cleaned === hit.content
+                  ? hit
+                  : { ...hit, content: cleaned };
+              });
             if (prequeriedSemanticRecall && query === chat.prompt) {
               const filtered = prequeriedSemanticRecall
                 .filter(
                   (hit) => !recallOptions.excludeEventIds.has(hit.eventId),
                 )
                 .slice(0, 4);
-              if (filtered.length > 0) return filtered;
+              if (filtered.length > 0) return sanitizeHits(filtered);
             }
-            return ctx.state.conversationMemory.recall(query, {
-              ...recallOptions,
-              maxCrossConversationClassification,
-            });
+            return sanitizeHits(
+              ctx.state.conversationMemory.recall(query, {
+                ...recallOptions,
+                maxCrossConversationClassification,
+              }),
+            );
           },
         }),
     estimateCostUsdCents: (_route, usage) => {
@@ -2145,7 +2795,7 @@ async function* streamTimedChat(
       ? { ...chatLoopPolicy, workspaceRoot: activeCodeWorkspaceRoot }
       : chatLoopPolicy,
     founderState: escalationSafeFounderState,
-    initialContext,
+    initialContext: effectiveInitialContext,
     onRunUsage: (usage) => {
       if (usage.cacheCreationTokens !== undefined) {
         runUsage.cacheCreationTokens = usage.cacheCreationTokens;
@@ -2270,7 +2920,9 @@ async function* streamTimedChat(
             requirements: { vision: attachedImages.length > 0 },
           });
         lastProviderFailureError = undefined;
-        let effectiveStreamOptions = streamOptions;
+        let effectiveStreamOptions:
+          ModelFabricModule.ProviderInvocationOptionsV1 | undefined =
+          streamOptions;
         const approvedPromptTokens = Math.min(
           policy.limits.maxPromptTokens,
           streamOptions?.maxPromptTokens ?? policy.limits.maxPromptTokens,
@@ -2286,15 +2938,103 @@ async function* streamTimedChat(
             recentTurnMessages,
             { hasAttachedImages: attachedImages.length > 0 },
           );
-        let preparedRequest = sanitizeProviderToolResultMessages(
-          applyHouseAnswerStyleAndLocalMemoryGuard(egressRequest, {
-            everydayPersonalChat,
-            isLocalProvider:
-              effectiveStreamProvider.policy.endpointProfile.dataHandling
-                .local === true,
-            localOnlyTexts: localOnlyMemoryTexts,
-          }),
+        const isOllamaProvider =
+          effectiveStreamProvider.id === "ollama" ||
+          (isLocalRoute &&
+            (effectiveStreamProvider.displayName
+              .toLowerCase()
+              .includes("ollama") ||
+              effectiveStreamProvider.policy.endpointProfile.endpoint.includes(
+                ":11434",
+              )));
+        const isDeepOrCodingTurn =
+          codingSessionActive ||
+          Boolean(activeCodeWorkspace) ||
+          heavyWorkflow ||
+          reviewOnly ||
+          effectiveChatMode === "build" ||
+          effectiveChatMode === "plan" ||
+          chat.intent === "research" ||
+          routeDecision.domain === "research" ||
+          chat.pace === "thorough" ||
+          isCodingRelatedPrompt(chat.prompt) ||
+          turnIntent.hasCodingIntent ||
+          attemptTaskKind === "coding" ||
+          attemptTaskKind === "reasoning";
+        const isQuickEverydayTurn =
+          !isDeepOrCodingTurn &&
+          (useQuickEverydayFastPath ||
+            everydayPersonalChat ||
+            quickPrefetchAutoQuickEligible ||
+            isLeanLocalAsk ||
+            chat.pace === "quick");
+        let preparedRequest = applyQuickEverydayOllamaReasoningEffortV1(
+          sanitizeProviderToolResultMessages(
+            applyHouseAnswerStyleAndLocalMemoryGuard(egressRequest, {
+              everydayPersonalChat,
+              isLocalProvider: isLocalRoute,
+              localOnlyTexts: localOnlyMemoryTexts,
+              nowMs: ctx.state.now(),
+            }),
+          ),
+          {
+            ...(chat.pace ? { explicitPace: chat.pace } : {}),
+            isDeepOrCodingTurn,
+            isOllamaProvider,
+            isQuickEverydayTurn,
+          },
         );
+        // Finding 3 (caller side): Disable the 20s Ollama thinking-stall abort
+        // on coding, research, thorough, high-effort, and non-quick turns so
+        // local reasoning models like Qwen 3/3.5 can complete deep thinking.
+        // (`isDeepOrCodingTurn` already includes `chat.pace === "thorough"`.)
+        if (
+          isOllamaProvider &&
+          (isDeepOrCodingTurn ||
+            preparedRequest.reasoningEffort === "high" ||
+            !isQuickEverydayTurn)
+        ) {
+          const nextStreamOptions: ModelFabricModule.ProviderInvocationOptionsV1 =
+            {
+              ...(effectiveStreamOptions ?? {}),
+              thinkingStallTimeoutMs: 0,
+            };
+          effectiveStreamOptions = nextStreamOptions;
+        }
+        // Defense-in-depth: immediately remove web.search / web.fetch from
+        // the outbound model tool list once the per-turn limit is reached so
+        // the model cannot burn extra AI calls retrying capped searches.
+        if (
+          webSession &&
+          preparedRequest.tools &&
+          preparedRequest.tools.length > 0
+        ) {
+          const dropSearch = !webSession.hasRemainingSearches();
+          const dropFetch = !webSession.hasRemainingFetches();
+          if (dropSearch || dropFetch) {
+            const remainingTools = preparedRequest.tools.filter(
+              (tool) =>
+                (!dropSearch || tool.name !== "web.search") &&
+                (!dropFetch || tool.name !== "web.fetch"),
+            );
+            if (remainingTools.length !== preparedRequest.tools.length) {
+              const { tools: _droppedTools, ...restWithoutTools } =
+                preparedRequest;
+              void _droppedTools;
+              preparedRequest =
+                remainingTools.length > 0
+                  ? { ...preparedRequest, tools: remainingTools }
+                  : {
+                      ...restWithoutTools,
+                      requirements: {
+                        ...preparedRequest.requirements,
+                        jsonSchema: false,
+                        toolCalling: false,
+                      },
+                    };
+            }
+          }
+        }
         if (
           googleIsolatedAtEgress &&
           effectiveStreamProvider.id === "openrouter"
@@ -2478,6 +3218,12 @@ async function* streamTimedChat(
               ? ""
               : "ollama-local";
           roundDispatched = true;
+          aiCalls += 1;
+          const roundModelTier = classifyModelTierForTelemetry(
+            effectiveStreamProvider.id,
+            preparedRequest.model,
+          );
+          lastModelTier = roundModelTier;
           timing.mark("asked_ai");
           if (googleIsolatedAtEgress) {
             console.info("[google-workspace-isolation] dispatched", {
@@ -2521,6 +3267,16 @@ async function* streamTimedChat(
             }
             if (event.type === "response.completed") {
               roundCompleted = true;
+              const resolvedTier = classifyModelTierForTelemetry(
+                effectiveStreamProvider.id,
+                event.model || preparedRequest.model,
+              );
+              lastModelTier = resolvedTier;
+              timing.recordTool?.(
+                `ai.${resolvedTier}`,
+                Math.max(0, nowMs() - attemptStartedAt),
+                "ok",
+              );
               if (
                 pendingDeferredRouteFailure?.providerId ===
                 turnState.resolvedProvider.id
@@ -2718,6 +3474,13 @@ async function* streamTimedChat(
             yield event;
           }
         } catch (error) {
+          if (roundDispatched && !roundCompleted) {
+            timing.recordTool?.(
+              `ai.${lastModelTier}`,
+              Math.max(0, nowMs() - attemptStartedAt),
+              "error",
+            );
+          }
           lastProviderFailureError = error;
           if (error instanceof RollingSpendCapExceededError) {
             throw error;
@@ -3180,29 +3943,48 @@ async function* streamTimedChat(
           (!requestedModel ||
             requestedModel === localCliDefaultModelFor(requestedRoute))
         ) {
+          const hasActiveNativeSession = ctx.state.nativeCliSessionPool
+            .listActiveSessions()
+            .some(
+              (active) =>
+                active.providerId === requestedRoute &&
+                active.conversationId === resolvedConversationId,
+            );
+          const claudeMcpRequested =
+            requestedRoute === "claude-cli" && claudeMcpConnectorsOptIn;
+          // Only treat a warm native session as blocking fast-model selection
+          // when this conversation already has an active pooled session OR a
+          // native interactive session will actually be opened (which requires
+          // an open workspace root or Claude MCP opt-in). Everyday chats with
+          // no coding folder run one-shot and MUST use the fast model tier!
           const isNativeInteractiveSession =
             !reviewOnly &&
-            (ctx.state.nativeCliSessionsEnabled ||
-              options?.nativeCliSession === true ||
-              ctx.state.nativeCliSessionPool
-                .listActiveSessions()
-                .some(
-                  (active) =>
-                    active.providerId === requestedRoute &&
-                    active.conversationId === resolvedConversationId,
-                ));
+            !isPrivate &&
+            ctx.state.nativeSessionProtocolFor(requestedRoute) !== undefined &&
+            (hasActiveNativeSession ||
+              ((ctx.state.nativeCliSessionsEnabled ||
+                options?.nativeCliSession === true) &&
+                Boolean(nativeWorkspaceRoot)) ||
+              claudeMcpRequested);
           const activePreset = ctx.state.founderState.loadRoutingPreset?.();
-          const savedCustomDefault =
-            ctx.state.founderState.loadLocalCliDefaultModels?.()?.[
-              requestedRoute
-            ];
-          const hasCustomSavedDefault =
-            typeof savedCustomDefault === "string" &&
-            savedCustomDefault.length > 0 &&
-            savedCustomDefault !== localCliDefaultModelFor(requestedRoute);
           const selectedDef = configured.find(
             (entry) => entry.id === requestedRoute,
           );
+          const rawSavedCustomDefault =
+            ctx.state.founderState.loadLocalCliDefaultModels?.()?.[
+              requestedRoute
+            ];
+          const savedCustomDefault =
+            typeof rawSavedCustomDefault === "string"
+              ? rawSavedCustomDefault.trim()
+              : "";
+          const hasCustomSavedDefault =
+            savedCustomDefault.length > 0 &&
+            savedCustomDefault !== localCliDefaultModelFor(requestedRoute) &&
+            (!selectedDef ||
+              selectedDef.policy.endpointProfile.permittedModels.includes(
+                savedCustomDefault,
+              ));
           const priorConversationUsedStrongerModel =
             didPriorConversationUseStrongerModel(
               requestedRoute,
@@ -3911,12 +4693,34 @@ async function* streamTimedChat(
             }
           }
           if (placeGalleryPromise) {
+            let galleryTimer: ReturnType<typeof setTimeout> | undefined;
+            let abortListener: (() => void) | undefined;
             const galleryCard = await Promise.race([
               placeGalleryPromise,
-              new Promise<undefined>((resolve) =>
-                setTimeout(() => resolve(undefined), 350),
-              ),
-            ]);
+              new Promise<undefined>((resolve) => {
+                if (options?.signal?.aborted) {
+                  resolve(undefined);
+                  return;
+                }
+                abortListener = () => {
+                  if (galleryTimer) clearTimeout(galleryTimer);
+                  resolve(undefined);
+                };
+                options?.signal?.addEventListener("abort", abortListener, {
+                  once: true,
+                });
+                galleryTimer = setTimeout(
+                  () => resolve(undefined),
+                  PLACE_GALLERY_COMPLETION_WAIT_MS,
+                );
+                galleryTimer.unref?.();
+              }),
+            ]).finally(() => {
+              if (galleryTimer) clearTimeout(galleryTimer);
+              if (abortListener) {
+                options?.signal?.removeEventListener("abort", abortListener);
+              }
+            });
             if (
               galleryCard &&
               !capturedRichCards.some(
@@ -3929,6 +4733,17 @@ async function* streamTimedChat(
           completedNormally = true;
           timing.mark("completed");
           timing.finish(true);
+          if (!isPrivate && aiCalls > 0) {
+            console.info("[chat-timing]", {
+              aiCalls,
+              durationMs: Math.max(
+                0,
+                Math.round(ctx.state.now() - turnStartedAt),
+              ),
+              fastPath: useQuickEverydayFastPath,
+              modelTier: lastModelTier,
+            });
+          }
           const rawCompletedContent =
             typeof event.content === "string" ? event.content : undefined;
           const candidateStreamContent =
@@ -3936,8 +4751,29 @@ async function* streamTimedChat(
             (streamedResponseText.trim().length > 0
               ? streamedResponseText
               : undefined);
+          const validCompletedCitationIds = new Set<string>();
+          capturedCitations.forEach((cite, idx) => {
+            if (cite.sourceId.trim()) {
+              validCompletedCitationIds.add(cite.sourceId.trim());
+            }
+            validCompletedCitationIds.add(String(idx + 1));
+            validCompletedCitationIds.add(`cite-${idx + 1}`);
+          });
+          const hasUnverifiedSourceTagCandidate =
+            candidateStreamContent !== undefined &&
+            /\[\[(?:source|cite):[^\]]+\]\]|\[source:(?:id|source_?id|<[^>]+>)\]/iu.test(
+              candidateStreamContent,
+            );
+          const degradedSearchWithoutOfficialFetch =
+            webSession?.hasDegradedSearchFallback() === true &&
+            (capturedCitations.length === 0 ||
+              capturedCitations.every((c) =>
+                isWikipediaReferenceLocatorV1(c.locator),
+              ));
           const needsRichCardPass =
             capturedRichCards.length > 0 ||
+            hasUnverifiedSourceTagCandidate ||
+            degradedSearchWithoutOfficialFetch ||
             (candidateStreamContent !== undefined &&
               /```(?:teyrin-weather|teyrin-gallery)\b/u.test(
                 candidateStreamContent,
@@ -3963,13 +4799,40 @@ async function* streamTimedChat(
                   verificationNotice
                 ? verificationNotice
                 : undefined;
+          const finalizeCompletedReplyText = (rawText: string): string => {
+            let nextText =
+              capturedRichCards.length > 0 ||
+              /```(?:teyrin-weather|teyrin-gallery)\b/u.test(rawText)
+                ? mergeValidatedRichCardsIntoReply(rawText, capturedRichCards)
+                : rawText;
+            nextText = sanitizeAssistantSourceTagsV1(
+              nextText,
+              validCompletedCitationIds,
+            );
+            if (
+              degradedSearchWithoutOfficialFetch &&
+              !/\b(?:web\s+)?search\s+is\s+limited(?:\s+right\s+now)?\b/iu.test(
+                nextText,
+              )
+            ) {
+              const officialUrl = resolveKnownOfficialVenueUrlV1(
+                quickPrefetchPlan?.targetSubject ?? chat.prompt,
+              );
+              const linkSuffix =
+                officialUrl && !nextText.includes(officialUrl)
+                  ? ` Please check the official website (${officialUrl}) for live updates.`
+                  : "";
+              const degradedNote = `Web search is limited right now, so live details could not be verified across all sites.${linkSuffix}`;
+              nextText = nextText.trim()
+                ? `${nextText.trimEnd()}\n\n${degradedNote}`
+                : degradedNote;
+            }
+            return nextText;
+          };
           const cleanedCompletedContent =
-            contentWithVerification !== undefined && needsRichCardPass
-              ? mergeValidatedRichCardsIntoReply(
-                  contentWithVerification,
-                  capturedRichCards,
-                )
-              : contentWithVerification;
+            contentWithVerification !== undefined
+              ? finalizeCompletedReplyText(contentWithVerification)
+              : undefined;
           if (
             needsRichCardPass &&
             cleanedCompletedContent !== undefined &&
@@ -3984,9 +4847,8 @@ async function* streamTimedChat(
                   .project(ctx.state.session.scope, conversationId)
                   .find((entry) => entry.eventId === targetAssistantEventId);
                 if (projectedAssistant) {
-                  const mergedPersisted = mergeValidatedRichCardsIntoReply(
+                  const mergedPersisted = finalizeCompletedReplyText(
                     projectedAssistant.message.content,
-                    capturedRichCards,
                   );
                   if (mergedPersisted !== projectedAssistant.message.content) {
                     persistedConversation.correctMessage(
@@ -3997,7 +4859,7 @@ async function* streamTimedChat(
                         ...projectedAssistant.message,
                         content: mergedPersisted,
                       },
-                      "Attach validated rich answer cards",
+                      "Attach validated rich answer cards and sanitize citations",
                     );
                     ctx.state.founderState.saveConversation(
                       persistedConversation,
@@ -4015,9 +4877,8 @@ async function* streamTimedChat(
                 .project(ctx.state.session.scope, conversationId)
                 .find((entry) => entry.eventId === targetAssistantEventId);
               if (projectedAssistant) {
-                const mergedPersisted = mergeValidatedRichCardsIntoReply(
+                const mergedPersisted = finalizeCompletedReplyText(
                   projectedAssistant.message.content,
-                  capturedRichCards,
                 );
                 if (mergedPersisted !== projectedAssistant.message.content) {
                   ephemeralPersistence.conversation.correctMessage(
@@ -4028,7 +4889,7 @@ async function* streamTimedChat(
                       ...projectedAssistant.message,
                       content: mergedPersisted,
                     },
-                    "Attach validated rich answer cards",
+                    "Attach validated rich answer cards and sanitize citations",
                   );
                 }
               }
@@ -4598,8 +5459,9 @@ function cleanProviderUtf8Text(text: string): string {
 export function sanitizeProviderToolResultMessages(
   request: ModelRequest,
 ): ModelRequest {
+  const withoutInlineDataImages = sanitizeModelRequestInlineDataImages(request);
   let changed = false;
-  const nextMessages = request.messages.map((message) => {
+  const nextMessages = withoutInlineDataImages.messages.map((message) => {
     if (message.role !== "tool") return message;
     let messageChanged = false;
     const nextContent = message.content.map((block) => {
@@ -4622,7 +5484,9 @@ export function sanitizeProviderToolResultMessages(
     changed = true;
     return { ...message, content: nextContent };
   });
-  return changed ? { ...request, messages: nextMessages } : request;
+  return changed
+    ? { ...withoutInlineDataImages, messages: nextMessages }
+    : withoutInlineDataImages;
 }
 
 /**

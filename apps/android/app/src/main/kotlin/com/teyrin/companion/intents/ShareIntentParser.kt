@@ -13,6 +13,10 @@ object CompanionIntentExtras {
     const val EXTRA_OPEN_APPROVAL_ID = "com.teyrin.companion.extra.OPEN_APPROVAL_ID"
     const val EXTRA_NEW_CHAT = "com.teyrin.companion.extra.NEW_CHAT"
     const val EXTRA_START_VOICE = "com.teyrin.companion.extra.START_VOICE"
+    const val EXTRA_START_VOICE_CONVERSATION = "com.teyrin.companion.extra.START_VOICE_CONVERSATION"
+    const val EXTRA_START_CAMERA = "com.teyrin.companion.extra.START_CAMERA"
+    const val EXTRA_PUSH_KIND = "com.teyrin.companion.extra.PUSH_KIND"
+    const val EXTRA_PUSH_TARGET_ID = "com.teyrin.companion.extra.PUSH_TARGET_ID"
 }
 
 data class ActivityDeepLinkTarget(
@@ -20,6 +24,7 @@ data class ActivityDeepLinkTarget(
     val goalRunId: String? = null,
     val approvalId: String? = null,
     val showBuilds: Boolean = false,
+    val focusCloudBriefings: Boolean = false,
 )
 
 data class AppLaunchIntent(
@@ -27,12 +32,47 @@ data class AppLaunchIntent(
     val openGoalRunId: String? = null,
     val openApprovalId: String? = null,
     val openBuilds: Boolean = false,
+    val focusCloudBriefings: Boolean = false,
     val openConversationId: String? = null,
     val openNewChat: Boolean = false,
     val prefillDraft: String? = null,
     val sharedUris: List<Uri> = emptyList(),
     val startVoiceCapture: Boolean = false,
+    val startVoiceConversation: Boolean = false,
+    val startCameraAsk: Boolean = false,
 )
+
+/**
+ * Resolves a zero-content push notification payload (`kind` + optional `targetId`)
+ * into the right in-app destination without ever reading or assuming sensitive body text.
+ */
+fun resolveZeroContentPushTarget(
+    rawKind: String?,
+    rawTargetId: String?,
+): AppLaunchIntent? {
+    val kind = rawKind?.trim()?.lowercase().orEmpty()
+    val targetId = rawTargetId?.trim()?.takeIf { it.isNotEmpty() }
+    return when (kind) {
+        "briefing_ready" -> AppLaunchIntent(
+            openTab = AppTab.AUTOMATIONS,
+            focusCloudBriefings = true,
+        )
+        "approval_needed" -> AppLaunchIntent(
+            openTab = AppTab.AUTOMATIONS,
+            openApprovalId = targetId,
+        )
+        "task_finished" -> AppLaunchIntent(
+            openTab = AppTab.AUTOMATIONS,
+            openGoalRunId = targetId,
+        )
+        "chat_reply" -> if (targetId != null) {
+            AppLaunchIntent(openConversationId = targetId)
+        } else {
+            AppLaunchIntent(openTab = AppTab.CHATS)
+        }
+        else -> null
+    }
+}
 
 /**
  * Resolves current and legacy tab/deep-link identifiers onto the consolidated
@@ -55,15 +95,77 @@ fun resolveDeepLinkTarget(
         "chats", "chat" -> ActivityDeepLinkTarget(tab = AppTab.CHATS)
         "projects", "project" -> ActivityDeepLinkTarget(tab = AppTab.PROJECTS)
         "settings", "setting" -> ActivityDeepLinkTarget(tab = AppTab.SETTINGS)
+        "briefings", "briefing", "cloud_briefings", "cloud-briefings" ->
+            automations.copy(focusCloudBriefings = true)
         "automations", "automation",
         // Names used by older versions, their notifications and widgets.
-        "activity", "inbox", "briefings", "briefing", "notifications", "approvals", "approval",
+        "activity", "inbox", "notifications", "approvals", "approval",
         "mission", "mission_control", "mission-control", "runs", "run", "campaigns",
         -> automations
         "builds", "releases", "build_release", "build-release" -> automations.copy(showBuilds = true)
         "" -> automations.takeIf { cleanGoalRunId != null || !rawFilter.isNullOrBlank() }
         else -> null
     }
+}
+
+/**
+ * Parses a `teyrin://` URI deep link or launcher shortcut URI into an [AppLaunchIntent].
+ * Supports:
+ * - `teyrin://new-chat` / `teyrin://ask?prompt=...`
+ * - `teyrin://voice` (launches hands-free Voice Conversation mode)
+ * - `teyrin://camera` (opens new chat & launches Camera Ask)
+ * - `teyrin://briefings`, `teyrin://approvals`, `teyrin://projects`, `teyrin://settings`
+ */
+fun resolveLaunchUri(rawUri: String?): AppLaunchIntent? {
+    val clean = rawUri?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    val parsed = runCatching { java.net.URI(clean) }.getOrNull() ?: return null
+    if (!parsed.scheme.equals("teyrin", ignoreCase = true)) return null
+    val host = parsed.host?.lowercase().orEmpty()
+    val pathSegments = parsed.path
+        ?.split('/')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        .orEmpty()
+    val query = parseUriQuery(parsed.rawQuery.orEmpty())
+    val routeKey = host.ifBlank { pathSegments.firstOrNull().orEmpty() }
+
+    when (routeKey) {
+        "new-chat", "new_chat", "ask" -> {
+            val prompt = query["prompt"]?.trim()?.takeIf { it.isNotEmpty() }
+            return AppLaunchIntent(
+                openNewChat = true,
+                prefillDraft = prompt,
+            )
+        }
+        "voice", "voice-chat", "voice_chat" -> {
+            return AppLaunchIntent(
+                openNewChat = true,
+                startVoiceConversation = true,
+            )
+        }
+        "camera", "camera-ask", "camera_ask" -> {
+            return AppLaunchIntent(
+                openNewChat = true,
+                startCameraAsk = true,
+            )
+        }
+        "push" -> {
+            return resolveZeroContentPushTarget(
+                rawKind = query["kind"],
+                rawTargetId = query["targetId"],
+            )
+        }
+    }
+
+    val target = resolveDeepLinkUri(clean) ?: return null
+    return AppLaunchIntent(
+        openTab = target.tab,
+        openGoalRunId = target.goalRunId,
+        openApprovalId = target.approvalId,
+        openBuilds = target.showBuilds,
+        focusCloudBriefings = target.focusCloudBriefings,
+    )
 }
 
 /**
@@ -112,7 +214,7 @@ private fun parseUriQuery(rawQuery: String): Map<String, String> {
 }
 
 /**
- * Combines shared Android subject and body text into a single composer draft.
+ * Combines shared Android subject and body text (including URLs) into a clean "Ask Teyrin" draft.
  */
 fun buildSharedDraft(subject: String?, text: String?): String? {
     val cleanSubject = subject?.trim().orEmpty()
@@ -127,16 +229,44 @@ fun buildSharedDraft(subject: String?, text: String?): String? {
     }
 }
 
+private fun extractSharedUris(intent: Intent, multiple: Boolean): List<Uri> {
+    val uris = LinkedHashSet<Uri>()
+    if (multiple) {
+        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            .orEmpty()
+            .forEach { uris.add(it) }
+    } else {
+        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            ?.let { uris.add(it) }
+    }
+    val clip = intent.clipData
+    if (clip != null) {
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i)?.uri?.let { uris.add(it) }
+        }
+    }
+    return uris.toList()
+}
+
+private fun extractSharedTextFromClip(intent: Intent): String? {
+    val clip = intent.clipData ?: return null
+    val parts = mutableListOf<String>()
+    for (i in 0 until clip.itemCount) {
+        val text = clip.getItemAt(i)?.text?.toString()?.trim()
+        if (!text.isNullOrEmpty()) parts.add(text)
+    }
+    return parts.joinToString("\n\n").takeIf { it.isNotBlank() }
+}
+
 fun parseActivityIntent(intent: Intent?): AppLaunchIntent? {
     if (intent == null) return null
 
     if (intent.action == Intent.ACTION_SEND) {
         val draft = buildSharedDraft(
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: extractSharedTextFromClip(intent),
         )
-        val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-        val uris = listOfNotNull(streamUri)
+        val uris = extractSharedUris(intent, multiple = false)
         if (draft == null && uris.isEmpty()) return null
         return AppLaunchIntent(
             openNewChat = true,
@@ -148,16 +278,29 @@ fun parseActivityIntent(intent: Intent?): AppLaunchIntent? {
     if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
         val draft = buildSharedDraft(
             subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
-            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: extractSharedTextFromClip(intent),
         )
-        val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            .orEmpty()
+        val uris = extractSharedUris(intent, multiple = true)
         if (draft == null && uris.isEmpty()) return null
         return AppLaunchIntent(
             openNewChat = true,
             prefillDraft = draft,
             sharedUris = uris,
         )
+    }
+
+    // Zero-content push notification extras (from FCM data payload or local notification tap)
+    val pushKind = intent.getStringExtra(CompanionIntentExtras.EXTRA_PUSH_KIND)
+        ?: intent.getStringExtra("kind")
+    val pushTargetId = intent.getStringExtra(CompanionIntentExtras.EXTRA_PUSH_TARGET_ID)
+        ?: intent.getStringExtra("targetId")
+    if (!pushKind.isNullOrBlank()) {
+        resolveZeroContentPushTarget(pushKind, pushTargetId)?.let { return it }
+    }
+
+    // `teyrin://` URI launcher shortcuts and deep links
+    intent.dataString?.let { raw ->
+        resolveLaunchUri(raw)?.let { return it }
     }
 
     val convId = intent.getStringExtra(CompanionIntentExtras.EXTRA_OPEN_CONVERSATION_ID)
@@ -173,10 +316,12 @@ fun parseActivityIntent(intent: Intent?): AppLaunchIntent? {
         rawFilter = filterName,
         rawGoalRunId = goalRunId,
         rawApprovalId = approvalId,
-    ) ?: resolveDeepLinkUri(intent.dataString)
+    )
     val newChat = intent.getBooleanExtra(CompanionIntentExtras.EXTRA_NEW_CHAT, false)
     val startVoice = intent.getBooleanExtra(CompanionIntentExtras.EXTRA_START_VOICE, false)
-    if (convId == null && target == null && !newChat && !startVoice) {
+    val startVoiceConv = intent.getBooleanExtra(CompanionIntentExtras.EXTRA_START_VOICE_CONVERSATION, false)
+    val startCamera = intent.getBooleanExtra(CompanionIntentExtras.EXTRA_START_CAMERA, false)
+    if (convId == null && target == null && !newChat && !startVoice && !startVoiceConv && !startCamera) {
         return null
     }
     return AppLaunchIntent(
@@ -184,8 +329,11 @@ fun parseActivityIntent(intent: Intent?): AppLaunchIntent? {
         openGoalRunId = target?.goalRunId,
         openApprovalId = target?.approvalId ?: approvalId,
         openBuilds = target?.showBuilds == true,
+        focusCloudBriefings = target?.focusCloudBriefings == true,
         openConversationId = convId,
-        openNewChat = newChat || startVoice,
+        openNewChat = newChat || startVoice || startVoiceConv || startCamera,
         startVoiceCapture = startVoice,
+        startVoiceConversation = startVoiceConv,
+        startCameraAsk = startCamera,
     )
 }
