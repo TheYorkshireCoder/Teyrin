@@ -142,6 +142,54 @@ test(
       assert.doesNotMatch(branches, /^orch-empty$/mu);
       assert.match(branches, /^orch-commit$/mu);
       assert.match(branches, /^teyrin-ws$/mu);
+
+      // Deep review Finding 11: ignored local files (.env.local) must be kept,
+      // while rebuildable ignored caches (node_modules) may be swept cleanly.
+      writeFileSync(join(repo, ".gitignore"), ".env.local\nnode_modules/\n");
+      await git(hostGit, repo, ["add", ".gitignore"]);
+      await git(hostGit, repo, ["commit", "-m", "add gitignore"]);
+      const addIgnoredWt = async (name: string) => {
+        const target = worktree(name);
+        await git(hostGit, repo, [
+          "worktree",
+          "add",
+          "-b",
+          name,
+          target,
+          "HEAD",
+        ]);
+        return target;
+      };
+      const envWt = await addIgnoredWt("orch-env-ignored");
+      writeFileSync(join(envWt, ".env.local"), "SECRET_KEY=keep-me\n");
+      const nmWt = await addIgnoredWt("orch-nm-ignored");
+      mkdirSync(join(nmWt, "node_modules", "pkg"), { recursive: true });
+      writeFileSync(
+        join(nmWt, "node_modules", "pkg", "index.js"),
+        "module.exports = 1;\n",
+      );
+
+      const ignoredSweep = await sweepIdleOrchestrationWorktrees({
+        hostGit,
+        repoPaths: [repo],
+        protectedWorktreePaths: [],
+        nowMs: Date.now() + 5 * DAY_MS,
+      });
+      assert.ok(
+        ignoredSweep.removed.includes(nmWt),
+        "Worktree with only node_modules should be removed",
+      );
+      assert.equal(existsSync(nmWt), false);
+      assert.equal(
+        ignoredSweep.removed.includes(envWt),
+        false,
+        "Worktree with ignored .env.local must NEVER be deleted",
+      );
+      assert.ok(existsSync(join(envWt, ".env.local")));
+      const ignoredReasons = Object.fromEntries(
+        ignoredSweep.kept.map((entry) => [entry.path, entry.reason]),
+      );
+      assert.equal(ignoredReasons[envWt], "has ignored local files");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

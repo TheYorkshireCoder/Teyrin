@@ -2183,6 +2183,159 @@
   flex-shrink: 0;
 }
 
+.weather-card__best-window {
+  padding: 8px 12px;
+  border-radius: var(--teyrin-radius-md);
+  background: var(--teyrin-surface-sunken);
+  font-size: var(--teyrin-text-sm);
+  font-weight: 600;
+  color: var(--teyrin-ink);
+}
+
+.rich-card-loading {
+  margin: 10px 0;
+  padding: 12px 14px;
+  border-radius: var(--teyrin-radius-lg);
+  border: 1px solid var(--teyrin-border-subtle);
+  background: var(--teyrin-surface-raised);
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-muted);
+}
+
+/* Inline Photo Gallery Card (```teyrin-gallery) */
+.gallery-card {
+  margin: 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gallery-card__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  border-radius: var(--teyrin-radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--teyrin-border-subtle);
+  background: var(--teyrin-surface-sunken);
+}
+
+.gallery-card__grid--single {
+  grid-template-columns: 1fr;
+}
+
+.gallery-card__tile {
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: var(--teyrin-surface-sunken);
+}
+
+.gallery-card__link {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.gallery-card__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.gallery-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-muted);
+  padding: 0 2px;
+}
+
+.gallery-card__title {
+  font-weight: 500;
+}
+
+/* Inline Horizontal Comparison Bar Card (```teyrin-bars) */
+.bars-card {
+  margin: 12px 0;
+  padding: 16px 18px;
+  border-radius: var(--teyrin-radius-lg);
+  border: 1px solid var(--teyrin-border-subtle);
+  background: var(--teyrin-surface-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bars-card__title {
+  margin: 0;
+  font-size: var(--teyrin-text-md);
+  font-weight: 600;
+  color: var(--teyrin-ink);
+}
+
+.bars-card__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bars-card__row {
+  display: grid;
+  grid-template-columns: minmax(76px, 110px) 1fr auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.bars-card__label {
+  font-size: var(--teyrin-text-sm);
+  color: var(--teyrin-ink);
+}
+
+.bars-card__track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--teyrin-surface-sunken);
+  overflow: hidden;
+}
+
+.bars-card__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--teyrin-accent);
+}
+
+.bars-card__fill--green {
+  background: var(--teyrin-success);
+}
+
+.bars-card__fill--amber {
+  background: var(--teyrin-warning);
+}
+
+.bars-card__fill--red {
+  background: var(--teyrin-danger);
+}
+
+.bars-card__fill--muted {
+  background: var(--teyrin-muted);
+}
+
+.bars-card__value {
+  font-size: var(--teyrin-text-sm);
+  font-weight: 600;
+  color: var(--teyrin-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.bars-card__caption {
+  margin: 0;
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-muted);
+}
+
 @media (max-width: 520px) {
   .weather-card__hourly {
     grid-template-columns: repeat(3, minmax(0, 1fr));

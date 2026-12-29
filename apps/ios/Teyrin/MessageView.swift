@@ -193,7 +193,29 @@ struct MarkdownView: View {
         case .quote(let text):
             Text(MarkdownBlock.inline(text)).foregroundStyle(Color.muted).padding(.leading, 14)
                 .overlay(alignment: .leading) { Capsule().fill(Color.line).frame(width: 3) }
-        case .code(let language, let code): CodeView(language: language, code: code)
+        case .code(let language, let code):
+            switch language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "teyrin-weather":
+                if let weather = WeatherCardData.parse(code) {
+                    WeatherForecastCardView(card: weather)
+                } else {
+                    RichCardLoadingView(label: "Loading weather forecast…")
+                }
+            case "teyrin-gallery":
+                if let gallery = GalleryCardData.parse(code) {
+                    ImageGalleryCardView(card: gallery)
+                } else {
+                    RichCardLoadingView(label: "Loading photos…")
+                }
+            case "teyrin-bars":
+                if let bars = BarsCardData.parse(code) {
+                    BarsComparisonCardView(card: bars)
+                } else {
+                    RichCardLoadingView(label: "Loading comparison…")
+                }
+            default:
+                CodeView(language: language, code: code)
+            }
         case .table(let header, let rows): TableView(header: header, rows: rows)
         case .rule: Rectangle().fill(Color.line).frame(height: 1)
         }
@@ -243,5 +265,187 @@ private struct TableView: View {
 
     private func cells(_ row: [String]) -> some View {
         ForEach(row.indices, id: \.self) { Text(MarkdownBlock.inline(row[$0])).frame(maxWidth: 260, alignment: .leading) }
+    }
+}
+
+private struct RichCardLoadingView: View {
+    let label: String
+
+    var body: some View {
+        Text(label)
+            .font(.footnote)
+            .foregroundStyle(Color.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(Color.surface, in: .rect(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.line) }
+    }
+}
+
+private struct WeatherForecastCardView: View {
+    let card: WeatherCardData
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(card.location).font(.headline)
+                    Text(card.dateLabel).font(.footnote).foregroundStyle(Color.muted)
+                }
+                Spacer()
+                HStack(spacing: 8) {
+                    Image(systemName: symbol(card.hourly.first?.icon ?? "partly_cloudy"))
+                        .font(.title2)
+                        .foregroundStyle(Color.accentColor)
+                    Text(card.tempRangeC).font(.title3.bold())
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(card.summary).font(.subheadline).foregroundStyle(Color.muted)
+                if let wind = card.windSummary {
+                    Text(wind).font(.footnote).foregroundStyle(Color.muted)
+                }
+            }
+
+            Rectangle().fill(Color.line).frame(height: 1)
+
+            ScrollView(.horizontal) {
+                HStack(spacing: 10) {
+                    ForEach(card.hourly, id: \.time) { slot in
+                        VStack(spacing: 5) {
+                            Text(WeatherCardData.formatHourShort(slot.time))
+                                .font(.caption)
+                                .foregroundStyle(Color.muted)
+                            Image(systemName: symbol(slot.icon))
+                                .font(.body)
+                                .foregroundStyle(Color.accentColor)
+                            Text("\(slot.tempC)°")
+                                .font(.subheadline.weight(.semibold))
+                            Text("\(slot.rainPct)% rain")
+                                .font(.caption2)
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .frame(minWidth: 56)
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 8)
+                        .background(Color.sunken, in: .rect(cornerRadius: 12))
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+
+            if let bestWindow = card.bestWindow {
+                Text(bestWindow)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color.sunken, in: .rect(cornerRadius: 12))
+            }
+        }
+        .padding(16)
+        .background(Color.surface, in: .rect(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.line) }
+    }
+
+    private func symbol(_ kind: String) -> String {
+        switch kind.lowercased() {
+        case "sun": "sun.max.fill"
+        case "partly_cloudy": "cloud.sun.fill"
+        case "rain": "cloud.rain.fill"
+        case "storm": "cloud.bolt.rain.fill"
+        case "snow": "cloud.snow.fill"
+        case "fog": "cloud.fog.fill"
+        default: "cloud.fill"
+        }
+    }
+}
+
+private struct ImageGalleryCardView: View {
+    let card: GalleryCardData
+    private let columns = [GridItem(.flexible(), spacing: 3), GridItem(.flexible(), spacing: 3)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LazyVGrid(columns: card.images.count == 1 ? [GridItem(.flexible())] : columns, spacing: 3) {
+                ForEach(card.images) { item in
+                    let tile = AsyncImage(url: item.url) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image.resizable().scaledToFill()
+                        default:
+                            Color.sunken
+                        }
+                    }
+                    .frame(height: 118)
+                    .clipped()
+
+                    if let sourceUrl = item.sourceUrl {
+                        Link(destination: sourceUrl) { tile }
+                    } else {
+                        tile
+                    }
+                }
+            }
+            .clipShape(.rect(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.line) }
+
+            let footer = [card.title, card.images.first?.attribution].compactMap { $0 }.joined(separator: " · ")
+            if !footer.isEmpty {
+                Text(footer).font(.caption).foregroundStyle(Color.muted).lineLimit(1)
+            }
+        }
+    }
+}
+
+private struct BarsComparisonCardView: View {
+    let card: BarsCardData
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let title = card.title {
+                Text(title).font(.headline)
+            }
+            VStack(spacing: 10) {
+                ForEach(card.items) { item in
+                    HStack(spacing: 12) {
+                        Text(item.label)
+                            .font(.subheadline)
+                            .frame(width: 88, alignment: .leading)
+                            .lineLimit(1)
+                        GeometryReader { proxy in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.sunken)
+                                Capsule()
+                                    .fill(barColor(item.tone))
+                                    .frame(width: max(8, proxy.size.width * item.ratio))
+                            }
+                        }
+                        .frame(height: 8)
+                        Text(item.value)
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                    }
+                }
+            }
+            if let caption = card.caption {
+                Text(caption).font(.footnote).foregroundStyle(Color.muted)
+            }
+        }
+        .padding(16)
+        .background(Color.surface, in: .rect(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.line) }
+    }
+
+    private func barColor(_ tone: String?) -> Color {
+        switch tone?.lowercased() {
+        case "green": Color.green
+        case "amber": Color.warning
+        case "red": Color.danger
+        case "muted": Color.muted
+        default: Color.accentColor
+        }
     }
 }

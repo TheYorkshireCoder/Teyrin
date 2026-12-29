@@ -1267,7 +1267,8 @@ export class FounderDesktopRuntime {
           options?.createDuckDuckGoAdapter ?? createDuckDuckGoAdapter,
         createFirecrawlAdapter,
         createOpenRouterResearchAdapter,
-        fetchPublicResearchSource: fetchPublicResearchSourceV1,
+        fetchPublicResearchSource:
+          options?.fetchPublicResearchSource ?? fetchPublicResearchSourceV1,
         createPerplexityAdapter,
         createTavilyAdapter,
         ResearchEvidenceCache,

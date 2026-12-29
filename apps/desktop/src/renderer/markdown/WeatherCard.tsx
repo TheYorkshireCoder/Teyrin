@@ -30,7 +30,19 @@ function formatWindSummary(raw: string): string {
   return trimmed;
 }
 
+function formatHourShort(raw: string): string {
+  const match = /^(\d{1,2}):00$/u.exec(raw.trim());
+  if (!match) return raw;
+  const hour = Number.parseInt(match[1]!, 10);
+  if (!Number.isFinite(hour)) return raw;
+  if (hour === 0) return "12am";
+  if (hour < 12) return `${hour}am`;
+  if (hour === 12) return "12pm";
+  return `${hour - 12}pm`;
+}
+
 interface WeatherCardData {
+  readonly bestWindow?: string;
   readonly dateLabel: string;
   readonly hourly: readonly WeatherHourlySlot[];
   readonly location: string;
@@ -68,7 +80,7 @@ function parseWeatherCardData(raw: string): WeatherCardData | null {
       return null;
     }
     const hourly: WeatherHourlySlot[] = [];
-    for (const entry of obj["hourly"].slice(0, 6)) {
+    for (const entry of obj["hourly"].slice(0, 8)) {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
         return null;
       }
@@ -99,6 +111,9 @@ function parseWeatherCardData(raw: string): WeatherCardData | null {
     }
     if (hourly.length === 0) return null;
     return {
+      ...(typeof obj["bestWindow"] === "string" && obj["bestWindow"].trim()
+        ? { bestWindow: obj["bestWindow"].trim() }
+        : {}),
       dateLabel: obj["dateLabel"],
       hourly,
       location: obj["location"],
@@ -254,7 +269,13 @@ export const WeatherCard = memo(function WeatherCard({
   readonly code: string;
   readonly fallback: ReactNode;
 }) {
-  if (!closed) return <>{fallback}</>;
+  if (!closed) {
+    return (
+      <div className="rich-card-loading" role="status">
+        Loading weather forecast…
+      </div>
+    );
+  }
   const data = parseWeatherCardData(code);
   if (!data) return <>{fallback}</>;
   const primaryIcon = data.hourly[0]?.icon ?? "partly_cloudy";
@@ -285,7 +306,9 @@ export const WeatherCard = memo(function WeatherCard({
       <div className="weather-card__hourly" role="list">
         {data.hourly.map((slot) => (
           <div className="weather-card__slot" key={slot.time} role="listitem">
-            <span className="weather-card__slot-time">{slot.time}</span>
+            <span className="weather-card__slot-time">
+              {formatHourShort(slot.time)}
+            </span>
             <WeatherSvgIcon kind={slot.icon} size={20} />
             <span
               aria-label={`${slot.tempC} degrees Celsius`}
@@ -311,6 +334,10 @@ export const WeatherCard = memo(function WeatherCard({
           </div>
         ))}
       </div>
+
+      {data.bestWindow && (
+        <div className="weather-card__best-window">{data.bestWindow}</div>
+      )}
     </section>
   );
 });

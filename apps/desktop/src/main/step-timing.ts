@@ -17,7 +17,11 @@ export type TimedJobV1 = "chat" | "open_folder";
 export type TimedStepV1 =
   | "add_ons_ready"
   | "asked_ai"
+  | "completed"
   | "files_listed"
+  | "first_provider_event"
+  | "first_token"
+  | "first_useful_text"
   | "folder_checked"
   | "limits_loaded"
   | "mode_chosen"
@@ -30,14 +34,28 @@ export type TimedStepV1 =
   | "tools_allowed"
   | "tools_built";
 
+export interface TimedToolSummaryV1 {
+  readonly category: string;
+  readonly ms: number;
+  readonly status: "error" | "ok";
+}
+
 export interface StepTimerV1 {
-  readonly finish: () => void;
+  readonly finish: (answered?: boolean) => void;
   readonly mark: (step: TimedStepV1) => void;
+  readonly recordTool?: (
+    category: string,
+    durationMs: number,
+    status: "error" | "ok",
+  ) => void;
+  readonly resetStep?: (step: TimedStepV1) => void;
 }
 
 const UNTIMED: StepTimerV1 = {
   finish: () => undefined,
   mark: () => undefined,
+  recordTool: () => undefined,
+  resetStep: () => undefined,
 };
 
 let logDirectory: string | undefined;
@@ -78,6 +96,7 @@ export function startStepTimer(job: TimedJobV1, timed = true): StepTimerV1 {
   const since = (time: number) => Math.round(time - startedAt);
   const steps: Partial<Record<TimedStepV1, number>> = {};
   const freezes: { readonly fromMs: number; readonly ms: number }[] = [];
+  const tools: TimedToolSummaryV1[] = [];
   let lastBeat = startedAt;
   let finished = false;
   const beat = () => {
@@ -103,13 +122,27 @@ export function startStepTimer(job: TimedJobV1, timed = true): StepTimerV1 {
       job,
       schemaVersion: 1,
       steps,
+      ...(tools.length > 0 ? { tools } : {}),
       totalMs: since(performance.now()),
     });
   };
   return {
-    finish: () => finish(true),
+    finish: (answered = true) => finish(answered),
     mark: (step) => {
       if (!finished) steps[step] ??= since(performance.now());
+    },
+    recordTool: (category, durationMs, status) => {
+      if (finished || tools.length >= 25) return;
+      const safeCategory = category.replace(/[^a-z0-9._-]/giu, "").slice(0, 32);
+      if (!safeCategory) return;
+      tools.push({
+        category: safeCategory,
+        ms: Math.max(0, Math.round(durationMs)),
+        status,
+      });
+    },
+    resetStep: (step) => {
+      if (!finished) delete steps[step];
     },
   };
 }

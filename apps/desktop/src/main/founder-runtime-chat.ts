@@ -109,8 +109,19 @@ import {
   rtSaveExtendedChatRunMetadata,
 } from "./founder-runtime-executions.js";
 import {
+  extractPlaceGallerySubjectV1,
+  fetchPublicPlaceGalleryV1,
+} from "./place-images.js";
+import {
+  extractValidatedRichCardsFromToolOutput,
+  mergeValidatedRichCardsIntoReply,
+  type ValidatedRichCardV1,
+} from "./rich-answer-cards.js";
+import {
   AsyncEventQueue,
   applyHouseAnswerStyleAndLocalMemoryGuard,
+  classifyPersonalChatContextV1,
+  isEverydayPersonalOutingOrLifePrompt,
   assertFounderChatInput,
   createEphemeralLoopPersistence,
   formatCodingVerificationNotice,
@@ -1285,6 +1296,24 @@ async function* streamTimedChat(
   }
   timing.mark("older_runs_checked");
   const maxResultBytes = loopRunStore.limits.maxResultBytesPerCall;
+  const hasConfidentialNonImageFile = conversationFiles.some(
+    (file) =>
+      file.classification === "confidential" ||
+      file.classification === "restricted",
+  );
+  const effectiveImageClassification = highestDataClassification([
+    runClassification,
+    ...attachedImages.map((image) => image.classification),
+  ]);
+  const allowPublicWebForAttachedImage =
+    attachedImages.length > 0 &&
+    effectiveImageClassification === "confidential" &&
+    !hasConfidentialNonImageFile &&
+    inputClassification.classification !== "confidential" &&
+    inputClassification.classification !== "restricted" &&
+    !isPrivate &&
+    !persistedGoogleIsolated &&
+    !googleWorkspaceRoutingRequired;
   const webSession =
     persistedGoogleIsolated ||
     privacyMode === "vault" ||
@@ -1298,7 +1327,7 @@ async function* streamTimedChat(
           taskId,
           options?.confirmWebQuery,
           options?.allowAutomaticWebSearch === true,
-          codingSessionActive,
+          codingSessionActive || allowPublicWebForAttachedImage,
           options?.scheduledReadOnly !== true,
         );
   // Tools are offered only when a tool-capable route exists for this data;
@@ -1405,6 +1434,41 @@ async function* streamTimedChat(
   const conversationId = resolvedConversationId;
   const capturedMemorySaved: FounderStateModule.PersistedMemorySavedV1[] = [];
   const capturedMemoryUsed: FounderStateModule.PersistedMemoryUsedV1[] = [];
+  const capturedRichCards: ValidatedRichCardV1[] = [];
+  const capturedWebSearchEvidence: {
+    readonly content?: string;
+    readonly query: string;
+  }[] = [];
+  let placeGalleryPromise: Promise<ValidatedRichCardV1 | undefined> | undefined;
+  const maybeStartPlaceGalleryLookup = () => {
+    if (placeGalleryPromise) return;
+    if (
+      isPrivate ||
+      codingSessionActive ||
+      Boolean(activeCodeWorkspace) ||
+      turnState.googleWorkspaceIsolated
+    ) {
+      return;
+    }
+    const personalKind = classifyPersonalChatContextV1(
+      chat.prompt,
+      recentTurnMessages,
+      {
+        activeCodeWorkspace: Boolean(activeCodeWorkspace),
+        codingSessionActive,
+        hasAttachedImages: attachedImages.length > 0,
+      },
+    );
+    if (personalKind !== "everyday_life") return;
+    const subject = extractPlaceGallerySubjectV1({
+      prompt: chat.prompt,
+      webSearchEvidence: capturedWebSearchEvidence,
+    });
+    if (!subject) return;
+    placeGalleryPromise = fetchPublicPlaceGalleryV1(subject, {
+      ...(options?.signal ? { signal: options.signal } : {}),
+    }).catch(() => undefined);
+  };
   turnState.hasSeenUntrustedToolOutput =
     conversationFiles.length > 0 || attachedImages.length > 0;
   const pendingMemoryEvents: {
@@ -1662,6 +1726,38 @@ async function* streamTimedChat(
           context.result.content,
           800,
         );
+        timing.recordTool?.(
+          context.toolName,
+          context.durationMs,
+          context.status === "error" ? "error" : "ok",
+        );
+        if (
+          context.status === "success" &&
+          (context.toolName === "weather.forecast" ||
+            context.toolName === "web.search")
+        ) {
+          for (const card of extractValidatedRichCardsFromToolOutput(
+            context.result.content,
+          )) {
+            if (
+              !capturedRichCards.some(
+                (existing) => existing.dedupeKey === card.dedupeKey,
+              )
+            ) {
+              capturedRichCards.push(card);
+            }
+          }
+          if (
+            context.toolName === "web.search" &&
+            typeof context.argumentsValue?.["query"] === "string"
+          ) {
+            capturedWebSearchEvidence.push({
+              content: context.result.content.slice(0, 4_000),
+              query: context.argumentsValue["query"],
+            });
+          }
+          maybeStartPlaceGalleryLookup();
+        }
         const completedStep: FounderStateModule.PersistedToolStepV1 = {
           ...(argsPreview ? { argsPreview } : {}),
           durationMs: Math.max(0, Math.round(context.durationMs)),
@@ -1969,8 +2065,12 @@ async function* streamTimedChat(
             (await ctx.state.localEmbedder.embedOne(text)).vector,
           loadMemoryWithEmbeddings: () =>
             rtLoadRelevanceGatedMemoryForTurn(ctx, {
+              activeCodeWorkspace: Boolean(activeCodeWorkspace),
               allowLocalOnly: allowLocalOnlyMemories,
+              codingSessionActive,
+              hasAttachedImages: attachedImages.length > 0,
               prompt: chat.prompt,
+              recentMessages: recentTurnMessages,
             }),
           onMemoryUsed: (used) => {
             capturedMemoryUsed.length = 0;
@@ -2175,8 +2275,20 @@ async function* streamTimedChat(
           policy.limits.maxPromptTokens,
           streamOptions?.maxPromptTokens ?? policy.limits.maxPromptTokens,
         );
+        const everydayPersonalChat =
+          !codingSessionActive &&
+          !activeCodeWorkspace &&
+          !heavyWorkflow &&
+          !reviewOnly &&
+          !googleIsolatedAtEgress &&
+          isEverydayPersonalOutingOrLifePrompt(
+            chat.prompt,
+            recentTurnMessages,
+            { hasAttachedImages: attachedImages.length > 0 },
+          );
         let preparedRequest = sanitizeProviderToolResultMessages(
           applyHouseAnswerStyleAndLocalMemoryGuard(egressRequest, {
+            everydayPersonalChat,
             isLocalProvider:
               effectiveStreamProvider.policy.endpointProfile.dataHandling
                 .local === true,
@@ -2388,7 +2500,7 @@ async function* streamTimedChat(
             apiKey,
             { ...effectiveStreamOptions, onToolDraft: reportToolDraft },
           )) {
-            timing.finish();
+            timing.mark("first_provider_event");
             if (event.type === "response.tool_call.started") {
               draftedTool = { characters: 0, name: event.name };
               reportToolDraft(draftedTool);
@@ -3380,6 +3492,7 @@ async function* streamTimedChat(
     memoryEventSink.push(queuedMemory);
   }
   let streamedResponseText = "";
+  let completedNormally = false;
   const producer = (async () => {
     try {
       while (!consumerClosed) {
@@ -3389,11 +3502,24 @@ async function* streamTimedChat(
         observedLoopRequestId ??= event.requestId;
         if (event.type === "chat.response_reset") {
           streamedResponseText = "";
+          timing.resetStep?.("first_useful_text");
         } else if (
           event.type === "chat.delta" &&
           typeof event.content === "string"
         ) {
+          if (streamedResponseText.length === 0 && event.content.trim()) {
+            timing.mark("first_token");
+          }
           streamedResponseText += event.content;
+          const proseOnly = streamedResponseText
+            .replace(
+              /```(?:teyrin-weather|teyrin-gallery|teyrin-bars)[\s\S]*?(?:```|$)/gu,
+              "",
+            )
+            .trim();
+          if (proseOnly.length >= 24) {
+            timing.mark("first_useful_text");
+          }
         }
         if (event.type === "chat.routed" && event.route) {
           capturedRoute = {
@@ -3784,17 +3910,48 @@ async function* streamTimedChat(
               }
             }
           }
+          if (placeGalleryPromise) {
+            const galleryCard = await Promise.race([
+              placeGalleryPromise,
+              new Promise<undefined>((resolve) =>
+                setTimeout(() => resolve(undefined), 350),
+              ),
+            ]);
+            if (
+              galleryCard &&
+              !capturedRichCards.some(
+                (existing) => existing.kind === "teyrin-gallery",
+              )
+            ) {
+              capturedRichCards.push(galleryCard);
+            }
+          }
+          completedNormally = true;
+          timing.mark("completed");
+          timing.finish(true);
           const rawCompletedContent =
             typeof event.content === "string" ? event.content : undefined;
+          const candidateStreamContent =
+            rawCompletedContent ??
+            (streamedResponseText.trim().length > 0
+              ? streamedResponseText
+              : undefined);
+          const needsRichCardPass =
+            capturedRichCards.length > 0 ||
+            (candidateStreamContent !== undefined &&
+              /```(?:teyrin-weather|teyrin-gallery)\b/u.test(
+                candidateStreamContent,
+              ));
           const cleanedBaseContent =
             rawCompletedContent !== undefined
               ? ctx.state.sanitizeCliAssistantText(rawCompletedContent) ||
                 rawCompletedContent
-              : verificationStatus === "needs_verification" &&
+              : (verificationStatus === "needs_verification" ||
+                    needsRichCardPass) &&
                   streamedResponseText.trim().length > 0
                 ? streamedResponseText
                 : undefined;
-          const cleanedCompletedContent =
+          const contentWithVerification =
             cleanedBaseContent !== undefined
               ? verificationNotice
                 ? appendVerificationDisclosure(
@@ -3806,6 +3963,77 @@ async function* streamTimedChat(
                   verificationNotice
                 ? verificationNotice
                 : undefined;
+          const cleanedCompletedContent =
+            contentWithVerification !== undefined && needsRichCardPass
+              ? mergeValidatedRichCardsIntoReply(
+                  contentWithVerification,
+                  capturedRichCards,
+                )
+              : contentWithVerification;
+          if (
+            needsRichCardPass &&
+            cleanedCompletedContent !== undefined &&
+            runtime.lastAssistantEventId
+          ) {
+            const targetAssistantEventId = runtime.lastAssistantEventId;
+            if (!isPrivate) {
+              try {
+                const persistedConversation =
+                  ctx.state.founderState.loadConversation(conversationId);
+                const projectedAssistant = persistedConversation
+                  .project(ctx.state.session.scope, conversationId)
+                  .find((entry) => entry.eventId === targetAssistantEventId);
+                if (projectedAssistant) {
+                  const mergedPersisted = mergeValidatedRichCardsIntoReply(
+                    projectedAssistant.message.content,
+                    capturedRichCards,
+                  );
+                  if (mergedPersisted !== projectedAssistant.message.content) {
+                    persistedConversation.correctMessage(
+                      ctx.state.session.scope,
+                      conversationId,
+                      projectedAssistant.eventId,
+                      {
+                        ...projectedAssistant.message,
+                        content: mergedPersisted,
+                      },
+                      "Attach validated rich answer cards",
+                    );
+                    ctx.state.founderState.saveConversation(
+                      persistedConversation,
+                      conversationId,
+                    );
+                  }
+                }
+              } catch (error) {
+                console.warn(
+                  `[chat-run] rich answer cards not persisted (${backgroundErrorName(error)})`,
+                );
+              }
+            } else if (ephemeralPersistence) {
+              const projectedAssistant = ephemeralPersistence.conversation
+                .project(ctx.state.session.scope, conversationId)
+                .find((entry) => entry.eventId === targetAssistantEventId);
+              if (projectedAssistant) {
+                const mergedPersisted = mergeValidatedRichCardsIntoReply(
+                  projectedAssistant.message.content,
+                  capturedRichCards,
+                );
+                if (mergedPersisted !== projectedAssistant.message.content) {
+                  ephemeralPersistence.conversation.correctMessage(
+                    ctx.state.session.scope,
+                    conversationId,
+                    projectedAssistant.eventId,
+                    {
+                      ...projectedAssistant.message,
+                      content: mergedPersisted,
+                    },
+                    "Attach validated rich answer cards",
+                  );
+                }
+              }
+            }
+          }
           queue.push({
             ...event,
             ...(cleanedCompletedContent !== undefined
@@ -3977,6 +4205,7 @@ async function* streamTimedChat(
       persistRunUsageCheckpoint();
     }
     ctx.state.usageLog.releaseInFlight(requestId);
+    timing.finish(completedNormally);
   }
   if (escalationTriggered && !options?.signal?.aborted) {
     const handoffRequestId = observedLoopRequestId ?? requestId;

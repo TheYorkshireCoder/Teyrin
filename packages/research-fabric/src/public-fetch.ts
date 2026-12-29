@@ -316,79 +316,49 @@ export function extractReadablePublicTextV1(
   };
 }
 
-function extractBalancedTagInnerHtmlV1(
-  html: string,
-  tagName: string,
-  openMatchEnd: number,
-): string {
-  const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const tokenPattern = new RegExp(`<(\\/?)${escapedTag}\\b([^>]*)>`, "giu");
-  tokenPattern.lastIndex = openMatchEnd;
-  let depth = 1;
-  let match: RegExpExecArray | null;
-  while ((match = tokenPattern.exec(html)) !== null) {
-    const isClosing = match[1] === "/";
-    const attrs = match[2] ?? "";
-    const isSelfClosing = !isClosing && /\/\s*$/u.test(attrs);
-    if (isSelfClosing) continue;
-    if (isClosing) {
-      depth -= 1;
-      if (depth === 0) {
-        return html.slice(openMatchEnd, match.index);
-      }
-    } else {
-      depth += 1;
-    }
-  }
-  return html.slice(openMatchEnd);
-}
+const RAW_SKIP_TAGS_V1 = new Set(["script", "style", "noscript", "template"]);
 
-function extractRoleMainFragmentV1(html: string): string | undefined {
-  const openMatch =
-    /<([a-z][a-z0-9-]*)\b[^>]*\brole\s*=\s*(?:"main"|'main'|main(?=[\s>/]))[^>]*>/iu.exec(
-      html,
-    );
-  if (!openMatch?.[1]) return undefined;
-  if (/\/\s*>$/u.test(openMatch[0])) return undefined;
-  const openEnd = (openMatch.index ?? 0) + openMatch[0].length;
-  return extractBalancedTagInnerHtmlV1(html, openMatch[1], openEnd);
-}
+const SUBTREE_SKIP_TAGS_V1 = new Set([
+  "svg",
+  "canvas",
+  "iframe",
+  "object",
+  "embed",
+  "form",
+  "nav",
+  "footer",
+  "header",
+  "aside",
+]);
 
-function readableHtmlTextV1(source: string): string {
-  let html = source.replace(/<!--[\s\S]*?-->/gu, " ");
-  for (let pass = 0; pass < 4; pass += 1) {
-    const stripped = html
-      .replace(
-        /<(script|style|noscript|template|svg|canvas|iframe|object|embed|form|nav|footer|header|aside)\b[^>]*>[\s\S]*?<\/\1>/giu,
-        " ",
-      )
-      .replace(
-        /<(div|section)\b[^>]*(?:cookie|consent|gdpr)[^>]*>[\s\S]*?<\/\1>/giu,
-        " ",
-      );
-    if (stripped === html) break;
-    html = stripped;
-  }
-  const preferred =
-    html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/iu)?.[1] ??
-    extractRoleMainFragmentV1(html);
-  const preferredText = preferred ? htmlFragmentToTextV1(preferred) : "";
-  if (preferredText) return preferredText;
-  return htmlFragmentToTextV1(html);
-}
+const BLOCK_BREAK_TAGS_V1 = new Set([
+  "br",
+  "hr",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "p",
+  "li",
+  "blockquote",
+  "pre",
+  "tr",
+  "td",
+  "th",
+  "div",
+  "section",
+  "article",
+  "main",
+]);
 
-function htmlFragmentToTextV1(fragment: string): string {
-  const withBreaks = fragment
-    .replace(/<(br|hr)\b[^>]*>/giu, "\n")
-    .replace(
-      /<\/(h[1-6]|p|li|blockquote|pre|tr|td|th|div|section|article|main)>/giu,
-      "\n",
-    )
-    .replace(
-      /<(h[1-6]|p|li|blockquote|pre|tr|td|th|div|section|article|main)\b[^>]*>/giu,
-      "\n",
-    );
-  const plain = decodeHtmlEntitiesV1(withBreaks.replace(/<[^>]*>/gu, " "));
+const COOKIE_BANNER_ATTR_RE_V1 = /(?:cookie|consent|gdpr)/iu;
+const ROLE_MAIN_ATTR_RE_V1 =
+  /\brole\s*=\s*(?:"main"|'main'|main(?=[\s>/]|$))/iu;
+
+function normalizeExtractedLinesV1(rawText: string): string {
+  const plain = decodeHtmlEntitiesV1(rawText);
   const lines = plain
     .split(/\r?\n/gu)
     .map((line) => line.replace(/\s+/gu, " ").trim())
@@ -402,6 +372,183 @@ function htmlFragmentToTextV1(fragment: string): string {
     })
     .join("\n")
     .trim();
+}
+
+/**
+ * Single-pass O(n) HTML-to-readable-text extractor. Avoids backtracking
+ * regular expressions so malformed or adversarial HTML (such as megabytes of
+ * unclosed `<div `, `<script `, or `<!--`) completes in milliseconds.
+ */
+function readableHtmlTextV1(source: string): string {
+  const len = source.length;
+  const lower = source.toLowerCase();
+  const fullChunks: string[] = [];
+  const mainChunks: string[] = [];
+  const skipStack: string[] = [];
+  let mainTag: string | undefined;
+  let mainDepth = 0;
+  let capturedMain = false;
+
+  const emit = (text: string) => {
+    if (!text) return;
+    fullChunks.push(text);
+    if (mainDepth > 0 && !capturedMain) {
+      mainChunks.push(text);
+    }
+  };
+
+  let i = 0;
+  while (i < len) {
+    const ch = source.charCodeAt(i);
+    if (ch !== 60 /* '<' */) {
+      const nextLt = source.indexOf("<", i + 1);
+      const end = nextLt === -1 ? len : nextLt;
+      if (skipStack.length === 0) {
+        emit(source.slice(i, end));
+      }
+      i = end;
+      continue;
+    }
+
+    // HTML comment: `<!-- ... -->` (unclosed comment runs to EOF in O(1))
+    if (source.startsWith("<!--", i)) {
+      const commentEnd = source.indexOf("-->", i + 4);
+      if (commentEnd === -1) break;
+      if (skipStack.length === 0) emit(" ");
+      i = commentEnd + 3;
+      continue;
+    }
+
+    const gt = source.indexOf(">", i + 1);
+    if (gt === -1) {
+      // Unclosed tag runs to EOF without quadratic rescanning.
+      break;
+    }
+
+    const inner = source.slice(i + 1, gt);
+    const trimmedInner = inner.trim();
+    if (
+      !trimmedInner ||
+      trimmedInner.startsWith("!") ||
+      trimmedInner.startsWith("?")
+    ) {
+      i = gt + 1;
+      continue;
+    }
+
+    const isClosing = trimmedInner.startsWith("/");
+    const nameStart = isClosing ? 1 : 0;
+    let nameEnd = nameStart;
+    while (nameEnd < trimmedInner.length) {
+      const code = trimmedInner.charCodeAt(nameEnd);
+      const isNameChar =
+        (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122) ||
+        (code >= 48 && code <= 57) ||
+        code === 45;
+      if (!isNameChar) break;
+      nameEnd += 1;
+    }
+    const tagName = trimmedInner.slice(nameStart, nameEnd).toLowerCase();
+    if (!tagName) {
+      i = gt + 1;
+      continue;
+    }
+    const attrs = trimmedInner.slice(nameEnd);
+    const selfClosing = !isClosing && trimmedInner.endsWith("/");
+
+    if (isClosing) {
+      if (skipStack.length > 0) {
+        for (let s = skipStack.length - 1; s >= 0; s -= 1) {
+          if (skipStack[s] === tagName) {
+            skipStack.length = s;
+            break;
+          }
+        }
+      } else {
+        if (BLOCK_BREAK_TAGS_V1.has(tagName)) {
+          emit("\n");
+        } else {
+          emit(" ");
+        }
+        if (mainDepth > 0 && tagName === mainTag) {
+          mainDepth -= 1;
+          if (mainDepth === 0) {
+            capturedMain = true;
+          }
+        }
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    // Raw text skip tags (`<script>`, `<style>`, `<noscript>`, `<template>`):
+    // jump straight to matching closing tag in O(n).
+    if (RAW_SKIP_TAGS_V1.has(tagName)) {
+      if (selfClosing) {
+        i = gt + 1;
+        continue;
+      }
+      const closeNeedle = `</${tagName}`;
+      const closeIdx = lower.indexOf(closeNeedle, gt + 1);
+      if (closeIdx === -1) break;
+      const closeGt = source.indexOf(">", closeIdx + closeNeedle.length);
+      if (closeGt === -1) break;
+      if (skipStack.length === 0) emit(" ");
+      i = closeGt + 1;
+      continue;
+    }
+
+    if (skipStack.length > 0) {
+      if (
+        !selfClosing &&
+        (SUBTREE_SKIP_TAGS_V1.has(tagName) ||
+          ((tagName === "div" || tagName === "section") &&
+            skipStack[skipStack.length - 1] === tagName))
+      ) {
+        skipStack.push(tagName);
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    const isCookieBanner =
+      (tagName === "div" || tagName === "section") &&
+      COOKIE_BANNER_ATTR_RE_V1.test(attrs);
+    if (SUBTREE_SKIP_TAGS_V1.has(tagName) || isCookieBanner) {
+      emit(" ");
+      if (!selfClosing) {
+        skipStack.push(tagName);
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    if (!selfClosing) {
+      if (mainDepth > 0 && tagName === mainTag) {
+        mainDepth += 1;
+      } else if (
+        !capturedMain &&
+        mainDepth === 0 &&
+        (tagName === "main" || ROLE_MAIN_ATTR_RE_V1.test(attrs))
+      ) {
+        mainTag = tagName;
+        mainDepth = 1;
+      }
+    }
+
+    if (BLOCK_BREAK_TAGS_V1.has(tagName)) {
+      emit("\n");
+    } else {
+      emit(" ");
+    }
+    i = gt + 1;
+  }
+
+  const preferredText =
+    mainChunks.length > 0 ? normalizeExtractedLinesV1(mainChunks.join("")) : "";
+  if (preferredText) return preferredText;
+  return normalizeExtractedLinesV1(fullChunks.join(""));
 }
 
 function normaliseJsonTextV1(source: string): string {

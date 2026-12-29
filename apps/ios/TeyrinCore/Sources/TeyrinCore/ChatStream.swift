@@ -91,7 +91,7 @@ public enum ActivityText {
     }
 
     private enum Kind {
-        case read, search, edit, delete, move, command, git, webSearch, webPage, screen, other
+        case read, search, edit, delete, move, command, git, weather, webSearch, webPage, screen, other
 
         init(_ name: String) {
             self = switch name {
@@ -101,9 +101,11 @@ public enum ActivityText {
             case "code.delete": .delete
             case "code.move": .move
             case "code.run", "code.test", "code.process_start": .command
+            case "weather.forecast": .weather
             case "web.search": .webSearch
             case "web.fetch": .webPage
             case _ where name.hasPrefix("git."): .git
+            case _ where name.hasPrefix("weather."): .weather
             case _ where name.hasPrefix("browser."): .webPage
             case _ where name.hasPrefix("computer."): .screen
             default: .other
@@ -120,6 +122,7 @@ public enum ActivityText {
             case .move: "moved \(counted(files, "file"))"
             case .command: "ran \(counted(total, "command"))"
             case .git: "took \(counted(total, "Git step"))"
+            case .weather: "checked the weather"
             case .webSearch: total == 1 ? "searched the web" : "searched the web \(total) times"
             case .webPage: "took \(counted(total, "browser step"))"
             case .screen: "took \(counted(total, "step")) on your computer"

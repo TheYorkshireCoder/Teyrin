@@ -199,3 +199,51 @@ test("CompanionAuthStoreV1 issues QR pairing, enforces expiry/single-use/lockout
     await rm(tempDir, { force: true, maxRetries: 5, recursive: true });
   }
 });
+
+test("Deep review Finding 10: a single failed unlock preserves the encrypted paired-phone file on disk", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "teyrin-comp-unlock-"));
+  const vaultPath = join(tempDir, "companion-devices.enc");
+  const codec = xorCodec();
+  try {
+    const store = await CompanionAuthStoreV1.create({
+      vaultPath,
+      ...codec,
+    });
+    const pairing = store.issuePairingSession(
+      "https://teyrin-host.example.ts.net",
+      "teyrin-host",
+    );
+    const paired = await store.exchangePairingCode({
+      appVersion: "1.5.10",
+      deviceName: "Pixel 9",
+      pairingCode: pairing.payload.pairingCode,
+      platform: "android",
+    });
+    assert.ok(store.authenticateBearer(`Bearer ${paired.accessToken}`));
+
+    // Simulate one transient keychain lock / decryption failure:
+    await assert.rejects(
+      () =>
+        CompanionAuthStoreV1.create({
+          decrypt: () => {
+            throw new Error("Keychain is temporarily locked");
+          },
+          encrypt: codec.encrypt,
+          vaultPath,
+        }),
+      /Could not unlock paired phone store/u,
+    );
+
+    // Next reopen with working keychain MUST still have the paired phone intact:
+    const recovered = await CompanionAuthStoreV1.create({
+      vaultPath,
+      ...codec,
+    });
+    assert.equal(
+      recovered.authenticateBearer(`Bearer ${paired.accessToken}`)?.deviceId,
+      paired.deviceId,
+    );
+  } finally {
+    await rm(tempDir, { force: true, maxRetries: 5, recursive: true });
+  }
+});

@@ -320,6 +320,7 @@ export interface FounderDesktopRuntimeCreateOptions {
   readonly createBoundedProviderAdapter?: typeof ModelFabricModule.createBoundedProviderAdapter;
   readonly createCodeSandbox?: typeof createCodeSandbox;
   readonly createDuckDuckGoAdapter?: typeof ResearchFabricModule.createDuckDuckGoAdapter;
+  readonly fetchPublicResearchSource?: typeof ResearchFabricModule.fetchPublicResearchSourceV1;
   readonly createLocalCliAdapter?: typeof ModelFabricModule.createLocalCliAdapter;
   readonly createNativeCliProviderAdapter?: typeof ModelFabricModule.createNativeCliProviderAdapter;
   readonly detectLocalClis?: () => Promise<

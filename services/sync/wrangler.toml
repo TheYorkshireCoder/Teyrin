@@ -1,0 +1,24 @@
+# Zero-knowledge end-to-end encrypted sync, backups & 24/7 cloud automations.
+name = "teyrin-sync"
+main = "dist/worker.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+send_metrics = false
+routes = [{ pattern = "sync.teyrin.app", custom_domain = true }]
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+# Privacy: never collect request logs or bodies.
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "teyrin-sync"
+database_id = "d81a17a8-3b23-4b1f-955f-cf93ab3fcec2"
+
+# Set with `wrangler secret put LICENCE_PUBLIC_KEY`:
+# Ed25519 SPKI public key PEM matching teyrin-billing.

@@ -417,6 +417,15 @@ export function createOpenRouterResearchAdapter(
  */
 export interface BuiltInSearchOptions {
   /**
+   * Optional Teyrin Cloud hosted commercial search endpoint (`/v1/search`)
+   * with request-scoped signed licence / free-pass bearer token. Tried first
+   * when supplied, with automatic fallback to Exa / DuckDuckGo / Wikipedia.
+   */
+  readonly cloudSearch?: {
+    readonly bearerToken: string;
+    readonly serviceUrl: string;
+  };
+  /**
    * Enable process-wide cooldowns after rate limits or bot challenges.
    * Defaults to true when using the real global `fetch`, and false for
    * injected mock `fetch` implementations so unit tests stay isolated.
@@ -429,10 +438,13 @@ export interface BuiltInSearchOptions {
   readonly wikipediaBackup?: boolean;
 }
 
-type BuiltInSearchEngineId = "duckduckgo_html" | "exa";
+type BuiltInSearchEngineId = "duckduckgo_html" | "exa" | "teyrin_cloud";
 
+const TEYRIN_CLOUD_UNAVAILABLE_COOLDOWN_MS = 10 * 60_000;
 const EXA_RATE_LIMIT_COOLDOWN_MS = 10 * 60_000;
 const DUCKDUCKGO_BOT_COOLDOWN_MS = 5 * 60_000;
+const TEYRIN_CLOUD_COOLDOWN_ERROR_RE =
+  /\b(?:401|403|404|429|503)\b|unconfigured|rate limit/iu;
 const EXA_COOLDOWN_ERROR_RE = /\b429\b|rate limit/iu;
 const DUCKDUCKGO_COOLDOWN_ERROR_RE =
   /\b202\b|\b429\b|bot-challenge|bot challenge|captcha/iu;
@@ -458,7 +470,12 @@ function withBuiltInCooldown(
     async *execute(request, credentials, options) {
       const until = builtInEngineCooldownUntil.get(engine) ?? 0;
       if (Date.now() < until) {
-        const label = engine === "exa" ? "Exa free search" : "DuckDuckGo";
+        const label =
+          engine === "teyrin_cloud"
+            ? "Teyrin Cloud search"
+            : engine === "exa"
+              ? "Exa free search"
+              : "DuckDuckGo";
         throw new ResearchProviderError(
           `${label} is temporarily in cooldown after rate limiting.`,
           "provider",
@@ -481,6 +498,64 @@ function withBuiltInCooldown(
 }
 
 /**
+ * Teyrin Cloud hosted commercial web search (`/v1/search` on billing.teyrin.app),
+ * authenticated with the signed Teyrin licence or free-pass bearer token.
+ */
+export function createTeyrinCloudSearchAdapter(
+  serviceUrl: string,
+  fetchImplementation: FetchImplementation = fetch,
+  limits: ResearchLimits = DEFAULT_RESEARCH_LIMITS,
+): ResearchProviderAdapter {
+  assertResearchLimits(limits);
+  const endpoint = new URL("/v1/search", serviceUrl).toString();
+  return createAdapter({
+    fetchImplementation,
+    id: "duckduckgo",
+    kind: "duckduckgo",
+    limits,
+    normalise: (payload) => {
+      const record = asRecord(payload);
+      const rawResults = Array.isArray(record.results) ? record.results : [];
+      return rawResults
+        .map((entry, index): ResearchSourceInput | undefined => {
+          const item = asRecord(entry);
+          const url = typeof item.url === "string" ? item.url.trim() : "";
+          const snippet =
+            typeof item.snippet === "string" ? item.snippet.trim() : "";
+          const title =
+            typeof item.title === "string" ? item.title.trim() : url;
+          if (!url || !snippet) return undefined;
+          return {
+            content: snippet,
+            score: scoreAt(index),
+            title,
+            url,
+          };
+        })
+        .filter((item): item is ResearchSourceInput => item !== undefined);
+    },
+    requestBody: (request, apiKey) => ({
+      body: JSON.stringify({
+        ...(request.domains && request.domains.length > 0
+          ? { domains: request.domains }
+          : {}),
+        maxResults: Math.max(1, Math.min(8, limits.maxResults)),
+        query: request.query.trim().slice(0, 500),
+        ...(request.recencyDays !== undefined
+          ? { recencyDays: request.recencyDays }
+          : {}),
+      }),
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      url: endpoint,
+    }),
+    requireApiKey: true,
+  });
+}
+
+/**
  * The built-in, zero-key web search: Exa's free hosted search, then
  * DuckDuckGo, then (unless turned off) Wikipedia.
  */
@@ -492,7 +567,7 @@ export function createDuckDuckGoAdapter(
   assertResearchLimits(limits);
   const enableCooldown =
     options.enableCooldown ?? fetchImplementation === fetch;
-  const search = withSearchBackup(
+  const freeSearch = withSearchBackup(
     withBuiltInCooldown(
       "exa",
       EXA_RATE_LIMIT_COOLDOWN_MS,
@@ -508,6 +583,35 @@ export function createDuckDuckGoAdapter(
       enableCooldown,
     ),
   );
+  const cloudCfg = options.cloudSearch;
+  const search =
+    cloudCfg &&
+    cloudCfg.serviceUrl.startsWith("https://") &&
+    cloudCfg.bearerToken.trim().length > 0
+      ? withSearchBackup(
+          withBuiltInCooldown(
+            "teyrin_cloud",
+            TEYRIN_CLOUD_UNAVAILABLE_COOLDOWN_MS,
+            TEYRIN_CLOUD_COOLDOWN_ERROR_RE,
+            {
+              id: "duckduckgo",
+              kind: "duckduckgo",
+              execute: (request, _credentials, execOptions) =>
+                createTeyrinCloudSearchAdapter(
+                  cloudCfg.serviceUrl,
+                  fetchImplementation,
+                  limits,
+                ).execute(
+                  request,
+                  { apiKey: cloudCfg.bearerToken },
+                  execOptions,
+                ),
+            },
+            enableCooldown,
+          ),
+          freeSearch,
+        )
+      : freeSearch;
   return options.wikipediaBackup === false
     ? search
     : withWikipediaBackup(

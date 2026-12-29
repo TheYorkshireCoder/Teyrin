@@ -89,6 +89,68 @@ export function inferCanonicalMemorySlot(text: string): {
       ),
     };
   }
+  const secondPersonStay = normalized
+    .match(
+      /^you are (?:currently )?staying\s+(?:in|near|at)\s+(.{2,80})$/iu,
+    )?.[1]
+    ?.trim();
+  if (secondPersonStay) {
+    return {
+      category: "fact",
+      object: secondPersonStay,
+      predicate: "user.profile.current_stay",
+    };
+  }
+  if (
+    /^(?:my|your)\s+(?:daughters?|sons?|children|kids?)\s+(?:are|is)\b/iu.test(
+      normalized,
+    ) &&
+    /\b(?:dog|puppy|cat|pet)\s+(?:is|are)\b/iu.test(normalized)
+  ) {
+    return {
+      category: "fact",
+      object: trimmed,
+      predicate: "user.family.household",
+    };
+  }
+  if (
+    /^(?:(?:my|your)\s+(?:daughters?|sons?|children|kids?)\s+(?:are|is)|(?:i|you)\s+have\s+(?:a\s+|two\s+|three\s+|\d+\s+)?(?:daughters?|sons?|children|kids?)\b)/iu.test(
+      normalized,
+    )
+  ) {
+    return {
+      category: "fact",
+      object: trimmed,
+      predicate: "user.family.children",
+    };
+  }
+  const petSpeciesMatch = normalized.match(
+    /^(?:(?:my|your)\s+(dog|puppy|cat|rabbit|hamster|bird|horse|pet)\s+(?:is|are)\b|(?:i|you)\s+have\s+a\s+(dog|puppy|cat|rabbit|hamster|bird|horse|pet)\b)/iu,
+  );
+  if (petSpeciesMatch) {
+    const rawSpecies = (
+      petSpeciesMatch[1] ??
+      petSpeciesMatch[2] ??
+      "pet"
+    ).toLowerCase();
+    const species = rawSpecies === "puppy" ? "dog" : rawSpecies;
+    return {
+      category: "fact",
+      object: trimmed,
+      predicate: `user.family.pet.${species}`,
+    };
+  }
+  if (
+    /^(?:(?:my|your)\s+(?:wife|husband|spouse|partner)\s+(?:is|are)\b|(?:i\s+am|you\s+are)\s+married\s+to\b)/iu.test(
+      normalized,
+    )
+  ) {
+    return {
+      category: "fact",
+      object: trimmed,
+      predicate: "user.family.partner",
+    };
+  }
 
   return {
     category: "fact",

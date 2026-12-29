@@ -93,6 +93,7 @@ export class CompanionAuthStoreV1 {
   ): Promise<CompanionAuthStoreV1> {
     const protocol = await import("@teyrin/companion-protocol");
     let vault: CompanionVaultPayloadV1 | undefined;
+    let fileMissing = false;
     try {
       const ciphertext = await readFile(options.vaultPath);
       const plaintext = options.decrypt(ciphertext).toString("utf8");
@@ -108,9 +109,30 @@ export class CompanionAuthStoreV1 {
           hostSalt: parsed.hostSalt,
           devices: parsed.devices.filter(isStoredDevice),
         };
+      } else {
+        throw new Error("Paired phone store format is invalid.");
       }
-    } catch {
-      // Fresh profile or unreadable vault creates a new clean device store.
+    } catch (error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        (error as { code?: unknown }).code === "ENOENT"
+      ) {
+        fileMissing = true;
+      } else {
+        // Never overwrite an existing paired-phone store on a temporary
+        // keychain lock or decryption/read failure; leave it intact on disk so
+        // the next attempt recovers all paired phones cleanly.
+        const detail =
+          error instanceof Error && error.message
+            ? error.message
+            : "Keychain or disk unlock failed.";
+        throw new Error(
+          `Could not unlock paired phone store without risking data loss: ${detail}`,
+          { cause: error },
+        );
+      }
     }
     const store = new CompanionAuthStoreV1(
       options,
@@ -121,7 +143,7 @@ export class CompanionAuthStoreV1 {
         devices: [],
       },
     );
-    if (!vault) {
+    if (fileMissing) {
       await store.#persist();
     }
     return store;

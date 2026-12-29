@@ -747,13 +747,14 @@ export class MemoryEngine {
   }
 
   /**
-   * Tier 1 — Synthesizes a compact (~300-400 token) Core Owner Profile Card
-   * from pinned and high-confidence `user_private` core facts.
+   * Tier 1 — Synthesizes a compact (~350-450 token) Core Owner Profile Card
+   * from pinned and high-confidence `user_private` core personal, household,
+   * location, and preference facts.
    */
   synthesizeOwnerProfile(
     access: MemoryAccessContext,
     asOf: string,
-    maxCharacters = 1_500,
+    maxCharacters = 1_800,
   ): OwnerProfileCard | undefined {
     assertMemoryAccessContext(access);
     this.#expireDue(access.tenantId, asOf);
@@ -768,8 +769,9 @@ export class MemoryEngine {
         ) &&
         retrievable(record, asOf) &&
         (record.pinned === true ||
-          (isCoreProfilePredicate(record.predicate) &&
-            record.confidence >= 0.8)),
+          ((isCoreProfilePredicate(record.predicate) ||
+            isNaturalLanguageCoreProfileRecord(record.naturalLanguage)) &&
+            record.confidence >= 0.75)),
     );
     if (candidates.length === 0) return undefined;
 
@@ -778,7 +780,8 @@ export class MemoryEngine {
         Number(right.pinned === true) - Number(left.pinned === true);
       if (pinDiff !== 0) return pinDiff;
       const tierDiff =
-        profilePriority(left.predicate) - profilePriority(right.predicate);
+        profilePriority(left.predicate, left.naturalLanguage) -
+        profilePriority(right.predicate, right.naturalLanguage);
       if (tierDiff !== 0) return tierDiff;
       if (right.confidence !== left.confidence) {
         return right.confidence - left.confidence;
@@ -805,7 +808,7 @@ export class MemoryEngine {
       lines.push(line);
       selected.push(record);
       usedChars += 1 + line.length;
-      if (selected.length >= 16) break;
+      if (selected.length >= 18) break;
     }
 
     return selected.length > 0
@@ -2172,6 +2175,10 @@ function allRecordsComplementary(
 
 const CORE_PROFILE_PREFIXES = [
   "user.identity.",
+  "user.family.",
+  "user.household.",
+  "user.pet.",
+  "user.relationship.",
   "user.profile.",
   "user.preference.",
   "user.diet.",
@@ -2180,26 +2187,49 @@ const CORE_PROFILE_PREFIXES = [
   "user.work.",
 ] as const;
 
+const NATURAL_LANGUAGE_CORE_PROFILE_RE =
+  /\b(?:daughters?|sons?|children|kids?|girls?|boys?|wife|husband|partner|spouse|family|dog|puppy|cat|pets?|staying\s+(?:in|near|at)|national\s+trust\s+member|mac\s+mini|macbook|windows\s+pc|iphone|pixel|android\s+phone|ipad|developer|building\s+[a-z]{3,}|founder\s+of|working\s+on\s+[a-z]{3,}|ai\s+development|software\s+projects?)\b/iu;
+
+const SENSITIVE_FINANCIAL_PROFILE_RE =
+  /\b(?:saving|savings|bank\s+account|mortgage|house\s+deposit|salary|pension|net\s+worth|debt|loan)\b|[£$]\s*\d{3,}/iu;
+
+function isNaturalLanguageCoreProfileRecord(naturalLanguage: string): boolean {
+  const trimmed = naturalLanguage.trim();
+  if (!trimmed || trimmed.length > 260) return false;
+  if (SENSITIVE_FINANCIAL_PROFILE_RE.test(trimmed)) return false;
+  return NATURAL_LANGUAGE_CORE_PROFILE_RE.test(trimmed);
+}
+
 function isCoreProfilePredicate(predicate: string): boolean {
   const lower = predicate.toLowerCase();
   return CORE_PROFILE_PREFIXES.some((prefix) => lower.startsWith(prefix));
 }
 
-function profilePriority(predicate: string): number {
+function profilePriority(predicate: string, naturalLanguage = ""): number {
   const lower = predicate.toLowerCase();
   if (lower.startsWith("user.identity.")) return 0;
   if (
-    lower === "user.profile.region" ||
-    lower.startsWith("user.profile.location")
-  )
+    lower.startsWith("user.family.") ||
+    lower.startsWith("user.household.") ||
+    lower.startsWith("user.pet.") ||
+    lower.startsWith("user.relationship.")
+  ) {
     return 1;
-  if (lower.startsWith("user.diet.") || lower.startsWith("user.allergy."))
+  }
+  if (
+    lower === "user.profile.region" ||
+    lower.startsWith("user.profile.location") ||
+    lower.startsWith("user.profile.current_stay")
+  )
     return 2;
-  if (lower.startsWith("user.constraint.")) return 3;
-  if (lower.startsWith("user.profile.")) return 4;
-  if (lower.startsWith("user.preference.")) return 5;
-  if (lower.startsWith("user.work.")) return 6;
-  return 7;
+  if (lower.startsWith("user.diet.") || lower.startsWith("user.allergy."))
+    return 3;
+  if (lower.startsWith("user.constraint.")) return 4;
+  if (isNaturalLanguageCoreProfileRecord(naturalLanguage)) return 4;
+  if (lower.startsWith("user.profile.")) return 5;
+  if (lower.startsWith("user.preference.")) return 6;
+  if (lower.startsWith("user.work.")) return 7;
+  return 8;
 }
 
 function stableJson(value: unknown): string {

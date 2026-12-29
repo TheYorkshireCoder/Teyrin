@@ -62,8 +62,17 @@ no automatic crash reports.
   may keep its own history and send its own usage information.
 - **Services you connect**, such as e-mail, calendars, GitHub or MCP servers,
   when you or a task you started uses them.
-- **Web search and browsing.** Searches go to the search service in use
-  (DuckDuckGo unless you connect another), and pages load from their own sites as
+- **Web search, place photos and browsing.** Unless you connect your own search
+  provider (Perplexity, Tavily, Firecrawl or OpenRouter), built-in web search
+  works as follows: when you are signed in with a Teyrin plan or free pass,
+  search queries go first to Teyrin's zero-logging cloud search service
+  (billing.teyrin.app, hosted on Cloudflare Workers), which forwards only the
+  search query to Brave Search (with Tavily as backup) and does not log your
+  queries; if cloud search is unavailable or you are not signed in, Teyrin falls
+  back to Exa's hosted search, DuckDuckGo and Wikipedia. When you ask about a
+  confirmed public visitor attraction, Teyrin may fetch public thumbnail photos
+  from Wikipedia and Wikimedia Commons (never for private visits, people or
+  private addresses). Pages you or Teyrin open load from their own sites as
   they would in any browser.
 - **Weather.** Asking about the weather sends the place you name to Open-Meteo.
 - **Your own Chrome**, only if you install Teyrin's extension and choose it. The

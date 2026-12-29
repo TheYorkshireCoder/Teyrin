@@ -159,9 +159,11 @@ import type {
 } from "./workspace-file-runtime.js";
 import {
   buildCodingWorkflowSystemPrompt,
+  classifyPersonalChatContextV1,
   conversationFilesContext,
   escapeUntrustedBoundaryTags,
   highestDataClassification,
+  isMemoryAllowedForToolSearchV1,
   promptSupportsStatement,
   rtAccess,
   rtActiveSession,
@@ -929,6 +931,143 @@ export function hasComplexPriorUserTurnV1(
   });
 }
 
+const MCP_OR_CONNECTOR_INTENT_RE =
+  /\b(?:mcp|ahrefs|airtable|amplitude|apify|asana|attio|canva|clickup|close\b|cloudflare|confluence|context7|discord|dropbox|figma|fireflies|gamma|github|gitlab|gmail|google\s+drive|granola|hubspot|hugging\s*face|intercom|jira|linear|microsoft\s*365|m365|miro|mixpanel|neon\b|netlify|notion|onedrive|outlook|paypal|pipedrive|postgres|postgresql|posthog|salesforce|sentry|sharepoint|slack|stripe|supabase|teams|todoist|vercel|webflow|wix|zapier|zoom|database|sql\b|calendar|email|inbox|ticket|pull\s+request|repo|repository|deploy|connector|integration|workspace|server|create\s+(?:a\s+)?task|find\s+(?:my\s+|the\s+)?file|what(?:'s|’s|\s+is)\s+due|what\s+did\s+\w+\s+say)\b/iu;
+
+const BROWSER_BOOKING_OR_ACTION_RE =
+  /\b(?:book\s+(?:a\s+)?(?:table|flight|hotel|room|ticket|tickets|slot|appointment)|reserve\s+(?:a\s+)?(?:table|room|ticket|spot)|make\s+a\s+reservation|fill\s+(?:in|out)\s+(?:the\s+)?form|submit\s+(?:the\s+)?form|sign\s+in\s+to|log\s+in\s+to|open\s+(?:the\s+)?(?:site|website|page|link))\b/iu;
+
+function textMentionsConnectedService(
+  text: string,
+  connectedServiceNames: readonly string[] | undefined,
+): boolean {
+  if (!text || !connectedServiceNames || connectedServiceNames.length === 0) {
+    return false;
+  }
+  const lower = text.toLowerCase();
+  for (const rawName of connectedServiceNames) {
+    const clean = rawName
+      .trim()
+      .toLowerCase()
+      .replace(/\s*\(.*?\)\s*/gu, " ")
+      .replace(/\s+/gu, " ")
+      .trim();
+    if (clean.length < 3) continue;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    if (
+      new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, "u").test(lower)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Skips waking external MCP servers ONLY on unambiguous everyday outing,
+ * weather, or product-buying questions that have no connector/service intent,
+ * do not mention any connected service, and have no prior MCP usage in the
+ * conversation — cutting ~2 seconds of startup latency before first AI dispatch.
+ */
+export function shouldSkipMcpAddOnsForEverydayChatV1(input: {
+  readonly codingSessionActive: boolean;
+  readonly connectedServiceNames?: readonly string[];
+  readonly hasActiveCodeWorkspace: boolean;
+  readonly hasAttachedImages?: boolean;
+  readonly heavyWorkflow: boolean;
+  readonly prompt: string;
+  readonly recentMessages?: readonly {
+    readonly content: string;
+    readonly role: string;
+  }[];
+  readonly recentlyUsedMcpToolNames: ReadonlySet<string>;
+}): boolean {
+  if (
+    input.codingSessionActive ||
+    input.hasActiveCodeWorkspace ||
+    input.heavyWorkflow ||
+    input.recentlyUsedMcpToolNames.size > 0
+  ) {
+    return false;
+  }
+  if (
+    MCP_OR_CONNECTOR_INTENT_RE.test(input.prompt) ||
+    BROWSER_BOOKING_OR_ACTION_RE.test(input.prompt) ||
+    textMentionsConnectedService(input.prompt, input.connectedServiceNames)
+  ) {
+    return false;
+  }
+  const personalKind = classifyPersonalChatContextV1(
+    input.prompt,
+    input.recentMessages,
+    {
+      activeCodeWorkspace: input.hasActiveCodeWorkspace,
+      codingSessionActive: input.codingSessionActive,
+      ...(input.hasAttachedImages !== undefined
+        ? { hasAttachedImages: input.hasAttachedImages }
+        : {}),
+    },
+  );
+  if (personalKind === "none") return false;
+  const recentTail = (input.recentMessages ?? [])
+    .slice(-4)
+    .map((m) => m.content)
+    .join(" ");
+  if (
+    recentTail &&
+    (MCP_OR_CONNECTOR_INTENT_RE.test(recentTail) ||
+      textMentionsConnectedService(recentTail, input.connectedServiceNames))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Keeps headless `browser.*` tools off everyday personal / outing / buying
+ * turns unless the owner explicitly asks to browse, book, reserve, click,
+ * fill, or screenshot a site (or a browser session is already active),
+ * preventing slow failed browser fallbacks when `weather.forecast` and
+ * `web.search` suffice.
+ */
+export function shouldOfferBrowserToolsForChatV1(input: {
+  readonly browserSessionActive: boolean;
+  readonly codingSessionActive: boolean;
+  readonly hasActiveCodeWorkspace: boolean;
+  readonly hasAttachedImages?: boolean;
+  readonly prompt: string;
+  readonly recentMessages?: readonly {
+    readonly content: string;
+    readonly role: string;
+  }[];
+  readonly wantsBrowserInspection: boolean;
+}): boolean {
+  if (
+    input.browserSessionActive ||
+    input.wantsBrowserInspection ||
+    input.codingSessionActive ||
+    input.hasActiveCodeWorkspace ||
+    BROWSER_BOOKING_OR_ACTION_RE.test(input.prompt)
+  ) {
+    return true;
+  }
+  const personalKind = classifyPersonalChatContextV1(
+    input.prompt,
+    input.recentMessages,
+    {
+      activeCodeWorkspace: input.hasActiveCodeWorkspace,
+      codingSessionActive: input.codingSessionActive,
+      ...(input.hasAttachedImages !== undefined
+        ? { hasAttachedImages: input.hasAttachedImages }
+        : {}),
+    },
+  );
+  if (personalKind === "none") return true;
+  // On everyday personal / buying turns, prefer fast web.search / web.fetch /
+  // weather.forecast unless the user explicitly requested browser interaction.
+  return false;
+}
+
 export function isAutoQuickGeneralChatV1(input: {
   readonly activeRoutingPreset?: string;
   readonly attachedImagesCount: number;
@@ -1658,7 +1797,7 @@ export async function assembleChatTurnToolsAndContext(
                       access,
                       asOf: new Date(ctx.state.now()).toISOString(),
                       contractVersion: "2026-08-11",
-                      limit,
+                      limit: Math.min(20, Math.max(limit * 2, limit)),
                       maxSensitivity: maxClassification ?? "restricted",
                       purpose: "assistant_context",
                       query,
@@ -1668,10 +1807,30 @@ export async function assembleChatTurnToolsAndContext(
                   return hits
                     .filter(
                       (hit) =>
-                        scope === "all" ||
-                        scope === undefined ||
-                        hit.record.scope.type === scope,
+                        (scope === "all" ||
+                          scope === undefined ||
+                          hit.record.scope.type === scope) &&
+                        isMemoryAllowedForToolSearchV1(
+                          chat.prompt,
+                          query,
+                          {
+                            category: hit.record.category,
+                            naturalLanguage: hit.record.naturalLanguage,
+                            object: hit.record.object,
+                            ...(hit.record.pinned === true
+                              ? { pinned: true }
+                              : {}),
+                            predicate: hit.record.predicate,
+                          },
+                          {
+                            activeCodeWorkspace: Boolean(activeCodeWorkspace),
+                            codingSessionActive,
+                            hasAttachedImages: attachedImages.length > 0,
+                            recentMessages: recentTurnMessages,
+                          },
+                        ),
                     )
+                    .slice(0, limit)
                     .map((hit) => ({
                       category: hit.record.category,
                       // F01: a confidential or restricted memory raises the
@@ -2364,6 +2523,35 @@ export async function assembleChatTurnToolsAndContext(
                 }
               } catch {
                 // Best-effort extraction of prior MCP tool calls.
+              }
+              const connectedServiceNames: string[] = (() => {
+                try {
+                  return ctx.state.founderState
+                    .loadMcpServers()
+                    .filter((server) => server["enabled"] !== false)
+                    .flatMap((server) =>
+                      typeof server["name"] === "string" &&
+                      server["name"].trim()
+                        ? [server["name"].trim()]
+                        : [],
+                    );
+                } catch {
+                  return [];
+                }
+              })();
+              if (
+                shouldSkipMcpAddOnsForEverydayChatV1({
+                  codingSessionActive,
+                  connectedServiceNames,
+                  hasActiveCodeWorkspace: Boolean(activeCodeWorkspace),
+                  hasAttachedImages: attachedImages.length > 0,
+                  heavyWorkflow: Boolean(precomputedHeavyWorkflow),
+                  prompt: chat.prompt,
+                  recentMessages: recentTurnMessages,
+                  recentlyUsedMcpToolNames,
+                })
+              ) {
+                return [];
               }
               return selectRelevantMcpTools(
                 await (
@@ -3240,6 +3428,15 @@ export async function assembleChatTurnToolsAndContext(
     chat.prompt,
     recentTurnMessages,
   );
+  const allowBrowserInThisTurn = shouldOfferBrowserToolsForChatV1({
+    browserSessionActive: activeCodingBrowserActive,
+    codingSessionActive,
+    hasActiveCodeWorkspace: Boolean(activeCodeWorkspace),
+    hasAttachedImages: attachedImages.length > 0,
+    prompt: chat.prompt,
+    recentMessages: recentTurnMessages,
+    wantsBrowserInspection,
+  });
   const tools: ChatRuntimeModule.TrustedChatToolV1[] = toolsAvailable
     ? [
         ...modeFilteredBaseTools,
@@ -3250,6 +3447,9 @@ export async function assembleChatTurnToolsAndContext(
         ...automationTools,
         ...subagentTools,
       ]
+        .filter(
+          (tool) => allowBrowserInThisTurn || !tool.name.startsWith("browser."),
+        )
         .filter(
           (tool) =>
             !reviewOnly ||

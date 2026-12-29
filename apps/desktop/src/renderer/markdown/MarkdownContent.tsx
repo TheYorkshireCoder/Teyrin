@@ -10,6 +10,8 @@ import {
 import { mathFenceExpression } from "./math-fence";
 import { MathRender } from "./math-render";
 import { MermaidBlock } from "./mermaid-block";
+import { BarsCard } from "./BarsCard";
+import { GalleryCard } from "./GalleryCard";
 import { WeatherCard } from "./WeatherCard";
 import {
   collapseRepeatedCitations,
@@ -1644,6 +1646,27 @@ const MarkdownBlockView = memo(
         if (block.language.trim().toLowerCase() === "teyrin-weather") {
           return (
             <WeatherCard
+              closed={block.closed}
+              code={block.code}
+              fallback={codeBlock}
+            />
+          );
+        }
+        if (block.language.trim().toLowerCase() === "teyrin-gallery") {
+          return (
+            <GalleryCard
+              closed={block.closed}
+              code={block.code}
+              fallback={codeBlock}
+              {...(callbacks.onOpenLink
+                ? { onOpenLink: callbacks.onOpenLink }
+                : {})}
+            />
+          );
+        }
+        if (block.language.trim().toLowerCase() === "teyrin-bars") {
+          return (
+            <BarsCard
               closed={block.closed}
               code={block.code}
               fallback={codeBlock}

@@ -400,6 +400,9 @@
     "tests-main/cloud-sync-runtime.test.ts",
     "tests-main/cloud-sync-real-e2e.test.ts",
     "src/renderer/hooks/main-shell-chrome-helpers.ts",
-    "tests-main/main-shell-chrome.test.ts"
+    "tests-main/main-shell-chrome.test.ts",
+    "src/main/rich-answer-cards.ts",
+    "src/main/place-images.ts",
+    "tests-main/everyday-chat-personal-intelligence.test.ts"
   ]
 }

@@ -1057,3 +1057,26 @@ test("200-turn MemoryEngine soak preserves preferences, resolves 32 superseding 
     assert.equal(localOk.length, 1);
   }
 });
+
+test("synthesizeOwnerProfile automatically promotes existing imported household and hardware memories without re-import", () => {
+  const engine = new MemoryEngine({ now: () => new Date(NOW) });
+  for (const [idx, text] of [
+    "Your daughters are Clara and Ruby.",
+    "Your dog is called Bramble.",
+    "You use a Mac mini remotely for heavy builds.",
+    "You have £35,000 in easy-access savings in a bank account.",
+  ].entries()) {
+    remember(
+      engine,
+      candidate(text, text, {
+        predicate: `founder.memory.imported_${idx}`,
+      }),
+    );
+  }
+  const profile = engine.synthesizeOwnerProfile(access, NOW);
+  assert.ok(profile, "expected synthesized owner profile");
+  assert.match(profile.summary, /Clara and Ruby/);
+  assert.match(profile.summary, /Bramble/);
+  assert.match(profile.summary, /Mac mini/);
+  assert.doesNotMatch(profile.summary, /£35,000/);
+});

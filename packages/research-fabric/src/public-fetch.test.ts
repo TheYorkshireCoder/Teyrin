@@ -482,6 +482,25 @@ test("supports application/json and strips nav/footer/svg/noscript with expanded
   assert.equal(extracted.content.includes("Copyright"), false);
 });
 
+test("adversarial 2 MB unclosed HTML inputs finish linearly well under 200ms", () => {
+  const payloads = [
+    ["unclosed div", "<div ".repeat(400_000)],
+    ["unclosed script", "<script ".repeat(250_000)],
+    ["unclosed comment", "<!--".repeat(500_000)],
+  ] as const;
+
+  for (const [label, html] of payloads) {
+    const started = performance.now();
+    const extracted = extractReadablePublicTextV1(html, "text/html", 4_000);
+    const elapsedMs = performance.now() - started;
+    assert.ok(
+      elapsedMs < 200,
+      `Expected ${label} (2 MB) to finish under 200ms, took ${Math.round(elapsedMs)}ms`,
+    );
+    assert.equal(typeof extracted.content, "string");
+  }
+});
+
 test("extracts nested elements inside <div role='main'> without truncating, accepts markdown/xml, and decodes invalid UTF-8 non-fatally", async () => {
   const nestedRoleMainHtml = `<html><body>
     <header>Top Nav</header>

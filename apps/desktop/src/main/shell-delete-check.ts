@@ -29,6 +29,8 @@ const DELETERS = new Set([
   "clear-content",
   "clc",
   "clear-recyclebin",
+  "dropdb",
+  "dropuser",
 ]);
 /** These start another command, given somewhere in their own words. */
 const WRAPPERS = new Set([
@@ -112,7 +114,6 @@ const TEXT_ONLY = new Set([
   "echo",
   "printf",
   "git",
-  "gh",
   "select-string",
   "write-host",
   "write-output",
@@ -124,6 +125,8 @@ const CODE_DELETE_RE =
 const DOTNET_DELETE_RE = /IO\.(?:File|Directory)\]::Delete\b/iu;
 const SQL_DELETE_RE =
   /\b(?:drop\s+(?:table|database|schema)|truncate\s+(?:table\s+)?\w|delete\s+from)\b/iu;
+const MONGO_DELETE_RE =
+  /\b(?:dropDatabase|drop|deleteMany|deleteOne|remove)\s*\(/u;
 const MAX_DEPTH = 6;
 /**
  * Characters read for one command, counting repeats. Past this, or past
@@ -140,7 +143,20 @@ interface ParsedV1 {
   readonly commands: readonly (readonly string[])[];
   /** Commands inside "$(…)" or backticks within double quotes. */
   readonly nested: readonly string[];
+  readonly truncatesFile: boolean;
   readonly unclosed: boolean;
+}
+
+function isSafeRedirectTarget(target: string): boolean {
+  const clean = target.trim().toLowerCase();
+  return (
+    clean === "" ||
+    clean === "/dev/null" ||
+    clean === "nul" ||
+    clean === "/dev/stdout" ||
+    clean === "/dev/stderr" ||
+    clean.startsWith("&")
+  );
 }
 
 function parse(source: string): ParsedV1 {
@@ -150,6 +166,7 @@ function parse(source: string): ParsedV1 {
   let word = "";
   let started = false;
   let unclosed = false;
+  let truncatesFile = false;
   const endWord = () => {
     if (started) words.push(word);
     word = "";
@@ -209,6 +226,27 @@ function parse(source: string): ParsedV1 {
       if (!closed) unclosed = true;
     } else if (char === "#" && !started) {
       while (at + 1 < source.length && source[at + 1] !== "\n") at += 1;
+    } else if (char === ">" && next !== ">" && next !== "&") {
+      // Unquoted output clobber redirection (`> file`, `1> file`, `>| file`).
+      // Ignore stderr redirections (`2>`) and harmless sinks (`/dev/null`, `NUL`).
+      const prevFd = started ? word : "";
+      const isStderrOnly = prevFd === "2";
+      if (!isStderrOnly) {
+        let scan = at + (next === "|" ? 2 : 1);
+        while (scan < source.length && /[ \t]/u.test(source[scan]!)) scan += 1;
+        const targetStart = scan;
+        while (scan < source.length && !/[\s;&|\n()`<>]/u.test(source[scan]!)) {
+          scan += 1;
+        }
+        const rawTarget = source
+          .slice(targetStart, scan)
+          .replace(/^['"]|['"]$/gu, "");
+        if (!isSafeRedirectTarget(rawTarget)) {
+          truncatesFile = true;
+        }
+      }
+      word += char;
+      started = true;
     } else if (char === "$" && next === "{") {
       word += char + next;
       started = true;
@@ -227,7 +265,7 @@ function parse(source: string): ParsedV1 {
     }
   }
   endCommand();
-  return { commands, nested, unclosed };
+  return { commands, nested, truncatesFile, unclosed };
 }
 
 /** "/usr/bin/rm" and "C:\\tools\\RM.EXE" are both "rm". */
@@ -269,6 +307,24 @@ function gitDiscards(words: readonly string[]): boolean {
       return rest[0] === "drop" || rest[0] === "clear";
     case "branch":
       return has("D", "-D") || (has("d", "--delete") && has("f", "--force"));
+    case "push":
+      return (
+        has("f", "--force") ||
+        rest.some(
+          (word) =>
+            word === "--force-with-lease" ||
+            word.startsWith("--force-with-lease=") ||
+            word === "--force-if-includes" ||
+            word === "--delete" ||
+            word === "-d" ||
+            (word.startsWith(":") && word.length > 1) ||
+            (word.startsWith("+") && word.includes(":")),
+        )
+      );
+    case "reflog":
+      return rest[0] === "expire" || rest[0] === "delete";
+    case "worktree":
+      return rest[0] === "remove" && has("f", "--force");
     default:
       return false;
   }
@@ -332,6 +388,71 @@ function commandDeletes(
   switch (program) {
     case "git":
       return gitDiscards(words);
+    case "gh":
+      return (
+        rest.includes("delete") ||
+        (rest[0] === "repo" && rest[1] === "delete") ||
+        (rest[0] === "release" && rest[1] === "delete")
+      );
+    case "terraform":
+    case "tofu":
+      return rest[0] === "destroy" || rest.includes("-destroy");
+    case "aws":
+      return (
+        (rest[0] === "s3" && (rest[1] === "rm" || rest[1] === "rb")) ||
+        rest.some((word) =>
+          /^(?:delete|destroy|purge|terminate|remove)-/iu.test(word),
+        )
+      );
+    case "gcloud":
+    case "az":
+      return rest.some((word) =>
+        /^(?:delete|destroy|purge|rm|remove)$/iu.test(word),
+      );
+    case "kubectl":
+    case "oc":
+      return rest.includes("delete");
+    case "helm":
+      return rest[0] === "uninstall" || rest[0] === "delete";
+    case "heroku":
+      return rest.some((word) =>
+        /^(?:apps:destroy|destroy|pg:reset|pg:destroy)$/iu.test(word),
+      );
+    case "fly":
+    case "flyctl":
+      return rest.some((word) => /^(?:destroy|delete|unset)$/iu.test(word));
+    case "vercel":
+      return (
+        rest[0] === "rm" ||
+        rest[0] === "remove" ||
+        (rest[0] === "env" && rest[1] === "rm") ||
+        (rest[0] === "projects" && rest[1] === "rm")
+      );
+    case "netlify":
+      return rest.some((word) =>
+        /^(?:sites:delete|env:unset|delete)$/iu.test(word),
+      );
+    case "supabase":
+      return (
+        (rest[0] === "db" && rest[1] === "reset") ||
+        rest.includes("delete") ||
+        rest.includes("destroy")
+      );
+    case "prisma":
+      return (
+        (rest[0] === "migrate" && rest[1] === "reset") ||
+        rest.includes("--force-reset")
+      );
+    case "wrangler":
+    case "cf":
+      return rest.includes("delete");
+    case "redis-cli":
+      return rest.some((word) =>
+        /^(?:flushall|flushdb|del|unlink)$/iu.test(word),
+      );
+    case "mongosh":
+    case "mongo":
+      return MONGO_DELETE_RE.test(line);
     case "find":
     case "gfind":
     case "fd":
@@ -357,21 +478,62 @@ function commandDeletes(
     case "docker":
     case "podman":
       return (
+        rest[0] === "rm" ||
+        rest[0] === "rmi" ||
+        (rest[0] === "compose" &&
+          rest.includes("down") &&
+          (rest.includes("-v") || rest.includes("--volumes"))) ||
         (rest.includes("volume") && /\b(?:rm|prune)\b/u.test(rest.join(" "))) ||
-        (rest[0] === "system" && rest[1] === "prune") ||
+        ((rest[0] === "system" ||
+          rest[0] === "image" ||
+          rest[0] === "container") &&
+          rest[1] === "prune") ||
         (rest[0] === "exec" &&
           rest.some((_, at) =>
             commandDeletes(rest.slice(at), source, depth + 1, effort, true),
           ))
       );
+    case "docker-compose":
+      return (
+        rest.includes("down") &&
+        (rest.includes("-v") || rest.includes("--volumes"))
+      );
     default:
       return (
         PACKAGE_RUNNERS.has(program) &&
-        (names.some((name) => /^(?:rimraf|del-cli|trash-cli)$/u.test(name)) ||
+        (rest[0] === "unpublish" ||
+          names.some((name) => /^(?:rimraf|del-cli|trash-cli)$/u.test(name)) ||
           (/^(?:exec|dlx|x)$/u.test(rest[0] ?? "") &&
             commandDeletes(rest.slice(1), source, depth + 1, effort)))
       );
   }
+}
+
+function commandSpendsMoney(given: readonly string[]): boolean {
+  let words = given;
+  while (
+    words.length > 0 &&
+    (KEYWORDS.has(words[0]!) || /^[A-Za-z_]\w*=|^[<>]/u.test(words[0]!))
+  ) {
+    words = words.slice(1);
+  }
+  const first = words[0];
+  if (!first) return false;
+  const program = programOf(first);
+  const rest = words.slice(1).map((w) => w.toLowerCase());
+  if (program === "stripe") {
+    const resource = rest[0] ?? "";
+    const action = rest[1] ?? "";
+    if (
+      /^(?:refunds|payouts|charges|transfers|payment_intents|invoices|subscriptions|checkout)$/u.test(
+        resource,
+      ) &&
+      /^(?:create|confirm|pay|capture|finalize|send|delete)$/u.test(action)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function textDeletes(
@@ -382,7 +544,8 @@ function textDeletes(
   effort.left -= command.length;
   if (depth > MAX_DEPTH || effort.left < 0) return true;
   if (DOTNET_DELETE_RE.test(command)) return true;
-  const { commands, nested, unclosed } = parse(command);
+  const { commands, nested, truncatesFile, unclosed } = parse(command);
+  if (truncatesFile) return true;
   // Quotes that never close can hide the rest, so any mention is enough.
   if (
     unclosed &&
@@ -405,4 +568,13 @@ function textDeletes(
 
 export function shellCommandDeletes(command: string): boolean {
   return textDeletes(command, 0, { left: MAX_WORK });
+}
+
+export function shellCommandSpendsMoney(command: string): boolean {
+  const { commands, nested } = parse(command);
+  if (commands.some((words) => commandSpendsMoney(words))) return true;
+  return nested.some((inner) => {
+    const end = inner.search(/[)`]/u);
+    return shellCommandSpendsMoney(end < 0 ? inner : inner.slice(0, end));
+  });
 }

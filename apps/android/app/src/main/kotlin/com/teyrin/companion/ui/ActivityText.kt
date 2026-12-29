@@ -221,7 +221,7 @@ internal fun formatFileSize(bytes: Long): String = when {
     else -> "${"%.1f".format(bytes / (1024.0 * 1024.0))} MB"
 }
 
-private enum class ActivityKind { READ, SEARCH, EDIT, DELETE, MOVE, COMMAND, GIT, WEB_SEARCH, WEB_PAGE, SCREEN, OTHER }
+private enum class ActivityKind { READ, SEARCH, EDIT, DELETE, MOVE, COMMAND, GIT, WEATHER, WEB_SEARCH, WEB_PAGE, SCREEN, OTHER }
 
 private fun kindOf(name: String): ActivityKind = when {
     name == "code.read" || name == "files.read" || name == "documents.read" -> ActivityKind.READ
@@ -232,6 +232,7 @@ private fun kindOf(name: String): ActivityKind = when {
     name == "code.move" -> ActivityKind.MOVE
     name in setOf("code.run", "code.test", "code.process_start") -> ActivityKind.COMMAND
     name.startsWith("git.") -> ActivityKind.GIT
+    name == "weather.forecast" || name.startsWith("weather.") -> ActivityKind.WEATHER
     name == "web.search" -> ActivityKind.WEB_SEARCH
     name == "web.fetch" || name.startsWith("browser.") -> ActivityKind.WEB_PAGE
     name.startsWith("computer.") -> ActivityKind.SCREEN
@@ -262,6 +263,7 @@ internal fun summarizeActivity(steps: List<ToolStepDto>): String {
             ActivityKind.MOVE -> "moved ${counted(paths, "file")}"
             ActivityKind.COMMAND -> "ran ${counted(total, "command")}"
             ActivityKind.GIT -> "took ${counted(total, "Git step")}"
+            ActivityKind.WEATHER -> "checked the weather"
             ActivityKind.WEB_SEARCH -> if (total == 1) "searched the web" else "searched the web $total times"
             ActivityKind.WEB_PAGE -> "took ${counted(total, "browser step")}"
             ActivityKind.SCREEN -> "took ${counted(total, "step")} on your computer"

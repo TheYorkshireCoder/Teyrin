@@ -2046,8 +2046,15 @@ export function rtLoadLocalOnlyMemoryTexts(
 export async function rtLoadRelevanceGatedMemoryForTurn(
   ctx: FounderRuntimeContext,
   options: {
+    readonly activeCodeWorkspace?: boolean;
     readonly allowLocalOnly: boolean;
+    readonly codingSessionActive?: boolean;
+    readonly hasAttachedImages?: boolean;
     readonly prompt: string;
+    readonly recentMessages?: readonly {
+      readonly content: string;
+      readonly role: string;
+    }[];
     readonly withholdPersonalMemories?: boolean;
   },
 ): Promise<FounderMemoryEngine> {
@@ -2080,11 +2087,23 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
       return false;
     }
     return isMemoryRelevantToPrompt(promptText, record, {
+      ...(options.activeCodeWorkspace !== undefined
+        ? { activeCodeWorkspace: options.activeCodeWorkspace }
+        : {}),
+      ...(options.codingSessionActive !== undefined
+        ? { codingSessionActive: options.codingSessionActive }
+        : {}),
+      ...(options.hasAttachedImages !== undefined
+        ? { hasAttachedImages: options.hasAttachedImages }
+        : {}),
       queryVector:
         promptText === options.prompt
           ? queryVector
           : embedLocalDeterministic(promptText),
       ...(rawScore !== undefined ? { rawScore } : {}),
+      ...(options.recentMessages
+        ? { recentMessages: options.recentMessages }
+        : {}),
     });
   };
 

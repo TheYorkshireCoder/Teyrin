@@ -152,12 +152,74 @@ export async function sweepIdleOrchestrationWorktrees(
       }
       const safeDirectories = [primary.path, worktree.path];
       const status = await input.hostGit
-        .runLocalGit(worktree.path, ["status", "--porcelain=v1", "-uall"], {
-          safeDirectories,
-        })
+        .runLocalGit(
+          worktree.path,
+          ["status", "--porcelain=v1", "-uall", "--ignored=matching"],
+          {
+            safeDirectories,
+          },
+        )
         .catch(() => undefined);
-      if (!status || status.exitCode !== 0 || status.output.trim() !== "") {
+      if (!status || status.exitCode !== 0) {
         keep("has uncommitted changes");
+        continue;
+      }
+      const REBUILDABLE_IGNORED_SEGMENTS = new Set([
+        "node_modules",
+        "dist",
+        "build",
+        "out",
+        "target",
+        "coverage",
+        "test-dist",
+        ".next",
+        ".nuxt",
+        ".turbo",
+        ".vite",
+        ".cache",
+        ".parcel-cache",
+        ".svelte-kit",
+        ".gradle",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".ds_store",
+        "thumbs.db",
+      ]);
+      const statusLines = status.output
+        .split(/\r?\n/u)
+        .map((line) => line.trimEnd())
+        .filter((line) => line.length > 0);
+      let hasUncommitted = false;
+      let hasValuableIgnored = false;
+      for (const line of statusLines) {
+        if (!line.startsWith("!! ")) {
+          hasUncommitted = true;
+          break;
+        }
+        const ignoredPath = line
+          .slice(3)
+          .trim()
+          .replace(/^"|"$/gu, "")
+          .replace(/\/+$/u, "");
+        const segments = ignoredPath
+          .split(/[/\\]/u)
+          .filter(Boolean)
+          .map((seg) => seg.toLowerCase());
+        const isRebuildable =
+          segments.length > 0 &&
+          segments.some((seg) => REBUILDABLE_IGNORED_SEGMENTS.has(seg));
+        if (!isRebuildable) {
+          hasValuableIgnored = true;
+        }
+      }
+      if (hasUncommitted) {
+        keep("has uncommitted changes");
+        continue;
+      }
+      if (hasValuableIgnored) {
+        keep("has ignored local files");
         continue;
       }
       const unique = await input.hostGit

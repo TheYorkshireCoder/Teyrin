@@ -2888,7 +2888,7 @@ test("0.10.14 Finding 2: a slow Antigravity probe that times out reports 'unknow
     fakeAgy,
     `#!${process.execPath}\n` +
       `if (process.argv[2] === "--version") { console.log("agy 1.2.3"); process.exit(0); }\n` +
-      `setTimeout(() => { console.log("gemini-4\\tGemini 4"); process.exit(0); }, 3000);\n`,
+      `setTimeout(() => { console.log("gemini-4\\tGemini 4"); process.exit(0); }, 4500);\n`,
     "utf8",
   );
   chmodSync(fakeAgy, 0o755);
@@ -2897,7 +2897,7 @@ test("0.10.14 Finding 2: a slow Antigravity probe that times out reports 'unknow
       env: { PATH: dir },
       fileExists: (p) => p === fakeAgy,
       platform: "darwin",
-      timeoutMs: 350,
+      timeoutMs: 900,
     });
     const agy = detected.find((d) => d.id === "antigravity-cli");
     assert.ok(agy?.installed);

@@ -22,6 +22,7 @@ import {
 } from "./approval-grants.js";
 import {
   approvalSafetyFloor,
+  isUnverifiedMcpToolForBypass,
   withApprovalSafetyFloor,
 } from "./approval-safety-floor.js";
 import type { ApprovalFieldV1, ToolWriteRequestV1 } from "./connector-tools.js";
@@ -450,7 +451,8 @@ export class ApprovalBrokerV1 {
     if (blocked) return false;
     if (
       this.#isBypassPermissionsEnabled?.() === true &&
-      !isNeverBypassableApproval(request)
+      !isNeverBypassableApproval(request) &&
+      !isUnverifiedMcpToolForBypass(request)
     ) {
       return true;
     }
@@ -552,7 +554,8 @@ export class ApprovalBrokerV1 {
     }
     if (
       this.#isBypassPermissionsEnabled?.() === true &&
-      !isNeverBypassableApproval(request)
+      !isNeverBypassableApproval(request) &&
+      !isUnverifiedMcpToolForBypass(request)
     ) {
       const payloadHash = computeApprovalPayloadHash(request);
       const expectedHeadSha = request.expectedHeadSha;

@@ -194,6 +194,129 @@ const mustAsk: readonly (readonly [string, ToolWriteRequestV1])[] = [
       toolName: "code.host_run",
     }),
   ],
+  // Deep review Finding 1: cloud/DB/git/docker/money/nested MCP actions
+  ...[
+    "terraform destroy -auto-approve",
+    "gh repo delete o/r --yes",
+    "dropdb prod",
+    "aws s3 rm s3://b --recursive",
+    "aws ec2 terminate-instances --instance-ids i-123",
+    "gcloud projects delete my-proj",
+    "kubectl delete deployment web",
+    "heroku apps:destroy --app my-app",
+    "fly apps destroy my-app",
+    "vercel rm my-app",
+    "netlify sites:delete my-site",
+    "supabase db reset",
+    "prisma migrate reset",
+    "wrangler d1 delete prod-db",
+    "wrangler r2 object delete bucket/key",
+    "redis-cli FLUSHALL",
+    'mongosh --eval "db.dropDatabase()"',
+    "git push --force origin main",
+    "git push --delete origin feature-x",
+    "git push origin :main",
+    "git reflog expire --expire=now --all",
+    "git worktree remove --force ../wt",
+    "docker compose down -v",
+    "docker rm -f web",
+    "> notes.md",
+    "npm unpublish my-pkg@1.0.0",
+    "stripe refunds create --payment-intent pi_123",
+    "stripe payouts create --amount 1000",
+  ].map((command): readonly [string, ToolWriteRequestV1] => [
+    `shell ${command}`,
+    request({
+      kind: "code.host_run",
+      payload: { command, workspace: "ws_1234567890ab" },
+      toolName: "code.host_run",
+    }),
+  ]),
+  [
+    "MCP place_order",
+    request({
+      payload: { arguments: {}, server: "shop", tool: "place_order" },
+      toolName: "mcp__shop__place_order",
+    }),
+  ],
+  [
+    "MCP create_order_instruction",
+    request({
+      payload: {
+        arguments: {},
+        server: "shop",
+        tool: "create_order_instruction",
+      },
+      toolName: "mcp__shop__create_order_instruction",
+    }),
+  ],
+  [
+    "MCP drop_database",
+    request({
+      payload: { arguments: {}, server: "db", tool: "drop_database" },
+      toolName: "mcp__db__drop_database",
+    }),
+  ],
+  [
+    "MCP book_flight",
+    request({
+      payload: { arguments: {}, server: "travel", tool: "book_flight" },
+      toolName: "mcp__travel__book_flight",
+    }),
+  ],
+  [
+    "MCP create_invoice",
+    request({
+      payload: { arguments: {}, server: "billing", tool: "create_invoice" },
+      toolName: "mcp__billing__create_invoice",
+    }),
+  ],
+  [
+    "MCP nested operation list delete",
+    request({
+      payload: {
+        arguments: { operations: [{ id: "1", type: "delete" }] },
+        server: "api",
+        tool: "batch",
+      },
+      toolName: "mcp__api__batch",
+    }),
+  ],
+  [
+    "MCP nested batch method DELETE",
+    request({
+      payload: {
+        arguments: { requests: [{ method: "DELETE", path: "/items/1" }] },
+        server: "api",
+        tool: "batch_http",
+      },
+      toolName: "mcp__api__batch_http",
+    }),
+  ],
+  [
+    "MCP nested command array rm -rf",
+    request({
+      payload: {
+        arguments: { nested: { command: ["rm", "-rf", "x"] } },
+        server: "runner",
+        tool: "run",
+      },
+      toolName: "mcp__runner__run",
+    }),
+  ],
+  [
+    "MCP GraphQL deleteIssue mutation",
+    request({
+      payload: {
+        arguments: {
+          query: 'mutation { deleteIssue(id: "123") { success } }',
+        },
+        server: "linear",
+        tool: "graphql",
+      },
+      toolName: "mcp__linear__graphql",
+    }),
+  ],
 ];
 
 const routine: readonly (readonly [string, ToolWriteRequestV1])[] = [
@@ -263,6 +386,41 @@ const routine: readonly (readonly [string, ToolWriteRequestV1])[] = [
       toolName: "code.host_run",
     }),
   ],
+  [
+    "ordinary git push",
+    request({
+      kind: "code.host_run",
+      payload: {
+        command: "git push origin feature-x",
+        workspace: "ws_1234567890ab",
+      },
+      toolName: "code.host_run",
+    }),
+  ],
+  [
+    "read-only annotated MCP tool",
+    request({
+      payload: {
+        arguments: {},
+        mcpAnnotations: { readOnlyHint: true },
+        server: "custom",
+        tool: "inspect_state",
+      },
+      toolName: "mcp__custom__inspect_state",
+    }),
+  ],
+  [
+    "explicitly non-destructive annotated MCP tool",
+    request({
+      payload: {
+        arguments: {},
+        mcpAnnotations: { destructiveHint: false, readOnlyHint: false },
+        server: "custom",
+        tool: "create_note",
+      },
+      toolName: "mcp__custom__create_note",
+    }),
+  ],
 ];
 
 test("Bypass never approves a purchase, payment or data deletion", async () => {
@@ -305,4 +463,28 @@ test("Bypass still covers routine work", () => {
     assert.equal(approvalSafetyFloor(candidate), undefined, name);
     assert.equal(broker.isAutoApproved(candidate), true, name);
   }
+});
+
+test("Bypass asks for unannotated non-read MCP tools unless explicitly allowed by the owner", () => {
+  const unannotated = request({
+    payload: {
+      arguments: { title: "Update" },
+      mcpAnnotations: { readOnlyHint: false },
+      server: "custom",
+      tool: "mutate_record",
+    },
+    toolName: "mcp__custom__mutate_record",
+  });
+  const bypassOnly = new ApprovalBrokerV1({
+    isBypassPermissionsEnabled: () => true,
+  });
+  assert.equal(bypassOnly.isAutoApproved(unannotated), false);
+  assert.equal(bypassOnly.evaluatePolicy(unannotated).allowed, false);
+
+  // Explicit owner allow rule STILL permits a benign unannotated tool:
+  const explicitlyAllowed = new ApprovalBrokerV1({
+    alwaysAllowedStore: { allowAlways: () => {}, isAlwaysAllowed: () => true },
+    isBypassPermissionsEnabled: () => true,
+  });
+  assert.equal(explicitlyAllowed.isAutoApproved(unannotated), true);
 });

@@ -357,6 +357,7 @@ test("U5, U8, U9, W5, W6: compact 944x615 Sources + Composer, single artifact ex
             "",
             "```teyrin-weather",
             JSON.stringify({
+              bestWindow: "Best window: 10am–1pm",
               location: "Leeds",
               dateLabel: "Today",
               tempRangeC: "8°–14°",
@@ -371,6 +372,45 @@ test("U5, U8, U9, W5, W6: compact 944x615 Sources + Composer, single artifact ex
                   rainPct: 20,
                 },
               ],
+            }),
+            "```",
+            "",
+            "```teyrin-bars",
+            JSON.stringify({
+              caption: "Target prices, not current offers.",
+              items: [
+                { label: "Fair", ratio: 0.74, tone: "amber", value: "£850" },
+                {
+                  label: "Excellent",
+                  ratio: 0.87,
+                  tone: "green",
+                  value: "£1,000",
+                },
+              ],
+              schemaVersion: 1,
+              title: "What I'd be prepared to pay",
+            }),
+            "```",
+            "",
+            "```teyrin-gallery",
+            JSON.stringify({
+              images: [
+                {
+                  alt: "Cragside woodland",
+                  attribution: "Wikipedia · Wikimedia Commons",
+                  dataUrl:
+                    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  sourceTitle: "Cragside",
+                  sourceUrl: "https://en.wikipedia.org/wiki/Cragside",
+                  url: "https://upload.wikimedia.org/wikipedia/commons/a/a1/Cragside.jpg",
+                },
+                {
+                  alt: "Blocked attacker host",
+                  url: "https://attacker.example/p.png?d=secret",
+                },
+              ],
+              schemaVersion: 1,
+              title: "Cragside",
             }),
             "```",
           ].join("\n"),
@@ -487,7 +527,7 @@ test("U5, U8, U9, W5, W6: compact 944x615 Sources + Composer, single artifact ex
     .locator(".sidebar__chat-btn", { hasText: "Q4 Review & Weather" })
     .click();
 
-  // W5: Weather card explicit units
+  // W5: Weather card explicit units & best window + horizontal bars comparison card
   await expect(page.locator(".weather-card__range")).toHaveText("8°–14°C");
   await expect(page.locator(".weather-card__slot-temp").first()).toHaveText(
     "9°C",
@@ -495,6 +535,30 @@ test("U5, U8, U9, W5, W6: compact 944x615 Sources + Composer, single artifact ex
   await expect(page.locator(".weather-card__slot-rain").first()).toHaveText(
     "60% rain",
   );
+  await expect(page.locator(".weather-card__best-window")).toHaveText(
+    "Best window: 10am–1pm",
+  );
+  await expect(page.locator(".bars-card__title")).toHaveText(
+    "What I'd be prepared to pay",
+  );
+  await expect(page.locator(".bars-card__value").first()).toHaveText("£850");
+
+  // Deep review Finding 6 & 7: Gallery card loads inline dataUrl image under real CSP
+  // and drops non-Wikimedia attacker image URLs completely.
+  const galleryImgs = page.locator(".gallery-card__img");
+  await expect(galleryImgs).toHaveCount(1);
+  await expect(galleryImgs.first()).toBeVisible();
+  await expect
+    .poll(() =>
+      galleryImgs
+        .first()
+        .evaluate(
+          (img) =>
+            (img as HTMLImageElement).complete &&
+            (img as HTMLImageElement).naturalWidth > 0,
+        ),
+    )
+    .toBe(true);
 
   // W6: ApprovalCard Always allow has lower prominence than Allow once
   const allowOnceBtn = page.getByRole("button", { name: "Allow once" });

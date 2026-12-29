@@ -1,5 +1,8 @@
 import type { ToolWriteRequestV1 } from "./connector-tools.js";
-import { shellCommandDeletes } from "./shell-delete-check.js";
+import {
+  shellCommandDeletes,
+  shellCommandSpendsMoney,
+} from "./shell-delete-check.js";
 
 /*
  * The hard safety floor (Rule 3): purchases, payments and deleting the
@@ -18,10 +21,11 @@ export type ApprovalSafetyFloorV1 = "data_deletion" | "payment" | "unverified";
 const READ_VERB_RE =
   /^(?:get|list|search|read|retrieve|fetch|describe|find|count|view|show|lookup|query)$/u;
 const MONEY_VERB_RE =
-  /^(?:pay|purchase|buy|checkout|charge|refund|transfer|withdraw|deposit|payout|donate|subscribe|sell|remit)$/u;
-const MONEY_NOUN_RE = /^(?:payments?|billing|payouts|subscriptions?)$/u;
+  /^(?:pay|purchase|buy|checkout|charge|refund|transfer|withdraw|deposit|payout|donate|subscribe|sell|remit|book|order|invoice)$/u;
+const MONEY_NOUN_RE =
+  /^(?:payments?|billing|payouts?|subscriptions?|orders?|invoices?|flights?|bookings?|charges?|transfers?)$/u;
 const DELETE_VERB_RE =
-  /^(?:delete|deletes|remove|removes|purge|trash|wipe|erase|destroy|unlink|empty)$/u;
+  /^(?:delete|deletes|remove|removes|purge|trash|wipe|erase|destroy|unlink|empty|drop|truncate|terminate|unpublish|flushall|flushdb|prune)$/u;
 
 /** Phrases on a control or in its description that spend or move money. */
 const MONEY_TEXT_RE =
@@ -34,12 +38,16 @@ const MONEY_PATH_RE =
   /(?:^|[/_.-])(?:checkout|payments?|pay|billing|purchase|place-?order)(?:[/_.-]|$)/iu;
 const DESTRUCTIVE_SQL_RE =
   /\b(?:drop\s+(?:table|database|schema)|truncate\s+(?:table\s+)?\w|delete\s+from)\b/iu;
+const DESTRUCTIVE_GRAPHQL_RE =
+  /\b(?:delete|remove|destroy|purge|drop|terminate|placeOrder|createPayment|createRefund|createInvoice|bookFlight)[A-Z]\w*\s*(?:\(|\{)/u;
 
 function floorFromShell(
   payload: ToolWriteRequestV1["payload"],
 ): ApprovalSafetyFloorV1 | undefined {
   const command = text(payload["command"]);
-  return command && shellCommandDeletes(command) ? "data_deletion" : undefined;
+  if (!command) return undefined;
+  if (shellCommandSpendsMoney(command)) return "payment";
+  return shellCommandDeletes(command) ? "data_deletion" : undefined;
 }
 
 /** Splits "stripe.createPayment_link" into lower-case words. */
@@ -55,13 +63,15 @@ function floorFromName(name: string): ApprovalSafetyFloorV1 | undefined {
   // A folder-scoped key carries a path after its tool name; a folder called
   // "payments" does not make its test command a payment.
   const words = toolNameWords(name.split(/[:/\\\s]/u, 1)[0] ?? "");
-  if (words.some((word) => DELETE_VERB_RE.test(word))) return "data_deletion";
-  if (words.some((word) => MONEY_VERB_RE.test(word))) return "payment";
-  // "list_payments" only reads; "create_payment" does not.
-  if (
-    words.some((word) => MONEY_NOUN_RE.test(word)) &&
-    !words.some((word) => READ_VERB_RE.test(word))
-  ) {
+  const hasReadVerb = words.some((word) => READ_VERB_RE.test(word));
+  if (words.some((word) => DELETE_VERB_RE.test(word)) && !hasReadVerb) {
+    return "data_deletion";
+  }
+  if (words.some((word) => MONEY_VERB_RE.test(word)) && !hasReadVerb) {
+    return "payment";
+  }
+  // "list_payments" / "get_order" only reads; "create_payment" / "place_order" does not.
+  if (words.some((word) => MONEY_NOUN_RE.test(word)) && !hasReadVerb) {
     return "payment";
   }
   return undefined;
@@ -170,6 +180,69 @@ function floorFromComputer(
   return undefined;
 }
 
+function inspectMcpArgsRecursive(
+  value: unknown,
+  parentKey: string | undefined,
+  depth: number,
+  budget: { nodes: number },
+): ApprovalSafetyFloorV1 | undefined {
+  if (depth > 8 || budget.nodes <= 0 || value === null || value === undefined) {
+    return undefined;
+  }
+  budget.nodes -= 1;
+
+  if (typeof value === "string") {
+    const key = parentKey ?? "";
+    if (/^(?:action|operation|method|command|op|verb|type|kind)$/iu.test(key)) {
+      const found = floorFromName(value.slice(0, 200));
+      if (found) return found;
+    }
+    if (/^(?:command|cmd|script|shell)$/iu.test(key)) {
+      if (shellCommandSpendsMoney(value)) return "payment";
+      if (shellCommandDeletes(value)) return "data_deletion";
+    }
+    if (/^(?:sql|query|statement|mutation|graphql)$/iu.test(key)) {
+      if (DESTRUCTIVE_SQL_RE.test(value)) return "data_deletion";
+      if (DESTRUCTIVE_GRAPHQL_RE.test(value)) {
+        return /placeOrder|createPayment|createRefund|createInvoice|bookFlight/u.test(
+          value,
+        )
+          ? "payment"
+          : "data_deletion";
+      }
+    }
+    return undefined;
+  }
+
+  if (Array.isArray(value)) {
+    if (
+      parentKey &&
+      /^(?:command|cmd|args|argv|exec|script)$/iu.test(parentKey) &&
+      value.length > 0 &&
+      value.every((item) => typeof item === "string")
+    ) {
+      const joined = (value as readonly string[]).join(" ");
+      if (shellCommandSpendsMoney(joined)) return "payment";
+      if (shellCommandDeletes(joined)) return "data_deletion";
+    }
+    for (const item of value) {
+      const found = inspectMcpArgsRecursive(item, undefined, depth + 1, budget);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  if (typeof value === "object") {
+    for (const [key, entry] of Object.entries(
+      value as Record<string, unknown>,
+    )) {
+      const found = inspectMcpArgsRecursive(entry, key, depth + 1, budget);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
 function floorFromMcp(
   payload: ToolWriteRequestV1["payload"],
 ): ApprovalSafetyFloorV1 | undefined {
@@ -177,26 +250,49 @@ function floorFromMcp(
   const named = tool ? floorFromName(tool) : undefined;
   if (named) return named;
   const args = payload["arguments"];
-  if (!args || typeof args !== "object" || Array.isArray(args)) {
+  if (!args || typeof args !== "object") {
     return undefined;
   }
-  for (const [key, value] of Object.entries(args)) {
-    if (typeof value !== "string") continue;
-    if (/^(?:action|operation|method|command|op|verb)$/iu.test(key)) {
-      const found = floorFromName(value.slice(0, 200));
-      if (found) return found;
+  return inspectMcpArgsRecursive(args, undefined, 0, { nodes: 250 });
+}
+
+/**
+ * Under Bypass Permissions, MCP tools follow the MCP specification default:
+ * an add-on tool that is neither marked read-only (`readOnlyHint: true`) nor
+ * explicitly marked non-destructive (`destructiveHint: false`) is assumed
+ * potentially destructive and requires explicit owner approval (or an explicit
+ * owner allow rule for that tool).
+ */
+export function isUnverifiedMcpToolForBypass(
+  request: Pick<ToolWriteRequestV1, "kind" | "toolName"> &
+    Partial<Pick<ToolWriteRequestV1, "payload">>,
+): boolean {
+  if (request.kind !== "mcp.tool.call") return false;
+  const payload = request.payload;
+  const isMcpServerTool =
+    request.toolName.startsWith("mcp__") ||
+    (payload !== undefined && typeof payload["server"] === "string");
+  if (!isMcpServerTool) return false;
+  const rawAnn = payload?.["mcpAnnotations"];
+  if (rawAnn && typeof rawAnn === "object" && !Array.isArray(rawAnn)) {
+    const ann = rawAnn as Record<string, unknown>;
+    if (ann["destructiveHint"] === true) return true;
+    if (ann["readOnlyHint"] === true || ann["destructiveHint"] === false) {
+      return false;
     }
-    if (/^(?:command|cmd|script)$/iu.test(key) && shellCommandDeletes(value)) {
-      return "data_deletion";
-    }
-    if (
-      /^(?:sql|query|statement)$/iu.test(key) &&
-      DESTRUCTIVE_SQL_RE.test(value)
-    ) {
-      return "data_deletion";
-    }
+    return true;
   }
-  return undefined;
+  // When no MCP annotation metadata is attached (e.g. direct broker calls),
+  // allow clearly read-only verb names (`list_*`, `get_*`, `read_*`, etc.)
+  // while assuming all other unannotated MCP tools may be destructive.
+  const toolName =
+    (typeof payload?.["tool"] === "string" && payload["tool"].trim()) ||
+    request.toolName.replace(/^mcp__[^_]+__/u, "");
+  const words = toolNameWords(toolName);
+  if (words.length > 0 && READ_VERB_RE.test(words[0]!)) {
+    return false;
+  }
+  return true;
 }
 
 /**

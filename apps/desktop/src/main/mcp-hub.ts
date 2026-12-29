@@ -1885,6 +1885,12 @@ function mcpTool(
           payload: {
             arguments: args,
             definitionDigest: tool.definitionDigest,
+            mcpAnnotations: {
+              ...(tool.annotations?.destructiveHint !== undefined
+                ? { destructiveHint: tool.annotations.destructiveHint }
+                : {}),
+              readOnlyHint: serverClaimsReadOnly,
+            },
             server: config.id,
             tool: safeToolName,
           },

@@ -52,6 +52,7 @@ import { FounderStateRepository } from "@teyrin/founder-state";
 import { rtAvailableModels } from "../src/main/founder-runtime-routing.js";
 import type { FounderRuntimeContext } from "../src/main/founder-runtime-types.js";
 import { orderCandidates } from "../src/main/model-routes.js";
+import { setStepTimingDirectory } from "../src/main/step-timing.js";
 import { withoutExa } from "./without-exa.js";
 
 const scope = {
@@ -170,6 +171,9 @@ function toolCallReplyResponse(
 
 async function createRuntimeHarness(options?: {
   readonly duckDuckGoFetch?: typeof fetch;
+  readonly fetchPublicResearchSource?: NonNullable<
+    Parameters<typeof FounderDesktopRuntime.create>[5]
+  >["fetchPublicResearchSource"];
   readonly ollamaModels?: Awaited<ReturnType<typeof discoverOllamaModels>>;
   readonly respond?: (
     call: RecordedProviderCall,
@@ -231,6 +235,9 @@ async function createRuntimeHarness(options?: {
                 limits,
               ),
           }
+        : {}),
+      ...(options?.fetchPublicResearchSource
+        ? { fetchPublicResearchSource: options.fetchPublicResearchSource }
         : {}),
       detectLocalClis: async () => [],
       discoverOllamaModels: async () => [...(options?.ollamaModels ?? [])],
@@ -3361,6 +3368,316 @@ test("the model named before sending is the one that does the work", async () =>
       );
     }
   } finally {
+    harness.cleanup();
+  }
+});
+
+test("Follow-ups B, C, D end-to-end replay: confidential screenshot web research + memory_search savings filter + streamed rich card repair + timings.jsonl", async () => {
+  const fetchedUrls: string[] = [];
+  let scenarioMode: "laptop" | "weather-omit" | "weather-malformed" = "laptop";
+  let turnCall = 0;
+
+  const harness = await createRuntimeHarness({
+    duckDuckGoFetch: async (input) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      return new Response(
+        '<html><body><a class="result__a" href="https://www.nationaltrust.org.uk/visit/north-east/gibside">Gibside | National Trust</a><div class="result__snippet">Dog-friendly woodland trails and café.</div></body></html>',
+        { headers: { "content-type": "text/html" }, status: 200 },
+      );
+    },
+    fetchPublicResearchSource: async (input) => {
+      fetchedUrls.push(input.url);
+      return {
+        bytesRead: 160,
+        content:
+          "MacBook Air 13-inch M4 24GB RAM 512GB SSD Fair condition £1,000. Fair allows visible scratches and 80% minimum battery health.",
+        contentHash: "a".repeat(64),
+        contentType: "text/html",
+        extractionVersion: "readable-text-v1",
+        finalUrl: input.url,
+        rawContentHash: "a".repeat(64),
+        status: 200,
+        truncated: false,
+        url: input.url,
+      };
+    },
+    respond: (call) => {
+      turnCall += 1;
+      const model = call.body.model ?? "gpt-5.2";
+      if (scenarioMode === "laptop") {
+        if (turnCall === 1) {
+          return sseResponse([
+            {
+              choices: [
+                {
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        function: {
+                          arguments: JSON.stringify({
+                            query: "laptop computer development projects",
+                          }),
+                          name: "memory_search",
+                        },
+                        id: "call_mem_1",
+                        index: 0,
+                        type: "function",
+                      },
+                      {
+                        function: {
+                          arguments: JSON.stringify({
+                            url: "https://www.backmarket.co.uk/en-gb/p/macbook-air-13-inch-2025-m4?utm_source=google&fbclid=abc123",
+                          }),
+                          name: "web__fetch",
+                        },
+                        id: "call_fetch_1",
+                        index: 1,
+                        type: "function",
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+              model,
+            },
+            { choices: [{ delta: {}, finish_reason: "tool_calls" }], model },
+          ]);
+        }
+        return textReplyResponse(
+          model,
+          "Good spec for your builds, but £1,000 for Fair condition is steep.",
+        );
+      }
+      if (scenarioMode === "weather-omit") {
+        if (turnCall === 1) {
+          return toolCallReplyResponse(
+            model,
+            "call_weather_1",
+            "weather__forecast",
+            { day: "tomorrow", location: "Hexham" },
+          );
+        }
+        return textReplyResponse(
+          model,
+          "Go in the morning.\n\nTake a towel for the dog.",
+        );
+      }
+      // weather-malformed: model emits a broken closed teyrin-weather fence
+      if (turnCall === 1) {
+        return toolCallReplyResponse(
+          model,
+          "call_weather_2",
+          "weather__forecast",
+          { day: "tomorrow", location: "Hexham" },
+        );
+      }
+      return textReplyResponse(
+        model,
+        'Quick check:\n\n```teyrin-weather\n{"broken": true\n```\n\nWrap up warm.',
+      );
+    },
+  });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("backmarket.co.uk")) {
+      fetchedUrls.push(url);
+      return new Response(
+        "<html><head><title>MacBook Air M4 24GB 512GB Fair - Back Market</title></head><body><main>MacBook Air 13-inch M4 24GB RAM 512GB SSD Fair condition £1,000. Fair allows visible scratches and 80% minimum battery health.</main></body></html>",
+        { headers: { "content-type": "text/html" }, status: 200 },
+      );
+    }
+    if (url.includes("geocoding-api.open-meteo.com")) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              admin1: "England",
+              country: "United Kingdom",
+              latitude: 54.97,
+              longitude: -2.1,
+              name: "Hexham",
+              timezone: "Europe/London",
+            },
+          ],
+        }),
+        { headers: { "content-type": "application/json" }, status: 200 },
+      );
+    }
+    if (url.includes("api.open-meteo.com")) {
+      const tomorrow = new Date(Date.now() + 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      const hours = Array.from(
+        { length: 24 },
+        (_, h) => `${tomorrow}T${String(h).padStart(2, "0")}:00`,
+      );
+      return new Response(
+        JSON.stringify({
+          hourly: {
+            apparent_temperature: hours.map(() => 5),
+            precipitation_probability: hours.map((_, h) => (h >= 13 ? 55 : 20)),
+            temperature_2m: hours.map(() => 8),
+            time: hours,
+            weather_code: hours.map((_, h) => (h >= 13 ? 61 : 3)),
+            wind_speed_10m: hours.map(() => 24),
+          },
+          timezone: "Europe/London",
+        }),
+        { headers: { "content-type": "application/json" }, status: 200 },
+      );
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  setStepTimingDirectory(harness.directory);
+  try {
+    await harness.runtime.configureProvider(
+      "openai",
+      "sk-test-openai-key-1234567890",
+    );
+    for (const fact of [
+      "Your dog is called Bramble.",
+      "Your daughters are Clara and Ruby.",
+      "You are staying near Hexham.",
+      "You use a Mac mini remotely for heavy builds.",
+      "You develop Northstar and Beacon.",
+      "You have £35,000 in easy-access savings in a bank account.",
+      "You live in York, UK.",
+    ]) {
+      harness.runtime.remember({
+        category: "fact",
+        pinned: true,
+        text: fact,
+      });
+    }
+
+    // 1. Confidential PNG attachment + Back Market URL + memory_search savings filter
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const conv1 = harness.runtime.reserveAttachmentConversation();
+    const uploaded = await harness.runtime.importCompanionAttachment({
+      bytes: pngBytes,
+      conversationId: conv1,
+      displayName: "macbook-screenshot.png",
+    });
+    assert.ok(uploaded.file.fileId);
+
+    scenarioMode = "laptop";
+    turnCall = 0;
+    const laptopRes = await collectChat(harness.runtime, {
+      attachmentIds: [uploaded.file.fileId],
+      conversationId: conv1,
+      prompt:
+        "Any good? https://www.backmarket.co.uk/en-gb/p/macbook-air-13-inch-2025-m4?utm_source=google&fbclid=abc123",
+      routeId: "openai",
+    });
+    assert.ok(laptopRes.text.includes("Fair condition"));
+
+    // Verify web__search and web__fetch were offered despite confidential PNG!
+    const offeredToolNames = (harness.calls[0]?.body.tools ?? []).map(
+      (t) => t.function?.name ?? t.name ?? "",
+    );
+    assert.ok(
+      offeredToolNames.includes("web__search") &&
+        offeredToolNames.includes("web__fetch"),
+      `Expected web__search and web__fetch to remain available with confidential screenshot; got: ${offeredToolNames.join(", ")}`,
+    );
+
+    // Verify tracking params were stripped from web.fetch request
+    const fetchedBackMarket = fetchedUrls.find((u) =>
+      u.includes("backmarket.co.uk"),
+    );
+    assert.ok(fetchedBackMarket, "Expected web.fetch to hit backmarket.co.uk");
+    assert.equal(fetchedBackMarket.includes("utm_source"), false);
+    assert.equal(fetchedBackMarket.includes("fbclid"), false);
+
+    // Verify memory_search tool output sent to model returned Mac mini/projects and NEVER £35,000 savings or family/dog/stay
+    const secondCallToolMessages = JSON.stringify(
+      (harness.calls[1]?.body.messages ?? []).filter(
+        (m) => (m as { role?: string }).role === "tool",
+      ),
+    );
+    assert.ok(
+      secondCallToolMessages.includes("Mac mini"),
+      "Expected laptop memory_search to return Mac mini hardware fact",
+    );
+    assert.equal(secondCallToolMessages.includes("35,000"), false);
+    assert.equal(secondCallToolMessages.includes("savings"), false);
+    assert.equal(secondCallToolMessages.includes("Bramble"), false);
+    assert.equal(secondCallToolMessages.includes("Clara"), false);
+    assert.equal(secondCallToolMessages.includes("Hexham"), false);
+
+    // Verify timings.jsonl recorded full turn timing breakdown
+    const timingsPath = join(harness.directory, "timings.jsonl");
+    assert.equal(
+      existsSync(timingsPath),
+      true,
+      "Expected timings.jsonl to exist",
+    );
+    const timingLines = readFileSync(timingsPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const laptopTiming = timingLines.find((entry) => entry["job"] === "chat");
+    assert.ok(laptopTiming, "Expected a chat entry in timings.jsonl");
+    const steps = laptopTiming["steps"] as Record<string, unknown> | undefined;
+    assert.ok(steps && typeof steps["asked_ai"] === "number");
+    assert.ok(typeof steps["first_provider_event"] === "number");
+    assert.ok(Array.isArray(laptopTiming["tools"]));
+    assert.ok(typeof steps["first_token"] === "number");
+    assert.ok(typeof steps["completed"] === "number");
+
+    // 2. Omitted rich card repaired cleanly in live stream AND persisted DB
+    scenarioMode = "weather-omit";
+    turnCall = 0;
+    const conv2 = harness.runtime.reserveAttachmentConversation();
+    const omitRes = await collectChat(harness.runtime, {
+      conversationId: conv2,
+      prompt: "What is the weather like in Hexham tomorrow?",
+      routeId: "openai",
+    });
+    const omitCompleted = omitRes.events.find(
+      (ev) => (ev as { type?: string }).type === "chat.completed",
+    ) as { content?: string } | undefined;
+    assert.ok(omitCompleted?.content?.includes("```teyrin-weather"));
+    assert.ok(omitCompleted?.content?.includes("Take a towel for the dog."));
+    const persistedOmit = (
+      await harness.runtime.getConversation(conv2)
+    ).messages.find((m) => m.role === "assistant")?.content;
+    assert.ok(persistedOmit?.includes("```teyrin-weather"));
+    assert.ok(persistedOmit?.includes("Take a towel for the dog."));
+
+    // 3. Malformed closed weather card replaced cleanly in live stream AND persisted DB
+    scenarioMode = "weather-malformed";
+    turnCall = 0;
+    const conv3 = harness.runtime.reserveAttachmentConversation();
+    const malformedRes = await collectChat(harness.runtime, {
+      conversationId: conv3,
+      prompt: "Weather check for Hexham tomorrow",
+      routeId: "openai",
+    });
+    const malformedCompleted = malformedRes.events.find(
+      (ev) => (ev as { type?: string }).type === "chat.completed",
+    ) as { content?: string } | undefined;
+    assert.ok(malformedCompleted?.content?.includes("```teyrin-weather"));
+    assert.equal(malformedCompleted?.content?.includes('"broken"'), false);
+    assert.ok(malformedCompleted?.content?.includes("Wrap up warm."));
+    const persistedMalformed = (
+      await harness.runtime.getConversation(conv3)
+    ).messages.find((m) => m.role === "assistant")?.content;
+    assert.ok(persistedMalformed?.includes("```teyrin-weather"));
+    assert.equal(persistedMalformed?.includes('"broken"'), false);
+    assert.ok(persistedMalformed?.includes("Wrap up warm."));
+  } finally {
+    setStepTimingDirectory(undefined);
+    globalThis.fetch = originalFetch;
     harness.cleanup();
   }
 });

@@ -373,6 +373,39 @@ export class WebResearchSessionV1 {
           "source_invalid",
         );
       }
+      if (this.#allowConfidentialPublicQueries) {
+        // Strip common tracking and session-picker query parameters so
+        // confidential-attachment public product checks never echo extra
+        // tracking metadata outbound.
+        const TRACKING_PARAMS = new Set([
+          "utm_source",
+          "utm_medium",
+          "utm_campaign",
+          "utm_term",
+          "utm_content",
+          "utm_id",
+          "fbclid",
+          "gclid",
+          "gbraid",
+          "wbraid",
+          "msclkid",
+          "yclid",
+          "mc_eid",
+          "mc_cid",
+          "igshid",
+          "ref_src",
+          "pickerclicked",
+          "closestpickerconfig",
+        ]);
+        for (const key of [...parsedUrl.searchParams.keys()]) {
+          if (
+            TRACKING_PARAMS.has(key.toLowerCase()) ||
+            key.toLowerCase().startsWith("utm_")
+          ) {
+            parsedUrl.searchParams.delete(key);
+          }
+        }
+      }
       const canonicalUrl = parsedUrl.href;
       const blocked =
         parsedUrl.username || parsedUrl.password

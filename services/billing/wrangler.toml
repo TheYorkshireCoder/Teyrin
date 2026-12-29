@@ -1,0 +1,48 @@
+# Live Stripe Managed Payments billing service (monthly-only launch on DeepInfra).
+name = "teyrin-billing"
+main = "dist/index.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+send_metrics = false
+routes = [{ pattern = "billing.teyrin.app", custom_domain = true }]
+
+# Cloudflare's own models, used only if MODEL_SUPPLIERS below names cloudflare.
+[ai]
+binding = "AI"
+
+# Requests to hosted models a minute, for each subscription or free-pass IP.
+[[ratelimits]]
+name = "MODEL_REQUESTS"
+namespace_id = "7303"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60
+
+# Logs could hold what people write. Keep them off.
+[observability]
+enabled = false
+
+[vars]
+STRIPE_TEST_MODE = "false"
+STRIPE_AUTOMATIC_TAX = "false"
+STRIPE_MANAGED_PAYMENTS = "true"
+STRIPE_PORTAL_CONFIGURATION = "bpc_1UqIuxP4APC8IhoI3wB3IyM4"
+# Monthly-only launch until real usage confirms annual plan margins.
+ANNUAL_PLANS_ENABLED = "false"
+# Who may be sent customers' requests, first choice first: deepinfra, fireworks,
+# cloudflare. Add one only once it has agreed in writing to resale.
+MODEL_SUPPLIERS = "deepinfra"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "teyrin-billing"
+database_id = "40821a12-d7a7-4414-9455-66a388acbcc3"
+
+# Set with `wrangler secret put`, never here:
+# LICENCE_PRIVATE_KEY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
+# STRIPE_PRICE_PLANS, SANDBOX_ACCESS_KEY
+# A key for each supplier named in MODEL_SUPPLIERS:
+# FIREWORKS_API_KEY, DEEPINFRA_API_KEY

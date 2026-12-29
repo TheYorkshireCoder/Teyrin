@@ -4,6 +4,23 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.26 (29 December 2026)
+
+### Added
+
+- **Everyday chat speed, Cloud Search & verified visual cards (`services/billing`, `packages/research-fabric`, `apps/desktop`, Android `1.5.11`, iOS):**
+  - Enabled Teyrin Cloud Search (`/v1/search`) backed by Brave Search with Tavily fallback, strict subscription validity checks, computer-limit enforcement, atomic D1 daily rate limits (`15`/day Free Starter, `150`/day paid plans, `2,500`/day global cap), and automatic quota refunds on upstream failure.
+  - Added fast personal everyday routing (`EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1`), compact Open-Meteo `teyrin-weather` cards (09:00+ tomorrow windows with rain and wind detail), verified public attraction `teyrin-gallery` photo cards (`upload.wikimedia.org` & `thumb.wikimedia.org` with tracking params stripped and inline CSP thumbnails on Desktop), and `teyrin-bars` value-comparison cards.
+  - Expanded privacy disclosures (`site/privacy.html`, `docs/PRIVACY.md`, Settings → Web search) to name Teyrin Cloud Search (Brave Search / Tavily fallback), Exa, DuckDuckGo, Wikipedia, Open-Meteo, and Wikimedia Commons.
+
+### Fixed
+
+- **Security, safety floor & runtime hardening (`packages/research-fabric`, `services/sync`, `apps/desktop`, Android `1.5.11`, iOS):**
+  - Hardened the Working Without Asking (`bypassPermissions`) safety floor across shell commands (`terraform destroy`, `gh repo delete`, `dropdb`, `kubectl delete`, `git push --force`, `docker compose down -v`, output redirection clobbers, `stripe refunds`), recursive MCP arguments/GraphQL mutations, and unannotated non-read MCP tools.
+  - Replaced backtracking HTML regexes in `readableHtmlTextV1` with a linear O(n) state-machine scanner (2 MB adversarial inputs finish in milliseconds).
+  - Scoped explicit family/pet memory slots (`user.family.pet.dog` vs `cat`) cleanly, isolated coding and third-party questions from household/savings memories (including inside `memory_search`), and preserved connected service/browser booking tool availability.
+  - Enforced strict public-attraction photo privacy (zero lookups for personal names, legal/medical topics, support groups, or addresses), stripped AI-authored `teyrin-gallery` fences, kept sanitised public `web.search`/`web.fetch` working when attaching confidential screenshots, repaired missing or malformed streamed rich cards before persistence, protected paired-phone auth stores across transient keychain errors, preserved `.env.local` during idle worktree cleanup, and enforced per-subscription Cloud Sync namespace (`16`) and storage (`250 MB`) quotas.
+
 ## 0.10.25 (28 December 2026)
 
 ### Added

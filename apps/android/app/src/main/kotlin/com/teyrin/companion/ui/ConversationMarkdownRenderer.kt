@@ -115,7 +115,26 @@ fun MarkdownContent(
                         }
                     }
                 }
-                is MarkdownBlock.CodeBlock -> CodeBlockCard(block.language, block.code)
+                is MarkdownBlock.CodeBlock -> {
+                    when (block.language.trim().lowercase()) {
+                        "teyrin-weather" -> {
+                            val parsed = remember(block.code) { parseWeatherCard(block.code) }
+                            if (parsed != null) WeatherForecastCard(parsed)
+                            else RichCardPlaceholder(block.language)
+                        }
+                        "teyrin-gallery" -> {
+                            val parsed = remember(block.code) { parseGalleryCard(block.code) }
+                            if (parsed != null) ImageGalleryCard(parsed)
+                            else RichCardPlaceholder(block.language)
+                        }
+                        "teyrin-bars" -> {
+                            val parsed = remember(block.code) { parseBarsCard(block.code) }
+                            if (parsed != null) BarsComparisonCard(parsed)
+                            else RichCardPlaceholder(block.language)
+                        }
+                        else -> CodeBlockCard(block.language, block.code)
+                    }
+                }
             }
         }
     }

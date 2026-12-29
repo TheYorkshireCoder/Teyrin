@@ -1480,7 +1480,10 @@ export function rtWebResearchSession(
   // outbound text that is itself public (the session checks every query).
   // Restricted data never qualifies.
   const confidentialPublicOk =
-    allowConfidentialPublicQueries && classification === "confidential";
+    allowConfidentialPublicQueries &&
+    (classification === "public" ||
+      classification === "internal" ||
+      classification === "confidential");
   if (
     classification !== "public" &&
     classification !== "internal" &&
@@ -1488,9 +1491,10 @@ export function rtWebResearchSession(
   ) {
     return undefined;
   }
-  const prepared = confidentialPublicOk
-    ? rtPrepareConfidentialCodingEvidence(ctx, chat)
-    : ctx.runtime.prepareChatEvidence(chat);
+  const prepared =
+    confidentialPublicOk && classification === "confidential"
+      ? rtPrepareConfidentialCodingEvidence(ctx, chat)
+      : ctx.runtime.prepareChatEvidence(chat);
   const plan =
     allowAutomaticWebSearch && prepared.decision.publicWeb === "ask"
       ? approvePreparedEvidencePlan(prepared).decision
@@ -1505,7 +1509,8 @@ export function rtWebResearchSession(
     return undefined;
   }
   const isGeneralEverydayChat =
-    chat.intent !== "research" && !confidentialPublicOk;
+    chat.intent !== "research" &&
+    !(confidentialPublicOk && classification === "confidential");
   let reservedMilliUsd = 0;
   const session = new WebResearchSessionV1({
     allowConfidentialPublicQueries: confidentialPublicOk,
@@ -3270,6 +3275,7 @@ export function rtKnownResearchProfiles(
   // search works out of the box and costs nothing. OpenRouter's web search
   // (paid, run by a small model) is the backup when OpenRouter is connected;
   // without it Wikipedia is the last resort.
+  const planActive = Boolean(ctx.state.planModels?.current()?.endpoint);
   const definitions: readonly {
     readonly id: ResearchProviderKind;
     readonly provider: string;
@@ -3277,7 +3283,12 @@ export function rtKnownResearchProfiles(
     { id: "perplexity", provider: "Perplexity" },
     { id: "tavily", provider: "Tavily" },
     { id: "firecrawl", provider: "Firecrawl" },
-    { id: "duckduckgo", provider: "Built-in (Exa, DuckDuckGo, Wikipedia)" },
+    {
+      id: "duckduckgo",
+      provider: planActive
+        ? "Built-in (Teyrin Cloud via Brave Search/Tavily; fallback: Exa, DuckDuckGo, Wikipedia)"
+        : "Built-in (Exa, DuckDuckGo, Wikipedia; plus Teyrin Cloud when signed in)",
+    },
     { id: "openrouter", provider: "OpenRouter web search" },
   ];
   return definitions.map((profile) => ({
@@ -3325,12 +3336,30 @@ export async function rtResearchAdapter(
   builtInOptions?: ResearchFabricModule.BuiltInSearchOptions,
 ) {
   switch (providerId) {
-    case "duckduckgo":
-      return ctx.state.createDuckDuckGoAdapter(
-        undefined,
-        limits,
-        builtInOptions,
-      );
+    case "duckduckgo": {
+      let cloudSearch:
+        | { readonly bearerToken: string; readonly serviceUrl: string }
+        | undefined;
+      const plan = ctx.state.planModels?.current();
+      if (plan?.endpoint && ctx.state.planModels) {
+        try {
+          const origin = new URL(plan.endpoint).origin;
+          const bearerToken = await ctx.state.planModels.licence();
+          if (origin.startsWith("https://") && bearerToken.trim()) {
+            cloudSearch = {
+              bearerToken: bearerToken.trim(),
+              serviceUrl: origin,
+            };
+          }
+        } catch {
+          // Proceed directly with zero-key built-in search if licence unavailable.
+        }
+      }
+      return ctx.state.createDuckDuckGoAdapter(undefined, limits, {
+        ...builtInOptions,
+        ...(cloudSearch ? { cloudSearch } : {}),
+      });
+    }
     case "firecrawl":
       return ctx.state.createFirecrawlAdapter(undefined, limits);
     case "openrouter": {

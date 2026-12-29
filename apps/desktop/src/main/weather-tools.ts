@@ -22,12 +22,15 @@ export interface WeatherHourlySlotV1 {
   readonly rainPct: number;
   readonly tempC: number;
   readonly time: string;
+  readonly windKmh?: number;
 }
 
 export interface WeatherCardPayloadV1 {
+  readonly bestWindow?: string;
   readonly dateLabel: string;
   readonly hourly: readonly WeatherHourlySlotV1[];
   readonly location: string;
+  readonly schemaVersion?: 1;
   readonly summary: string;
   readonly tempRangeC: string;
   readonly windSummary: string;
@@ -47,7 +50,7 @@ export function describeWmoWeatherCode(code: number): {
   if (code >= 61 && code <= 67) return { icon: "rain", label: "Rain" };
   if (code >= 71 && code <= 77) return { icon: "snow", label: "Snow" };
   if (code >= 80 && code <= 82) return { icon: "rain", label: "Rain showers" };
-  if (code === 85 || code === 86) {
+  if (code >= 85 && code <= 86) {
     return { icon: "snow", label: "Snow showers" };
   }
   if (code >= 95 && code <= 99) {
@@ -68,6 +71,51 @@ function formatDateLabel(isoDate: string | undefined): string {
   });
 }
 
+function formatHourShort(hhmm: string): string {
+  const match = /^(\d{1,2}):\d{2}$/u.exec(hhmm.trim());
+  if (!match) return hhmm;
+  const hour = Number.parseInt(match[1]!, 10);
+  if (!Number.isFinite(hour)) return hhmm;
+  if (hour === 0) return "12am";
+  if (hour < 12) return `${hour}am`;
+  if (hour === 12) return "12pm";
+  return `${hour - 12}pm`;
+}
+
+export function computeBestWeatherWindow(
+  dayHourlySlots: readonly {
+    readonly hour: number;
+    readonly rainPct: number;
+  }[],
+): string | undefined {
+  const daytime = dayHourlySlots.filter((s) => s.hour >= 9 && s.hour <= 16);
+  if (daytime.length < 3) return undefined;
+  const maxRain = Math.max(...daytime.map((s) => s.rainPct));
+  const minRain = Math.min(...daytime.map((s) => s.rainPct));
+  if (maxRain <= 20) {
+    return "Mostly dry through the day";
+  }
+  if (minRain >= 60) {
+    return "Wet through the day — waterproofs essential";
+  }
+  let bestStart = daytime[0]!.hour;
+  let bestAvg = Number.POSITIVE_INFINITY;
+  for (let i = 0; i <= daytime.length - 3; i += 1) {
+    const slice = daytime.slice(i, i + 3);
+    const avg =
+      slice.reduce((sum, entry) => sum + entry.rainPct, 0) / slice.length;
+    if (
+      avg < bestAvg ||
+      (avg === bestAvg && bestStart < 10 && slice[0]!.hour === 10)
+    ) {
+      bestAvg = avg;
+      bestStart = slice[0]!.hour;
+    }
+  }
+  const endHour = Math.min(17, bestStart + 3);
+  return `Best window: ${formatHourShort(`${bestStart}:00`)}–${formatHourShort(`${endHour}:00`)}`;
+}
+
 function selectHourlySlots(input: {
   readonly currentTime?: string;
   readonly dayIndex: number;
@@ -75,6 +123,7 @@ function selectHourlySlots(input: {
   readonly hourlyRain: readonly number[];
   readonly hourlyTemps: readonly number[];
   readonly hourlyTimes: readonly string[];
+  readonly hourlyWinds?: readonly number[];
   readonly period?: string;
 }): readonly WeatherHourlySlotV1[] {
   const {
@@ -84,6 +133,7 @@ function selectHourlySlots(input: {
     hourlyRain,
     hourlyTemps,
     hourlyTimes,
+    hourlyWinds,
     period,
   } = input;
   const total = Math.min(
@@ -94,14 +144,16 @@ function selectHourlySlots(input: {
   );
   if (total === 0) return [];
 
-  let startIndex = dayIndex * 24;
+  // Default future days to prime daytime visiting hours (09:00–14:00) instead
+  // of midnight–5am when no period was requested.
+  let startIndex = dayIndex > 0 ? dayIndex * 24 + 9 : dayIndex * 24;
   const periodLower = (period ?? "").toLowerCase();
   if (periodLower.includes("evening") || periodLower.includes("tonight")) {
     startIndex = dayIndex * 24 + 16;
   } else if (periodLower.includes("afternoon")) {
     startIndex = dayIndex * 24 + 12;
   } else if (periodLower.includes("morning")) {
-    startIndex = dayIndex * 24 + 7;
+    startIndex = dayIndex * 24 + 8;
   } else if (dayIndex === 0 && currentTime) {
     const currentPrefix = currentTime.slice(0, 13);
     const idx = hourlyTimes.findIndex((t) => t.startsWith(currentPrefix));
@@ -115,6 +167,7 @@ function selectHourlySlots(input: {
     const rawTime = hourlyTimes[idx] ?? "";
     const hhmm = rawTime.includes("T") ? rawTime.slice(11, 16) : rawTime;
     const wmo = describeWmoWeatherCode(Number(hourlyCodes[idx] ?? 0));
+    const windVal = hourlyWinds?.[idx];
     slots.push({
       icon: wmo.icon,
       rainPct: Math.max(
@@ -123,6 +176,9 @@ function selectHourlySlots(input: {
       ),
       tempC: Math.round(Number(hourlyTemps[idx] ?? 0)),
       time: hhmm || `${offset}:00`,
+      ...(typeof windVal === "number" && Number.isFinite(windVal)
+        ? { windKmh: Math.max(0, Math.round(windVal)) }
+        : {}),
     });
   }
   return slots;
@@ -138,7 +194,7 @@ export function buildWeatherTools(options?: {
     cancellation: "abort_signal",
     definition: {
       description:
-        "Fast (<200ms) live weather forecast lookup for any town, city, or postcode via Open-Meteo. Use this ONCE for any weather question (never open a browser for weather) and include the returned ```teyrin-weather block verbatim in your reply, followed by a warm, concise plain-English summary.",
+        "Fast (<200ms) live weather forecast lookup for any town, city, or postcode via Open-Meteo. Use this ONCE for any weather or day-out question (never open a browser for weather). Teyrin automatically displays the visual Weather Forecast Card from this tool result, so write a warm, practical plain-English summary without hand-typing raw JSON.",
       inputSchema: {
         additionalProperties: false,
         properties: {
@@ -150,7 +206,7 @@ export function buildWeatherTools(options?: {
           },
           location: {
             description:
-              'Town, city, or area name (e.g. "Blackpool", "Bristol", "London, UK").',
+              'Town, city, or area name (e.g. "Blackpool", "Bristol", "York", "London, UK").',
             type: "string",
           },
           period: {
@@ -245,11 +301,11 @@ export function buildWeatherTools(options?: {
         );
         forecastUrl.searchParams.set(
           "hourly",
-          "temperature_2m,precipitation_probability,weather_code,wind_speed_10m",
+          "temperature_2m,apparent_temperature,precipitation_probability,weather_code,wind_speed_10m",
         );
         forecastUrl.searchParams.set(
           "daily",
-          "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
+          "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code,wind_speed_10m_max",
         );
         forecastUrl.searchParams.set("timezone", "auto");
         forecastUrl.searchParams.set("forecast_days", "3");
@@ -281,8 +337,10 @@ export function buildWeatherTools(options?: {
             readonly temperature_2m_min?: readonly number[];
             readonly time?: readonly string[];
             readonly weather_code?: readonly number[];
+            readonly wind_speed_10m_max?: readonly number[];
           };
           readonly hourly?: {
+            readonly apparent_temperature?: readonly number[];
             readonly precipitation_probability?: readonly number[];
             readonly temperature_2m?: readonly number[];
             readonly time?: readonly string[];
@@ -323,10 +381,12 @@ export function buildWeatherTools(options?: {
         const currentTemp = Math.round(
           Number(data.current?.temperature_2m ?? dailyMax),
         );
-        const feelsLike = Math.round(
+        const currentFeelsLike = Math.round(
           Number(data.current?.apparent_temperature ?? currentTemp),
         );
-        const windKmh = Math.round(Number(data.current?.wind_speed_10m ?? 0));
+        const currentWindKmh = Math.round(
+          Number(data.current?.wind_speed_10m ?? 0),
+        );
         const weatherDesc = describeWmoWeatherCode(dailyCode);
         const dateLabel =
           dayIndex === 0
@@ -335,31 +395,103 @@ export function buildWeatherTools(options?: {
               ? `Tomorrow · ${formatDateLabel(data.daily?.time?.[1])}`
               : formatDateLabel(data.daily?.time?.[dayIndex]);
 
+        const hourlyTimes = data.hourly?.time ?? [];
+        const hourlyRain = data.hourly?.precipitation_probability ?? [];
+        const hourlyWinds = data.hourly?.wind_speed_10m ?? [];
+        const hourlyFeels = data.hourly?.apparent_temperature ?? [];
+
         const hourly = selectHourlySlots({
           ...(data.current?.time ? { currentTime: data.current.time } : {}),
           dayIndex,
           hourlyCodes: data.hourly?.weather_code ?? [],
-          hourlyRain: data.hourly?.precipitation_probability ?? [],
+          hourlyRain,
           hourlyTemps: data.hourly?.temperature_2m ?? [],
-          hourlyTimes: data.hourly?.time ?? [],
+          hourlyTimes,
+          hourlyWinds,
           ...(periodArg ? { period: periodArg } : {}),
         });
 
+        // Compute daytime wind, feels-like, and best window strictly from the
+        // target day's hourly forecast so tomorrow never mixes in today's wind.
+        const dayStart = dayIndex * 24;
+        const daySlotsForWindow: { hour: number; rainPct: number }[] = [];
+        const dayWinds: number[] = [];
+        const dayFeels: number[] = [];
+        for (let h = 0; h < 24; h += 1) {
+          const idx = dayStart + h;
+          if (idx >= hourlyTimes.length) break;
+          const rainVal = Number(hourlyRain[idx] ?? 0);
+          daySlotsForWindow.push({
+            hour: h,
+            rainPct: Math.max(0, Math.min(100, Math.round(rainVal))),
+          });
+          if (h >= 9 && h <= 17) {
+            const w = hourlyWinds[idx];
+            if (typeof w === "number" && Number.isFinite(w)) {
+              dayWinds.push(Math.round(w));
+            }
+            const f = hourlyFeels[idx];
+            if (typeof f === "number" && Number.isFinite(f)) {
+              dayFeels.push(Math.round(f));
+            }
+          }
+        }
+        const bestWindow = computeBestWeatherWindow(daySlotsForWindow);
+
+        let windSummary: string;
+        if (dayIndex === 0) {
+          windSummary = `Wind ${currentWindKmh} km/h · feels like ${currentFeelsLike}°C`;
+        } else {
+          const maxWind =
+            dayWinds.length > 0
+              ? Math.max(...dayWinds)
+              : Math.round(
+                  Number(data.daily?.wind_speed_10m_max?.[dayIndex] ?? 0),
+                );
+          const minWind = dayWinds.length > 0 ? Math.min(...dayWinds) : maxWind;
+          const windPart =
+            maxWind > 0
+              ? minWind !== maxWind
+                ? `Wind ${minWind}–${maxWind} km/h`
+                : `Wind ~${maxWind} km/h`
+              : "Light wind";
+          const feelsPart =
+            dayFeels.length > 0
+              ? ` · feels like ${Math.min(...dayFeels)}–${Math.max(...dayFeels)}°C`
+              : "";
+          windSummary = `${windPart}${feelsPart}`;
+        }
+
         const card: WeatherCardPayloadV1 = {
+          ...(bestWindow ? { bestWindow } : {}),
           dateLabel,
           hourly,
           location: locationLabel || rawLocation,
+          schemaVersion: 1,
           summary: `${weatherDesc.label} · up to ${dailyMaxRain}% rain chance`,
           tempRangeC: `${dailyMin}–${dailyMax}°C`,
-          windSummary: `Wind ${windKmh} km/h · feels like ${feelsLike}°C`,
+          windSummary,
         };
+
+        const hourlySummaryLine = hourly
+          .map(
+            (slot) =>
+              `${formatHourShort(slot.time)}: ${slot.tempC}°C (${slot.rainPct}% rain)`,
+          )
+          .join(", ");
+        const conditionsLine =
+          dayIndex === 0
+            ? `Current: ${currentTemp}°C (feels like ${currentFeelsLike}°C), wind ${currentWindKmh} km/h.`
+            : `Daytime conditions: ${windSummary}.`;
 
         const content = [
           `Live weather for ${card.location} (${card.dateLabel}):`,
-          `Current: ${currentTemp}°C (feels like ${feelsLike}°C), wind ${windKmh} km/h.`,
+          conditionsLine,
           `Day range: ${card.tempRangeC}, ${card.summary}.`,
+          ...(hourlySummaryLine ? [`Hourly: ${hourlySummaryLine}.`] : []),
+          ...(bestWindow ? [bestWindow] : []),
           "",
-          "Include the following block verbatim in your response so Teyrin renders the visual Weather Forecast Card:",
+          "Teyrin renders the visual Weather Forecast Card automatically from this block:",
           "```teyrin-weather",
           JSON.stringify(card),
           "```",

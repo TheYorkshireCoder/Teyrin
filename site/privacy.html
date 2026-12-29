@@ -237,9 +237,20 @@
             GitHub or MCP servers, when you or a task you started uses them.
           </li>
           <li>
-            <strong>Web search and browsing.</strong> Searches go to the search
-            service in use (DuckDuckGo unless you connect another), and pages
-            load from their own sites as they would in any browser.
+            <strong>Web search, place photos and browsing.</strong> Unless you
+            connect your own search provider (Perplexity, Tavily, Firecrawl or
+            OpenRouter), built-in web search works as follows: when you are
+            signed in with a Teyrin plan or free pass, search queries go first
+            to Teyrin's zero-logging cloud search service (billing.teyrin.app,
+            hosted on Cloudflare Workers), which forwards only the search query
+            to Brave Search (with Tavily as backup) and does not log your
+            queries; if cloud search is unavailable or you are not signed in,
+            Teyrin falls back to Exa's hosted search, DuckDuckGo and Wikipedia.
+            When you ask about a confirmed public visitor attraction, Teyrin may
+            fetch public thumbnail photos from Wikipedia and Wikimedia Commons
+            (never for private visits, people or private addresses). Pages you
+            or Teyrin open load from their own sites as they would in any
+            browser.
           </li>
           <li>
             <strong>Weather.</strong> Asking about the weather sends the place
