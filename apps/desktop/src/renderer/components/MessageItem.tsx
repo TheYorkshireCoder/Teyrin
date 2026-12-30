@@ -16,6 +16,7 @@ import {
   PLAN_STEP_NAME,
 } from "../services/tool-step-format";
 import { formatArtifactDisplayFilename } from "../utils/artifact-filename";
+import { useSmoothedStreamText } from "../utils/streaming-text-smoother";
 import {
   plainVerificationReason,
   splitVerificationNotice,
@@ -86,15 +87,143 @@ function memoryScopeLabel(scope: MemoryScopeKind): string {
   return scope === "workspace_private" ? "Project" : "Global";
 }
 
-function memorySavedActionLabel(action: RichMemorySavedItem["action"]): string {
-  switch (action) {
-    case "updated":
-      return "Updated memory";
-    case "superseded":
-      return "Replaced memory";
-    default:
-      return "Remembered";
+function whatEndsLikePeanut(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return lower === "peanuts" || lower === "nuts";
+}
+
+function truncateShortLabel(value: string): string {
+  const clean = value.replace(/\s+/gu, " ").trim();
+  if (clean.length <= 48) return clean;
+  return `${clean.slice(0, 45).trimEnd()}...`;
+}
+
+export function deriveFallbackShortMemoryLabel(rawText: string): string {
+  const raw = rawText
+    .replace(/\s+/gu, " ")
+    .trim()
+    .replace(/[.!?]+$/u, "")
+    .trim();
+  if (!raw) return "a saved note";
+
+  const relativeAllergy = raw.match(
+    /\b(?:my|your)\s+(daughter|son|wife|husband|partner|spouse|mum|mom|dad|mother|father|brother|sister|child|friend)\s+is\s+allergic\s+to\s+([a-z0-9 -]{2,32})/iu,
+  );
+  if (relativeAllergy) {
+    const who = relativeAllergy[1]!.toLowerCase();
+    const what = relativeAllergy[2]!
+      .trim()
+      .toLowerCase()
+      .replace(/s$/u, (s) =>
+        s === "s" && whatEndsLikePeanut(relativeAllergy[2]!) ? "" : s,
+      );
+    return truncateShortLabel(`your ${who}'s ${what} allergy`);
   }
+
+  const ownAllergyHave = raw.match(
+    /\b(?:have|has)\s+(?:a|an)\s+([a-z0-9 -]{2,28}?)\s+allergy\b/iu,
+  );
+  if (ownAllergyHave) {
+    return truncateShortLabel(
+      `your ${ownAllergyHave[1]!.trim().toLowerCase()} allergy`,
+    );
+  }
+
+  const ownAllergicTo = raw.match(/\ballergic\s+to\s+([a-z0-9 -]{2,28})/iu);
+  if (ownAllergicTo) {
+    const item = ownAllergicTo[1]!
+      .trim()
+      .toLowerCase()
+      .replace(/s$/u, (s) => (whatEndsLikePeanut(ownAllergicTo[1]!) ? "" : s));
+    return truncateShortLabel(`your ${item} allergy`);
+  }
+
+  const petMatch = raw.match(
+    /\b(dog|puppy|cat|kitten|rabbit|hamster|pet)\s+(?:is\s+)?(?:called|named)\s+([A-Z][A-Za-z'’-]{1,24})\b/u,
+  );
+  if (petMatch) {
+    return truncateShortLabel(
+      `your ${petMatch[1]!.toLowerCase()} ${petMatch[2]!}`,
+    );
+  }
+
+  const familyMatch = raw.match(
+    /\b(?:my|your)\s+(wife|husband|partner|spouse|daughter|son|mum|mom|dad|brother|sister)\s+(?:is\s+)?(?:called|named)\s+([A-Z][A-Za-z'’-]{1,24})\b/iu,
+  );
+  if (familyMatch) {
+    return truncateShortLabel(
+      `your ${familyMatch[1]!.toLowerCase()} ${familyMatch[2]!}`,
+    );
+  }
+
+  const jobMatch = raw.match(
+    /\b(?:new\s+job|work(?:s|ing)?|job)\s+(?:at|for)\s+([A-Z][A-Za-z0-9&'’ .-]{1,28}?)(?:\s+(?:now|since|from)\b|$)/u,
+  );
+  if (jobMatch) {
+    return truncateShortLabel(`your job at ${jobMatch[1]!.trim()}`);
+  }
+
+  const homeMatch = raw.match(
+    /\b(?:live[sd]?|moved|house|home|based)\s+(?:in|to)\s+([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)?)/u,
+  );
+  if (homeMatch) {
+    return truncateShortLabel(`your home in ${homeMatch[1]!.trim()}`);
+  }
+
+  const tripMatch = raw.match(
+    /\b(?:going|heading|travelling|traveling|flying)\s+to\s+([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)?)/u,
+  );
+  if (tripMatch) {
+    return truncateShortLabel(`your trip to ${tripMatch[1]!.trim()}`);
+  }
+
+  if (/\btype\s*1\s+diabet(?:ic|es)\b/iu.test(raw)) {
+    return "your type 1 diabetes note";
+  }
+  if (/\bdiabet(?:ic|es)\b/iu.test(raw)) {
+    return "your diabetes note";
+  }
+
+  const cleaned = raw
+    .replace(
+      /^(?:you\s+(?:are|have|live|work|prefer|stated\s+that\s+you)|i\s+(?:am|have|live|work|prefer)|i['’]m|i['’]ve\s+got|we['’]ve\s+got|we\s+have|your|my|our)\s+/iu,
+      "",
+    )
+    .trim();
+  const label = cleaned ? `your ${cleaned}` : raw;
+  return truncateShortLabel(label);
+}
+
+export function formatMemoryUsedPillLabel(
+  items: readonly RichMemoryUsedItem[],
+): string {
+  if (items.length === 0) return "Used: a saved note";
+  const first = items[0]!;
+  const firstLabel =
+    first.shortLabel?.trim() || deriveFallbackShortMemoryLabel(first.text);
+  return items.length > 1
+    ? `Used: ${firstLabel} +${items.length - 1}`
+    : `Used: ${firstLabel}`;
+}
+
+function formatMemorySourceDate(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}(?:[T\s].*)?$/u.test(trimmed)) {
+    const dateValue =
+      trimmed.length === 10 ? `${trimmed}T00:00:00.000Z` : trimmed;
+    const parsed = Date.parse(dateValue);
+    if (Number.isFinite(parsed)) {
+      return new Intl.DateTimeFormat("en-GB", {
+        day: "numeric",
+        month: "short",
+        timeZone: "UTC",
+        year: "numeric",
+      }).format(new Date(parsed));
+    }
+  }
+  return trimmed;
 }
 
 async function editInlineMemoryRecord(
@@ -109,14 +238,107 @@ async function editInlineMemoryRecord(
   await api.edit({ recordId, text, scope });
 }
 
-function MemorySavedChips({
+export interface SensitiveMemoryPromptItem {
+  readonly conversationId?: string;
+  readonly messageHash?: string;
+  readonly pendingId: string;
+  readonly reason?: string;
+  readonly scope?: MemoryScopeKind;
+  readonly text: string;
+}
+
+export function SensitiveMemoryPromptList({
+  items,
+  onResolved,
+}: {
+  readonly items: readonly SensitiveMemoryPromptItem[];
+  readonly onResolved: (
+    item: SensitiveMemoryPromptItem,
+    decision: "accept" | "dismiss",
+    recordId?: string,
+  ) => void;
+}) {
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  if (items.length === 0) return null;
+
+  async function handleRespond(
+    item: SensitiveMemoryPromptItem,
+    decision: "accept" | "dismiss",
+  ) {
+    const responder =
+      window.teyrin?.memory?.respondPending ??
+      window.teyrin?.memoryRespondPending;
+    setBusyId(item.pendingId);
+    setErrorText(null);
+    try {
+      const result = responder
+        ? await responder({ decision, pendingId: item.pendingId })
+        : undefined;
+      onResolved(item, decision, result?.recordId);
+    } catch (error) {
+      setErrorText(
+        errorMessage(error, "Could not update this memory preference."),
+      );
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <div
+      className="memory-saved-wrap"
+      role="region"
+      aria-label="Remember this?"
+    >
+      {items.map((item) => {
+        const isBusy = busyId === item.pendingId;
+        return (
+          <div
+            className="memory-saved-chip memory-sensitive-card"
+            data-testid="memory-sensitive-card"
+            key={item.pendingId}
+          >
+            <Icon className="memory-chip__icon" name="memory" />
+            <span className="memory-saved-chip__label">Remember this?</span>
+            <span className="memory-saved-chip__text">{item.text}</span>
+            <div className="memory-saved-chip__actions">
+              <button
+                className="memory-chip-btn memory-chip-btn--primary"
+                disabled={isBusy}
+                onClick={() => void handleRespond(item, "accept")}
+                type="button"
+              >
+                Remember
+              </button>
+              <button
+                className="memory-chip-btn"
+                disabled={isBusy}
+                onClick={() => void handleRespond(item, "dismiss")}
+                type="button"
+              >
+                Don&apos;t save
+              </button>
+            </div>
+          </div>
+        );
+      })}
+      {errorText && <span className="memory-chip-error">{errorText}</span>}
+    </div>
+  );
+}
+
+export function MemorySavedChips({
+  conversationId,
   items,
 }: {
+  readonly conversationId?: string;
   readonly items: readonly RichMemorySavedItem[];
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [forgottenIds, setForgottenIds] = useState<
-    Readonly<Record<string, boolean>>
+  const [undoneById, setUndoneById] = useState<
+    Readonly<Record<string, { readonly restoredCount: number }>>
   >({});
   const [editedTextById, setEditedTextById] = useState<
     Readonly<Record<string, string>>
@@ -126,20 +348,39 @@ function MemorySavedChips({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  async function handleUndo(recordId: string) {
-    const api = window.teyrin?.memory;
-    if (!api) return;
-    setBusyId(recordId);
+  async function handleUndo(item: RichMemorySavedItem) {
+    const undoFn = window.teyrin?.memory?.undo ?? window.teyrin?.memoryUndo;
+    const forgetFn = window.teyrin?.memory?.forget;
+    if (!undoFn && !forgetFn) return;
+    setBusyId(item.recordId);
     setErrorText(null);
     try {
-      await api.forget(recordId);
-      setForgottenIds((prev) => ({ ...prev, [recordId]: true }));
-      if (editingId === recordId) {
+      let restoredCount = item.supersededIds?.length ?? 0;
+      if (undoFn) {
+        const result = await undoFn({
+          recordId: item.recordId,
+          ...(conversationId ? { conversationId } : {}),
+          ...(item.messageHash ? { messageHash: item.messageHash } : {}),
+          ...(item.action === "removed" ? { restore: true } : {}),
+        });
+        if (item.action === "removed") {
+          restoredCount = 0;
+        } else if (result && Array.isArray(result.restoredIds)) {
+          restoredCount = result.restoredIds.length;
+        }
+      } else if (forgetFn && item.action !== "removed") {
+        await forgetFn(item.recordId);
+      }
+      setUndoneById((prev) => ({
+        ...prev,
+        [item.recordId]: { restoredCount },
+      }));
+      if (editingId === item.recordId) {
         setEditingId(null);
         setEditDraft("");
       }
     } catch (error) {
-      setErrorText(errorMessage(error, "Could not forget this memory."));
+      setErrorText(errorMessage(error, "Could not undo this saved memory."));
     } finally {
       setBusyId(null);
     }
@@ -163,20 +404,33 @@ function MemorySavedChips({
   }
 
   function renderItemRow(item: RichMemorySavedItem, showScopeAlways: boolean) {
-    const isForgotten = Boolean(forgottenIds[item.recordId]);
+    const undoneState = undoneById[item.recordId];
+    const isUndone = undoneState !== undefined;
     const isEditing = editingId === item.recordId;
     const isBusy = busyId === item.recordId;
     const displayText = editedTextById[item.recordId] ?? item.text;
 
-    if (isForgotten) {
+    if (isUndone) {
       return (
         <div
           className="memory-saved-chip memory-saved-chip--forgotten"
+          data-testid="memory-saved-chip-undone"
           key={item.recordId}
         >
           <Icon className="memory-chip__icon" name="memory" />
-          <span className="memory-saved-chip__label">Forgotten</span>
+          <span className="memory-saved-chip__label">
+            {item.action === "removed" ? "Kept" : "Undone"}
+          </span>
           <span className="memory-saved-chip__text">{displayText}</span>
+          {undoneState.restoredCount > 0 && (
+            <span
+              className="memory-saved-chip__restored"
+              data-testid="memory-restored-count"
+            >
+              Restored {undoneState.restoredCount} replaced{" "}
+              {undoneState.restoredCount === 1 ? "memory" : "memories"}
+            </span>
+          )}
         </div>
       );
     }
@@ -232,11 +486,12 @@ function MemorySavedChips({
     }
 
     return (
-      <div className="memory-saved-chip" key={item.recordId}>
+      <div
+        className="memory-saved-chip"
+        data-testid="memory-saved-chip"
+        key={item.recordId}
+      >
         <Icon className="memory-chip__icon" name="memory" />
-        <span className="memory-saved-chip__label">
-          {memorySavedActionLabel(item.action)}:
-        </span>
         <span className="memory-saved-chip__text">{displayText}</span>
         {(showScopeAlways || item.scope === "workspace_private") && (
           <span
@@ -250,26 +505,39 @@ function MemorySavedChips({
           </span>
         )}
         <div className="memory-saved-chip__actions">
-          <button
-            className="memory-chip-btn"
-            disabled={isBusy}
-            onClick={() => {
-              setEditingId(item.recordId);
-              setEditDraft(displayText);
-              setErrorText(null);
-            }}
-            type="button"
+          <span
+            className="memory-saved-chip__notice"
+            data-testid="memory-saved-notice"
           >
-            Edit
-          </button>
-          <button
-            className="memory-chip-btn memory-chip-btn--danger"
-            disabled={isBusy}
-            onClick={() => void handleUndo(item.recordId)}
-            type="button"
-          >
-            {isBusy ? "Undoing…" : "Undo"}
-          </button>
+            <span className="memory-saved-chip__label">
+              {item.action === "removed" ? "Removed" : "Saved"}
+            </span>
+            <span aria-hidden="true" className="memory-saved-chip__sep">
+              {" · "}
+            </span>
+            <button
+              className="memory-chip-btn memory-chip-btn--undo"
+              disabled={isBusy}
+              onClick={() => void handleUndo(item)}
+              type="button"
+            >
+              {isBusy ? "Undoing…" : "Undo"}
+            </button>
+          </span>
+          {item.action !== "removed" && (
+            <button
+              className="memory-chip-btn"
+              disabled={isBusy}
+              onClick={() => {
+                setEditingId(item.recordId);
+                setEditDraft(displayText);
+                setErrorText(null);
+              }}
+              type="button"
+            >
+              Edit
+            </button>
+          )}
         </div>
       </div>
     );
@@ -284,20 +552,19 @@ function MemorySavedChips({
     );
   }
 
-  const allForgotten = items.every((item) => forgottenIds[item.recordId]);
-  const hasUpdates = items.some((item) => item.action !== "added");
-  const summaryLabel = allForgotten
-    ? `Forgotten (${items.length})`
-    : hasUpdates
-      ? `Updated memory (${items.length})`
-      : `Remembered (${items.length})`;
+  const allUndone = items.every((item) => Boolean(undoneById[item.recordId]));
+  const summaryLabel = allUndone
+    ? `Undone (${items.length})`
+    : items.some((item) => item.action === "removed")
+      ? `Memory changed (${items.length}) · Undo`
+      : `Saved (${items.length}) · Undo`;
 
   return (
     <div className="memory-saved-wrap" role="status">
       <button
         aria-expanded={expanded}
         className={
-          allForgotten
+          allUndone
             ? "memory-saved-summary memory-saved-summary--forgotten"
             : "memory-saved-summary"
         }
@@ -328,9 +595,11 @@ function MemorySavedChips({
 function MemoryUsedPanel({
   googleWorkspaceProtected = false,
   items,
+  onJumpToConversation,
 }: {
   readonly googleWorkspaceProtected?: boolean;
   readonly items: readonly RichMemoryUsedItem[];
+  readonly onJumpToConversation?: (conversationId: string) => void;
 }) {
   const [pinnedById, setPinnedById] = useState<
     Readonly<Record<string, boolean>>
@@ -379,6 +648,7 @@ function MemoryUsedPanel({
     <div
       aria-label="Memories used in this reply"
       className="memory-used-panel"
+      data-testid="memory-used-panel"
       role="region"
     >
       {googleWorkspaceProtected && (
@@ -392,6 +662,9 @@ function MemoryUsedPanel({
           const isForgotten = Boolean(forgottenIds[item.recordId]);
           const isPinned = pinnedById[item.recordId] ?? Boolean(item.pinned);
           const isBusy = busyId === item.recordId;
+          const formattedDate = formatMemorySourceDate(item.sourceDate);
+          const hasProjectBadge =
+            Boolean(item.projectName) || item.scope === "workspace_private";
           return (
             <li
               className={
@@ -406,17 +679,32 @@ function MemoryUsedPanel({
                 <div className="memory-used-row__badges">
                   <span
                     className={
-                      item.scope === "workspace_private"
+                      hasProjectBadge
                         ? "memory-scope-badge memory-scope-badge--project"
                         : "memory-scope-badge"
                     }
+                    data-testid={
+                      item.projectName ? "memory-used-project-badge" : undefined
+                    }
                   >
-                    {memoryScopeLabel(item.scope)}
+                    {item.projectName ?? memoryScopeLabel(item.scope)}
                   </span>
                   {isPinned && !isForgotten && (
                     <span className="memory-pin-badge">
                       <Icon className="memory-pin-badge__icon" name="pin" />
                       <span>Pinned</span>
+                    </span>
+                  )}
+                  {(item.sourceConversationTitle || formattedDate) && (
+                    <span
+                      className="memory-used-row__source"
+                      data-testid="memory-used-source-attribution"
+                    >
+                      {item.sourceConversationTitle && formattedDate
+                        ? `From "${item.sourceConversationTitle}" · ${formattedDate}`
+                        : item.sourceConversationTitle
+                          ? `From "${item.sourceConversationTitle}"`
+                          : formattedDate}
                     </span>
                   )}
                   {isForgotten && (
@@ -426,6 +714,23 @@ function MemoryUsedPanel({
               </div>
               {!isForgotten && (
                 <div className="memory-used-row__actions">
+                  {item.sourceConversationId && onJumpToConversation && (
+                    <button
+                      aria-label={
+                        item.sourceConversationTitle
+                          ? `Open source chat ${item.sourceConversationTitle}`
+                          : "Open source chat"
+                      }
+                      className="memory-chip-btn memory-used-source-btn"
+                      data-testid="memory-used-open-source-chat"
+                      onClick={() =>
+                        onJumpToConversation(item.sourceConversationId!)
+                      }
+                      type="button"
+                    >
+                      Open chat
+                    </button>
+                  )}
                   {canPin && (
                     <button
                       aria-pressed={isPinned}
@@ -514,7 +819,9 @@ const FIX_ALL_FINDINGS_PROMPT =
 
 import type { ResolvedCurrencyCode } from "../utils/regional";
 export interface MessageItemProps {
+  readonly conversationId?: string;
   readonly message: RichChatMessage;
+  readonly onJumpToConversation?: (conversationId: string) => void;
   readonly showWorkingStatus?: boolean;
   readonly chatMode?: ChatMode;
   readonly onCopyText?: (text: string) => void;
@@ -1019,6 +1326,8 @@ export const MessageItem = memo(function MessageItem({
   onArtifactAction,
   onReviseArtifact,
   onAskAboutSelection,
+  conversationId,
+  onJumpToConversation,
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -1383,6 +1692,11 @@ export const MessageItem = memo(function MessageItem({
     message.verificationStatus
       ? splitVerificationNotice(message.content)
       : { notice: undefined, text: message.content };
+  const smoothedContent = useSmoothedStreamText(
+    message.id,
+    shownContent,
+    Boolean(message.streaming),
+  );
   const verificationDetail =
     verificationNotice ||
     (message.verificationReason
@@ -1514,7 +1828,7 @@ export const MessageItem = memo(function MessageItem({
             citationLabels={citationLabels}
             citationLocators={citationLocators}
             citationTitles={citationTitles}
-            content={shownContent}
+            content={smoothedContent}
             onAskAboutSelection={onAskAboutSelection}
             onCitationClick={
               onCitationClick && message.citations
@@ -1686,7 +2000,10 @@ export const MessageItem = memo(function MessageItem({
         ))}
 
       {message.memorySaved && message.memorySaved.length > 0 && (
-        <MemorySavedChips items={message.memorySaved} />
+        <MemorySavedChips
+          conversationId={conversationId}
+          items={message.memorySaved}
+        />
       )}
 
       {!message.streaming &&
@@ -1748,14 +2065,12 @@ export const MessageItem = memo(function MessageItem({
               <button
                 aria-expanded={memoryUsedOpen}
                 className="memory-used-pill"
+                data-testid="memory-used-pill"
                 onClick={() => setMemoryUsedOpen((prev) => !prev)}
                 type="button"
               >
                 <Icon className="memory-chip__icon" name="memory" />
-                <span>
-                  Used {message.memoryUsed.length}{" "}
-                  {message.memoryUsed.length === 1 ? "memory" : "memories"}
-                </span>
+                <span>{formatMemoryUsedPillLabel(message.memoryUsed)}</span>
                 <Icon
                   className={
                     memoryUsedOpen
@@ -1768,19 +2083,27 @@ export const MessageItem = memo(function MessageItem({
             )}
             {message.citations &&
               message.citations.length > 0 &&
-              onOpenSources && (
-                <button
-                  className="text-button"
-                  onClick={() => onOpenSources(message.citations!)}
-                  type="button"
-                >
-                  <Icon name="book" />
-                  <span>
-                    {message.citations.length} source
-                    {message.citations.length === 1 ? "" : "s"}
-                  </span>
-                </button>
-              )}
+              onOpenSources &&
+              (() => {
+                const hasInlineCitations =
+                  message.content.includes("[[cite:") ||
+                  message.content.includes("[[source:");
+                const count = message.citations.length;
+                return (
+                  <button
+                    className="text-button"
+                    onClick={() => onOpenSources(message.citations!)}
+                    type="button"
+                  >
+                    <Icon name="book" />
+                    <span>
+                      {hasInlineCitations
+                        ? `${count} source${count === 1 ? "" : "s"}`
+                        : `${count} page${count === 1 ? "" : "s"} checked`}
+                    </span>
+                  </button>
+                );
+              })()}
           </div>
           <div className="msg__actions">
             {canFixFindings && onFixAllFindings && (
@@ -1998,6 +2321,7 @@ export const MessageItem = memo(function MessageItem({
           <MemoryUsedPanel
             googleWorkspaceProtected={googleWorkspaceProtected}
             items={message.memoryUsed}
+            onJumpToConversation={onJumpToConversation}
           />
         )}
     </article>

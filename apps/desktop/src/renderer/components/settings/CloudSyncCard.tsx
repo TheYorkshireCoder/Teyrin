@@ -51,6 +51,7 @@ interface CloudSyncStatus {
   readonly phoneWakeAlerts?: boolean;
   readonly planId?: "business" | "cloud_sync" | "pro" | "professional";
   readonly planName?: string;
+  readonly recoveryKeyBackupPending?: boolean;
   readonly serviceUrl?: string;
   readonly skippedItems: readonly CloudSyncSkippedItem[];
   readonly syncDeletions?: boolean;
@@ -107,6 +108,7 @@ interface CloudSyncDeviceTransferCode {
 }
 
 interface CloudSyncBridge {
+  readonly acknowledgeRecoveryKey?: () => Promise<CloudSyncStatus>;
   readonly checkSharedVaultBeforeSwitch?: () => Promise<CloudSyncStatus>;
   readonly connectExisting: (input?: {
     readonly migrateSharedConnectors?: boolean;
@@ -204,6 +206,8 @@ function describeSkippedSummary(
   return `, kept local: ${parts.join(", ")}${extra}`;
 }
 
+const RECOVERY_KEY_REVEAL_TTL_MS = 60_000;
+
 export function CloudSyncCard({
   onOpenPlansTab,
 }: {
@@ -260,6 +264,53 @@ export function CloudSyncCard({
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  // Clear revealed secrets immediately whenever the window loses focus, the
+  // tab/app hides, or the owner navigates away from Backup & Data.
+  useEffect(() => {
+    const clearSecrets = () => {
+      setRecoveryKey(null);
+      setCopiedKey(false);
+      setTransferCode(null);
+      setCopiedTransferCode(false);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) clearSecrets();
+    };
+    window.addEventListener("blur", clearSecrets);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("blur", clearSecrets);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      clearSecrets();
+    };
+  }, []);
+
+  // Separate timed auto-hide for the recovery key (60s).
+  useEffect(() => {
+    if (!recoveryKey) return;
+    const timer = window.setTimeout(() => {
+      setRecoveryKey(null);
+      setCopiedKey(false);
+    }, RECOVERY_KEY_REVEAL_TTL_MS);
+    return () => window.clearTimeout(timer);
+  }, [recoveryKey]);
+
+  // Separate expiry-bound auto-hide for one-time phone transfer codes.
+  useEffect(() => {
+    if (!transferCode) return;
+    const remainingMs = transferCode.expiresAt - Date.now();
+    if (remainingMs <= 0) {
+      setTransferCode(null);
+      setCopiedTransferCode(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setTransferCode(null);
+      setCopiedTransferCode(false);
+    }, remainingMs);
+    return () => window.clearTimeout(timer);
+  }, [transferCode]);
 
   async function executeSetupNew(migrateSharedConnectors: boolean) {
     if (!bridge) return;
@@ -516,11 +567,33 @@ export function CloudSyncCard({
       const result = await bridge.revealKey();
       setRecoveryKey(result.recoveryKey);
       setCopiedKey(false);
+      setStatus((prev) =>
+        prev ? { ...prev, recoveryKeyBackupPending: false } : prev,
+      );
     } catch (err) {
       const message = errorMessage(err, "Could not show recovery key.");
       if (!/cancel/iu.test(message)) {
         setError(message);
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAcknowledgeRecoveryKey() {
+    if (!bridge?.acknowledgeRecoveryKey) {
+      setStatus((prev) =>
+        prev ? { ...prev, recoveryKeyBackupPending: false } : prev,
+      );
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await bridge.acknowledgeRecoveryKey();
+      setStatus(next);
+    } catch (err) {
+      setError(errorMessage(err, "Could not dismiss recovery key reminder."));
     } finally {
       setBusy(false);
     }
@@ -730,7 +803,7 @@ export function CloudSyncCard({
       data-testid="cloud-sync-card"
     >
       <SettingRow
-        detail="End-to-end encrypted sync and automatic daily backups for your chats, projects and custom skills across your computers. Encrypted on this computer with your recovery key before upload. Local-only chats, Incognito and Private Vault chats, local files, memories, automations, API keys, passwords and folder permissions stay strictly on this computer."
+        detail="End-to-end encrypted sync and automatic daily backups across your devices. Encrypted with your recovery key before upload — Teyrin never sees your key."
         heading
         id="cloud-sync-heading"
         title="Cloud Sync & Encrypted Backups"
@@ -905,22 +978,19 @@ export function CloudSyncCard({
           >
             <div>
               <strong>Included in sync &amp; backups:</strong> ordinary chats,
-              projects and custom skills (encrypted on this computer before
-              upload).
+              projects, custom skills, safe personal memories and region
+              settings.
             </div>
             <div className="muted">
-              <strong>Stays on this computer only:</strong> local files and
-              folders, memories, automations, passwords, local CLI logins,
-              folder permissions, and Local-only, Incognito or Private Vault
-              chats. AI model API keys stay strictly on this computer unless you
-              explicitly turn on optional Encrypted API Key Sync after setup.
+              <strong>Stays on this computer only:</strong> local files,
+              automations, passwords, local CLI logins, folder permissions, and
+              Local-only, Incognito or Private Vault chats. API keys stay local
+              unless you turn on the optional switch after setup.
             </div>
             <div className="muted">
-              <strong>Retention &amp; leaving a plan:</strong> active plans keep
-              cloud backups for 30 days (Cloud Sync/Plus) or up to 365 days
-              (Pro). If a paid plan ends, online synced data is removed
-              automatically 30 days after the paid period finishes—or straight
-              away using Delete all synced cloud data.
+              <strong>Backups:</strong> kept for 30 days on Cloud Sync and Plus,
+              or 365 days on Pro. Online data is removed 30 days after a plan
+              ends.
             </div>
           </div>
           {localOnlyCount > 0 && (
@@ -1150,6 +1220,52 @@ export function CloudSyncCard({
               </div>
             </div>
           )}
+          {!recoveryKey && status.recoveryKeyBackupPending && (
+            <div
+              aria-label="Recovery key backup reminder"
+              className="backup-confirm-bar"
+              data-testid="cloud-sync-auto-backup-banner"
+              role="region"
+            >
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.45rem",
+                  width: "100%",
+                }}
+              >
+                <strong>
+                  Cloud Sync turned on automatically — save your recovery key
+                  somewhere safe
+                </strong>
+                <span className="muted" style={{ fontSize: "0.85rem" }}>
+                  Teyrin never sees or stores this key. Save a copy so you can
+                  restore backups or connect another computer later.
+                </span>
+                <div className="backup-actions-row">
+                  <button
+                    className="primary-button"
+                    data-testid="cloud-sync-auto-reveal-key"
+                    disabled={busy}
+                    onClick={() => void handleRevealKey()}
+                    type="button"
+                  >
+                    Show &amp; copy recovery key
+                  </button>
+                  <button
+                    className="text-button"
+                    data-testid="cloud-sync-auto-dismiss-reminder"
+                    disabled={busy}
+                    onClick={() => void handleAcknowledgeRecoveryKey()}
+                    type="button"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
           {recoveryKey && (
             <div
               className="backup-confirm-bar"
@@ -1169,7 +1285,8 @@ export function CloudSyncCard({
                 <span className="muted" style={{ fontSize: "0.85rem" }}>
                   Enter this key on your other computers to decrypt your synced
                   chats and backups. Teyrin never sees or stores this key on our
-                  servers and cannot recover it if lost.
+                  servers and cannot recover it if lost. Hides automatically
+                  after 60s or when you leave this page.
                 </span>
                 <div
                   data-testid="cloud-sync-recovery-key-value"
@@ -1198,10 +1315,14 @@ export function CloudSyncCard({
                   </button>
                   <button
                     className="text-button"
-                    onClick={() => setRecoveryKey(null)}
+                    data-testid="cloud-sync-hide-key"
+                    onClick={() => {
+                      setRecoveryKey(null);
+                      setCopiedKey(false);
+                    }}
                     type="button"
                   >
-                    I&apos;ve saved it
+                    Hide key
                   </button>
                 </div>
               </div>
@@ -1269,11 +1390,15 @@ export function CloudSyncCard({
             )}
 
             <label
-              className="conn-tool-toggle"
               style={{
-                display: "inline-flex",
-                gap: "8px",
+                alignItems: "flex-start",
+                cursor: "pointer",
+                display: "flex",
                 fontSize: "0.88rem",
+                gap: "8px",
+                lineHeight: 1.4,
+                whiteSpace: "normal",
+                wordBreak: "break-word",
               }}
             >
               <input
@@ -1283,20 +1408,22 @@ export function CloudSyncCard({
                 onChange={(event) =>
                   void handleToggleSyncDeletions(event.target.checked)
                 }
+                style={{ flexShrink: 0, marginTop: "2px" }}
                 type="checkbox"
               />
-              <span>
-                Sync chat deletions across computers (deleting a chat on one
-                computer removes it on your others)
-              </span>
+              <span>Sync chat deletions across devices</span>
             </label>
 
             <label
-              className="conn-tool-toggle"
               style={{
-                display: "inline-flex",
-                gap: "8px",
+                alignItems: "flex-start",
+                cursor: "pointer",
+                display: "flex",
                 fontSize: "0.88rem",
+                gap: "8px",
+                lineHeight: 1.4,
+                whiteSpace: "normal",
+                wordBreak: "break-word",
               }}
             >
               <input
@@ -1306,12 +1433,12 @@ export function CloudSyncCard({
                 onChange={(event) =>
                   void handleTogglePhoneWakeAlerts(event.target.checked)
                 }
+                style={{ flexShrink: 0, marginTop: "2px" }}
                 type="checkbox"
               />
               <span>
-                Phone wake alerts for approvals &amp; finished runs (sends a
-                content-free ping to your phone — never prompts, files, or
-                message text)
+                Phone wake alerts for approvals &amp; finished runs
+                (content-free ping)
               </span>
             </label>
 
@@ -1414,29 +1541,51 @@ export function CloudSyncCard({
               >
                 {busy ? "Syncing…" : "Sync now"}
               </button>
-              <button
-                className="secondary-button"
-                data-testid="cloud-sync-reveal-key"
-                disabled={busy}
-                onClick={() => void handleRevealKey()}
-                type="button"
-              >
-                Show recovery key
-              </button>
-              {bridge.createDeviceTransferCode && (
-                <button
-                  className="secondary-button"
-                  data-testid="cloud-sync-create-transfer-code"
-                  disabled={busy}
-                  onClick={() => void handleCreateTransferCode()}
-                  type="button"
-                >
-                  Create phone transfer code
-                </button>
-              )}
             </div>
 
-            {transferCode && (
+            <div
+              data-testid="cloud-sync-link-device"
+              style={{
+                borderTop: "1px solid var(--teyrin-border)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "0.45rem",
+                paddingTop: "0.65rem",
+              }}
+            >
+              <strong style={{ fontSize: "0.9rem" }}>
+                Link another device
+              </strong>
+              <p className="muted" style={{ fontSize: "0.82rem", margin: 0 }}>
+                Paired phones can turn on your plan and Cloud Sync in one tap —
+                use a transfer code or recovery key only for another computer or
+                an unpaired phone.
+              </p>
+              <div className="backup-actions-row">
+                <button
+                  className="secondary-button"
+                  data-testid="cloud-sync-reveal-key"
+                  disabled={busy}
+                  onClick={() => void handleRevealKey()}
+                  type="button"
+                >
+                  Show recovery key
+                </button>
+                {bridge.createDeviceTransferCode && (
+                  <button
+                    className="secondary-button"
+                    data-testid="cloud-sync-create-transfer-code"
+                    disabled={busy}
+                    onClick={() => void handleCreateTransferCode()}
+                    type="button"
+                  >
+                    Create phone transfer code
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {transferCode && transferCode.expiresAt > Date.now() && (
               <div
                 aria-label="Phone transfer code"
                 className="backup-confirm-bar"
@@ -1489,10 +1638,13 @@ export function CloudSyncCard({
                     <button
                       className="text-button"
                       data-testid="cloud-sync-dismiss-transfer-code"
-                      onClick={() => setTransferCode(null)}
+                      onClick={() => {
+                        setTransferCode(null);
+                        setCopiedTransferCode(false);
+                      }}
                       type="button"
                     >
-                      Dismiss
+                      Hide code
                     </button>
                   </div>
                 </div>
@@ -1535,8 +1687,8 @@ export function CloudSyncCard({
             <SettingRow
               detail={
                 status.planId === "pro" || status.planId === "business"
-                  ? "Automatic encrypted backups kept for up to 365 days while subscribed (30 daily + 12 monthly restore points) plus up to 10 separate manual snapshots for chats, projects and custom skills. Backup labels are visible metadata, so choose neutral names such as Before travel. Does not include local files, memories, automations or Local-only chats; if a plan ends, online data is removed 30 days after the paid period finishes."
-                  : "Automatic encrypted daily backups kept for 30 days while subscribed (30 daily restore points) plus up to 5 separate manual snapshots for chats, projects and custom skills. Backup labels are visible metadata, so choose neutral names such as Before travel. Does not include local files, memories, automations or Local-only chats; if a plan ends, online data is removed 30 days after the paid period finishes."
+                  ? "Automatic encrypted backups kept for up to 365 days while subscribed (30 daily + 12 monthly) plus up to 10 manual snapshots. Covers chats, projects, custom skills, safe personal memories and region settings — not local files, automations or Local-only chats."
+                  : "Automatic encrypted daily backups kept for 30 days while subscribed plus up to 5 manual snapshots. Covers chats, projects, custom skills, safe personal memories and region settings — not local files, automations or Local-only chats."
               }
               title="Encrypted cloud backups"
             />

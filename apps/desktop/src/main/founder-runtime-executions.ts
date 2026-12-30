@@ -64,6 +64,7 @@ import {
   rtLoadLocalOnlyMemoryIds,
   rtLoadMemoryWithCachedEmbeddingsSync,
   rtPersistMemoryAndVectorCacheSync,
+  rtPurgeEphemeralMemoryForConversation,
   rtRememberAutomaticChatStatement,
 } from "./founder-runtime-memory.js";
 import {
@@ -464,20 +465,25 @@ export function prepareChatExecution(
     return run;
   });
   if (chat.excludeMemory !== true) {
-    const saved = rtRememberAutomaticChatStatement(
+    void rtRememberAutomaticChatStatement(
       targetCtx,
       chat.prompt,
       classified.classification,
-    );
-    if (saved.length > 0) {
-      targetCtx.state.pendingRunMemorySaved.set(execution.runId, saved);
-      if (targetCtx.state.pendingRunMemorySaved.size > 128) {
-        const oldestKey = targetCtx.state.pendingRunMemorySaved
-          .keys()
-          .next().value;
-        if (oldestKey) targetCtx.state.pendingRunMemorySaved.delete(oldestKey);
-      }
-    }
+    )
+      .then((saved) => {
+        if (saved.length > 0) {
+          targetCtx.state.pendingRunMemorySaved.set(execution.runId, saved);
+          if (targetCtx.state.pendingRunMemorySaved.size > 128) {
+            const oldestKey = targetCtx.state.pendingRunMemorySaved
+              .keys()
+              .next().value;
+            if (oldestKey) {
+              targetCtx.state.pendingRunMemorySaved.delete(oldestKey);
+            }
+          }
+        }
+      })
+      .catch(() => undefined);
   }
   const memoryConsideredAt = new Date().toISOString();
   targetCtx.state.founderState.transaction((transaction) => {
@@ -2162,6 +2168,7 @@ export function deleteConversation(
   targetCtx.state.founderState.assertConversationContinuation(conversationId);
   targetCtx.state.founderState.deleteConversation(conversationId);
   targetCtx.state.conversationMemory.forgetConversation(conversationId);
+  rtPurgeEphemeralMemoryForConversation(targetCtx, conversationId);
   return getConversationSummaries(targetCtx);
 }
 

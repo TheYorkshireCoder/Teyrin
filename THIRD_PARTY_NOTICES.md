@@ -70,6 +70,7 @@ This notice summarises third-party packages and fonts used in Teyrin, grounded d
 ## Assets & pinned transitive security overrides
 
 - **Instrument Sans** (upstream 2022 OFL release) — **OFL-1.1** — bundled offline desktop UI font (400/500/600 WOFF2).
+- **Mem0 prompt pattern reference** (`mem0ai/mem0`) — **Apache-2.0** — memory extraction and ADD/UPDATE/DELETE/NOOP reconciliation prompt patterns adapted in `packages/memory/src/extraction-policy.ts` (no AGPL-3.0 code included).
 - Pinned transitive overrides recorded in [`docs/licence-ledger.md`](docs/licence-ledger.md): `cross-spawn@7.1.1` (MIT), `fast-uri@3.1.7` (BSD-3-Clause), `brace-expansion@2.1.6` (MIT), `body-parser@2.4.0` (MIT), `qs@6.17.1` (BSD-3-Clause), `image-size@2.3.0` (MIT), `glob@14.0.6` (BlueOak-1.0.0), `minimatch@11.0.11` (BlueOak-1.0.0), `@isaacs/nonrecursive-glob-match@1.1.10` (BlueOak-1.0.0), and `hono@4.13.27` (MIT).
 - Optional connector packages listed in the ledger (`@azure/msal-node`, `@microsoft/microsoft-graph-client`, `@notionhq/client`, `cloudflare`, `googleapis`) should be re-audited from lockfile contents before public installer packaging.
 

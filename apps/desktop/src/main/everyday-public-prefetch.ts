@@ -105,6 +105,9 @@ const QUICK_PREFETCH_VISITOR_POLICY_RE = new RegExp(
 const QUICK_PREFETCH_DOG_FRIENDLY_PUB_OR_SPOT_RE =
   /\b(?:best|good|nice|top|recommended)?\s*dog[- ]?friendly\s+(pubs?|caf[eé]s?|walks?|beaches?|restaurants?|places?\s+to\s+eat)\s+(?:near|in|around|at)\s+(?:the\s+)?([a-zA-Z][a-zA-Z' -]{2,50}?)(?=\s+(?:today|tomorrow|this|next|for|with|and|or)\b|[?!.,]*$)/iu;
 
+const QUICK_PREFETCH_THINGS_TO_DO_RE =
+  /\b(?:what(?:'s|’s|\s+is|\s+are)?\s+(?:there\s+)?to\s+(?:do|see)|things?\s+to\s+(?:do|see)|places?\s+to\s+(?:visit|see|go)|anything\s+(?:good\s+)?to\s+(?:do|see))\s+(?:in|near|around|at)\s+(?:the\s+)?([a-zA-Z][a-zA-Z' -]{2,45}?)(?=\s+(?:today|tomorrow|this|next|with|for|and|or)\b|[?!.,]*$)/iu;
+
 const QUICK_PREFETCH_RAINY_FAMILY_OUTING_RE =
   /\b(?:(?:where\s+to\s+take|what\s+to\s+do\s+with|best\s+(?:places|things|ideas)\s+(?:to\s+take|for)|days?\s+out\s+(?:for|with))\s+(?:the\s+)?(?:kids|children|family|toddlers?)\b.*?\b(?:if\s+it\s+rains?|when\s+it\s+rains?|rainy|wet\s+weather|indoors?)\b|\b(?:rainy[- ]day|indoor)\s+(?:family\s+)?(?:days?\s+out|activities|ideas|places)\s+(?:for\s+(?:the\s+)?(?:kids|children|family)|with\s+(?:the\s+)?(?:kids|children))?)/iu;
 
@@ -506,6 +509,18 @@ export function detectAmbiguousShopOrPersonVenueClarificationV1(
 
   const brandMatch = KNOWN_RETAIL_CHAIN_BRAND_RE.exec(trimmed);
   if (brandMatch?.[1]) {
+    if (/\bopen[\s-]+source\b/iu.test(trimmed)) return undefined;
+    if (
+      /\b(?:new\s+year(?:'s)?\s+(?:day|eve)|christmas\s+(?:day|eve)|boxing\s+day|easter\s+(?:sunday|monday)|good\s+friday|bank\s+holiday)\b/iu.test(
+        trimmed,
+      ) &&
+      !/\b(?:weather|rain|forecast|parking|address|directions|near\s+me)\b/iu.test(
+        trimmed,
+      ) &&
+      !QUICK_PREFETCH_WEATHER_RE.test(trimmed)
+    ) {
+      return undefined;
+    }
     const asksVenueOrWeather =
       QUICK_PREFETCH_VISITOR_POLICY_RE.test(trimmed) ||
       QUICK_PREFETCH_WEATHER_RE.test(trimmed) ||
@@ -2689,6 +2704,53 @@ export function planQuickEverydayPublicPrefetchV1(input: {
     }
   }
 
+  // Open destination outing guide ("What is there to do in Hexham", "Things to
+  // do near Consett", "Places to visit in Bamburgh"). Runs two fast public-only
+  // searches + place gallery concurrently with zero personal names in queries.
+  const thingsToDoMatch = QUICK_PREFETCH_THINGS_TO_DO_RE.exec(trimmed);
+  if (
+    thingsToDoMatch?.[1] &&
+    !QUICK_PREFETCH_PERSONAL_RELATION_RE.test(trimmed)
+  ) {
+    const rawTown = cleanExactPlaceNameV1(thingsToDoMatch[1]);
+    if (
+      rawTown.length >= 3 &&
+      !QUICK_PREFETCH_GENERIC_TARGETS.has(rawTown.toLowerCase()) &&
+      !QUICK_CANDIDATE_HARD_REJECT_RE.test(rawTown) &&
+      !QUICK_PREFETCH_PERSONAL_RELATION_RE.test(rawTown) &&
+      !QUICK_PREFETCH_PRIVATE_TOPIC_RE.test(rawTown) &&
+      !QUICK_PREFETCH_PRIVATE_ADDRESS_RE.test(rawTown) &&
+      !isPossessivePersonalNameWithoutPublicVenueV1(trimmed, rawTown) &&
+      isConfirmedPublicDestinationV1(rawTown, destinationOpts)
+    ) {
+      const currentYear = new Date().getUTCFullYear();
+      const requiredKeywords = extractRequiredVenueKeywords(rawTown);
+      return {
+        factKind: "recommendations",
+        placeSubject: rawTown,
+        prompt: trimmed,
+        queries: [
+          `best things to do in ${rawTown} attractions parks visitor info`,
+          `${rawTown} family dog friendly attractions pubs closures ${currentYear}`,
+        ],
+        requiredKeywords,
+        targetSubject: rawTown,
+        topicKeywords: [
+          "open",
+          "closed",
+          "dog",
+          "family",
+          "park",
+          "walk",
+          "museum",
+          "cafe",
+          "pub",
+          "indoor",
+        ],
+      };
+    }
+  }
+
   const isDogPolicy = QUICK_PREFETCH_DOG_POLICY_RE.test(trimmed);
   const isVisitorPolicy = QUICK_PREFETCH_VISITOR_POLICY_RE.test(trimmed);
   if (!isDogPolicy && !isVisitorPolicy) {
@@ -4763,8 +4825,13 @@ export function formatPrefetchedPublicWebContextMessage(
     sections.push("Key matching evidence:", ...keyLines);
   }
   sections.push(
-    "Only say a venue is closed on the requested date if the evidence explicitly states a closure covering that exact date (for example, closures on 24–26 December do NOT mean it is closed on 30 December). If exact hours for that date are missing, say so honestly instead of guessing.",
+    "Only say a venue is closed on the requested date if the evidence explicitly states a closure covering that exact date (for example, closures on 24–26 December do NOT mean it is closed on 30 December). If exact hours for that date are missing, say so honestly instead of guessing. Check every event's exact date against the requested date above and never recommend events, markets, or seasonal activities that have already ended.",
   );
+  if (plan?.factKind === "recommendations") {
+    sections.push(
+      "If answering 'what is there to do' / 'places to visit' for a town or destination: open warmly tailored to the user's household/family/dog/stay context when provided in profile memories, highlight top spots with today's opening hours, entry cost, dog/pushchair suitability, and a wet-weather indoor backup, call out any major closed attraction in a brief 'Worth noting:' line, never recommend events whose dates already passed before today, and finish with a crisp 'What I'd do today' half-day plan plus a parking or lunch tip.",
+    );
+  }
   if (plan?.factKind === "weather_outing") {
     sections.push(
       "Lead with a clear recommendation distinguishing light drizzle from sustained rain, state the weather threshold or best forecast window that changes the plan, weave any authorised household context (such as dog or kids) only at synthesis without inventing details, and suggest one feasible indoor or sheltered fallback. Do NOT recommend a specific morning entry hour (such as 9am) unless the gathered evidence explicitly confirms the venue is open at that hour — otherwise state the best weather window and note to check exact opening time before setting off. Verify from the gathered evidence that dogs are allowed inside the café before suggesting indoor café seating as the rainy fallback (if indoor café access for dogs is not confirmed or is assistance-dogs-only, suggest sheltered outdoor seating, taking turns, or skipping if rain turns heavy). Teyrin displays the Weather Forecast Card automatically — do NOT hand-type raw JSON.",

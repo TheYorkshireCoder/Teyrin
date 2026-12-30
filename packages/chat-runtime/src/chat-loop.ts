@@ -1351,8 +1351,34 @@ export class BoundedDesktopChatLoopV1 {
             groundingCitations,
           );
           let needsRepair = false;
+          const stripAndAttachCitations =
+            this.dependencies.policy.citationRepairMode === "strip_and_attach";
           if (context.webEvidenceUsed) {
-            if (
+            if (stripAndAttachCitations) {
+              if (citationCheck.invalid.length > 0) {
+                completionText = normalizeKnownCitationUrls(
+                  rawFinalText,
+                  groundingCitations,
+                );
+                completionText = stripUnknownCitationMarkers(
+                  completionText,
+                  groundingCitations,
+                );
+                citationCheck = inspectCitationMarkers(
+                  completionText,
+                  groundingCitations,
+                );
+              }
+              if (
+                citationCheck.citations.length === 0 &&
+                groundingCitations.length > 0
+              ) {
+                citationCheck = {
+                  citations: groundingCitations.slice(0, 6),
+                  invalid: [],
+                };
+              }
+            } else if (
               citationCheck.invalid.length > 0 ||
               citationCheck.citations.length === 0
             ) {

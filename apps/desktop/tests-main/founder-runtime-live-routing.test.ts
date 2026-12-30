@@ -3374,7 +3374,7 @@ test("the model named before sending is the one that does the work", async () =>
   }
 });
 
-test("Follow-ups B, C, D end-to-end replay: confidential screenshot web research + memory_search savings filter + streamed rich card repair + timings.jsonl", async () => {
+test("Follow-ups B, C, D end-to-end replay: confidential screenshot web research + memory_search localOnly filter + streamed rich card repair + timings.jsonl", async () => {
   const fetchedUrls: string[] = [];
   let scenarioMode: "laptop" | "weather-omit" | "weather-malformed" = "laptop";
   let turnCall = 0;
@@ -3557,6 +3557,12 @@ test("Follow-ups B, C, D end-to-end replay: confidential screenshot web research
         text: fact,
       });
     }
+    harness.runtime.remember({
+      category: "fact",
+      localOnly: true,
+      pinned: true,
+      text: "My local-only shed alarm code is 9988.",
+    });
 
     // 1. Confidential PNG attachment + Back Market URL + memory_search savings filter
     const pngBytes = Buffer.from(
@@ -3600,7 +3606,8 @@ test("Follow-ups B, C, D end-to-end replay: confidential screenshot web research
     assert.equal(fetchedBackMarket.includes("utm_source"), false);
     assert.equal(fetchedBackMarket.includes("fbclid"), false);
 
-    // Verify memory_search tool output sent to model returned Mac mini/projects and NEVER £35,000 savings or family/dog/stay
+    // Verify memory_search tool output sent to model returned Mac mini hardware
+    // fact and NEVER returned localOnly memories on cloud routes.
     const secondCallToolMessages = JSON.stringify(
       (harness.calls[1]?.body.messages ?? []).filter(
         (m) => (m as { role?: string }).role === "tool",
@@ -3610,11 +3617,11 @@ test("Follow-ups B, C, D end-to-end replay: confidential screenshot web research
       secondCallToolMessages.includes("Mac mini"),
       "Expected laptop memory_search to return Mac mini hardware fact",
     );
-    assert.equal(secondCallToolMessages.includes("35,000"), false);
-    assert.equal(secondCallToolMessages.includes("savings"), false);
-    assert.equal(secondCallToolMessages.includes("Bramble"), false);
-    assert.equal(secondCallToolMessages.includes("Clara"), false);
-    assert.equal(secondCallToolMessages.includes("Hexham"), false);
+    assert.equal(
+      secondCallToolMessages.includes("9988"),
+      false,
+      "localOnly memory must never be returned by memory_search on cloud routes",
+    );
 
     // Verify timings.jsonl recorded full turn timing breakdown
     const timingsPath = join(harness.directory, "timings.jsonl");

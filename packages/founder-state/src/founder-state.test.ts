@@ -2646,3 +2646,179 @@ test("persists bypass-permissions preference across LocalStateStore restart", ()
     rmSync(directory, { force: true, recursive: true });
   }
 });
+
+test("cross-project recall defaults ON for new users and OFF (with one-time prompt) for existing users", () => {
+  const newDir = mkdtempSync(join(tmpdir(), "teyrin-founder-state-xproj-new-"));
+  const existingDir = mkdtempSync(
+    join(tmpdir(), "teyrin-founder-state-xproj-old-"),
+  );
+  const key = randomBytes(32);
+  const keyProvider = { getProfileKey: () => ({ key, keyId: "test-key" }) };
+
+  // New user: zero conversations, no saved preference -> defaults true, no prompt.
+  const newStore = new LocalStateStore({
+    databasePath: join(newDir, "state.sqlite"),
+    keyProvider,
+    profileId: "founder-alpha",
+  });
+  try {
+    const newRepo = new FounderStateRepository(newStore, scope);
+    assert.equal(newRepo.loadCrossProjectRecallPreference(), true);
+    assert.equal(newRepo.shouldPromptCrossProjectRecall(), false);
+    newRepo.saveCrossProjectRecallPreference(false);
+    assert.equal(newRepo.loadCrossProjectRecallPreference(), false);
+    assert.equal(newRepo.shouldPromptCrossProjectRecall(), false);
+  } finally {
+    newStore.close();
+    rmSync(newDir, { force: true, recursive: true });
+  }
+
+  // Existing user: has conversations, no saved preference -> defaults false, prompts once across restart.
+  const existingDb = join(existingDir, "state.sqlite");
+  const existingStore1 = new LocalStateStore({
+    databasePath: existingDb,
+    keyProvider,
+    profileId: "founder-alpha",
+  });
+  try {
+    const repo1 = new FounderStateRepository(existingStore1, scope);
+    const conv = repo1.loadConversation("conversation_existing_1");
+    conv.addMessage(scope, "conversation_existing_1", {
+      content: "Earlier chat",
+      role: "user",
+      sensitivity: "internal",
+      sourcePointers: [],
+      sourceTrust: "verified",
+    });
+    repo1.saveConversation(conv, "conversation_existing_1");
+
+    assert.equal(repo1.loadCrossProjectRecallPreference(), false);
+    assert.equal(repo1.shouldPromptCrossProjectRecall(), true);
+    repo1.markCrossProjectRecallPrompted();
+    assert.equal(repo1.shouldPromptCrossProjectRecall(), false);
+    assert.equal(repo1.loadCrossProjectRecallPreference(), false);
+  } finally {
+    existingStore1.close();
+  }
+
+  const existingStore2 = new LocalStateStore({
+    databasePath: existingDb,
+    keyProvider,
+    profileId: "founder-alpha",
+  });
+  try {
+    const repo2 = new FounderStateRepository(existingStore2, scope);
+    assert.equal(repo2.loadCrossProjectRecallPreference(), false);
+    assert.equal(repo2.shouldPromptCrossProjectRecall(), false);
+    repo2.saveCrossProjectRecallPreference(true);
+    assert.equal(repo2.loadCrossProjectRecallPreference(), true);
+    assert.equal(repo2.shouldPromptCrossProjectRecall(), false);
+  } finally {
+    existingStore2.close();
+    rmSync(existingDir, { force: true, recursive: true });
+  }
+});
+
+test("persists undoneMemorySources and extended memory telemetry fields across restart", () => {
+  const directory = mkdtempSync(join(tmpdir(), "teyrin-founder-state-undo-"));
+  const databasePath = join(directory, "state.sqlite");
+  const key = randomBytes(32);
+  const keyProvider = { getProfileKey: () => ({ key, keyId: "test-key" }) };
+
+  const store1 = new LocalStateStore({
+    databasePath,
+    keyProvider,
+    profileId: "founder-alpha",
+  });
+  try {
+    const repo1 = new FounderStateRepository(store1, scope);
+    assert.equal(
+      repo1.isMemorySourceSuppressed("conv_1", "hash_abc", "I live in York"),
+      false,
+    );
+    repo1.recordUndoneMemorySource({
+      conversationId: "conv_1",
+      messageHash: "hash_abc",
+      normalizedFact: "  I live in York!  ",
+      suppressedAt: "2026-12-30T10:00:00.000Z",
+    });
+    repo1.recordDismissedSensitivePromptHash("sens_hash_99");
+
+    repo1.saveChatRunMetadata("run_mem_ext_1", {
+      memorySaved: [
+        {
+          action: "superseded",
+          messageHash: "hash_abc",
+          recordId: "mem_york",
+          scope: "user_private",
+          supersededIds: ["mem_leeds"],
+          text: "I live in York now.",
+        },
+      ],
+      memoryUsed: [
+        {
+          pinned: true,
+          projectName: "Home",
+          recordId: "mem_dog",
+          scope: "user_private",
+          score: 0.92,
+          shortLabel: "your dog Biscuit",
+          sourceConversationId: "conv_pets",
+          sourceConversationTitle: "Pets chat",
+          sourceDate: "2026-12-20",
+          text: "We've got a dog called Biscuit.",
+        },
+      ],
+    });
+  } finally {
+    store1.close();
+  }
+
+  const store2 = new LocalStateStore({
+    databasePath,
+    keyProvider,
+    profileId: "founder-alpha",
+  });
+  try {
+    const repo2 = new FounderStateRepository(store2, scope);
+    assert.equal(
+      repo2.isMemorySourceSuppressed("conv_1", "hash_abc", "i live in york"),
+      true,
+    );
+    assert.equal(
+      repo2.isMemorySourceSuppressed("conv_1", "hash_other", "i live in york"),
+      false,
+    );
+    assert.equal(repo2.isSensitivePromptDismissed("sens_hash_99"), true);
+    assert.equal(repo2.isSensitivePromptDismissed("sens_hash_other"), false);
+
+    const meta = repo2.loadChatRunMetadata("run_mem_ext_1");
+    assert.deepEqual(meta?.memorySaved, [
+      {
+        action: "superseded",
+        messageHash: "hash_abc",
+        recordId: "mem_york",
+        scope: "user_private",
+        supersededIds: ["mem_leeds"],
+        text: "I live in York now.",
+      },
+    ]);
+    assert.deepEqual(meta?.memoryUsed, [
+      {
+        pinned: true,
+        projectName: "Home",
+        recordId: "mem_dog",
+        scope: "user_private",
+        score: 0.92,
+        shortLabel: "your dog Biscuit",
+        sourceConversationId: "conv_pets",
+        sourceConversationTitle: "Pets chat",
+        sourceDate: "2026-12-20",
+        text: "We've got a dog called Biscuit.",
+      },
+    ]);
+  } finally {
+    store2.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});

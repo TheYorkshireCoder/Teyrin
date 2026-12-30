@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 
 import {
+  COMPANION_MEMORY_SYNC_CONTRACT_VERSION,
   COMPANION_PROTOCOL_VERSION,
   CompanionEventBusV1,
   CompanionWebSocketServer,
@@ -17,11 +18,15 @@ import {
   validateChatStartRequest,
   validateIncognitoAttachmentUploadRequest,
   validateIncognitoClearRequest,
+  validateMemoryPendingRespondRequest,
+  validateMemorySyncRequest,
+  validateMemoryUndoRequest,
   validateMissionControlMergeRequest,
   validateMissionControlStepAction,
   validateOrchestrateSteerRequest,
   validatePairRequest,
   validateSelectCodeWorkspaceRequest,
+  validateSyncMemoryItem,
 } from "./index.js";
 
 test("pairing URI roundtrips and rejects insecure or malformed inputs", () => {
@@ -469,4 +474,117 @@ test("Mission Control & S01 ephemeral incognito validators enforce bounds and fa
       }),
     /note/u,
   );
+});
+
+test("memory sync schemas, validators, and WS events round-trip and reject invalid payloads", () => {
+  assert.equal(COMPANION_MEMORY_SYNC_CONTRACT_VERSION, "2026-08-30");
+  const item = validateSyncMemoryItem({
+    recordId: "mem_123",
+    text: "We've got a dog called Biscuit.",
+    category: "fact",
+    scope: "user_private",
+    projectId: "proj_home",
+    projectName: "Home",
+    pinned: true,
+    updatedAt: "2026-12-30T10:00:00.000Z",
+    expiresAt: "2027-01-10T23:59:59.000Z",
+    sourceConversationId: "conv_1",
+    sourceConversationTitle: "Pets chat",
+    deleted: false,
+    restoredFromUndo: false,
+  });
+  assert.equal(item.recordId, "mem_123");
+  assert.equal(item.sourceConversationTitle, "Pets chat");
+
+  const syncReq = validateMemorySyncRequest({ items: [item] });
+  assert.equal(syncReq.items.length, 1);
+
+  const tombstone = validateSyncMemoryItem({
+    recordId: "mem_tombstone_1",
+    text: "",
+    category: "fact",
+    scope: "user_private",
+    updatedAt: "2026-12-30T10:05:00.000Z",
+    deleted: true,
+    deletedAt: "2026-12-30T10:05:00.000Z",
+  });
+  assert.equal(tombstone.deleted, true);
+  assert.equal(tombstone.text, "");
+
+  assert.throws(
+    () =>
+      validateSyncMemoryItem({
+        recordId: "mem_empty_active",
+        text: "",
+        category: "fact",
+        scope: "user_private",
+        updatedAt: "2026-12-30T10:05:00.000Z",
+      }),
+    /text/u,
+  );
+
+  assert.throws(
+    () =>
+      validateSyncMemoryItem({
+        recordId: "mem_bad",
+        text: "bad scope",
+        category: "fact",
+        scope: "organisation",
+        updatedAt: "2026-12-30T10:00:00.000Z",
+      }),
+    /scope/u,
+  );
+  assert.throws(
+    () =>
+      validateSyncMemoryItem({
+        recordId: "mem_bad",
+        text: "bad category",
+        category: "secret",
+        scope: "user_private",
+        updatedAt: "2026-12-30T10:00:00.000Z",
+      }),
+    /category/u,
+  );
+
+  const undoReq = validateMemoryUndoRequest({
+    recordId: "mem_123",
+    conversationId: "conv_1",
+    messageHash: "abc123",
+  });
+  assert.equal(undoReq.recordId, "mem_123");
+  assert.throws(
+    () => validateMemoryUndoRequest({ recordId: "../escape" }),
+    /recordId/u,
+  );
+
+  const pendingAccept = validateMemoryPendingRespondRequest({
+    pendingId: "pend_1",
+    decision: "accept",
+  });
+  assert.equal(pendingAccept.decision, "accept");
+  assert.throws(
+    () =>
+      validateMemoryPendingRespondRequest({
+        pendingId: "pend_1",
+        decision: "maybe",
+      }),
+    /decision/u,
+  );
+
+  const bus = new CompanionEventBusV1({ maxBuffer: 10 });
+  const syncedEvent = bus.publish("memory.synced", {
+    type: "memory.synced",
+    serverTime: "2026-12-30T10:00:00.000Z",
+    changedIds: ["mem_123"],
+  });
+  const noticeEvent = bus.publish("memory.notice", {
+    type: "memory.notice",
+    conversationId: "conv_1",
+    kind: "saved",
+    recordId: "mem_123",
+    text: "We've got a dog called Biscuit.",
+    action: "added",
+  });
+  assert.equal(syncedEvent.type, "memory.synced");
+  assert.equal(noticeEvent.type, "memory.notice");
 });

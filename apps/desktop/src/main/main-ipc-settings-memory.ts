@@ -516,6 +516,24 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
   secureHandle("teyrin:memory:why-used", "memory.read", (recordId: unknown) =>
     requireFounderRuntime().whyUsed(recordId),
   );
+  secureHandle("teyrin:memory:undo", "memory.write", (input: unknown) => {
+    const result = requireFounderRuntime().undoMemory(input);
+    return result;
+  });
+  secureHandle(
+    "teyrin:memory:respond-pending",
+    "memory.write",
+    (input: unknown) => requireFounderRuntime().respondPendingMemory(input),
+  );
+  secureHandle("teyrin:memory:list-pending", "memory.read", () =>
+    requireFounderRuntime().listPendingSensitiveMemories(),
+  );
+  secureHandle(
+    "teyrin:memory:respond-cross-project-prompt",
+    "memory.write",
+    (input: unknown) =>
+      requireFounderRuntime().respondCrossProjectRecallPrompt(input),
+  );
   secureHandle("teyrin:provider:get-state", "provider.configure", () =>
     requireFounderRuntime().getProviderState(),
   );
@@ -713,8 +731,19 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
   secureHandle(
     "teyrin:companion:create-pairing",
     "preferences.write",
-    async (purpose: unknown) =>
-      createCompanionPairingSession(purpose === "link"),
+    async (raw: unknown) => {
+      if (raw === "link") {
+        return createCompanionPairingSession({ asLink: true });
+      }
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        const record = raw as Record<string, unknown>;
+        return createCompanionPairingSession({
+          asLink: record["purpose"] === "link",
+          includeCloudHandoff: record["includeCloudHandoff"] === true,
+        });
+      }
+      return createCompanionPairingSession(false);
+    },
   );
   secureHandle(
     "teyrin:companion:revoke-device",

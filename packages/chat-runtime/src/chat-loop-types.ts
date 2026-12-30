@@ -220,6 +220,14 @@ export interface ChatLoopPolicyV1 {
   readonly systemPolicy?: string;
   /** The owner's choice of a quick or a thorough answer; left out is normal. */
   readonly pace?: "quick" | "thorough";
+  /**
+   * How web-backed answers without valid inline `[[cite:...]]` markers are handled.
+   * - `"strict"` (default): runs one bounded citation-repair pass (legacy behavior).
+   * - `"strip_and_attach"`: never wipes streamed answers with `chat.response_reset`
+   *   or runs a second LLM rewrite; strips unknown markers deterministically and
+   *   attaches verified retrieved web citations directly when none were cited inline.
+   */
+  readonly citationRepairMode?: "strict" | "strip_and_attach";
 }
 
 export interface FixtureChatLoopPolicyV1 extends ChatLoopPolicyV1 {

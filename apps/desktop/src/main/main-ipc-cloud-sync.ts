@@ -38,10 +38,86 @@ const AUTO_SYNC_STARTUP_DELAY_MS = 15_000;
 const AUTO_SYNC_INTERVAL_MS = 3 * 60_000;
 
 let sharedCloudSyncLoading: Promise<CloudSyncRuntime> | undefined;
+let sharedCloudSyncNotify: (() => void) | undefined;
 
 /** Returns the active Cloud Sync runtime once IPC has registered it. */
 export function getCloudSyncRuntime(): Promise<CloudSyncRuntime> | undefined {
   return sharedCloudSyncLoading;
+}
+
+/**
+ * Publishes the non-sensitive computer plan/sync summary to both the Desktop
+ * renderer and any connected mobile companion devices.
+ */
+export async function publishComputerCloudStatus(
+  getCompanionServer?: () =>
+    | {
+        publishCloudStatusChanged?(status: {
+          readonly hasPaidPlan: boolean;
+          readonly planId?: string;
+          readonly planName?: string;
+          readonly syncEnabled: boolean;
+        }): void;
+      }
+    | undefined,
+  getPrimaryWindow?: () =>
+    | {
+        isDestroyed(): boolean;
+        webContents: {
+          isDestroyed(): boolean;
+          send(channel: string, payload: unknown): void;
+        };
+      }
+    | undefined,
+): Promise<void> {
+  try {
+    const win = getPrimaryWindow?.();
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send("teyrin:cloud-sync:updated", {
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    const server = getCompanionServer?.();
+    if (server?.publishCloudStatusChanged) {
+      const paid = await (
+        await openSubscription()
+      )
+        .paidLicence()
+        .catch(() => undefined);
+      const syncEnabled = sharedCloudSyncLoading
+        ? await (
+            await sharedCloudSyncLoading
+          )
+            .isCloudSyncEnabled()
+            .catch(() => false)
+        : false;
+      server.publishCloudStatusChanged({
+        hasPaidPlan: Boolean(paid),
+        ...(paid ? { planId: paid.planId, planName: paid.planName } : {}),
+        syncEnabled,
+      });
+    }
+  } catch {
+    // Non-fatal notification.
+  }
+}
+
+/**
+ * Automatically enables Cloud Sync on first paid activation when safe to do so
+ * (never overrides manual disable, existing shared vault, or another active device).
+ */
+export async function autoEnableCloudSyncOnFirstSubscription(): Promise<boolean> {
+  const loading = sharedCloudSyncLoading;
+  if (!loading) return false;
+  try {
+    const result = await (await loading).autoSetupOnFirstSubscription();
+    if (result.autoEnabled) {
+      sharedCloudSyncNotify?.();
+    }
+    return result.autoEnabled;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -293,6 +369,10 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
     getPaidLicence: async () => (await openSubscription()).paidLicence(),
   });
   sharedCloudSyncLoading = loading;
+  const emitCloudStatusChanged = () => {
+    void publishComputerCloudStatus(getCompanionServer, getPrimaryWindow);
+  };
+  sharedCloudSyncNotify = emitCloudStatusChanged;
   registerDesktopCloudTokenAuthorityProvider(
     async () => (await loading).tokenAuthority,
   );
@@ -324,9 +404,23 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
         raw &&
         typeof raw === "object" &&
         (raw as Record<string, unknown>)["migrateSharedConnectors"] === true;
-      return (await loading).setupNewVault(
+      const result = await (
+        await loading
+      ).setupNewVault(
         migrateSharedConnectors ? { migrateSharedConnectors: true } : undefined,
       );
+      emitCloudStatusChanged();
+      return result;
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:acknowledge-recovery-key",
+    "workspace.configure",
+    async () => {
+      const status = await (await loading).acknowledgeRecoveryKeyBackup();
+      emitCloudStatusChanged();
+      return status;
     },
   );
 
@@ -348,13 +442,18 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
           secretKind: "password",
           target: "cloud_sync_recovery_key",
         },
-        async (rawKey) =>
-          (await loading).connectExistingVault(
+        async (rawKey) => {
+          const result = await (
+            await loading
+          ).connectExistingVault(
             rawKey,
             migrateSharedConnectors
               ? { migrateSharedConnectors: true }
               : undefined,
-          ),
+          );
+          emitCloudStatusChanged();
+          return result;
+        },
       );
     },
   );
@@ -523,7 +622,9 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
       "Turn off Cloud Sync on this computer",
       "This computer will stop syncing and forget its recovery key. Your chats, projects, and skills on this computer — and your encrypted cloud copies — remain untouched.",
     );
-    return (await loading).disableOnThisComputer();
+    const status = await (await loading).disableOnThisComputer();
+    emitCloudStatusChanged();
+    return status;
   });
 
   secureHandle(
@@ -534,7 +635,9 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
         "Delete all synced cloud data",
         "Permanently delete every encrypted chat, project, skill, cloud backup, and connected device record from Teyrin's sync server? Everything stored locally on this computer stays untouched.",
       );
-      return (await loading).deleteAllCloudData();
+      const status = await (await loading).deleteAllCloudData();
+      emitCloudStatusChanged();
+      return status;
     },
   );
 

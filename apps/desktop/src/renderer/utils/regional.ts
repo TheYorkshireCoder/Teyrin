@@ -358,6 +358,16 @@ export function formatWeatherTempValue(
     : `${Math.round(tempC)}°C`;
 }
 
+function joinTempRange(
+  lo: number,
+  hi: number,
+  unit: string,
+  defaultDash = "–",
+): string {
+  if (hi < 0) return `${lo} to ${hi}${unit}`;
+  return `${lo}${defaultDash}${hi}${unit}`;
+}
+
 export function formatWeatherTempRange(
   rawRange: string,
   unitSystem: ResolvedUnitSystem,
@@ -368,7 +378,11 @@ export function formatWeatherTempRange(
     const converted = trimmed.replace(
       /(?<![\d.])(-?\d+(?:\.\d+)?)\s*(?:°\s*C|°)?\s*(–|-|to)\s*(-?\d+(?:\.\d+)?)\s*(°\s*C|°)(?![A-Za-z%F])/giu,
       (_m, a: string, _dash: string, b: string) =>
-        `${celsiusToFahrenheit(Number(a))}–${celsiusToFahrenheit(Number(b))}°F`,
+        joinTempRange(
+          celsiusToFahrenheit(Number(a)),
+          celsiusToFahrenheit(Number(b)),
+          "°F",
+        ),
     );
     if (converted !== trimmed) return converted;
     const single = trimmed.replace(
@@ -380,7 +394,11 @@ export function formatWeatherTempRange(
       trimmed,
     );
     if (bare?.[1] && bare[3]) {
-      return `${celsiusToFahrenheit(Number(bare[1]))}–${celsiusToFahrenheit(Number(bare[3]))}°F`;
+      return joinTempRange(
+        celsiusToFahrenheit(Number(bare[1])),
+        celsiusToFahrenheit(Number(bare[3])),
+        "°F",
+      );
     }
     const bareSingle = /^(-?\d+(?:\.\d+)?)\s*(?:°\s*C?|C)$/iu.exec(trimmed);
     if (bareSingle?.[1]) {
@@ -391,6 +409,12 @@ export function formatWeatherTempRange(
     }
     return trimmed;
   }
+  const normalizedNeg = trimmed.replace(
+    /(?<![\d.])(-?\d+(?:\.\d+)?)\s*(–|-)\s*(-\d+(?:\.\d+)?)\s*(°\s*[CF]|°)(?![A-Za-z%])/giu,
+    (_m, a: string, _dash: string, b: string, unit: string) =>
+      `${a} to ${b}${unit === "°" ? "°C" : unit.replace(/\s+/gu, "")}`,
+  );
+  if (normalizedNeg !== trimmed) return normalizedNeg;
   if (/°\s*[CF]\b/iu.test(trimmed)) return trimmed;
   if (/°$/u.test(trimmed)) return `${trimmed}C`;
   if (/\d$/u.test(trimmed)) return `${trimmed}°C`;
@@ -429,11 +453,22 @@ export function formatWeatherWindSummary(
     out = out.replace(
       /(-?\d+)\s*(–|-)\s*(-?\d+)\s*°C/giu,
       (_m, a: string, dash: string, b: string) =>
-        `${celsiusToFahrenheit(Number(a))}${dash}${celsiusToFahrenheit(Number(b))}°F`,
+        joinTempRange(
+          celsiusToFahrenheit(Number(a)),
+          celsiusToFahrenheit(Number(b)),
+          "°F",
+          dash,
+        ),
     );
     out = out.replace(
       /(-?\d+)\s*°C/giu,
       (_m, n: string) => `${celsiusToFahrenheit(Number(n))}°F`,
+    );
+  } else {
+    out = out.replace(
+      /(?<![\d.])(-?\d+(?:\.\d+)?)\s*(–|-)\s*(-\d+(?:\.\d+)?)\s*°([CF])/giu,
+      (_m, a: string, _dash: string, b: string, u: string) =>
+        `${a} to ${b}°${u}`,
     );
   }
   if (!/\b(?:mph|km\/h|kph|m\/s|kt|knots)\b/iu.test(out) && /\d/u.test(out)) {

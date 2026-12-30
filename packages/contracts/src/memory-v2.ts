@@ -36,6 +36,7 @@ export interface DurableMemoryEventV2 {
     | "memory.disputed"
     | "memory.expired"
     | "memory.rejected"
+    | "memory.restored"
     | "memory.superseded";
 }
 
@@ -131,6 +132,7 @@ function assertDurableMemoryEventV2(
       "memory.disputed",
       "memory.expired",
       "memory.rejected",
+      "memory.restored",
       "memory.superseded",
     ].includes(String(value.type))
   ) {

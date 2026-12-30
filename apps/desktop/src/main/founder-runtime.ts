@@ -6,6 +6,11 @@ import {
 } from "./computer-approval.js";
 import { join } from "node:path";
 import { AutoShadowLogV1 } from "./auto-shadow-router.js";
+import type {
+  CompanionMemorySyncPostResponseV1,
+  CompanionMemorySyncResponseV1,
+  CompanionSyncMemoryItemV1,
+} from "@teyrin/companion-protocol" with { "resolution-mode": "import" };
 import { randomUUID } from "node:crypto";
 import {
   sha256OfBytes,
@@ -217,6 +222,10 @@ import type {
   FounderMemoryMarkdownExport,
   FounderMemoryMarkdownImportResult,
   FounderMemoryState,
+  MemoryNoticeEventV1,
+  MemoryRespondPendingResponseV1,
+  MemoryUndoResponseV1,
+  PendingSensitiveMemoryViewV1,
   FounderMonthlySpendAlertState,
   FounderOrchestrationRoutesStateV1,
   FounderProviderState,
@@ -334,12 +343,18 @@ export type {
 
 export type { FounderClaudeCliMcpStatusV1 } from "./founder-runtime-providers.js";
 
+interface MemoryEventCallbacksV1 {
+  readonly onMemoryNotice?: (notice: MemoryNoticeEventV1) => void;
+  readonly onMemorySynced?: (changedIds: readonly string[]) => void;
+}
+
 export class FounderDesktopRuntime {
   #ctx: FounderRuntimeContext;
   #mobilePushNotifier?: (event: {
     readonly kind: "approval_needed" | "task_finished";
     readonly targetId?: string;
   }) => void;
+  readonly #memoryListeners = new Map<string, MemoryEventCallbacksV1>();
   #unsubscribeOrchestrationPush?: () => void;
   readonly #principalState:
     FounderStateModule.FounderPrincipalStateStore | undefined;
@@ -480,6 +495,10 @@ export class FounderDesktopRuntime {
         string,
         readonly FounderStateModule.PersistedMemorySavedV1[]
       >(),
+      pendingSensitiveMemories: new Map<string, PendingSensitiveMemoryViewV1>(),
+      memoryExtractionBatches: new Map(),
+      memoryExtractionInFlight: new Set(),
+      memoryDeclinedAt: new Map(),
     } as unknown as FounderRuntimeState;
     const ctx: FounderRuntimeContext = { runtime: this, state };
     this.#ctx = ctx;
@@ -1337,6 +1356,7 @@ export class FounderDesktopRuntime {
           );
         }),
       ]);
+      await memoryOps.rtStartMemoryExtraction(runtime.#ctx);
       runtime.startCatalogueRefresh();
       runtime.startWorktreeSweep();
       runtime.startResourceMonitoring();
@@ -1372,6 +1392,8 @@ export class FounderDesktopRuntime {
       clearInterval(this.#ctx.state.worktreeSweepTimer);
     }
     this.#ctx.state.worktreeSweepTimer = undefined;
+    memoryOps.rtSavePendingMemoryExtraction(this.#ctx);
+    this.#ctx.state.pendingSensitiveMemories.clear();
     this.#ctx.state.incognitoSessions.clearAll();
     this.#ctx.state.ephemeralExecutions.clear();
     this.#ctx.runtime.disposeCodeTerminals();
@@ -1413,6 +1435,8 @@ export class FounderDesktopRuntime {
       clearInterval(this.#ctx.state.worktreeSweepTimer);
     }
     this.#ctx.state.worktreeSweepTimer = undefined;
+    memoryOps.rtSavePendingMemoryExtraction(this.#ctx);
+    this.#ctx.state.pendingSensitiveMemories.clear();
     this.#ctx.state.incognitoSessions.clearAll();
     this.#ctx.state.ephemeralExecutions.clear();
     this.#ctx.runtime.disposeCodeTerminals();
@@ -1655,6 +1679,72 @@ export class FounderDesktopRuntime {
 
   public setAutomaticMemoryPreference(input: unknown): FounderMemoryState {
     return memoryOps.setAutomaticMemoryPreference(this.#ctx, input);
+  }
+
+  public undoMemory(input: unknown): MemoryUndoResponseV1 {
+    return memoryOps.undoMemory(this.#ctx, input);
+  }
+
+  public respondPendingMemory(input: unknown): MemoryRespondPendingResponseV1 {
+    return memoryOps.respondPendingMemory(this.#ctx, input);
+  }
+
+  public listPendingSensitiveMemories(): readonly PendingSensitiveMemoryViewV1[] {
+    return memoryOps.listPendingSensitiveMemories(this.#ctx);
+  }
+
+  public respondCrossProjectRecallPrompt(input: unknown): FounderMemoryState {
+    return memoryOps.respondCrossProjectRecallPrompt(this.#ctx, input);
+  }
+
+  public async flushPendingMemoryExtraction(
+    conversationId?: string,
+  ): Promise<void> {
+    if (conversationId) {
+      await memoryOps.rtFlushMemoryExtractionBatch(this.#ctx, conversationId);
+      return;
+    }
+    await memoryOps.rtFlushAllMemoryExtractionBatches(this.#ctx);
+  }
+
+  /**
+   * Registers who hears about memory changes. Each owner (window, phone link)
+   * replaces its own earlier callbacks, so a restart never doubles them.
+   */
+  public setMemoryEventCallbacks(
+    callbacks: MemoryEventCallbacksV1,
+    owner = "default",
+  ): void {
+    this.#memoryListeners.set(owner, callbacks);
+    this.#ctx.state.onMemoryNotice = (notice) => {
+      for (const listener of this.#memoryListeners.values()) {
+        listener.onMemoryNotice?.(notice);
+      }
+    };
+    this.#ctx.state.onMemorySynced = (ids) => {
+      for (const listener of this.#memoryListeners.values()) {
+        listener.onMemorySynced?.(ids);
+      }
+    };
+  }
+
+  /** Lets saved project facts be labelled with the project's name, not its ID. */
+  public setProjectNameResolver(
+    resolve: (projectId: string) => string | undefined,
+  ): void {
+    this.#ctx.state.resolveProjectName = resolve;
+  }
+
+  public exportCompanionSyncMemories(
+    since?: string,
+  ): CompanionMemorySyncResponseV1 {
+    return memoryOps.exportCompanionSyncMemories(this.#ctx, since);
+  }
+
+  public async applyCompanionSyncMemories(
+    items: readonly CompanionSyncMemoryItemV1[],
+  ): Promise<CompanionMemorySyncPostResponseV1> {
+    return memoryOps.applyCompanionSyncMemories(this.#ctx, items);
   }
 
   /** The owner's computer-control settings (Settings → Computer control). */

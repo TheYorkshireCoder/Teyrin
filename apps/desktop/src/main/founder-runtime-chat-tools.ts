@@ -164,7 +164,6 @@ import {
   conversationFilesContext,
   escapeUntrustedBoundaryTags,
   highestDataClassification,
-  isMemoryAllowedForToolSearchV1,
   promptSupportsStatement,
   rtAccess,
   rtActiveSession,
@@ -183,6 +182,8 @@ import {
   rtWriteGate,
 } from "./founder-runtime-integrations.js";
 import {
+  rtCheckChatModelMemory,
+  rtLoadLocalOnlyMemoryIds,
   rtLoadMemoryWithCachedEmbeddingsAsync,
   rtLoadMemoryWithCachedEmbeddingsSync,
   rtPersistMemoryAndVectorCacheSync,
@@ -1508,14 +1509,16 @@ export async function assembleChatTurnToolsAndContext(
               {
                 allowWriteTools: options?.scheduledReadOnly !== true,
                 forget: async ({ query, recordId }) => {
-                  const memory =
-                    await rtLoadMemoryWithCachedEmbeddingsAsync(ctx);
+                  const queryVector =
+                    !recordId && query
+                      ? (await ctx.state.localEmbedder.embedOne(query)).vector
+                      : undefined;
+                  // Load and persist synchronously with no await in between so
+                  // parallel memory tool calls in the same round cannot clobber each other.
+                  const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
                   const access = rtAccess(ctx);
                   let targetId = recordId;
-                  if (!targetId && query) {
-                    const queryVector = (
-                      await ctx.state.localEmbedder.embedOne(query)
-                    ).vector;
+                  if (!targetId && query && queryVector) {
                     const hits = memory.search(
                       {
                         access,
@@ -1636,10 +1639,26 @@ export async function assembleChatTurnToolsAndContext(
                   source,
                   text,
                 }) => {
-                  const memory =
-                    await rtLoadMemoryWithCachedEmbeddingsAsync(ctx);
                   const now = new Date(ctx.state.now()).toISOString();
                   const inferred = inferCanonicalMemorySlot(text);
+                  const candidateVector = (
+                    await ctx.state.localEmbedder.embedOne(
+                      `${inferred.predicate} ${text} ${inferred.object}`,
+                    )
+                  ).vector;
+                  const saveCheck = await rtCheckChatModelMemory(ctx, {
+                    category: category ?? inferred.category,
+                    conversationId,
+                    ...(scope === "workspace_private" && ctx.state.projectId
+                      ? { projectId: ctx.state.projectId }
+                      : {}),
+                    prompt: chat.prompt,
+                    scope: scope ?? "user_private",
+                    text,
+                  });
+                  // Load and persist synchronously with no await in between so
+                  // parallel memory_save calls in the same round cannot clobber each other.
+                  const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
                   const scopeType: "user_private" | "workspace_private" =
                     scope ?? "user_private";
                   const resolvedProjectId =
@@ -1672,11 +1691,27 @@ export async function assembleChatTurnToolsAndContext(
                     "internal",
                     classification ?? "internal",
                   ]);
-                  const candidateVector = (
-                    await ctx.state.localEmbedder.embedOne(
-                      `${inferred.predicate} ${text} ${inferred.object}`,
-                    )
-                  ).vector;
+                  if (saveCheck === "never_save") {
+                    return {
+                      action: "rejected",
+                      classification: memorySensitivity,
+                      reason:
+                        "Teyrin never saves passwords, PINs, bank details or ID numbers. Suggest a password manager instead.",
+                      scope: scopeType,
+                      text,
+                    };
+                  }
+                  if (saveCheck === "ask_first" && !untrustedOrigin) {
+                    return {
+                      action: "candidate",
+                      classification: memorySensitivity,
+                      reason:
+                        "This is sensitive, so Teyrin is asking the owner first.",
+                      scope: scopeType,
+                      status: "candidate",
+                      text,
+                    };
+                  }
                   const written = memory.remember(
                     {
                       access: rtAccess(ctx),
@@ -1712,6 +1747,7 @@ export async function assembleChatTurnToolsAndContext(
                         ],
                         scope: memoryScope,
                         sensitivity: memorySensitivity,
+                        sourceConversationId: conversationId,
                       },
                       contractVersion: "2026-08-11",
                       mode: untrustedOrigin
@@ -1769,8 +1805,15 @@ export async function assembleChatTurnToolsAndContext(
                     const savedItem: FounderStateModule.PersistedMemorySavedV1 =
                       {
                         action,
+                        messageHash: createHash("sha256")
+                          .update(chat.prompt.trim(), "utf8")
+                          .digest("hex"),
                         recordId: written.record.id,
                         scope: scopeType,
+                        ...(written.supersededIds &&
+                        written.supersededIds.length > 0
+                          ? { supersededIds: [...written.supersededIds] }
+                          : {}),
                         text: written.record.naturalLanguage,
                       };
                     capturedMemorySaved.push(savedItem);
@@ -1790,6 +1833,13 @@ export async function assembleChatTurnToolsAndContext(
                   const memory =
                     await rtLoadMemoryWithCachedEmbeddingsAsync(ctx);
                   const access = rtAccess(ctx);
+                  const allowLocalOnlyForRoute =
+                    routeHint.isLocalModel === true ||
+                    chat.routeId === "ollama" ||
+                    runClassification === "restricted" ||
+                    (privacyMode === "incognito" &&
+                      chat.incognitoLocalOnly === true);
+                  const localOnlyIds = rtLoadLocalOnlyMemoryIds(ctx);
                   const queryVector = (
                     await ctx.state.localEmbedder.embedOne(query)
                   ).vector;
@@ -1806,31 +1856,28 @@ export async function assembleChatTurnToolsAndContext(
                     { queryVector },
                   );
                   return hits
-                    .filter(
-                      (hit) =>
-                        (scope === "all" ||
-                          scope === undefined ||
-                          hit.record.scope.type === scope) &&
-                        isMemoryAllowedForToolSearchV1(
-                          chat.prompt,
-                          query,
-                          {
-                            category: hit.record.category,
-                            naturalLanguage: hit.record.naturalLanguage,
-                            object: hit.record.object,
-                            ...(hit.record.pinned === true
-                              ? { pinned: true }
-                              : {}),
-                            predicate: hit.record.predicate,
-                          },
-                          {
-                            activeCodeWorkspace: Boolean(activeCodeWorkspace),
-                            codingSessionActive,
-                            hasAttachedImages: attachedImages.length > 0,
-                            recentMessages: recentTurnMessages,
-                          },
-                        ),
-                    )
+                    .filter((hit) => {
+                      if (
+                        scope !== "all" &&
+                        scope !== undefined &&
+                        hit.record.scope.type !== scope
+                      ) {
+                        return false;
+                      }
+                      if (
+                        !allowLocalOnlyForRoute &&
+                        localOnlyIds.has(hit.record.id)
+                      ) {
+                        return false;
+                      }
+                      if (
+                        !allowLocalOnlyForRoute &&
+                        hit.record.sensitivity === "restricted"
+                      ) {
+                        return false;
+                      }
+                      return true;
+                    })
                     .slice(0, limit)
                     .map((hit) => ({
                       category: hit.record.category,

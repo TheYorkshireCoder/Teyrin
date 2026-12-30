@@ -676,12 +676,7 @@ private fun ConversationRow(
 
 /** Previews are the raw start of a reply; Markdown symbols are noise at this size. */
 internal fun plainPreview(text: String): String =
-    text.lineSequence()
-        .map { it.trim().trimStart('#', '>', '-', '*', ' ') }
-        .filter { it.isNotEmpty() }
-        .joinToString(" ")
-        .replace("**", "")
-        .replace("`", "")
+    com.teyrin.companion.data.MobileCloudResearch.formatChatPreview(text, maxChars = 140)
 
 fun formatRelativeTime(iso: String): String {
     val ms = runCatching { Instant.parse(iso).toEpochMilli() }.getOrNull() ?: return ""

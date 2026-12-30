@@ -165,12 +165,69 @@ export interface FounderSemanticIndexView {
   readonly modelId: string;
 }
 
+export interface PendingSensitiveMemoryViewV1 {
+  readonly category: MemoryCategory;
+  readonly conversationId?: string;
+  readonly createdAt: string;
+  readonly expiresAt?: string;
+  readonly messageHash: string;
+  readonly pendingId: string;
+  readonly projectId?: string;
+  readonly reason: string;
+  readonly scope: "user_private" | "workspace_private";
+  readonly sourceConversationTitle?: string;
+  readonly supersedeIds?: readonly string[];
+  readonly text: string;
+  readonly validTo?: string;
+}
+
+export interface MemoryExtractionMessageV1 {
+  readonly classification: DataClassification;
+  readonly conversationTitle?: string;
+  readonly messageHash: string;
+  readonly projectId?: string;
+  readonly queuedAt?: number;
+  readonly text: string;
+}
+
+/** The owner's own recent words waiting for the background memory pass. */
+export interface MemoryExtractionBatchV1 {
+  attempts?: number;
+  readonly conversationId: string;
+  readonly messages: MemoryExtractionMessageV1[];
+  timer?: NodeJS.Timeout | undefined;
+}
+
+export interface MemoryNoticeEventV1 {
+  readonly action?: "added" | "removed" | "updated";
+  readonly conversationId?: string;
+  readonly kind: "ask_sensitive" | "saved";
+  readonly messageHash?: string;
+  readonly pendingId?: string;
+  readonly reason?: string;
+  readonly recordId?: string;
+  readonly supersededIds?: readonly string[];
+  readonly text: string;
+}
+
+export interface MemoryUndoResponseV1 {
+  readonly deletedId: string;
+  readonly memoryState: FounderMemoryState;
+  readonly restoredIds: readonly string[];
+}
+
+export interface MemoryRespondPendingResponseV1 {
+  readonly memoryState: FounderMemoryState;
+  readonly recordId?: string;
+}
+
 export interface FounderMemoryState {
   readonly automaticMemoryPreference: "off" | "on";
   readonly averageConfidence: number;
   readonly candidates: number;
   readonly conflicts: readonly FounderMemoryConflictGroupView[];
   readonly crossProjectRecall: boolean;
+  readonly crossProjectRecallPromptPending?: boolean;
   readonly eventChainValid: boolean;
   readonly items: readonly FounderMemoryView[];
   readonly ownerProfileSummary?: string;
@@ -795,6 +852,7 @@ export const HOUSE_ANSWER_STYLE_SYSTEM_GUIDANCE_V1 = [
   "Answer style: Lead with the direct answer first, then provide supporting details.",
   "Use headings only for longer, multi-part answers and tables only when comparison is the point.",
   "Use remembered facts about the person only when they change the answer, and then mention them naturally in a few words. Do not add a separate personal section or 'What this means for you' line, and never bring up personal facts the question did not call for.",
+  "Never add a separate 'Sources' list at the bottom of a reply (Teyrin renders inline citation pills and a Sources bar automatically), and never emit raw HTML tags such as <br>.",
   "When a short follow-up corrects an earlier word or typo (for example 'I meant X', 'soz I meant X', 'sorry, X', or 'no, A or B'), substitute the mistaken or closest-sounding word (not the main subject), drop the discarded mistaken subject completely (never drag it back into the summary or verdict), and answer the corrected 'A over B' / 'A or B' comparison directly head-to-head with clear trade-offs and when to pick one over the other.",
   "Never output placeholder citation tags.",
 ].join(" ");
@@ -1058,6 +1116,15 @@ export interface FounderRuntimeState {
     string,
     readonly FounderStateModule.PersistedMemorySavedV1[]
   >;
+  pendingSensitiveMemories: Map<string, PendingSensitiveMemoryViewV1>;
+  memoryExtractionBatches: Map<string, MemoryExtractionBatchV1>;
+  /** Batches a model is looking at now; removing one cancels its result. */
+  memoryExtractionInFlight: Set<MemoryExtractionBatchV1>;
+  /** When the owner last undid or declined a fact or message, by fingerprint. */
+  memoryDeclinedAt: Map<string, number>;
+  onMemoryNotice?: (notice: MemoryNoticeEventV1) => void;
+  onMemorySynced?: (changedIds: readonly string[]) => void;
+  resolveProjectName?: (projectId: string) => string | undefined;
   modelCatalogue: ModelCatalogueStore | undefined;
   externalRoutingPriors?: ExternalRoutingPriorsStoreV1 | undefined;
   openRouterCatalogueRefresh: Promise<void> | undefined;

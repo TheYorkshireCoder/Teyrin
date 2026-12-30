@@ -343,6 +343,10 @@ function mapPersistedMemorySaved(
     text: item.text,
     action: item.action,
     scope: item.scope,
+    ...(item.supersededIds && item.supersededIds.length > 0
+      ? { supersededIds: item.supersededIds }
+      : {}),
+    ...(item.messageHash ? { messageHash: item.messageHash } : {}),
   }));
 }
 
@@ -356,6 +360,15 @@ function mapPersistedMemoryUsed(
     scope: item.scope,
     ...(item.pinned !== undefined ? { pinned: item.pinned } : {}),
     ...(item.score !== undefined ? { score: item.score } : {}),
+    ...(item.sourceConversationId
+      ? { sourceConversationId: item.sourceConversationId }
+      : {}),
+    ...(item.sourceConversationTitle
+      ? { sourceConversationTitle: item.sourceConversationTitle }
+      : {}),
+    ...(item.sourceDate ? { sourceDate: item.sourceDate } : {}),
+    ...(item.projectName ? { projectName: item.projectName } : {}),
+    ...(item.shortLabel ? { shortLabel: item.shortLabel } : {}),
   }));
 }
 

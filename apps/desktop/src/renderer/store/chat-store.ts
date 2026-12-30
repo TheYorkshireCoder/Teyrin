@@ -75,6 +75,10 @@ export interface ChatStore {
     conversationId: string,
     message: RichChatMessage,
   ) => void;
+  readonly appendSavedMemoryNotice: (
+    conversationId: string,
+    item: RichMemorySavedItem,
+  ) => boolean;
   readonly updateMessage: (
     conversationId: string,
     messageId: string,
@@ -271,7 +275,17 @@ function mergeMemorySaved(
   for (const item of incoming) {
     const idx = copy.findIndex((entry) => entry.recordId === item.recordId);
     if (idx >= 0) {
-      copy[idx] = item;
+      const prev = copy[idx]!;
+      copy[idx] = {
+        ...prev,
+        ...item,
+        ...((item.supersededIds ?? prev.supersededIds)
+          ? { supersededIds: item.supersededIds ?? prev.supersededIds }
+          : {}),
+        ...((item.messageHash ?? prev.messageHash)
+          ? { messageHash: item.messageHash ?? prev.messageHash }
+          : {}),
+      };
     } else {
       copy.push(item);
     }
@@ -928,6 +942,41 @@ export function createChatStore(
     closeDrawer: () => {
       if (state.drawer.kind === "none") return;
       emit({ ...state, drawer: DEFAULT_DRAWER });
+    },
+    appendSavedMemoryNotice: (conversationId, item) => {
+      const current = state.messagesByConversationId[conversationId] ?? [];
+      let targetIdx = -1;
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        const msg = current[i]!;
+        if (
+          msg.role === "assistant" &&
+          msg.memorySaved?.some((entry) => entry.recordId === item.recordId)
+        ) {
+          targetIdx = i;
+          break;
+        }
+      }
+      if (targetIdx < 0) {
+        for (let i = current.length - 1; i >= 0; i -= 1) {
+          if (current[i]?.role === "assistant") {
+            targetIdx = i;
+            break;
+          }
+        }
+      }
+      if (targetIdx < 0) return false;
+      const targetMsg = current[targetIdx]!;
+      const nextSaved = mergeMemorySaved(targetMsg.memorySaved ?? [], [item]);
+      const nextList = current.slice();
+      nextList[targetIdx] = { ...targetMsg, memorySaved: nextSaved };
+      emit({
+        ...state,
+        messagesByConversationId: {
+          ...state.messagesByConversationId,
+          [conversationId]: nextList,
+        },
+      });
+      return true;
     },
     setCommandPaletteOpen: (open) => {
       if (state.commandPaletteOpen === open) return;

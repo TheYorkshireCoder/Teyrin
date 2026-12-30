@@ -1226,7 +1226,8 @@ test("Item 2B guardrails & fallbacks: respects consent settings ('ask'/'off'), b
     "Can dogs go to 14 Oak Street?",
     "Can dogs go to NE46 1AA?",
     "Can dogs go to Hexham Hospital?",
-    "What's to do near consett",
+    "What's to do near Sarah's flat",
+    "What's to do near my house?",
     "Remember that Mylo loves beaches",
   ]) {
     assert.equal(
@@ -1238,6 +1239,15 @@ test("Item 2B guardrails & fallbacks: respects consent settings ('ask'/'off'), b
       `Prompt must NOT trigger quick public prefetch: "${blockedPrompt}"`,
     );
   }
+  const consettGuidePlan = planQuickEverydayPublicPrefetchV1({
+    ...baseInput,
+    prompt: "What's to do near consett",
+  });
+  assert.ok(consettGuidePlan);
+  assert.equal(consettGuidePlan.factKind, "recommendations");
+  assert.equal(consettGuidePlan.placeSubject, "consett");
+  assert.equal(consettGuidePlan.queries.length, 2);
+  assert.ok(consettGuidePlan.queries.every((q) => /consett/iu.test(q)));
   assert.equal(
     planQuickEverydayPublicPrefetchV1({
       ...baseInput,

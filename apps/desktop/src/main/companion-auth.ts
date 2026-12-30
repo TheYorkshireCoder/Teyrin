@@ -44,6 +44,7 @@ interface ActivePairingSessionV1 {
   readonly codeHash: Buffer;
   readonly expiresAtMs: number;
   readonly hostName: string;
+  readonly includeCloudHandoff: boolean;
   failedAttempts: number;
 }
 
@@ -164,8 +165,21 @@ export class CompanionAuthStoreV1 {
     hostName: string,
     /** For the hosted link: the certificate the phone must insist on. */
     fingerprint = this.getHostFingerprint(),
-    asLink = false,
+    optionsOrAsLink:
+      | boolean
+      | {
+          readonly asLink?: boolean;
+          readonly includeCloudHandoff?: boolean;
+        } = false,
   ): CompanionPairingIssueResultV1 {
+    const asLink =
+      typeof optionsOrAsLink === "boolean"
+        ? optionsOrAsLink
+        : optionsOrAsLink.asLink === true;
+    const includeCloudHandoff =
+      !asLink &&
+      typeof optionsOrAsLink !== "boolean" &&
+      optionsOrAsLink.includeCloudHandoff === true;
     const pairingCode = `pair_${randomBytes(24).toString("base64url")}`;
     const expiresAtMs =
       this.#now().getTime() + (asLink ? PAIRING_LINK_TTL_MS : PAIRING_TTL_MS);
@@ -193,6 +207,7 @@ export class CompanionAuthStoreV1 {
       codeHash: sha256Buffer(pairingCode),
       expiresAtMs,
       hostName,
+      includeCloudHandoff,
       failedAttempts: 0,
     };
     return {
@@ -226,7 +241,7 @@ export class CompanionAuthStoreV1 {
       throw new TypeError("Pairing code is invalid.");
     }
 
-    const { hostName } = session;
+    const { hostName, includeCloudHandoff } = session;
 
     // Consume pairing code atomically on first successful use.
     this.#activePairing = undefined;
@@ -258,6 +273,7 @@ export class CompanionAuthStoreV1 {
       accessToken: rawToken,
       hostName,
       protocolVersion: this.#protocol.COMPANION_PROTOCOL_VERSION,
+      ...(includeCloudHandoff ? { cloudHandoffReady: true } : {}),
     };
   }
 

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import {
   CONTROL_PLANE_SESSION_CONTRACT_VERSION,
@@ -326,17 +326,38 @@ test("everyday_life turn pulls Mylo, Maeve, Etta, and Consett into Core Owner Pr
       }
     }
 
-    // Zero work/coding, zero savings, zero localOnly (when cloud), and zero confidential leakage.
-    assert.doesNotMatch(profile.summary, /Imported work note/u);
-    assert.doesNotMatch(profile.summary, /35,000|bank account|savings/iu);
+    // Step 2: profile header carries the privacy + relevance guidance, while
+    // localOnly (on cloud) and confidential/restricted (F01) stay strictly excluded.
+    assert.match(profile.summary, /use only what genuinely matters/iu);
+    assert.match(
+      profile.summary,
+      /never put personal names, savings or financial figures[^)]*leave allergies, medicines and health conditions out of search queries altogether/iu,
+    );
     assert.doesNotMatch(profile.summary, /greenhouse|spare shed key/iu);
     assert.doesNotMatch(profile.summary, /medical record/iu);
+
+    // Incognito / Private Vault / Google-isolated withholding still returns undefined.
+    const withheld = await rtLoadRelevanceGatedMemoryForTurn(harness.ctx, {
+      allowLocalOnly: true,
+      prompt,
+      withholdPersonalMemories: true,
+    });
+    assert.equal(
+      withheld.synthesizeOwnerProfile(access, harness.nowIso),
+      undefined,
+    );
   } finally {
     harness.cleanup();
   }
 });
 
-test("end-to-end FounderDesktopRuntime sends Mylo, Maeve, Etta, and Consett in Core Owner Profile to the model for 'Can dogs go to Alnwick castle'", async () => {
+function mockHealthyHostMemory(t: TestContext): void {
+  t.mock.method(os, "totalmem", () => 32 * 1024 * 1024 * 1024);
+  t.mock.method(os, "freemem", () => 16 * 1024 * 1024 * 1024);
+}
+
+test("end-to-end FounderDesktopRuntime sends Mylo, Maeve, Etta, and Consett in Core Owner Profile to the model for 'Can dogs go to Alnwick castle'", async (t) => {
+  mockHealthyHostMemory(t);
   const dir = mkdtempSync(join(tmpdir(), "teyrin-e2e-household-"));
   const prompt = "Can dogs go to Alnwick castle";
   const capturedRequests: ModelRequest[] = [];
@@ -470,9 +491,8 @@ test("end-to-end FounderDesktopRuntime sends Mylo, Maeve, Etta, and Consett in C
         .map((item) => item.text)
         .join("\n");
       assert.match(usedJoined, /Mylo/u);
-      assert.match(usedJoined, /Maeve/u);
-      assert.match(usedJoined, /Etta/u);
-      assert.match(usedJoined, /Consett/u);
+      // Facts the reply never drew on are not shown as "used".
+      assert.doesNotMatch(usedJoined, /Maeve|Etta|Consett|savings/u);
 
       assert.ok(
         capturedRequests.length >= 1,
@@ -513,19 +533,174 @@ test("end-to-end FounderDesktopRuntime sends Mylo, Maeve, Etta, and Consett in C
         "Core Owner Profile must include Consett",
       );
 
-      // Verify none of the 30 work/coding memories or bank savings leaked into ANY message.
-      const fullPromptText = firstRequest.messages
-        .flatMap((msg) => msg.content)
-        .filter((block) => block.type === "text")
-        .map((block) => block.text)
-        .join("\n");
-      assert.doesNotMatch(fullPromptText, /Imported work note/u);
-      assert.doesNotMatch(fullPromptText, /35,000|easy-access savings/iu);
+      // Step 2: profile includes the privacy instruction and household facts at
+      // the top (all 35 active public/internal facts fit within the 40-fact cap).
+      assert.match(profileText, /use only what genuinely matters/iu);
+      assert.match(
+        profileText,
+        /never put personal names, savings or financial figures[^)]*leave allergies, medicines and health conditions out of search queries altogether/iu,
+      );
+      assert.ok(
+        profileText.indexOf("Mylo") < profileText.indexOf("Imported work note"),
+        "Household facts must appear ahead of imported work notes",
+      );
     } finally {
       runtime.close();
     }
   } finally {
     rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("Memory Step 2 sends up to 40 facts with allergies, device, app, and pnpm intact while keeping localOnly and restricted blocked on cloud", async () => {
+  const harness = createDirectMemoryHarness();
+  try {
+    const memory = harness.founderState.loadMemory();
+    const access = {
+      sessionId: harness.session.sessionId,
+      teamIds: [] as readonly string[],
+      ...harness.session.scope,
+    };
+    const userScope = {
+      ownerUserId: harness.session.scope.userId,
+      scopeId: harness.session.scope.userId,
+      type: "user_private" as const,
+    };
+    const add = (
+      predicate: string,
+      naturalLanguage: string,
+      options: {
+        confidence?: number;
+        observedAt?: string;
+        pinned?: boolean;
+        sensitivity?: "internal" | "confidential" | "restricted";
+      } = {},
+    ) => {
+      const res = memory.remember({
+        access,
+        candidate: {
+          category: "fact",
+          confidence: options.confidence ?? 1,
+          createdBy: "user",
+          naturalLanguage,
+          object: naturalLanguage,
+          observedAt: options.observedAt ?? "2026-12-20T10:00:00.000Z",
+          ...(options.pinned ? { pinned: true } : {}),
+          predicate,
+          provenance: [
+            {
+              evidenceId: `ev_${predicate}`,
+              observedAt: options.observedAt ?? "2026-12-20T10:00:00.000Z",
+              sourceType: "user_statement",
+              trust: "explicit_user",
+            },
+          ],
+          scope: userScope,
+          sensitivity: options.sensitivity ?? "internal",
+        },
+        contractVersion: MEMORY_CONTRACT_VERSION,
+        mode: "explicit_remember",
+      });
+      return res.record!;
+    };
+
+    add("user.diet.allergy.penicillin", "You are allergic to penicillin.");
+    add("user.context.computer", "Your main computer is a Mac Mini.", {
+      pinned: true,
+    });
+    add("user.context.app", "You are building Teyrin.", { pinned: true });
+    add("user.context.pkgmgr", "You use pnpm across your monorepo.", {
+      pinned: true,
+    });
+    add("user.pet.dog", "Your dog is called Mylo.");
+    add("user.family.daughters", "Your daughters are Maeve and Etta.");
+    add("user.profile.region", "You live in Consett.");
+    const localOnlyNote = add(
+      "user.context.local_only",
+      "Your shed alarm code is 4321.",
+      { pinned: true },
+    );
+    add(
+      "user.context.restricted_fact",
+      "Your internal restricted token reference is tok_ref_9.",
+      { pinned: true, sensitivity: "restricted" },
+    );
+    for (let i = 1; i <= 45; i += 1) {
+      add(
+        `founder.memory.filler_${i}`,
+        i === 1
+          ? "Filler fact number 1 about vintage brass compass restoration."
+          : `Filler fact number ${i} about historical release checklist item ${i}.`,
+        {
+          ...(i === 1 ? { confidence: 0.8 } : {}),
+          observedAt: `2026-12-${String(Math.min(28, 1 + Math.floor(i / 2))).padStart(2, "0")}T${String(i % 24).padStart(2, "0")}:00:00.000Z`,
+        },
+      );
+    }
+    harness.founderState.saveMemory(memory);
+    rtSetMemoryLocalOnlyFlag(harness.ctx, localOnlyNote.id, true);
+
+    const cloudGated = await rtLoadRelevanceGatedMemoryForTurn(harness.ctx, {
+      allowLocalOnly: false,
+      prompt: "What should I tell the pharmacist about antibiotics?",
+    });
+    const cloudProfile = cloudGated.synthesizeOwnerProfile(
+      access,
+      harness.nowIso,
+    );
+    assert.ok(cloudProfile);
+    assert.equal(cloudProfile.records.length, 40);
+    assert.match(cloudProfile.summary, /penicillin/iu);
+    assert.match(cloudProfile.summary, /Mac Mini/u);
+    assert.match(cloudProfile.summary, /building Teyrin/u);
+    assert.match(cloudProfile.summary, /pnpm/u);
+    assert.match(cloudProfile.summary, /Mylo/u);
+    assert.doesNotMatch(cloudProfile.summary, /4321|shed alarm/iu);
+    assert.doesNotMatch(cloudProfile.summary, /tok_ref_9/iu);
+    assert.doesNotMatch(cloudProfile.summary, /vintage brass compass/iu);
+
+    // Allergy must be placed first ahead of pinned notes and fillers.
+    const firstFactLine = cloudProfile.summary.split("\n")[1] ?? "";
+    assert.match(firstFactLine, /penicillin/iu);
+
+    // Facts beyond the 40-item cap stay searchable without pattern filtering.
+    const overflowPkg = cloudGated.contextPackage({
+      access,
+      asOf: harness.nowIso,
+      contractVersion: MEMORY_CONTRACT_VERSION,
+      limit: 5,
+      maxSensitivity: "restricted",
+      purpose: "assistant_context",
+      query: "vintage brass compass restoration",
+    });
+    assert.ok(
+      overflowPkg.currentFacts.some((hit) =>
+        hit.record.naturalLanguage.includes(
+          "vintage brass compass restoration",
+        ),
+      ),
+      "Facts beyond the 40-fact cap must remain searchable without regex filtering",
+    );
+
+    // localOnly facts MUST stay excluded from contextPackage on cloud routes.
+    const localOnlyCloudPkg = cloudGated.contextPackage({
+      access,
+      asOf: harness.nowIso,
+      contractVersion: MEMORY_CONTRACT_VERSION,
+      limit: 5,
+      maxSensitivity: "restricted",
+      purpose: "assistant_context",
+      query: "shed alarm code",
+    });
+    assert.equal(
+      localOnlyCloudPkg.currentFacts.some((hit) =>
+        /4321|shed alarm/iu.test(hit.record.naturalLanguage),
+      ),
+      false,
+      "localOnly memories must stay excluded from contextPackage on cloud routes",
+    );
+  } finally {
+    harness.cleanup();
   }
 });
 

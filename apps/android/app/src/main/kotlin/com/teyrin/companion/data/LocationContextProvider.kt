@@ -58,17 +58,11 @@ class AndroidLocationContextProvider(
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) : LocationContextSource {
 
-    override fun hasPermission(): Boolean {
-        val coarse = ContextCompat.checkSelfPermission(
+    override fun hasPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_COARSE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
-        val fine = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
-        return coarse || fine
-    }
 
     @SuppressLint("MissingPermission")
     override suspend fun readApproximateLocation(): ApproximateLocationContext? =
@@ -78,7 +72,6 @@ class AndroidLocationContextProvider(
                 ?: return@withContext null
             val providers = listOfNotNull(
                 LocationManager.NETWORK_PROVIDER,
-                LocationManager.GPS_PROVIDER,
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) LocationManager.FUSED_PROVIDER else null,
             )
             val now = nowMs()

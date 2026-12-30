@@ -4,8 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -48,6 +51,13 @@ private val STARTERS = listOf(
     "Help me draft a message",
 )
 
+private val STANDALONE_STARTERS = listOf(
+    "Search the web",
+    "Compare prices or quotes",
+    "Plan a day out",
+    "Help me draft a message",
+)
+
 @Composable
 internal fun ConversationEmptyState(
     isIncognito: Boolean,
@@ -56,6 +66,7 @@ internal fun ConversationEmptyState(
     onSelectStarter: (String) -> Unit,
     modifier: Modifier = Modifier,
     reconnectPrompt: String? = null,
+    isStandaloneCloudMode: Boolean = false,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(
@@ -120,13 +131,17 @@ internal fun ConversationEmptyState(
             Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = muted, modifier = Modifier.size(18.dp))
         }
         if (!isIncognito) {
+            val starters = if (isStandaloneCloudMode) STANDALONE_STARTERS else STARTERS
             Column(
                 modifier = Modifier.padding(top = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                for (pair in STARTERS.chunked(2)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (pair in starters.chunked(2)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         for (starter in pair) {
                             Text(
                                 text = starter,
@@ -134,6 +149,7 @@ internal fun ConversationEmptyState(
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .fillMaxHeight()
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(MaterialTheme.colorScheme.surface)
                                     .clickable(role = Role.Button) { onSelectStarter(starter) }

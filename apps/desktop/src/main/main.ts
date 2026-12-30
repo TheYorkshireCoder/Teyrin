@@ -495,8 +495,26 @@ const companionLifecycle = createCompanionLifecycleController({
       send();
     }
   },
-  requestCloudSyncHandoff: async (deviceName) => {
-    if (primaryWindow && !primaryWindow.isDestroyed()) {
+  getComputerCloudStatus: async () => {
+    try {
+      const sub = await openSubscription();
+      const paid = await sub.paidLicence().catch(() => undefined);
+      const cloudSyncRuntime = getCloudSyncRuntime();
+      const syncEnabled = cloudSyncRuntime
+        ? await (await cloudSyncRuntime).isCloudSyncEnabled().catch(() => false)
+        : false;
+      return {
+        hasPaidPlan: Boolean(paid),
+        ...(paid ? { planId: paid.planId, planName: paid.planName } : {}),
+        syncEnabled,
+      };
+    } catch {
+      return { hasPaidPlan: false, syncEnabled: false };
+    }
+  },
+  requestCloudSyncHandoff: async (deviceName, options) => {
+    const preAuthorized = options?.preAuthorized === true;
+    if (!preAuthorized && primaryWindow && !primaryWindow.isDestroyed()) {
       if (primaryWindow.isMinimized()) primaryWindow.restore();
       primaryWindow.show();
     }
@@ -530,10 +548,12 @@ const companionLifecycle = createCompanionLifecycleController({
       };
     }
 
-    await requireNativeConfirmation(
-      `Link "${deviceName}" to Cloud Chat & Sync`,
-      `Your phone "${deviceName}" asked to import:\n\n${parts.join("\n")}\n\nEverything travels over your encrypted phone link and stays inside your phone's secure keystore. If you did not request this on your phone, choose Cancel.`,
-    );
+    if (!preAuthorized) {
+      await requireNativeConfirmation(
+        `Link "${deviceName}" to Cloud Chat & Sync`,
+        `Your phone "${deviceName}" asked to import:\n\n${parts.join("\n")}\n\nEverything travels over your encrypted phone link and stays inside your phone's secure keystore. If you did not request this on your phone, choose Cancel.`,
+      );
+    }
 
     let activationCode: string | undefined;
     if (paid) {
@@ -1991,6 +2011,24 @@ async function createFounderRuntime(
     if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
       window.webContents.send("teyrin:orchestrate:goal-changed", event);
     }
+  });
+  runtime.setProjectNameResolver(
+    (projectId) =>
+      workspaceRuntime
+        ?.projectCatalogue()
+        .projects.find((project) => project.id === projectId)?.name,
+  );
+  runtime.setMemoryEventCallbacks({
+    onMemoryNotice: (notice) => {
+      const window = primaryWindow;
+      if (
+        window &&
+        !window.isDestroyed() &&
+        !window.webContents.isDestroyed()
+      ) {
+        window.webContents.send("teyrin:memory:notice", notice);
+      }
+    },
   });
   runtime.setMobilePushNotifier(({ kind, targetId }) => {
     notifyMobilePushWakeBestEffort(kind, targetId);

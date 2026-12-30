@@ -116,6 +116,25 @@ export interface CompanionBridgeDependenciesV1 {
     readonly connectionId: string;
     readonly message?: string;
   }>;
+  readonly getComputerCloudStatus?: () => Promise<{
+    readonly hasPaidPlan: boolean;
+    readonly planId?: string;
+    readonly planName?: string;
+    readonly syncEnabled: boolean;
+  }>;
+  readonly requestCloudSyncHandoff?: (
+    deviceName: string,
+    options?: { readonly preAuthorized?: boolean },
+  ) => Promise<{
+    readonly activationCode?: string;
+    readonly billingUrl?: string;
+    readonly planId?: string;
+    readonly planName?: string;
+    readonly recoveryKey?: string;
+    readonly syncEnabled: boolean;
+    readonly syncProviderKeys: boolean;
+    readonly syncServiceUrl?: string;
+  }>;
 }
 
 const MAX_BOOTSTRAP_PREVIEW_ENRICHMENTS = 30;
@@ -1035,6 +1054,19 @@ export function createCompanionRuntimeBridge(
       ? {
           openConnection: async (connectionId: string) =>
             deps.openConnection!(connectionId),
+        }
+      : {}),
+    ...(deps.getComputerCloudStatus
+      ? {
+          getComputerCloudStatus: () => deps.getComputerCloudStatus!(),
+        }
+      : {}),
+    ...(deps.requestCloudSyncHandoff
+      ? {
+          requestCloudSyncHandoff: (
+            deviceName: string,
+            options?: { readonly preAuthorized?: boolean },
+          ) => deps.requestCloudSyncHandoff!(deviceName, options),
         }
       : {}),
     deleteConversation: async (conversationId) => {
@@ -2218,6 +2250,25 @@ export function createCompanionRuntimeBridge(
       return { started: true };
     },
     ...(deps.proactive ? { proactive: deps.proactive } : {}),
+    syncMemoriesGet: async (since) =>
+      deps.getFounderRuntime().exportCompanionSyncMemories(since),
+    syncMemoriesPost: async (request) =>
+      await deps.getFounderRuntime().applyCompanionSyncMemories(request.items),
+    undoMemory: async (request) => {
+      const res = deps.getFounderRuntime().undoMemory(request);
+      return {
+        ok: true,
+        deletedId: res.deletedId,
+        restoredIds: res.restoredIds,
+      };
+    },
+    respondPendingMemory: async (request) => {
+      const res = deps.getFounderRuntime().respondPendingMemory(request);
+      return {
+        ok: true,
+        ...(res.recordId ? { recordId: res.recordId } : {}),
+      };
+    },
   };
 }
 
@@ -2374,11 +2425,85 @@ export function companionMayCancelRun(
   );
 }
 
+const MARKDOWN_TABLE_SEP_ROW_RE =
+  /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?\s*\|?)?\s*$/u;
+
+function isMarkdownTableRowLine(line: string): boolean {
+  const t = line.trim();
+  const pipeCount = (t.match(/\|/gu) ?? []).length;
+  return (
+    pipeCount > 0 && (t.startsWith("|") || t.endsWith("|") || pipeCount >= 2)
+  );
+}
+
+export function formatCompanionConversationPreview(content: string): string {
+  const hasWeather = /teyrin-weather/iu.test(content);
+  const hasGallery = /teyrin-gallery/iu.test(content);
+  const withoutBlocks = content
+    .replace(
+      /```[ \t]*teyrin-(?:weather|gallery|bars|answer|generated-image)\b[\s\S]*?(?:```|$)/giu,
+      " ",
+    )
+    .replace(
+      /^[ \t]*teyrin-(?:weather|gallery|bars|answer|generated-image)[ \t]*\{.*$/gimu,
+      " ",
+    )
+    .replace(/```[\w-]*/gu, "")
+    .replace(/\[\[(?:cite|source):[^\]]*\]\]/giu, "");
+
+  const lines = withoutBlocks
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const proseLines: string[] = [];
+  const tableRows: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const next = lines[i + 1];
+    if (MARKDOWN_TABLE_SEP_ROW_RE.test(line)) {
+      continue;
+    }
+    if (
+      isMarkdownTableRowLine(line) &&
+      next !== undefined &&
+      MARKDOWN_TABLE_SEP_ROW_RE.test(next)
+    ) {
+      i += 1;
+      continue;
+    }
+    if (isMarkdownTableRowLine(line)) {
+      const cells = line
+        .split("|")
+        .map((c) => c.trim().replace(/\*\*/gu, "").replace(/`/gu, ""))
+        .filter((c) => c.length > 0);
+      if (cells.length > 0) tableRows.push(cells.join(" "));
+      continue;
+    }
+    proseLines.push(line.replace(/^[#>*-]+[ \t]*/u, ""));
+  }
+
+  let cleaned = (
+    proseLines.length > 0 ? proseLines.join(" ") : tableRows.join(" · ")
+  )
+    .replace(/\*\*/gu, "")
+    .replace(/~~/gu, "")
+    .replace(/`/gu, "")
+    .replace(/\|+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!cleaned) {
+    cleaned = hasWeather ? "Weather forecast" : hasGallery ? "Photos" : "";
+  }
+  return cleaned.slice(0, 140).replace(/[*`~|\s]+$/u, "");
+}
+
 export function toCompanionConversationSummary(
   view: FounderConversationView,
 ): CompanionConversationSummaryV1 {
   const lastMsg = view.messages.at(-1);
-  const preview = lastMsg ? lastMsg.content.slice(0, 140) : "";
+  const preview = lastMsg
+    ? formatCompanionConversationPreview(lastMsg.content)
+    : "";
   const hasActiveRun = view.runs.some((run) => run.status === "active");
   return {
     ...(view.archived === true ? { archived: true } : {}),

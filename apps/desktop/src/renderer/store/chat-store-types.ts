@@ -79,8 +79,10 @@ export type MemoryScopeKind = "user_private" | "workspace_private";
 export interface RichMemorySavedItem {
   readonly recordId: string;
   readonly text: string;
-  readonly action: "added" | "updated" | "superseded";
+  readonly action: "added" | "removed" | "superseded" | "updated";
   readonly scope: MemoryScopeKind;
+  readonly supersededIds?: readonly string[];
+  readonly messageHash?: string;
 }
 
 export interface RichMemoryUsedItem {
@@ -89,6 +91,11 @@ export interface RichMemoryUsedItem {
   readonly scope: MemoryScopeKind;
   readonly pinned?: boolean;
   readonly score?: number;
+  readonly sourceConversationId?: string;
+  readonly sourceConversationTitle?: string;
+  readonly sourceDate?: string;
+  readonly projectName?: string;
+  readonly shortLabel?: string;
 }
 
 export type VerificationStatusKind = "incomplete" | "needs_verification";

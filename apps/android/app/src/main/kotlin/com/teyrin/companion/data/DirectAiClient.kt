@@ -307,6 +307,19 @@ interface DirectAiGateway {
         errorCode = "unavailable",
         message = "Enhanced cloud voice is unavailable.",
     )
+
+    /**
+     * Lightweight background memory extraction using the active provider's small model.
+     * Default returns null so scripted chat fakes in existing unit tests are unaffected.
+     */
+    suspend fun extractMemoriesJson(
+        providerId: String,
+        modelId: String,
+        systemPrompt: String,
+        userPrompt: String,
+        billingUrl: String,
+        authToken: String,
+    ): String? = null
 }
 
 /**
@@ -546,9 +559,17 @@ class OkHttpDirectAiClient(
                     drySlots.size >= 2 -> "${drySlots.first().time}–${drySlots.last().time}"
                     else -> null
                 }
+                val formattedDateLabel = runCatching {
+                    val isoDate = times.getOrNull(dayOffset)?.take(10) ?: return@runCatching null
+                    val parsedDate = java.time.LocalDate.parse(isoDate)
+                    val datePart = parsedDate.format(
+                        java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.UK),
+                    )
+                    if (tomorrow) "Tomorrow · $datePart" else "Today · $datePart"
+                }.getOrNull() ?: if (tomorrow) "Tomorrow" else "Today"
                 MobileWeatherForecast(
                     location = label,
-                    dateLabel = if (tomorrow) "Tomorrow" else "Today",
+                    dateLabel = formattedDateLabel,
                     tempRangeC = if (minT == maxT) "${minT}°C" else "${minT}–${maxT}°C",
                     summary = summary,
                     windSummary = maxWind?.let { "Wind up to $it km/h" },
@@ -923,6 +944,30 @@ class OkHttpDirectAiClient(
             }
             bytes
         }
+    }
+
+    override suspend fun extractMemoriesJson(
+        providerId: String,
+        modelId: String,
+        systemPrompt: String,
+        userPrompt: String,
+        billingUrl: String,
+        authToken: String,
+    ): String? {
+        val (smallProvider, smallModel) = MemoryExtractionPolicy.pickSmallExtractionModel(providerId, modelId)
+        return runCatching {
+            streamTurnWithTools(
+                providerId = smallProvider,
+                modelId = smallModel,
+                messages = listOf(DirectChatTurn(role = "user", content = userPrompt)),
+                systemPrompt = systemPrompt,
+                tools = emptyList(),
+                billingUrl = billingUrl,
+                authToken = authToken,
+                onCallCreated = {},
+                onDelta = {},
+            ).text.takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     private fun extractErrorCode(raw: String): String? {

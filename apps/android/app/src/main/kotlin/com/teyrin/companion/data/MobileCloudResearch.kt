@@ -36,6 +36,7 @@ object MobileCloudResearch {
     const val TOOL_WEB_FETCH = "web_fetch"
     const val TOOL_WEATHER_CHECK = "weather_check"
     const val TOOL_MEMORY_SAVE = "memory_save"
+    const val TOOL_SEARCH_PAST_CHATS = "search_past_chats"
     const val TOOL_GENERATE_IMAGE = "generate_image"
     const val CONNECTOR_TOOL_PREFIX = "cc__"
 
@@ -541,15 +542,113 @@ object MobileCloudResearch {
         return keys
     }
 
+    /**
+     * Inserts newly generated rich cards (weather, gallery, generated images)
+     * immediately after the opening verdict paragraph so the recommendation
+     * ALWAYS stays anchored above visuals during streaming, scrolling and reopen.
+     */
+    fun insertRichCardsAfterOpeningVerdict(
+        replyText: String,
+        cardBlocks: List<String>,
+    ): String {
+        val cleaned = replyText.trim()
+        if (cardBlocks.isEmpty()) return cleaned
+        val cardsText = cardBlocks.joinToString("\n\n")
+        if (cleaned.isBlank()) return cardsText
+        val firstBreak = cleaned.indexOf("\n\n")
+        if (firstBreak in 1..600) {
+            val lead = cleaned.substring(0, firstBreak).trim()
+            val rest = cleaned.substring(firstBreak + 2).trim()
+            val isReadableLead = lead.isNotEmpty() &&
+                !lead.startsWith("```") &&
+                !lead.startsWith("|")
+            if (isReadableLead && rest.isNotEmpty()) {
+                return "$lead\n\n$cardsText\n\n$rest"
+            }
+        }
+        return "$cleaned\n\n$cardsText"
+    }
+
+    private val MARKDOWN_TABLE_SEP_ROW_REGEX =
+        Regex("""^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?\s*\|?)?\s*$""")
+
+    private fun isMarkdownTableLine(line: String): Boolean {
+        val t = line.trim()
+        return t.contains('|') && (t.startsWith('|') || t.endsWith('|') || t.count { it == '|' } >= 2)
+    }
+
+    /**
+     * Strips inline rich-card JSON fences (weather, gallery, bars, etc.),
+     * Markdown table separators, raw pipes, and citation markers so chat list
+     * previews stay clean, readable prose even when a reply starts with a table.
+     */
+    fun formatChatPreview(raw: String, maxChars: Int = 120): String {
+        val hasWeather = raw.contains("teyrin-weather", ignoreCase = true)
+        val hasGallery = raw.contains("teyrin-gallery", ignoreCase = true)
+        val withoutBlocks = raw
+            .replace(
+                Regex("""```[ \t]*teyrin-(?:weather|gallery|bars|answer|generated-image)\b[\s\S]*?(?:```|$)""", RegexOption.IGNORE_CASE),
+                " ",
+            )
+            .replace(
+                Regex("""^[ \t]*teyrin-(?:weather|gallery|bars|answer|generated-image)[ \t]*\{.*$""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)),
+                " ",
+            )
+            .replace(Regex("""```[\w-]*"""), "")
+            .replace(Regex("""\[\[(?:cite|source):[^\]]*\]\]""", RegexOption.IGNORE_CASE), "")
+
+        val lines = withoutBlocks.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val proseLines = mutableListOf<String>()
+        val tableDataRows = mutableListOf<String>()
+        var idx = 0
+        while (idx < lines.size) {
+            val line = lines[idx]
+            val next = lines.getOrNull(idx + 1)
+            if (MARKDOWN_TABLE_SEP_ROW_REGEX.matches(line)) {
+                idx += 1
+                continue
+            }
+            if (isMarkdownTableLine(line) && next != null && MARKDOWN_TABLE_SEP_ROW_REGEX.matches(next)) {
+                // Skip header + separator row so previews never show "Rank | Quote | ---".
+                idx += 2
+                continue
+            }
+            if (isMarkdownTableLine(line)) {
+                val cells = line.split('|').map { it.trim().replace("**", "").replace("`", "") }.filter { it.isNotEmpty() }
+                if (cells.isNotEmpty()) tableDataRows.add(cells.joinToString(" "))
+                idx += 1
+                continue
+            }
+            proseLines.add(line.trimStart('#', '>', '-', '*', ' '))
+            idx += 1
+        }
+
+        val combined = (if (proseLines.isNotEmpty()) proseLines.joinToString(" ") else tableDataRows.joinToString(" · "))
+            .replace("**", "")
+            .replace("~~", "")
+            .replace("`", "")
+            .replace(Regex("""\|+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (combined.isBlank()) {
+            return when {
+                hasWeather -> "Weather forecast"
+                hasGallery -> "Photos"
+                else -> ""
+            }
+        }
+        return combined.take(maxChars).trimEnd('*', '`', '~', '|', ' ')
+    }
+
     fun buildEverydayChatSystemPrompt(
         hasTools: Boolean,
         allowImageGeneration: Boolean,
     ): String = buildString {
         append("You are Teyrin running in direct mobile Cloud Chat. Answer warmly, clearly, and naturally with practical judgement. ")
-        append("Always use the stated current local date, weekday, and season: never state a different weekday for today or tomorrow, never apply summer-only opening hours in winter, and never schedule arriving at a venue before its confirmed opening time. ")
+        append("Always use the stated current local date, weekday, and season: never state a different weekday for today or tomorrow, never apply summer-only opening hours in winter, never schedule arriving at a venue before its confirmed opening time, never recommend events, markets, or activities whose dates already passed before today (for example, on 30 December never suggest early-December or pre-Christmas events as things to do today), and include today's exact date rather than a bare month name when searching what's on (keeping to 1–2 fast focused searches). ")
         append("Never hand-type teyrin-weather or teyrin-gallery JSON blocks, and never call weather_check again for a place and day already answered earlier in the chat unless the user asks for a new place, a different day, or an updated forecast. ")
-        append("Match depth to the question: for simple factual, yes/no, or quick outing questions, lead with the direct answer in a warm, concise, personalised 3–5 sentence reply; avoid heavy Markdown tables or multi-section headings unless the user asks for a comparison, itinerary, or plan. ")
-        append("Start straight with the answer — never open with preamble like \"I've got the live weather\", \"I've looked up\", or \"I checked\", and weave the 1–3 most relevant saved facts in naturally when permitted without announcing \"from your saved memories\". ")
+        append("Match depth to the question: for simple factual or yes/no questions, lead with a warm, concise 3–5 sentence reply and avoid heavy Markdown tables unless asked; for short follow-up refinements, stay strictly on the same location or subject from earlier in this chat (do not switch topics or re-check weather unless asked) and reply concisely in short paragraphs or simple bullets; for open 'what is there to do' / 'places to visit' guides, open warmly for their group/dog/stay, highlight top spots with hours, entry, dog/pushchair fit and a wet-weather indoor backup, add a brief 'Worth noting:' for closed attractions (zero past-date events), and finish with a crisp half-day plan matching the exact day asked (never write 'today' in a plan for tomorrow) plus a parking or lunch tip. ")
+        append("Start straight with the answer — never open with preamble like \"I've got the live weather\", \"I've looked up\", or \"I checked\", weave the 1–3 most relevant saved facts in naturally when permitted without announcing \"from your saved memories\" or adding meta-explanations like \"This flows from your preferences\" or \"Why it matters for you\", never emit raw HTML tags such as <br>, and never add a separate 'Sources' list at the bottom of a reply (Teyrin renders inline citation pills and a Sources bar automatically). ")
         if (hasTools) {
             append("Call tools ONLY when genuinely needed (1–2 focused searches for everyday questions): ")
             append("use web_search with a short, sanitised public query (NEVER verbatim private prompts, personal names, or text being rewritten); ")
@@ -837,6 +936,28 @@ object MobileCloudResearch {
         if (!isGoogleIsolated) {
             defs.add(
                 DirectToolDefinition(
+                    name = TOOL_SEARCH_PAST_CHATS,
+                    description = "Search the owner's past non-private conversations on this phone to recall previous discussions, decisions, plans, or details they mentioned before. Always cite the chat title and date returned, e.g. 'From your chat on Tuesday: ...'.",
+                    parametersSchema = buildJsonObject {
+                        put("type", "object")
+                        put(
+                            "properties",
+                            buildJsonObject {
+                                put(
+                                    "query",
+                                    buildJsonObject {
+                                        put("type", "string")
+                                        put("description", "Keywords or short phrase to find in past chats.")
+                                    },
+                                )
+                            },
+                        )
+                        put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("query")) })
+                    },
+                ),
+            )
+            defs.add(
+                DirectToolDefinition(
                     name = TOOL_MEMORY_SAVE,
                     description = "Save a concise, durable personal fact or preference the user asked to remember (e.g. family, pets, trip/home location, devices, work context). Never store passwords, API keys, bank details, or private external connector records.",
                     parametersSchema = buildJsonObject {
@@ -992,10 +1113,214 @@ object MobileCloudResearch {
     fun buildCanonicalMemoryPayload(entry: PersonalMemoryEntryV1): JsonObject = buildJsonObject {
         put("category", normalizePersonalMemoryCategory(entry.category, entry.slot))
         if (entry.deleted) put("deleted", true)
+        entry.deletedAt?.takeIf { it.isNotBlank() }?.let { put("deletedAt", it) }
+        entry.expiresAt?.takeIf { it.isNotBlank() }?.let { put("expiresAt", it) }
+        if (entry.pinned) put("pinned", true)
+        entry.projectId?.takeIf { it.isNotBlank() }?.let { put("projectId", it) }
+        entry.projectName?.takeIf { it.isNotBlank() }?.let { put("projectName", it) }
+        if (entry.restoredFromUndo) put("restoredFromUndo", true)
+        if (entry.scope != "user_private" && entry.scope.isNotBlank()) put("scope", entry.scope)
         put("slot", entry.slot)
+        entry.sourceConversationId?.takeIf { it.isNotBlank() }?.let { put("sourceConversationId", it) }
+        entry.sourceConversationTitle?.takeIf { it.isNotBlank() }?.let { put("sourceConversationTitle", it) }
+        entry.sourceDate?.takeIf { it.isNotBlank() }?.let { put("sourceDate", it) }
         put("text", if (entry.deleted) "" else entry.text)
         put("updatedAt", entry.updatedAt)
     }
+
+    fun buildCompanionSyncMemoryItem(entry: PersonalMemoryEntryV1): CompanionSyncMemoryItemDto =
+        CompanionSyncMemoryItemDto(
+            recordId = entry.id,
+            text = if (entry.deleted) "" else entry.text,
+            category = MemoryExtractionPolicy.toDirectSyncCategory(entry.category),
+            scope = if (entry.scope == "workspace_private") "workspace_private" else "user_private",
+            projectId = entry.projectId,
+            projectName = entry.projectName,
+            pinned = if (entry.pinned) true else null,
+            updatedAt = entry.updatedAt,
+            expiresAt = entry.expiresAt,
+            sourceConversationId = entry.sourceConversationId,
+            sourceConversationTitle = entry.sourceConversationTitle,
+            deleted = if (entry.deleted) true else null,
+            deletedAt = entry.deletedAt,
+            restoredFromUndo = if (entry.restoredFromUndo) true else null,
+        )
+
+    fun isMemoryExpired(entry: PersonalMemoryEntryV1, todayIso: String = java.time.LocalDate.now().toString()): Boolean {
+        val exp = entry.expiresAt?.take(10)?.takeIf { it.length == 10 } ?: return false
+        return exp < todayIso
+    }
+
+    fun buildPersonalMemoriesBlockAndUsed(
+        memories: List<PersonalMemoryEntryV1>,
+        userPrompt: String = "",
+        todayIso: String = java.time.LocalDate.now().toString(),
+    ): Pair<String?, List<MemoryUsedDto>> {
+        val active = memories
+            .filter {
+                it.isActive &&
+                    it.text.isNotBlank() &&
+                    !it.localOnly &&
+                    it.classification?.lowercase() != "restricted" &&
+                    !isMemoryExpired(it, todayIso)
+            }
+            .sortedWith(compareByDescending<PersonalMemoryEntryV1> { it.pinned }.thenByDescending { it.updatedAt })
+            .take(20)
+        if (active.isEmpty()) return null to emptyList()
+        val included = mutableListOf<PersonalMemoryEntryV1>()
+        val sb = StringBuilder()
+        sb.appendLine("=== PERSONAL MEMORIES (OWNER CONTEXT — USE ONLY WHEN RELEVANT) ===")
+        for (mem in active) {
+            val projSuffix = mem.projectName?.takeIf { it.isNotBlank() }?.let { " [Project: $it]" }.orEmpty()
+            val line = "- [${mem.category.ifBlank { "profile" }}] ${mem.text.trim()}$projSuffix"
+            if (sb.length + line.length + 1 > 1_800) break
+            sb.appendLine(line)
+            included.add(mem)
+        }
+        sb.appendLine("=== END PERSONAL MEMORIES ===")
+        sb.append(
+            "Use only personal memories that materially improve your advice for this request. " +
+                "Do not bring unrelated family or personal details into technical questions or advice for someone else, " +
+                "and NEVER include personal names or private memories inside web_search queries.",
+        )
+        val usedCandidates = selectRelevantMemoriesUsed(included, userPrompt)
+        return sb.toString() to usedCandidates
+    }
+
+    fun selectRelevantMemoriesUsed(
+        memories: List<PersonalMemoryEntryV1>,
+        userPrompt: String,
+    ): List<MemoryUsedDto> {
+        val promptTokens = userPrompt.lowercase()
+            .replace(Regex("[^a-z0-9\\s]+"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 3 && it !in PAST_CHAT_STOP_WORDS }
+            .toSet()
+        if (promptTokens.isEmpty()) return emptyList()
+        return memories.mapNotNull { mem ->
+            val memTokens = mem.text.lowercase()
+                .replace(Regex("[^a-z0-9\\s]+"), " ")
+                .split(Regex("\\s+"))
+                .filter { it.length >= 3 && it !in PAST_CHAT_STOP_WORDS }
+                .toSet()
+            val overlap = memTokens.intersect(promptTokens).size
+            val categoryBoost = when {
+                (mem.text.contains("allerg", ignoreCase = true) || mem.text.contains("diabet", ignoreCase = true)) &&
+                    promptTokens.any { it in setOf("eat", "food", "recipe", "restaurant", "dinner", "lunch", "medicine", "tablet", "painkiller", "antibiotic", "safe", "meal", "snack", "cake") } -> 2
+                (mem.text.contains("dog", ignoreCase = true) || mem.text.contains("cat", ignoreCase = true)) &&
+                    promptTokens.any { it in setOf("walk", "park", "vet", "pub", "pubs", "cafe", "hotel", "beach", "pet", "friendly", "dog", "cat") } -> 2
+                (mem.text.contains("live in", ignoreCase = true) || mem.text.contains("staying", ignoreCase = true)) &&
+                    promptTokens.any { it in setOf("weather", "rain", "near", "nearby", "local", "drive", "train", "weekend", "today", "tomorrow") } -> 1
+                else -> 0
+            }
+            val score = overlap * 2 + categoryBoost
+            if (score >= 2) {
+                score to MemoryUsedDto(
+                    recordId = mem.id,
+                    shortLabel = MemoryExtractionPolicy.formatShortMemoryUsedLabel(mem.text, mem.category),
+                    text = mem.text,
+                    sourceConversationId = mem.sourceConversationId,
+                    sourceConversationTitle = mem.sourceConversationTitle,
+                    sourceDate = mem.sourceDate ?: MemoryExtractionPolicy.toCompactDateLabel(mem.updatedAt),
+                    projectId = mem.projectId,
+                    projectName = mem.projectName,
+                )
+            } else {
+                null
+            }
+        }
+            .sortedByDescending { it.first }
+            .take(3)
+            .map { it.second }
+    }
+
+    data class PastChatSearchHit(
+        val conversationId: String,
+        val title: String,
+        val dateLabel: String,
+        val snippet: String,
+        val score: Int,
+    )
+
+    fun searchPastChats(
+        conversations: List<ConversationDetailDto>,
+        query: String,
+        excludeConversationId: String? = null,
+        googleIsolatedIds: Set<String> = emptySet(),
+        limit: Int = 5,
+    ): List<PastChatSearchHit> {
+        val cleanQuery = query.trim().lowercase()
+        val tokens = cleanQuery
+            .replace(Regex("[^a-z0-9\\s]+"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 2 && it !in PAST_CHAT_STOP_WORDS }
+            .distinct()
+        if (cleanQuery.length < 2 || tokens.isEmpty()) return emptyList()
+        val hits = mutableListOf<PastChatSearchHit>()
+        for (conv in conversations) {
+            if (conv.id == excludeConversationId) continue
+            if (conv.id.startsWith("incog_") || conv.id.startsWith("vault_")) continue
+            if (conv.id in googleIsolatedIds) continue
+            val titleLower = conv.title.lowercase()
+            var bestScore = if (titleLower.contains(cleanQuery)) 6 else tokens.count { titleLower.contains(it) } * 2
+            var bestSnippet: String? = null
+            var bestDate = conv.updatedAt
+            for (msg in conv.messages) {
+                if (msg.role != "user" && msg.role != "assistant") continue
+                val text = msg.content.trim()
+                if (text.isEmpty()) continue
+                val lower = text.lowercase()
+                val exactBoost = if (lower.contains(cleanQuery)) 5 else 0
+                val tokenHits = tokens.count { lower.contains(it) }
+                val msgScore = exactBoost + tokenHits * 2 + (if (msg.role == "user") 1 else 0)
+                if (msgScore > 0 && (msgScore > bestScore || bestSnippet == null)) {
+                    bestScore = maxOf(bestScore, msgScore)
+                    val anchor = tokens.firstOrNull { lower.contains(it) } ?: cleanQuery
+                    val idx = lower.indexOf(anchor).coerceAtLeast(0)
+                    val start = (idx - 45).coerceAtLeast(0)
+                    val end = (idx + 115).coerceAtMost(text.length)
+                    bestSnippet = buildString {
+                        if (start > 0) append("…")
+                        append(text.substring(start, end).replace(Regex("\\s+"), " ").trim())
+                        if (end < text.length) append("…")
+                    }
+                    bestDate = msg.createdAt.ifBlank { conv.updatedAt }
+                }
+            }
+            if (bestScore >= 2 && bestSnippet != null) {
+                hits.add(
+                    PastChatSearchHit(
+                        conversationId = conv.id,
+                        title = conv.title.ifBlank { "Untitled chat" },
+                        dateLabel = formatPastChatDateLabel(bestDate),
+                        snippet = bestSnippet,
+                        score = bestScore,
+                    ),
+                )
+            }
+        }
+        return hits.sortedByDescending { it.score }.take(limit)
+    }
+
+    private fun formatPastChatDateLabel(iso: String): String = runCatching {
+        val instant = java.time.Instant.parse(iso)
+        val zone = java.time.ZoneId.systemDefault()
+        val date = instant.atZone(zone).toLocalDate()
+        val today = java.time.LocalDate.now(zone)
+        when {
+            date == today -> "today"
+            date == today.minusDays(1) -> "yesterday"
+            java.time.temporal.ChronoUnit.DAYS.between(date, today) in 2..6 ->
+                date.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)
+            else -> date.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy"))
+        }
+    }.getOrNull() ?: iso.take(10)
+
+    private val PAST_CHAT_STOP_WORDS = setOf(
+        "the", "and", "for", "that", "this", "with", "from", "have", "what", "when", "where",
+        "did", "you", "your", "our", "about", "into", "can", "could", "would", "should", "was",
+        "were", "are", "how", "why", "who", "any", "some", "got", "get", "had", "has", "not",
+    )
 
     fun makeProjectRecordId(projectId: String): String =
         "proj_${CloudSyncCrypto.sha256Hex(projectId.trim()).take(24)}"
@@ -1054,27 +1379,8 @@ object MobileCloudResearch {
         return "```teyrin-generated-image\n$json\n```"
     }
 
-    fun formatPersonalMemoriesBlock(memories: List<PersonalMemoryEntryV1>): String? {
-        val active = memories
-            .filter { it.isActive && it.text.isNotBlank() }
-            .sortedByDescending { it.updatedAt }
-            .take(20)
-        if (active.isEmpty()) return null
-        val sb = StringBuilder()
-        sb.appendLine("=== PERSONAL MEMORIES (OWNER CONTEXT — USE ONLY WHEN RELEVANT) ===")
-        for (mem in active) {
-            val line = "- [${mem.category.ifBlank { "profile" }}] ${mem.text.trim()}"
-            if (sb.length + line.length + 1 > 1_800) break
-            sb.appendLine(line)
-        }
-        sb.appendLine("=== END PERSONAL MEMORIES ===")
-        sb.append(
-            "Use only personal memories that materially improve your advice for this request. " +
-                "Do not bring unrelated family or personal details into technical questions or advice for someone else, " +
-                "and NEVER include personal names or private memories inside web_search queries.",
-        )
-        return sb.toString()
-    }
+    fun formatPersonalMemoriesBlock(memories: List<PersonalMemoryEntryV1>): String? =
+        buildPersonalMemoriesBlockAndUsed(memories).first
 
     fun isSafePublicHttpsUrl(raw: String): Boolean = runCatching {
         val uri = URI(raw.trim())

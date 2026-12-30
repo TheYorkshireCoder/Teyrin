@@ -300,3 +300,31 @@ test("Fix 4: marker-only replay with missing URL displays Unverified and export 
   );
   assert.match(exported, /> Dogs are welcome in the grounds\./u);
 });
+
+test("bare <br> HTML tags become safe line breaks while all other HTML remains literal text", () => {
+  for (const tag of ["<br>", "<br/>", "<br />", "<BR/>"]) {
+    const nodes = parseInline(`Café pizza.${tag}New Garden Tap`);
+    assert.ok(
+      nodes.some((n) => n.kind === "break"),
+      `Expected ${tag} to produce a break node`,
+    );
+  }
+  for (const unsafe of [
+    "<script>alert(1)</script>",
+    "<img src=x onerror=alert(1)>",
+    '<br onclick="alert(1)">',
+  ]) {
+    const nodes = parseInline(`Before ${unsafe} after`);
+    assert.ok(
+      nodes.every((n) => n.kind === "text"),
+      `Expected unsafe HTML ${unsafe} to remain plain text`,
+    );
+    assert.ok(
+      nodes
+        .filter((n) => n.kind === "text")
+        .map((n) => n.value)
+        .join("")
+        .includes(unsafe),
+    );
+  }
+});

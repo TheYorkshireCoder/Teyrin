@@ -37,6 +37,12 @@ export function MobileSettingsTab() {
   const [loaded, setLoaded] = useState(() => !window.teyrin?.companion);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [fallbackCmd, setFallbackCmd] = useState<string | null>(null);
+  const [cloudSummary, setCloudSummary] = useState<{
+    readonly enabled: boolean;
+    readonly hasPaidPlan: boolean;
+    readonly planName?: string;
+  } | null>(null);
+  const [includeCloudHandoff, setIncludeCloudHandoff] = useState(true);
 
   const loadStatus = useCallback(async () => {
     const api = window.teyrin?.companion;
@@ -54,6 +60,31 @@ export function MobileSettingsTab() {
 
   useEffect(() => {
     void loadStatus();
+    const cs = (
+      window.teyrin as
+        | {
+            readonly cloudSync?: {
+              readonly status: () => Promise<{
+                readonly enabled: boolean;
+                readonly hasPaidPlan: boolean;
+                readonly planName?: string;
+              }>;
+            };
+          }
+        | undefined
+    )?.cloudSync;
+    if (cs) {
+      void cs
+        .status()
+        .then((next) =>
+          setCloudSummary({
+            enabled: next.enabled,
+            hasPaidPlan: next.hasPaidPlan,
+            ...(next.planName ? { planName: next.planName } : {}),
+          }),
+        )
+        .catch(() => undefined);
+    }
   }, [loadStatus]);
 
   // Connecting takes a moment, so keep looking until it is through.
@@ -187,6 +218,10 @@ export function MobileSettingsTab() {
     }
   }
 
+  const canOfferCloudHandoff = Boolean(
+    cloudSummary && (cloudSummary.hasPaidPlan || cloudSummary.enabled),
+  );
+
   async function generateQr() {
     const api = window.teyrin?.companion;
     if (!api) return;
@@ -194,7 +229,11 @@ export function MobileSettingsTab() {
     setFeedback(null);
     setLinkNotice(null);
     try {
-      setPairing(await api.createPairing());
+      setPairing(
+        await (canOfferCloudHandoff && includeCloudHandoff
+          ? api.createPairing({ includeCloudHandoff: true, purpose: "qr" })
+          : api.createPairing()),
+      );
     } catch (error) {
       setFeedback(errorMessage(error, "The code could not be made."));
     } finally {
@@ -377,6 +416,35 @@ export function MobileSettingsTab() {
     {
       body: (
         <>
+          {canOfferCloudHandoff && (
+            <label
+              style={{
+                alignItems: "flex-start",
+                cursor: "pointer",
+                display: "flex",
+                fontSize: "0.88rem",
+                gap: "8px",
+                lineHeight: 1.4,
+                marginBottom: "0.55rem",
+              }}
+            >
+              <input
+                checked={includeCloudHandoff}
+                data-testid="companion-include-cloud-handoff"
+                disabled={busy}
+                onChange={(event) =>
+                  setIncludeCloudHandoff(event.target.checked)
+                }
+                style={{ flexShrink: 0, marginTop: "2px" }}
+                type="checkbox"
+              />
+              <span>
+                Also link my {cloudSummary?.planName ?? "paid"} plan and Cloud
+                Sync when scanning this QR code (includes the key that unlocks
+                your synced chats)
+              </span>
+            </label>
+          )}
           <div className="companion-actions">
             <button
               className="primary-button"

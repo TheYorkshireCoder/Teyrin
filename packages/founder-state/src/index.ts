@@ -60,6 +60,10 @@ export const DEFAULT_ROLLING_SPEND_CAPS_V1: RollingSpendCapsV1 = {
 const VECTOR_CACHE_MEMORY_RESOURCE = "vector_cache_memory_v1";
 const VECTOR_CACHE_CONVERSATION_RESOURCE = "vector_cache_conv_v1";
 const CROSS_PROJECT_RECALL_RESOURCE = "cross_project_recall_v1";
+const CROSS_PROJECT_RECALL_PROMPTED_RESOURCE =
+  "cross_project_recall_prompted_v1";
+const UNDONE_MEMORY_SOURCES_RESOURCE = "undone_memory_sources_v1";
+const MAX_UNDONE_MEMORY_SOURCES = 1_000;
 const GLOBAL_INSTRUCTIONS_RESOURCE = "global_instructions_v1";
 const PROVIDER_DISCOVERED_MODELS_RESOURCE = "provider_discovered_models_v1";
 const PROVIDER_EXCLUDED_MODELS_RESOURCE = "provider_excluded_models_v1";
@@ -566,18 +570,38 @@ export interface PersistedVectorCacheEntryV1 {
   readonly vector: readonly number[];
 }
 
+export interface UndoneMemorySourceEntryV1 {
+  readonly conversationId: string;
+  readonly messageHash: string;
+  readonly normalizedFact: string;
+  readonly suppressedAt: string;
+}
+
+export interface UndoneMemorySourcesStateV1 {
+  readonly dismissedSensitiveHashes: readonly string[];
+  readonly entries: readonly UndoneMemorySourceEntryV1[];
+  readonly version: 1;
+}
+
 export interface PersistedMemorySavedV1 {
   readonly action: "added" | "superseded" | "updated";
+  readonly messageHash?: string;
   readonly recordId: string;
   readonly scope: "user_private" | "workspace_private";
+  readonly supersededIds?: readonly string[];
   readonly text: string;
 }
 
 export interface PersistedMemoryUsedV1 {
   readonly pinned?: boolean;
+  readonly projectName?: string;
   readonly recordId: string;
   readonly scope: "user_private" | "workspace_private";
   readonly score?: number;
+  readonly shortLabel?: string;
+  readonly sourceConversationId?: string;
+  readonly sourceConversationTitle?: string;
+  readonly sourceDate?: string;
   readonly text: string;
 }
 
@@ -4350,28 +4374,224 @@ export class FounderStateRepository {
 
   /** Whether episodic recall searches past chats across all projects in this workspace. */
   public loadCrossProjectRecallPreference(): boolean {
+    const saved = this.#readExplicitCrossProjectRecallPreference();
+    if (saved !== undefined) return saved;
+    // New users (no saved preference and zero existing conversations) start ON.
+    // Existing users with prior conversations default OFF until prompted/opted in.
+    return this.#allWorkspaceConversationSummaries().length === 0;
+  }
+
+  /** A new user's "on" is written down, so their first chat does not switch it off. */
+  public keepCrossProjectRecallOnForNewUser(): void {
+    if (
+      this.#readExplicitCrossProjectRecallPreference() === undefined &&
+      this.#allWorkspaceConversationSummaries().length === 0
+    ) {
+      this.saveCrossProjectRecallPreference(true);
+    }
+  }
+
+  /** True once for existing users who have chats and no saved cross-project recall setting. */
+  public shouldPromptCrossProjectRecall(): boolean {
+    if (this.#readExplicitCrossProjectRecallPreference() !== undefined) {
+      return false;
+    }
+    if (this.#allWorkspaceConversationSummaries().length === 0) {
+      return false;
+    }
+    return !this.#isCrossProjectRecallPrompted();
+  }
+
+  public markCrossProjectRecallPrompted(): void {
+    if (this.principalState) {
+      this.principalState.save("cross-project-recall-prompted", {
+        prompted: true,
+      });
+    }
+    this.localState.transaction((transaction) => {
+      transaction.replaceCurrent({
+        payload: { prompted: true },
+        resourceId: CROSS_PROJECT_RECALL_PROMPTED_RESOURCE,
+        scope: this.scope,
+        table: CONTEXT_METADATA_TABLE,
+      });
+    });
+  }
+
+  #readExplicitCrossProjectRecallPreference(): boolean | undefined {
     if (this.principalState) {
       if (this.principalState.loadResult) {
         const result = this.principalState.loadResult<{
           readonly enabled?: unknown;
         }>("cross-project-recall");
-        if (result.status === "present") {
-          return result.value?.enabled === true;
+        if (
+          result.status === "present" &&
+          typeof result.value?.enabled === "boolean"
+        ) {
+          return result.value.enabled;
         }
       } else {
         const loaded = this.principalState.load<{ readonly enabled?: unknown }>(
           "cross-project-recall",
         );
-        if (loaded !== undefined) return loaded.enabled === true;
+        if (loaded !== undefined && typeof loaded.enabled === "boolean") {
+          return loaded.enabled;
+        }
+      }
+    }
+    const local = this.localState.readCurrent<{ readonly enabled?: unknown }>(
+      CONTEXT_METADATA_TABLE,
+      this.scope,
+      CROSS_PROJECT_RECALL_RESOURCE,
+    )?.payload.enabled;
+    return typeof local === "boolean" ? local : undefined;
+  }
+
+  #isCrossProjectRecallPrompted(): boolean {
+    if (this.principalState) {
+      if (this.principalState.loadResult) {
+        const result = this.principalState.loadResult<{
+          readonly prompted?: unknown;
+        }>("cross-project-recall-prompted");
+        if (result.status === "present" && result.value?.prompted === true) {
+          return true;
+        }
+      } else {
+        const loaded = this.principalState.load<{
+          readonly prompted?: unknown;
+        }>("cross-project-recall-prompted");
+        if (loaded?.prompted === true) return true;
       }
     }
     return (
-      this.localState.readCurrent<{ readonly enabled?: unknown }>(
+      this.localState.readCurrent<{ readonly prompted?: unknown }>(
         CONTEXT_METADATA_TABLE,
         this.scope,
-        CROSS_PROJECT_RECALL_RESOURCE,
-      )?.payload.enabled === true
+        CROSS_PROJECT_RECALL_PROMPTED_RESOURCE,
+      )?.payload.prompted === true
     );
+  }
+
+  public loadUndoneMemorySources(): UndoneMemorySourcesStateV1 {
+    let raw: unknown;
+    if (this.principalState) {
+      if (this.principalState.loadResult) {
+        const result = this.principalState.loadResult<unknown>(
+          "undone-memory-sources",
+        );
+        if (result.status === "present") raw = result.value;
+      } else {
+        raw = this.principalState.load<unknown>("undone-memory-sources");
+      }
+    }
+    if (raw === undefined) {
+      raw = this.localState.readCurrent<unknown>(
+        CONTEXT_METADATA_TABLE,
+        this.scope,
+        UNDONE_MEMORY_SOURCES_RESOURCE,
+      )?.payload;
+    }
+    return normaliseUndoneMemorySourcesState(raw);
+  }
+
+  public recordUndoneMemorySource(input: {
+    readonly conversationId: string;
+    readonly messageHash: string;
+    readonly normalizedFact: string;
+    readonly suppressedAt?: string;
+  }): UndoneMemorySourcesStateV1 {
+    const conversationId = input.conversationId.trim().slice(0, 128);
+    const messageHash = input.messageHash.trim().slice(0, 128);
+    const normalizedFact = normaliseUndoneFactKey(input.normalizedFact);
+    if (!conversationId || !messageHash || !normalizedFact) {
+      throw new TypeError(
+        "Undone memory source requires conversationId, messageHash, and normalizedFact.",
+      );
+    }
+    const current = this.loadUndoneMemorySources();
+    const suppressedAt =
+      input.suppressedAt && Number.isFinite(Date.parse(input.suppressedAt))
+        ? new Date(Date.parse(input.suppressedAt)).toISOString()
+        : new Date().toISOString();
+    const filtered = current.entries.filter(
+      (entry) =>
+        !(
+          entry.conversationId === conversationId &&
+          entry.messageHash === messageHash &&
+          entry.normalizedFact === normalizedFact
+        ),
+    );
+    const next: UndoneMemorySourcesStateV1 = {
+      version: 1,
+      entries: [
+        ...filtered,
+        { conversationId, messageHash, normalizedFact, suppressedAt },
+      ].slice(-MAX_UNDONE_MEMORY_SOURCES),
+      dismissedSensitiveHashes: current.dismissedSensitiveHashes,
+    };
+    this.#saveUndoneMemorySources(next);
+    return next;
+  }
+
+  public isMemorySourceSuppressed(
+    conversationId: string,
+    messageHash: string,
+    normalizedFact: string,
+  ): boolean {
+    const conv = conversationId.trim().slice(0, 128);
+    const hash = messageHash.trim().slice(0, 128);
+    const fact = normaliseUndoneFactKey(normalizedFact);
+    if (!conv || !hash || !fact) return false;
+    return this.loadUndoneMemorySources().entries.some(
+      (entry) =>
+        entry.conversationId === conv &&
+        entry.messageHash === hash &&
+        entry.normalizedFact === fact,
+    );
+  }
+
+  public recordDismissedSensitivePromptHash(
+    promptHash: string,
+  ): UndoneMemorySourcesStateV1 {
+    const cleaned = promptHash.trim().slice(0, 128);
+    if (!cleaned) {
+      throw new TypeError("Dismissed sensitive prompt hash must be non-empty.");
+    }
+    const current = this.loadUndoneMemorySources();
+    const deduped = current.dismissedSensitiveHashes.filter(
+      (item) => item !== cleaned,
+    );
+    const next: UndoneMemorySourcesStateV1 = {
+      version: 1,
+      entries: current.entries,
+      dismissedSensitiveHashes: [...deduped, cleaned].slice(
+        -MAX_UNDONE_MEMORY_SOURCES,
+      ),
+    };
+    this.#saveUndoneMemorySources(next);
+    return next;
+  }
+
+  public isSensitivePromptDismissed(promptHash: string): boolean {
+    const cleaned = promptHash.trim().slice(0, 128);
+    if (!cleaned) return false;
+    return this.loadUndoneMemorySources().dismissedSensitiveHashes.includes(
+      cleaned,
+    );
+  }
+
+  #saveUndoneMemorySources(state: UndoneMemorySourcesStateV1): void {
+    if (this.principalState) {
+      this.principalState.save("undone-memory-sources", state);
+    }
+    this.localState.transaction((transaction) => {
+      transaction.replaceCurrent({
+        payload: state,
+        resourceId: UNDONE_MEMORY_SOURCES_RESOURCE,
+        scope: this.scope,
+        table: CONTEXT_METADATA_TABLE,
+      });
+    });
   }
 
   public saveCrossProjectRecallPreference(enabled: boolean): void {
@@ -5200,6 +5420,75 @@ function normaliseVectorCacheEntry(
   return { contentHash, entityId, modelId, vector };
 }
 
+function normaliseUndoneFactKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?]+$/u, "")
+    .replace(/\s+/gu, " ")
+    .slice(0, 500);
+}
+
+function normaliseUndoneMemorySourcesState(
+  value: unknown,
+): UndoneMemorySourcesStateV1 {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return { version: 1, entries: [], dismissedSensitiveHashes: [] };
+  }
+  const record = value as Record<string, unknown>;
+  const entries = Array.isArray(record["entries"])
+    ? record["entries"]
+        .map((entry): UndoneMemorySourceEntryV1 | undefined => {
+          if (
+            typeof entry !== "object" ||
+            entry === null ||
+            Array.isArray(entry)
+          ) {
+            return undefined;
+          }
+          const e = entry as Record<string, unknown>;
+          const conversationId =
+            typeof e["conversationId"] === "string"
+              ? e["conversationId"].trim().slice(0, 128)
+              : "";
+          const messageHash =
+            typeof e["messageHash"] === "string"
+              ? e["messageHash"].trim().slice(0, 128)
+              : "";
+          const normalizedFact =
+            typeof e["normalizedFact"] === "string"
+              ? normaliseUndoneFactKey(e["normalizedFact"])
+              : "";
+          const suppressedAt =
+            typeof e["suppressedAt"] === "string" &&
+            Number.isFinite(Date.parse(e["suppressedAt"]))
+              ? new Date(Date.parse(e["suppressedAt"])).toISOString()
+              : "";
+          if (
+            !conversationId ||
+            !messageHash ||
+            !normalizedFact ||
+            !suppressedAt
+          ) {
+            return undefined;
+          }
+          return { conversationId, messageHash, normalizedFact, suppressedAt };
+        })
+        .filter((item): item is UndoneMemorySourceEntryV1 => item !== undefined)
+        .slice(-MAX_UNDONE_MEMORY_SOURCES)
+    : [];
+  const dismissedSensitiveHashes = Array.isArray(
+    record["dismissedSensitiveHashes"],
+  )
+    ? record["dismissedSensitiveHashes"]
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim().slice(0, 128))
+        .filter((item) => item.length > 0)
+        .slice(-MAX_UNDONE_MEMORY_SOURCES)
+    : [];
+  return { version: 1, entries, dismissedSensitiveHashes };
+}
+
 function normalisePersistedMemorySaved(
   value: unknown,
 ): PersistedMemorySavedV1 | undefined {
@@ -5227,7 +5516,26 @@ function normalisePersistedMemorySaved(
       ? record["scope"]
       : undefined;
   if (!recordId || !text || !action || !scope) return undefined;
-  return { action, recordId, scope, text };
+  const messageHash =
+    typeof record["messageHash"] === "string" &&
+    record["messageHash"].trim().length > 0
+      ? record["messageHash"].trim().slice(0, 128)
+      : undefined;
+  const supersededIds = Array.isArray(record["supersededIds"])
+    ? record["supersededIds"]
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim().slice(0, 128))
+        .filter((item) => item.length > 0)
+        .slice(0, 32)
+    : undefined;
+  return {
+    action,
+    ...(messageHash !== undefined ? { messageHash } : {}),
+    recordId,
+    scope,
+    ...(supersededIds && supersededIds.length > 0 ? { supersededIds } : {}),
+    text,
+  };
 }
 
 function normalisePersistedMemoryUsed(
@@ -5257,11 +5565,43 @@ function normalisePersistedMemoryUsed(
     typeof record["score"] === "number" && Number.isFinite(record["score"])
       ? record["score"]
       : undefined;
+  const sourceConversationId =
+    typeof record["sourceConversationId"] === "string" &&
+    record["sourceConversationId"].trim().length > 0
+      ? record["sourceConversationId"].trim().slice(0, 128)
+      : undefined;
+  const sourceConversationTitle =
+    typeof record["sourceConversationTitle"] === "string" &&
+    record["sourceConversationTitle"].trim().length > 0
+      ? record["sourceConversationTitle"].trim().slice(0, 240)
+      : undefined;
+  const sourceDate =
+    typeof record["sourceDate"] === "string" &&
+    record["sourceDate"].trim().length > 0
+      ? record["sourceDate"].trim().slice(0, 64)
+      : undefined;
+  const projectName =
+    typeof record["projectName"] === "string" &&
+    record["projectName"].trim().length > 0
+      ? record["projectName"].trim().slice(0, 160)
+      : undefined;
+  const shortLabel =
+    typeof record["shortLabel"] === "string" &&
+    record["shortLabel"].trim().length > 0
+      ? record["shortLabel"].trim().slice(0, 80)
+      : undefined;
   return {
     ...(pinned !== undefined ? { pinned } : {}),
+    ...(projectName !== undefined ? { projectName } : {}),
     recordId,
     scope,
     ...(score !== undefined ? { score } : {}),
+    ...(shortLabel !== undefined ? { shortLabel } : {}),
+    ...(sourceConversationId !== undefined ? { sourceConversationId } : {}),
+    ...(sourceConversationTitle !== undefined
+      ? { sourceConversationTitle }
+      : {}),
+    ...(sourceDate !== undefined ? { sourceDate } : {}),
     text,
   };
 }

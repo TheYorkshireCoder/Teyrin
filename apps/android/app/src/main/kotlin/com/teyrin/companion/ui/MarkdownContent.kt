@@ -43,6 +43,7 @@ private val HORIZONTAL_RULE_PATTERN = Regex("^([-*_]\\s*){3,}$")
 private val HEADING_PATTERN = Regex("^(#{1,6})\\s+(.+)$")
 private val LIST_ITEM_PATTERN = Regex("^(\\s*)([-*+]|\\d{1,9}[.)])\\s+(.+)$")
 private val TABLE_SEP_CELL_PATTERN = Regex("^:?-{2,}:?$")
+private val INLINE_HTML_BR_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
 private val CITE_CLUSTER_BEFORE_PUNCT_REGEX = Regex(
     """\s*((?:\[\[cite:[^\]\s]+\]\](?:[\s,]*\[\[cite:[^\]\s]+\]\])*))([.,;:!?]+(?:["'”’)\]]*)?)""",
 )
@@ -279,6 +280,15 @@ private fun AnnotatedString.Builder.appendInline(text: String, nesting: Int, sty
             } else {
                 append(text.substring(i, i + tickLen))
                 i += tickLen
+                continue
+            }
+        }
+        if (c == '<') {
+            val brMatch = INLINE_HTML_BR_REGEX.matchAt(text, i)
+            if (brMatch != null) {
+                append('\n')
+                i = brMatch.range.last + 1
+                while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i += 1
                 continue
             }
         }

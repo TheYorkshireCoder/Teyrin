@@ -139,6 +139,7 @@ function normalizeMemorySavedAction(
   value: unknown,
 ): RichMemorySavedItem["action"] {
   if (value === "updated" || value === "update") return "updated";
+  if (value === "removed") return "removed";
   if (value === "superseded" || value === "supersede") return "superseded";
   return "added";
 }
@@ -161,11 +162,23 @@ export function parseMemorySavedItems(
     const text = typeof rec.text === "string" ? rec.text.trim() : "";
     if (!recordId || !text) continue;
     if (out.some((item) => item.recordId === recordId)) continue;
+    const supersededIds = Array.isArray(rec.supersededIds)
+      ? rec.supersededIds
+          .filter((id): id is string => typeof id === "string")
+          .map((id) => id.trim())
+          .filter((id) => id.length > 0)
+      : undefined;
+    const messageHash =
+      typeof rec.messageHash === "string" && rec.messageHash.trim()
+        ? rec.messageHash.trim()
+        : undefined;
     out.push({
       recordId,
       text,
       action: normalizeMemorySavedAction(rec.action),
       scope: normalizeMemoryScope(rec.scope),
+      ...(supersededIds && supersededIds.length > 0 ? { supersededIds } : {}),
+      ...(messageHash ? { messageHash } : {}),
     });
   }
   return out;
@@ -196,6 +209,23 @@ export function parseMemoryUsedItems(
       ...(typeof rec.pinned === "boolean" ? { pinned: rec.pinned } : {}),
       ...(typeof rec.score === "number" && Number.isFinite(rec.score)
         ? { score: rec.score }
+        : {}),
+      ...(typeof rec.sourceConversationId === "string" &&
+      rec.sourceConversationId.trim()
+        ? { sourceConversationId: rec.sourceConversationId.trim() }
+        : {}),
+      ...(typeof rec.sourceConversationTitle === "string" &&
+      rec.sourceConversationTitle.trim()
+        ? { sourceConversationTitle: rec.sourceConversationTitle.trim() }
+        : {}),
+      ...(typeof rec.sourceDate === "string" && rec.sourceDate.trim()
+        ? { sourceDate: rec.sourceDate.trim() }
+        : {}),
+      ...(typeof rec.projectName === "string" && rec.projectName.trim()
+        ? { projectName: rec.projectName.trim() }
+        : {}),
+      ...(typeof rec.shortLabel === "string" && rec.shortLabel.trim()
+        ? { shortLabel: rec.shortLabel.trim() }
         : {}),
     });
   }

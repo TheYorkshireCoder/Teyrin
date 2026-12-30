@@ -193,8 +193,17 @@ fun TeyrinApp(
                     addingComputer = false
                 },
                 onStartFreeStarter = {
+                    val fromOnboarding = !addingComputer
                     addingComputer = false
                     viewModel.startFreeStarter()
+                    if (fromOnboarding) {
+                        activeTab = AppTab.CHATS
+                        showBuilds = false
+                        highlightedGoalRunId = null
+                        pendingDraft = ""
+                        viewModel.openConversation(null)
+                        inConversation = true
+                    }
                 },
                 onActivateCloudPlan = { code ->
                     addingComputer = false
@@ -288,6 +297,9 @@ fun TeyrinApp(
                         onResolveExternalToolApproval = viewModel::resolveExternalToolApproval,
                         onConfirmMemorySuggestion = viewModel::confirmPersonalMemorySuggestion,
                         onDismissMemorySuggestion = viewModel::dismissPersonalMemorySuggestion,
+                        onUndoSavedMemory = viewModel::undoSavedMemory,
+                        onDismissMemoryNotice = viewModel::dismissMemoryNotice,
+                        onRespondPendingSensitiveMemory = viewModel::respondToPendingSensitiveMemory,
                         onStartObjective = { prompt, projectId, workspaceId, mode, modelValue, engineId, budgetUsd ->
                             pendingDraft = ""
                             viewModel.startRemoteObjective(
@@ -389,6 +401,24 @@ fun TeyrinApp(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                 actionLabel = "Review",
                                 onAction = reviewApprovals,
+                            )
+                        }
+
+                        if (state.shouldPromptComputerCloudImport) {
+                            val computerLabel = state.hostName.ifBlank { "your computer" }
+                            val bannerTitle = if (!state.computerCloudPlanName.isNullOrBlank()) {
+                                "Your $computerLabel has Teyrin ${state.computerCloudPlanName}"
+                            } else {
+                                "Cloud Sync is on for $computerLabel"
+                            }
+                            NoticeBar(
+                                text = bannerTitle,
+                                detail = "Tap once to turn on your plan and encrypted Cloud Sync on this phone.",
+                                tone = NoticeTone.INFO,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                actionLabel = "Turn on",
+                                onAction = viewModel::importCloudFromPairedComputer,
+                                onDismiss = viewModel::dismissComputerCloudBanner,
                             )
                         }
 
@@ -578,6 +608,7 @@ fun TeyrinApp(
                                     onSaveDirectProviderKey = viewModel::saveDirectProviderKey,
                                     onRemoveDirectProviderKey = viewModel::removeDirectProviderKey,
                                     onSavePersonalMemory = viewModel::savePersonalMemory,
+                                    onAutomaticMemoryChange = viewModel::setAutomaticMemoryEnabled,
                                     onConfirmMemorySuggestion = viewModel::confirmPersonalMemorySuggestion,
                                     onDismissMemorySuggestion = viewModel::dismissPersonalMemorySuggestion,
                                     onDeletePersonalMemory = viewModel::deletePersonalMemory,

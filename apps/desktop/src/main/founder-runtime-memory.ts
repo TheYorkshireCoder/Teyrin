@@ -14,6 +14,19 @@ import type {
 import type * as FounderStateModule from "@teyrin/founder-state" with {
   "resolution-mode": "import",
 };
+let cachedChatRuntimeModule: typeof ChatRuntimeModule | undefined;
+
+async function loadChatRuntimeModule(): Promise<typeof ChatRuntimeModule> {
+  if (!cachedChatRuntimeModule) {
+    cachedChatRuntimeModule = await import("@teyrin/chat-runtime");
+  }
+  return cachedChatRuntimeModule;
+}
+import type {
+  CompanionMemorySyncPostResponseV1,
+  CompanionMemorySyncResponseV1,
+  CompanionSyncMemoryItemV1,
+} from "@teyrin/companion-protocol" with { "resolution-mode": "import" };
 import { parseCodeWorkspaces } from "./code-workspaces.js";
 import type { MemoryCandidate } from "./conversation-memory.js";
 import {
@@ -46,7 +59,6 @@ import {
   highestDataClassification,
   isHomeLocationOrStayMemoryRecord,
   isHouseholdOrFamilyMemoryRecord,
-  isMemoryRelevantToPrompt,
   isRecord,
   parseMemoryEditInput,
   parseMemoryMarkdown,
@@ -63,6 +75,12 @@ import {
   type FounderMemoryState,
   type FounderMemoryView,
   type FounderRuntimeContext,
+  type MemoryExtractionBatchV1,
+  type MemoryExtractionMessageV1,
+  type MemoryNoticeEventV1,
+  type MemoryRespondPendingResponseV1,
+  type MemoryUndoResponseV1,
+  type PendingSensitiveMemoryViewV1,
   LOCAL_ONLY_MEMORY_RESOURCE_ID,
   LOCAL_ONLY_MEMORY_TABLE,
   VALID_MEMORY_CATEGORIES,
@@ -155,6 +173,8 @@ export function getMemoryState(ctx: FounderRuntimeContext): FounderMemoryState {
     conflicts,
     crossProjectRecall:
       ctx.state.founderState.loadCrossProjectRecallPreference(),
+    crossProjectRecallPromptPending:
+      ctx.state.founderState.shouldPromptCrossProjectRecall(),
     eventChainValid: quality.eventChainValid,
     items,
     ...(profileCard ? { ownerProfileSummary: profileCard.summary } : {}),
@@ -167,12 +187,67 @@ export function getMemoryState(ctx: FounderRuntimeContext): FounderMemoryState {
   };
 }
 
+/** Drops facts that were only available to the model, not used in its reply. */
+export function keepOnlyMemoriesUsedInReply(
+  used: FounderStateModule.PersistedMemoryUsedV1[],
+  reply: string,
+): void {
+  const rules = cachedChatRuntimeModule;
+  if (!rules) return;
+  const kept = used.filter((item) =>
+    rules.isMemoryFactUsedInReplyV1(item.text, reply),
+  );
+  used.splice(0, used.length, ...kept);
+}
+
+/**
+ * The same saving rules for a fact the chat model wants to keep: secrets are
+ * refused, sensitive facts ask first, everything else may be saved.
+ */
+export async function rtCheckChatModelMemory(
+  ctx: FounderRuntimeContext,
+  input: {
+    readonly category: MemoryCategory;
+    readonly conversationId: string;
+    readonly projectId?: string;
+    readonly prompt: string;
+    readonly scope: "user_private" | "workspace_private";
+    readonly text: string;
+  },
+): Promise<"ask_first" | "never_save" | "save"> {
+  const rules = await loadChatRuntimeModule();
+  const policy = rules.classifyMemorySavePolicyV1(input.text, input.prompt, {
+    aiSensitive: false,
+  });
+  if (policy.policy === "never_save") return "never_save";
+  if (policy.policy === "auto_save") return "save";
+  rtStageSensitiveMemory(ctx, rules, {
+    category: savedMemoryCategory(input.category),
+    conversationId: input.conversationId,
+    messageHash: hashMemorySourceMessage(input.prompt),
+    ...(input.projectId ? { projectId: input.projectId } : {}),
+    reason: policy.reason,
+    scope: input.scope,
+    text: input.text,
+  });
+  return "ask_first";
+}
+
+function assertNoSecretInMemory(text: string): void {
+  if (cachedChatRuntimeModule?.containsNeverSaveContentV1(text)) {
+    throw new TypeError(
+      "Teyrin doesn't save passwords, PINs, bank details or ID numbers to memory. Keep those in a password manager.",
+    );
+  }
+}
+
 export function remember(
   ctx: FounderRuntimeContext,
   input: unknown,
 ): FounderMemoryState {
   const parsed = parseMemoryRememberInput(input);
   const naturalLanguage = parsed.text;
+  if (parsed.localOnly !== true) assertNoSecretInMemory(naturalLanguage);
   const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
   const now = new Date(ctx.state.now()).toISOString();
   const inferred = inferCanonicalMemorySlot(naturalLanguage);
@@ -243,6 +318,9 @@ export function editMemory(
   maybeText?: unknown,
 ): FounderMemoryState {
   const parsed = parseMemoryEditInput(inputOrRecordId, maybeText);
+  const staysOnThisComputer =
+    parsed.localOnly ?? rtLoadLocalOnlyMemoryIds(ctx).has(parsed.recordId);
+  if (!staysOnThisComputer) assertNoSecretInMemory(parsed.text);
   const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
   const nextScope =
     parsed.scope === "workspace_private"
@@ -311,7 +389,14 @@ export function setMemoryLocalOnly(
       "Memory localOnly input requires recordId and localOnly.",
     );
   }
-  rtSetMemoryLocalOnlyFlag(ctx, record["recordId"].trim(), record["localOnly"]);
+  const recordId = record["recordId"].trim();
+  if (!record["localOnly"]) {
+    const text = ctx.runtime
+      .getMemoryState()
+      .items.find((item) => item.id === recordId)?.text;
+    if (text) assertNoSecretInMemory(text);
+  }
+  rtSetMemoryLocalOnlyFlag(ctx, recordId, record["localOnly"]);
   return ctx.runtime.getMemoryState();
 }
 
@@ -787,6 +872,590 @@ export function setAutomaticMemoryPreference(
   return ctx.runtime.getMemoryState();
 }
 
+/** Remembers, as a one-way fingerprint, a fact the owner turned down. */
+function suppressMemoryFact(ctx: FounderRuntimeContext, text: string): void {
+  if (!cachedChatRuntimeModule) return;
+  const key = memoryFactSuppressionKey(cachedChatRuntimeModule, text);
+  ctx.state.founderState.recordDismissedSensitivePromptHash(key);
+  ctx.state.memoryDeclinedAt.set(key, ctx.state.now());
+}
+
+/**
+ * True when the owner undid or declined this fact. "Remember that…" sent after
+ * the Undo is a new yes; the message that was undone is not.
+ */
+function isMemoryFactDeclined(
+  ctx: FounderRuntimeContext,
+  rules: typeof ChatRuntimeModule,
+  fact: string,
+  source: {
+    readonly askedAt?: number | undefined;
+    readonly conversationId?: string | undefined;
+    readonly messageHash: string;
+  },
+): boolean {
+  const { founderState, memoryDeclinedAt } = ctx.state;
+  const key = memoryFactSuppressionKey(rules, fact);
+  const declined =
+    founderState.isSensitivePromptDismissed(key) ||
+    (source.conversationId !== undefined &&
+      founderState.isMemorySourceSuppressed(
+        source.conversationId,
+        source.messageHash,
+        fact,
+      ));
+  if (!declined || source.askedAt === undefined) return declined;
+  const askedAt = source.askedAt;
+  return [key, source.messageHash].some(
+    (entry) => (memoryDeclinedAt.get(entry) ?? -1) >= askedAt,
+  );
+}
+
+export function undoMemory(
+  ctx: FounderRuntimeContext,
+  input: unknown,
+): MemoryUndoResponseV1 {
+  if (!isRecord(input) || typeof input["recordId"] !== "string") {
+    throw new TypeError("Memory undo requires a recordId.");
+  }
+  const recordId = input["recordId"].trim();
+  if (!recordId) {
+    throw new TypeError("Memory undo recordId must be non-empty.");
+  }
+  const conversationId =
+    typeof input["conversationId"] === "string" &&
+    input["conversationId"].trim().length > 0
+      ? input["conversationId"].trim()
+      : undefined;
+  const messageHash =
+    typeof input["messageHash"] === "string" &&
+    input["messageHash"].trim().length > 0
+      ? input["messageHash"].trim()
+      : undefined;
+
+  const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
+  if (input["restore"] === true) {
+    // Undo of "Removed": bring the fact back and do not remove it again.
+    const restored = memory.restoreForgotten(rtAccess(ctx), recordId);
+    rtPersistMemoryAndVectorCacheSync(ctx, memory);
+    suppressMemoryFact(ctx, `removed ${restored.naturalLanguage}`);
+    ctx.state.onMemorySynced?.([restored.id]);
+    return {
+      deletedId: restored.id,
+      memoryState: ctx.runtime.getMemoryState(),
+      restoredIds: [restored.id],
+    };
+  }
+  const result = memory.undoCommit(
+    rtAccess(ctx),
+    recordId,
+    "Owner undid saved memory.",
+  );
+  rtSetMemoryLocalOnlyFlag(ctx, recordId, false);
+  rtPersistMemoryAndVectorCacheSync(ctx, memory);
+
+  suppressMemoryFact(ctx, result.deleted.naturalLanguage);
+  const effectiveConversationId =
+    conversationId ?? result.deleted.sourceConversationId;
+  if (messageHash) ctx.state.memoryDeclinedAt.set(messageHash, ctx.state.now());
+  if (effectiveConversationId && messageHash) {
+    ctx.state.founderState.recordUndoneMemorySource({
+      conversationId: effectiveConversationId,
+      messageHash,
+      normalizedFact: result.deleted.naturalLanguage,
+    });
+  }
+
+  const restoredIds = result.restored.map((entry) => entry.id);
+  ctx.state.onMemorySynced?.([result.deleted.id, ...restoredIds]);
+  return {
+    deletedId: result.deleted.id,
+    memoryState: ctx.runtime.getMemoryState(),
+    restoredIds,
+  };
+}
+
+export function listPendingSensitiveMemories(
+  ctx: FounderRuntimeContext,
+): readonly PendingSensitiveMemoryViewV1[] {
+  return [...ctx.state.pendingSensitiveMemories.values()];
+}
+
+export function respondPendingMemory(
+  ctx: FounderRuntimeContext,
+  input: unknown,
+): MemoryRespondPendingResponseV1 {
+  if (!isRecord(input) || typeof input["pendingId"] !== "string") {
+    throw new TypeError("Pending memory response requires a pendingId.");
+  }
+  const pendingId = input["pendingId"].trim();
+  const decision = input["decision"];
+  if (decision !== "accept" && decision !== "dismiss") {
+    throw new TypeError("Pending memory decision must be accept or dismiss.");
+  }
+  const entry = ctx.state.pendingSensitiveMemories.get(pendingId);
+  if (!entry) {
+    return { memoryState: ctx.runtime.getMemoryState() };
+  }
+  ctx.state.pendingSensitiveMemories.delete(pendingId);
+  if (decision === "dismiss") {
+    ctx.state.founderState.recordDismissedSensitivePromptHash(
+      entry.messageHash,
+    );
+    suppressMemoryFact(ctx, entry.text);
+    return { memoryState: ctx.runtime.getMemoryState() };
+  }
+
+  const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
+  const now = new Date(ctx.state.now()).toISOString();
+  const inferred = inferCanonicalMemorySlot(entry.text);
+  const scope =
+    entry.scope === "workspace_private"
+      ? {
+          ownerUserId: ctx.state.session.scope.userId,
+          scopeId: ctx.state.session.scope.workspaceId,
+          type: "workspace_private" as const,
+        }
+      : {
+          ownerUserId: ctx.state.session.scope.userId,
+          scopeId: ctx.state.session.scope.userId,
+          type: "user_private" as const,
+        };
+  const candidateVector = embedLocalDeterministic(
+    `${inferred.predicate} ${entry.text} ${inferred.object}`,
+  );
+  const saved = memory.remember(
+    {
+      access: rtAccess(ctx),
+      candidate: {
+        category: savedMemoryCategory(entry.category),
+        confidence: 1,
+        createdBy: "user",
+        ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
+        ...(entry.validTo ? { validTo: entry.validTo } : {}),
+        naturalLanguage: entry.text,
+        object: inferred.object,
+        observedAt: now,
+        predicate: inferred.predicate,
+        ...(entry.scope === "workspace_private" &&
+        (entry.projectId ?? ctx.state.projectId)
+          ? { projectId: entry.projectId ?? ctx.state.projectId }
+          : {}),
+        provenance: [
+          {
+            evidenceId: `pending_accept_${randomUUID()}`,
+            observedAt: now,
+            ...(entry.conversationId
+              ? { sourceConversationId: entry.conversationId }
+              : {}),
+            ...(entry.sourceConversationTitle
+              ? { sourceConversationTitle: entry.sourceConversationTitle }
+              : {}),
+            sourceType: "user_statement",
+            trust: "explicit_user",
+          },
+        ],
+        scope,
+        sensitivity: "internal",
+        ...(entry.conversationId
+          ? { sourceConversationId: entry.conversationId }
+          : {}),
+        ...(entry.sourceConversationTitle
+          ? { sourceConversationTitle: entry.sourceConversationTitle }
+          : {}),
+      },
+      contractVersion: "2026-08-11",
+      mode: "explicit_remember",
+    },
+    {
+      candidateVector,
+      ...(entry.supersedeIds ? { supersedeIds: entry.supersedeIds } : {}),
+    },
+  );
+  if (saved.record && saved.record.status !== "deleted") {
+    rtPersistMemoryAndVectorCacheSync(ctx, memory);
+    ctx.state.onMemorySynced?.([
+      saved.record.id,
+      ...(saved.supersededIds ?? []),
+    ]);
+    return {
+      memoryState: ctx.runtime.getMemoryState(),
+      recordId: saved.record.id,
+    };
+  }
+  return { memoryState: ctx.runtime.getMemoryState() };
+}
+
+export function respondCrossProjectRecallPrompt(
+  ctx: FounderRuntimeContext,
+  input: unknown,
+): FounderMemoryState {
+  if (!isRecord(input) || typeof input["enable"] !== "boolean") {
+    throw new TypeError("Cross-project prompt response requires enable.");
+  }
+  ctx.state.founderState.markCrossProjectRecallPrompted();
+  ctx.state.founderState.saveCrossProjectRecallPreference(input["enable"]);
+  ctx.state.conversationMemory.resetIndex();
+  return ctx.runtime.getMemoryState();
+}
+
+export function rtPurgeEphemeralMemoryForConversation(
+  ctx: FounderRuntimeContext,
+  conversationId: string,
+): void {
+  const batch = ctx.state.memoryExtractionBatches.get(conversationId);
+  if (batch?.timer) clearTimeout(batch.timer);
+  ctx.state.memoryExtractionBatches.delete(conversationId);
+  for (const running of ctx.state.memoryExtractionInFlight) {
+    if (running.conversationId === conversationId) {
+      ctx.state.memoryExtractionInFlight.delete(running);
+    }
+  }
+  for (const [pendingId, entry] of ctx.state.pendingSensitiveMemories) {
+    if (entry.conversationId === conversationId) {
+      ctx.state.pendingSensitiveMemories.delete(pendingId);
+    }
+  }
+}
+
+function isCompanionSyncEligibleRecord(
+  ctx: FounderRuntimeContext,
+  record: ReturnType<
+    FounderMemoryEngine["exportTenantState"]
+  >["records"][number],
+  localOnlyIds: ReadonlySet<string>,
+): boolean {
+  if (
+    record.status !== "active" &&
+    record.status !== "deleted" &&
+    record.status !== "superseded"
+  ) {
+    return false;
+  }
+  if (record.scope.ownerUserId !== ctx.state.session.scope.userId) return false;
+  if (
+    record.scope.type !== "user_private" &&
+    !(
+      record.scope.type === "workspace_private" &&
+      record.scope.scopeId === ctx.state.session.scope.workspaceId
+    )
+  ) {
+    return false;
+  }
+  if (localOnlyIds.has(record.id)) return false;
+  if (record.sensitivity === "restricted") return false;
+  const convId =
+    record.sourceConversationId ?? record.provenance[0]?.sourceConversationId;
+  if (convId) {
+    if (convId.startsWith("incog_") || convId.startsWith("vault_")) {
+      return false;
+    }
+    try {
+      if (
+        ctx.state.founderState.isConversationGoogleWorkspaceIsolated(convId)
+      ) {
+        return false;
+      }
+    } catch {
+      // Best-effort isolation check.
+    }
+  }
+  return true;
+}
+
+function toCompanionSyncItem(
+  ctx: FounderRuntimeContext,
+  memory: FounderMemoryEngine,
+  record: ReturnType<
+    FounderMemoryEngine["exportTenantState"]
+  >["records"][number],
+): CompanionSyncMemoryItemV1 {
+  const projectName = record.projectId
+    ? (ctx.state.resolveProjectName?.(record.projectId) ?? record.projectId)
+    : undefined;
+  const sourceConversationId =
+    record.sourceConversationId ?? record.provenance[0]?.sourceConversationId;
+  const sourceConversationTitle =
+    record.sourceConversationTitle ??
+    record.provenance[0]?.sourceConversationTitle;
+  const category: CompanionSyncMemoryItemV1["category"] =
+    record.category === "preference"
+      ? "preference"
+      : record.scope.type === "workspace_private"
+        ? "project"
+        : "fact";
+  const scope: CompanionSyncMemoryItemV1["scope"] =
+    record.scope.type === "workspace_private"
+      ? "workspace_private"
+      : "user_private";
+  // A replaced fact is gone as far as the phone is concerned.
+  const gone = record.status !== "active";
+  let restoredFromUndo = false;
+  try {
+    const events = memory.history(rtAccess(ctx), record.id);
+    if (events.at(-1)?.type === "memory.restored") {
+      restoredFromUndo = true;
+    }
+  } catch {
+    // History unavailable for out-of-scope records.
+  }
+  return {
+    recordId: record.id,
+    text: gone ? "" : record.naturalLanguage,
+    category,
+    scope,
+    ...(record.projectId ? { projectId: record.projectId } : {}),
+    ...(projectName ? { projectName } : {}),
+    ...(record.pinned === true ? { pinned: true } : {}),
+    updatedAt: record.updatedAt,
+    ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}),
+    ...(sourceConversationId ? { sourceConversationId } : {}),
+    ...(sourceConversationTitle ? { sourceConversationTitle } : {}),
+    ...(gone ? { deleted: true, deletedAt: record.updatedAt } : {}),
+    ...(restoredFromUndo ? { restoredFromUndo: true } : {}),
+  };
+}
+
+export function exportCompanionSyncMemories(
+  ctx: FounderRuntimeContext,
+  since?: string,
+): CompanionMemorySyncResponseV1 {
+  const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
+  const localOnlyIds = rtLoadLocalOnlyMemoryIds(ctx);
+  const sinceMs =
+    since && Number.isFinite(Date.parse(since)) ? Date.parse(since) : undefined;
+  const items = memory
+    .exportTenantState(ctx.state.session.scope.tenantId)
+    .records.filter((record) => {
+      if (!isCompanionSyncEligibleRecord(ctx, record, localOnlyIds)) {
+        return false;
+      }
+      if (sinceMs !== undefined) {
+        const updatedMs = Date.parse(record.updatedAt);
+        if (Number.isFinite(updatedMs) && updatedMs < sinceMs) return false;
+      }
+      return true;
+    })
+    .map((record) => toCompanionSyncItem(ctx, memory, record));
+  return {
+    contractVersion: "2026-08-30",
+    serverTime: new Date(ctx.state.now()).toISOString(),
+    items,
+  };
+}
+
+export async function applyCompanionSyncMemories(
+  ctx: FounderRuntimeContext,
+  items: readonly CompanionSyncMemoryItemV1[],
+): Promise<CompanionMemorySyncPostResponseV1> {
+  const chatRuntimeModule = await loadChatRuntimeModule();
+  const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
+  const localOnlyIds = rtLoadLocalOnlyMemoryIds(ctx);
+  const access = rtAccess(ctx);
+  let applied = 0;
+  const changedIds: string[] = [];
+
+  for (const item of items) {
+    if (
+      item.sourceConversationId?.startsWith("incog_") ||
+      item.sourceConversationId?.startsWith("vault_")
+    ) {
+      continue;
+    }
+    if (item.sourceConversationId) {
+      try {
+        if (
+          ctx.state.founderState.isConversationGoogleWorkspaceIsolated(
+            item.sourceConversationId,
+          )
+        ) {
+          continue;
+        }
+      } catch {
+        // Ignore invalid/unrecognised conversation identifiers.
+      }
+    }
+    if (!item.deleted) {
+      if (looksLikePromptInjection(item.text)) continue;
+      if (
+        chatRuntimeModule.classifyMemorySavePolicyV1(item.text, item.text)
+          .policy === "never_save"
+      ) {
+        continue;
+      }
+    }
+
+    const existing = memory
+      .exportTenantState(ctx.state.session.scope.tenantId)
+      .records.find(
+        (r) =>
+          r.scope.ownerUserId === ctx.state.session.scope.userId &&
+          (r.id === item.recordId ||
+            r.provenance.some(
+              (ev) => ev.evidenceId === `companion_sync_${item.recordId}`,
+            ) ||
+            (!item.deleted &&
+              r.status === "active" &&
+              r.naturalLanguage.trim().toLowerCase() ===
+                item.text.trim().toLowerCase())),
+      );
+
+    if (
+      existing &&
+      (localOnlyIds.has(existing.id) || existing.sensitivity === "restricted")
+    ) {
+      continue;
+    }
+
+    const remoteMs = Date.parse(item.updatedAt);
+    const localMs = existing ? Date.parse(existing.updatedAt) : -1;
+    if (existing && Number.isFinite(localMs) && Number.isFinite(remoteMs)) {
+      if (existing.status !== "active" && !item.deleted) {
+        // Never resurrect a deleted or replaced memory unless an explicit
+        // newer Undo restoration says so.
+        if (!(item.restoredFromUndo === true && remoteMs > localMs)) {
+          continue;
+        }
+      } else if (item.deleted === true && existing.status === "active") {
+        // Tombstone wins on equal or newer timestamps.
+        if (remoteMs < localMs) {
+          continue;
+        }
+      } else if (localMs > remoteMs) {
+        continue;
+      }
+    }
+
+    if (item.deleted === true) {
+      if (existing && existing.status === "active") {
+        memory.forget(
+          access,
+          existing.id,
+          "Deleted via paired companion sync.",
+        );
+        changedIds.push(existing.id);
+        applied += 1;
+      }
+      continue;
+    }
+
+    if (existing && existing.status !== "active") {
+      memory.restoreForgotten(access, existing.id);
+    } else if (
+      !existing &&
+      ownActiveMemoryRecords(ctx, memory).some(
+        (record) =>
+          (record.scope.type === "workspace_private") ===
+            (item.scope === "workspace_private") &&
+          chatRuntimeModule.compareMemoryTextsV1(
+            item.text,
+            record.naturalLanguage,
+          ) === "same",
+      )
+    ) {
+      // Already known here in other words; the phone adopts this copy.
+      continue;
+    }
+
+    if (existing) {
+      if (existing.status !== "active") {
+        changedIds.push(existing.id);
+        applied += 1;
+      }
+      if (
+        existing.naturalLanguage.trim() !== item.text.trim() ||
+        existing.pinned !== item.pinned
+      ) {
+        memory.edit(access, {
+          naturalLanguage: item.text,
+          ...(item.pinned !== undefined ? { pinned: item.pinned } : {}),
+          recordId: existing.id,
+        });
+        changedIds.push(existing.id);
+        applied += 1;
+      }
+      continue;
+    }
+
+    const inferred = inferCanonicalMemorySlot(item.text);
+    const scope =
+      item.scope === "workspace_private"
+        ? {
+            ownerUserId: ctx.state.session.scope.userId,
+            scopeId: ctx.state.session.scope.workspaceId,
+            type: "workspace_private" as const,
+          }
+        : {
+            ownerUserId: ctx.state.session.scope.userId,
+            scopeId: ctx.state.session.scope.userId,
+            type: "user_private" as const,
+          };
+    const candidateVector = embedLocalDeterministic(
+      `${inferred.predicate} ${item.text} ${inferred.object}`,
+    );
+    const res = memory.remember(
+      {
+        access,
+        candidate: {
+          category: item.category === "preference" ? "preference" : "fact",
+          confidence: 0.95,
+          createdBy: "user",
+          ...(item.expiresAt ? { expiresAt: item.expiresAt } : {}),
+          naturalLanguage: item.text,
+          object: inferred.object,
+          observedAt: item.updatedAt,
+          ...(item.pinned === true ? { pinned: true } : {}),
+          predicate: inferred.predicate,
+          ...(item.scope === "workspace_private" &&
+          (item.projectId ?? ctx.state.projectId)
+            ? { projectId: item.projectId ?? ctx.state.projectId }
+            : {}),
+          provenance: [
+            {
+              evidenceId: `companion_sync_${item.recordId}`,
+              observedAt: item.updatedAt,
+              ...(item.sourceConversationId
+                ? { sourceConversationId: item.sourceConversationId }
+                : {}),
+              ...(item.sourceConversationTitle
+                ? { sourceConversationTitle: item.sourceConversationTitle }
+                : {}),
+              sourceType: "user_statement",
+              trust: "explicit_user",
+            },
+          ],
+          scope,
+          sensitivity: "internal",
+          ...(item.sourceConversationId
+            ? { sourceConversationId: item.sourceConversationId }
+            : {}),
+          ...(item.sourceConversationTitle
+            ? { sourceConversationTitle: item.sourceConversationTitle }
+            : {}),
+        },
+        contractVersion: "2026-08-11",
+        mode: "explicit_remember",
+      },
+      { candidateVector, recordId: item.recordId },
+    );
+    if (res.record && res.reconciliationAction !== "NOOP") {
+      changedIds.push(res.record.id, ...(res.supersededIds ?? []));
+      applied += 1;
+    }
+  }
+
+  if (applied > 0) {
+    rtPersistMemoryAndVectorCacheSync(ctx, memory);
+    ctx.state.onMemorySynced?.([...new Set(changedIds)]);
+  }
+  const latest = exportCompanionSyncMemories(ctx);
+  return {
+    applied,
+    serverTime: latest.serverTime,
+    items: latest.items,
+  };
+}
+
 /** Lists persisted project decisions from encrypted founder state. */
 export function listProjectDecisions(
   ctx: FounderRuntimeContext,
@@ -997,8 +1666,12 @@ export function rtAfterChatTurn(
   prompt: string,
   classification: DataClassification,
   excludeMemory = false,
+  conversationTitle?: string,
 ): void {
-  if (excludeMemory) return;
+  if (excludeMemory) {
+    rtPurgeEphemeralMemoryForConversation(ctx, conversationId);
+    return;
+  }
   void ctx.state.conversationMemory
     .afterTurn(conversationId, budgetTokens)
     .then((checkpoint) => {
@@ -1012,21 +1685,668 @@ export function rtAfterChatTurn(
       );
     });
   if (ctx.state.founderState.loadAutomaticMemoryPreference() !== "on") return;
-  const allowConfidentialLocalOnly = Boolean(
-    ctx.state.ollamaDiscovery?.value?.policy.endpointProfile.dataHandling
-      .local === true && classification === "confidential",
+  rtQueueUserMessageForMemoryExtraction(ctx, {
+    classification,
+    conversationId,
+    ...(conversationTitle ? { conversationTitle } : {}),
+    prompt,
+  });
+}
+
+const MEMORY_EXTRACTION_QUIET_WINDOW_MS = 20_000;
+const MEMORY_EXTRACTION_BATCH_SIZE = 3;
+const MEMORY_EXTRACTION_MAX_ATTEMPTS = 3;
+const MEMORY_EXTRACTION_RETRY_MS = 5 * 60_000;
+const MEMORY_DUPLICATE_WINDOW_MS = 15 * 60_000;
+const EXPLICIT_REMEMBER_CUE_RE =
+  /\b(?:remember\s+(?:that|this|i\b|i['’]m\b|my\b|our\b|we\b)|don['’]t\s+forget\s+that)\b/iu;
+
+function hashMemorySourceMessage(text: string): string {
+  return createHash("sha256")
+    .update(text.trim().replace(/\s+/gu, " ").toLowerCase(), "utf8")
+    .digest("hex")
+    .slice(0, 32);
+}
+
+function isConversationEphemeralOrGoogleIsolated(
+  ctx: FounderRuntimeContext,
+  conversationId: string,
+): boolean {
+  if (
+    conversationId.startsWith("incog_") ||
+    conversationId.startsWith("vault_")
+  ) {
+    return true;
+  }
+  try {
+    return ctx.state.founderState.isConversationGoogleWorkspaceIsolated(
+      conversationId,
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function rtQueueUserMessageForMemoryExtraction(
+  ctx: FounderRuntimeContext,
+  input: {
+    readonly classification: DataClassification;
+    readonly conversationId: string;
+    readonly conversationTitle?: string;
+    readonly prompt: string;
+  },
+): void {
+  if (ctx.state.closed) return;
+  if (ctx.state.founderState.loadAutomaticMemoryPreference() !== "on") return;
+  if (input.classification === "restricted") return;
+  if (isConversationEphemeralOrGoogleIsolated(ctx, input.conversationId)) {
+    rtPurgeEphemeralMemoryForConversation(ctx, input.conversationId);
+    return;
+  }
+  const trimmed = input.prompt.trim();
+  if (trimmed.length < 6) return;
+  // A message holding a password or PIN never goes to the background pass.
+  if (cachedChatRuntimeModule?.containsNeverSaveContentV1(trimmed)) return;
+
+  const messageHash = hashMemorySourceMessage(trimmed);
+  let batch = ctx.state.memoryExtractionBatches.get(input.conversationId);
+  if (!batch) {
+    batch = { conversationId: input.conversationId, messages: [] };
+    ctx.state.memoryExtractionBatches.set(input.conversationId, batch);
+  }
+  batch.messages.push({
+    classification: input.classification,
+    ...(input.conversationTitle
+      ? { conversationTitle: input.conversationTitle }
+      : {}),
+    messageHash,
+    ...(ctx.state.projectId ? { projectId: ctx.state.projectId } : {}),
+    queuedAt: ctx.state.now(),
+    text: trimmed,
+  });
+
+  const flushNow =
+    EXPLICIT_REMEMBER_CUE_RE.test(trimmed) ||
+    batch.messages.length >= MEMORY_EXTRACTION_BATCH_SIZE;
+  scheduleMemoryExtraction(
+    ctx,
+    batch,
+    flushNow ? 0 : MEMORY_EXTRACTION_QUIET_WINDOW_MS,
   );
-  void ctx.state.conversationMemory
-    .proposeMemories(prompt, classification, {
-      allowConfidentialLocalOnly,
-      incognito: excludeMemory,
-    })
-    .then((candidates) =>
-      rtSaveMemoryCandidates(ctx, candidates, classification),
-    )
-    .catch((error: unknown) => {
-      console.warn(`[memory] proposal skipped (${backgroundErrorName(error)})`);
+}
+
+function scheduleMemoryExtraction(
+  ctx: FounderRuntimeContext,
+  batch: MemoryExtractionBatchV1,
+  delayMs: number,
+): void {
+  if (batch.timer) clearTimeout(batch.timer);
+  batch.timer = undefined;
+  const run = () => {
+    void rtFlushMemoryExtractionBatch(ctx, batch.conversationId).catch(
+      (error: unknown) => {
+        console.warn(
+          `[memory] extraction failed (${backgroundErrorName(error)})`,
+        );
+      },
+    );
+  };
+  if (delayMs === 0) {
+    run();
+    return;
+  }
+  batch.timer = setTimeout(run, delayMs);
+  batch.timer.unref?.();
+}
+
+export async function rtFlushAllMemoryExtractionBatches(
+  ctx: FounderRuntimeContext,
+): Promise<void> {
+  const ids = [...ctx.state.memoryExtractionBatches.keys()];
+  for (const id of ids) {
+    await rtFlushMemoryExtractionBatch(ctx, id);
+  }
+  // Also wait for a pass that was already running.
+  await memoryExtractionChains.get(ctx.state.memoryExtractionBatches);
+}
+
+/** One background pass at a time, so a second pass sees what the first saved. */
+const memoryExtractionChains = new WeakMap<object, Promise<void>>();
+
+export async function rtFlushMemoryExtractionBatch(
+  ctx: FounderRuntimeContext,
+  conversationId: string,
+): Promise<void> {
+  const batch = ctx.state.memoryExtractionBatches.get(conversationId);
+  if (!batch) return;
+  if (batch.timer) clearTimeout(batch.timer);
+  batch.timer = undefined;
+  ctx.state.memoryExtractionBatches.delete(conversationId);
+  if (ctx.state.closed || batch.messages.length === 0) return;
+
+  ctx.state.memoryExtractionInFlight.add(batch);
+  const key = ctx.state.memoryExtractionBatches;
+  const run = (memoryExtractionChains.get(key) ?? Promise.resolve())
+    .then(() => runMemoryExtraction(ctx, batch))
+    .finally(() => {
+      // On quit the batch stays listed, so it is saved for the next start.
+      if (!ctx.state.closed) ctx.state.memoryExtractionInFlight.delete(batch);
     });
+  memoryExtractionChains.set(
+    key,
+    run.catch(() => undefined),
+  );
+  await run;
+}
+
+function memoryExtractionAllowed(
+  ctx: FounderRuntimeContext,
+  batch: MemoryExtractionBatchV1,
+): boolean {
+  return (
+    !ctx.state.closed &&
+    ctx.state.memoryExtractionInFlight.has(batch) &&
+    ctx.state.founderState.loadAutomaticMemoryPreference() === "on" &&
+    !isConversationEphemeralOrGoogleIsolated(ctx, batch.conversationId)
+  );
+}
+
+async function runMemoryExtraction(
+  ctx: FounderRuntimeContext,
+  batch: MemoryExtractionBatchV1,
+): Promise<void> {
+  const rules = await loadChatRuntimeModule();
+  if (!memoryExtractionAllowed(ctx, batch)) return;
+  const safe = batch.messages.filter(
+    (message) => !rules.containsNeverSaveContentV1(message.text),
+  );
+  const ordinary = safe.filter((m) => m.classification !== "confidential");
+  const confidential = safe.filter((m) => m.classification === "confidential");
+  const retry: MemoryExtractionMessageV1[] = [];
+  if (ordinary.length > 0) {
+    if (!(await extractMemoriesFrom(ctx, batch, ordinary, "internal"))) {
+      retry.push(...ordinary);
+    }
+  }
+  // Confidential words only ever go to a model on this computer.
+  const hasLocalModel =
+    ctx.state.ollamaDiscovery?.value?.policy.endpointProfile.dataHandling
+      .local === true;
+  if (confidential.length > 0 && hasLocalModel) {
+    if (
+      !(await extractMemoriesFrom(ctx, batch, confidential, "confidential"))
+    ) {
+      retry.push(...confidential);
+    }
+  }
+  const attempts = (batch.attempts ?? 0) + 1;
+  if (
+    retry.length === 0 ||
+    attempts >= MEMORY_EXTRACTION_MAX_ATTEMPTS ||
+    !memoryExtractionAllowed(ctx, batch)
+  ) {
+    return;
+  }
+  // No model answered (for example an account at its limit): try again later.
+  const waiting = ctx.state.memoryExtractionBatches.get(batch.conversationId);
+  if (waiting) {
+    waiting.messages.unshift(...retry);
+    waiting.attempts = attempts;
+    return;
+  }
+  const again: MemoryExtractionBatchV1 = {
+    attempts,
+    conversationId: batch.conversationId,
+    messages: retry,
+  };
+  ctx.state.memoryExtractionBatches.set(batch.conversationId, again);
+  scheduleMemoryExtraction(ctx, again, MEMORY_EXTRACTION_RETRY_MS * attempts);
+}
+
+type TenantMemoryRecord = ReturnType<
+  FounderMemoryEngine["exportTenantState"]
+>["records"][number];
+
+function ownActiveMemoryRecords(
+  ctx: FounderRuntimeContext,
+  memory: FounderMemoryEngine,
+): readonly TenantMemoryRecord[] {
+  const { tenantId, userId, workspaceId } = ctx.state.session.scope;
+  return memory
+    .exportTenantState(tenantId)
+    .records.filter(
+      (record) =>
+        record.status === "active" &&
+        record.scope.ownerUserId === userId &&
+        (record.scope.type === "user_private" ||
+          (record.scope.type === "workspace_private" &&
+            record.scope.scopeId === workspaceId)),
+    );
+}
+
+function memoryFactSuppressionKey(
+  rules: typeof ChatRuntimeModule,
+  text: string,
+): string {
+  return `fact_${rules.memoryFactFingerprintV1(text)}`;
+}
+
+/** Holds a sensitive fact in memory and asks "Remember this?" once. */
+export function rtStageSensitiveMemory(
+  ctx: FounderRuntimeContext,
+  rules: typeof ChatRuntimeModule,
+  entry: Omit<PendingSensitiveMemoryViewV1, "createdAt" | "pendingId">,
+): string | undefined {
+  const founderState = ctx.state.founderState;
+  if (
+    founderState.isSensitivePromptDismissed(entry.messageHash) ||
+    founderState.isSensitivePromptDismissed(
+      memoryFactSuppressionKey(rules, entry.text),
+    )
+  ) {
+    return undefined;
+  }
+  const alreadyAsked = [...ctx.state.pendingSensitiveMemories.values()].some(
+    (pending) => {
+      const comparison = rules.compareMemoryTextsV1(entry.text, pending.text);
+      return (
+        comparison === "same" ||
+        (comparison !== "different" &&
+          pending.messageHash === entry.messageHash)
+      );
+    },
+  );
+  if (alreadyAsked) return undefined;
+  const pendingId = `pend_${randomUUID()}`;
+  ctx.state.pendingSensitiveMemories.set(pendingId, {
+    ...entry,
+    createdAt: new Date(ctx.state.now()).toISOString(),
+    pendingId,
+  });
+  ctx.state.onMemoryNotice?.({
+    ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
+    kind: "ask_sensitive",
+    messageHash: entry.messageHash,
+    pendingId,
+    reason: entry.reason,
+    text: entry.text,
+  });
+  return pendingId;
+}
+
+function endOfDayIfDateOnly(value: string): string {
+  return value.length === 10 ? `${value}T23:59:59.000Z` : value;
+}
+
+/** Saved chat facts are plain facts or preferences; other labels need review the owner never sees. */
+function savedMemoryCategory(category: MemoryCategory): MemoryCategory {
+  if (category === "relationship") return "fact";
+  return category === "procedure" ? "preference" : category;
+}
+
+/** Returns false when no model answered, so the caller can try again later. */
+async function extractMemoriesFrom(
+  ctx: FounderRuntimeContext,
+  batch: MemoryExtractionBatchV1,
+  messages: readonly MemoryExtractionMessageV1[],
+  classification: DataClassification,
+): Promise<boolean> {
+  const rules = await loadChatRuntimeModule();
+  const { conversationId } = batch;
+  const todayIso = new Date(ctx.state.now()).toISOString().slice(0, 10);
+  const messageTexts = messages.map((message) => message.text);
+
+  const localOnlyIds = rtLoadLocalOnlyMemoryIds(ctx);
+  const isPrivateRecord = (record: TenantMemoryRecord) =>
+    localOnlyIds.has(record.id) || isSensitiveMemoryRecord(record);
+  const offered = rules.selectFactsForExtractionV1(
+    ownActiveMemoryRecords(ctx, rtLoadMemoryWithCachedEmbeddingsSync(ctx))
+      // Facts kept on this computer are never offered to another model.
+      .filter((record) => !isPrivateRecord(record))
+      .map((record) => ({
+        category: record.category,
+        id: record.id,
+        ...(record.projectId ? { projectId: record.projectId } : {}),
+        text: record.naturalLanguage,
+        updatedAt: record.updatedAt,
+      })),
+    messageTexts,
+  );
+  const offeredText = new Map(offered.map((fact) => [fact.id, fact.text]));
+
+  const reply = await ctx.runtime
+    .completeInBackground({
+      classification,
+      ...(classification === "confidential" ? { localOnly: true } : {}),
+      maxCompletionTokens: 1_200,
+      purpose: "memory",
+      system: rules.MEMORY_EXTRACTION_SYSTEM_PROMPT_V1,
+      user: rules.buildMemoryExtractionUserPromptV1({
+        existingFacts: offered,
+        todayIso,
+        userMessages: messageTexts,
+      }),
+    })
+    .catch(() => undefined);
+  // The owner may have quit, switched memory off or gone private meanwhile.
+  if (!memoryExtractionAllowed(ctx, batch)) return true;
+
+  const operations: ReturnType<
+    typeof ChatRuntimeModule.parseMemoryExtractionResponseV1
+  > = reply
+    ? rules.parseMemoryExtractionResponseV1(reply.text)
+    : messages.flatMap((message, index) =>
+        extractExplicitUserMemories(message.text).map((item) => ({
+          action: "ADD" as const,
+          category: item.category,
+          ...(item.expiresAt ? { expiresAt: item.expiresAt } : {}),
+          messageIndex: index + 1,
+          scopeHint: item.scopeHint ?? ("user_private" as const),
+          text: item.naturalLanguage,
+        })),
+      );
+  if (operations.length === 0) return reply !== undefined;
+
+  // Load only now: anything the owner changed while the model was thinking is
+  // kept, and there is no await between this load and the save below.
+  const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
+  const access = rtAccess(ctx);
+  const nowIso = new Date(ctx.state.now()).toISOString();
+  const recentSince = ctx.state.now() - MEMORY_DUPLICATE_WINDOW_MS;
+  const changedIds: string[] = [];
+  const notices: MemoryNoticeEventV1[] = [];
+
+  /** The offered record, if the owner has not changed or removed it since. */
+  const unchangedTarget = (id: string | undefined) => {
+    if (!id || !offeredText.has(id)) return undefined;
+    return ownActiveMemoryRecords(ctx, memory).find(
+      (record) =>
+        record.id === id && record.naturalLanguage === offeredText.get(id),
+    );
+  };
+
+  for (const op of operations) {
+    if (op.action === "NOOP") continue;
+    const target = unchangedTarget(op.supersedesId);
+    const sourceMsg =
+      messages[rules.findMemorySourceMessageV1(op, messageTexts)] ??
+      messages.at(-1)!;
+
+    if (op.action === "DELETE") {
+      if (
+        !target ||
+        ctx.state.founderState.isSensitivePromptDismissed(
+          memoryFactSuppressionKey(rules, `removed ${target.naturalLanguage}`),
+        )
+      ) {
+        continue;
+      }
+      memory.forget(
+        access,
+        target.id,
+        op.reason ?? "User indicated this is no longer true.",
+      );
+      changedIds.push(target.id);
+      notices.push({
+        action: "removed",
+        conversationId,
+        kind: "saved",
+        messageHash: sourceMsg.messageHash,
+        recordId: target.id,
+        text: target.naturalLanguage,
+      });
+      continue;
+    }
+
+    const policy = rules.classifyMemorySavePolicyV1(op.text, sourceMsg.text, {
+      ...(op.sensitive !== undefined ? { aiSensitive: op.sensitive } : {}),
+    });
+    if (policy.policy === "never_save") continue;
+    const asked =
+      policy.policy === "auto_save" &&
+      rules.explicitRememberTextV1(sourceMsg.text) !== undefined;
+    if (!asked && rules.isThrowawayMemoryTextV1(op.text)) continue;
+    if (
+      isMemoryFactDeclined(ctx, rules, op.text, {
+        askedAt: asked ? (sourceMsg.queuedAt ?? 0) : undefined,
+        conversationId,
+        messageHash: sourceMsg.messageHash,
+      })
+    ) {
+      continue;
+    }
+
+    const projectId = sourceMsg.projectId;
+    const isProjectFact = op.scopeHint === "workspace_private" && !!projectId;
+    // The quick rules may already have saved this message in other words.
+    const supersedeIds = new Set(target ? [target.id] : []);
+    let alreadyKnown = false;
+    for (const record of ownActiveMemoryRecords(ctx, memory)) {
+      if (
+        record.scope.type === "workspace_private" &&
+        !(isProjectFact && record.projectId === projectId)
+      ) {
+        continue;
+      }
+      const comparison = rules.compareMemoryTextsV1(
+        op.text,
+        record.naturalLanguage,
+      );
+      if (comparison === "different") continue;
+      const fromThisExchange =
+        record.sourceConversationId === conversationId &&
+        Date.parse(record.observedAt) >= recentSince;
+      if (
+        comparison === "same" ||
+        isPrivateRecord(record) ||
+        (fromThisExchange && comparison === "narrower")
+      ) {
+        alreadyKnown = true;
+        break;
+      }
+      if (fromThisExchange) supersedeIds.add(record.id);
+    }
+    if (alreadyKnown) continue;
+
+    const temporal =
+      op.expiresAt || op.validTo
+        ? { expiresAt: op.expiresAt, validTo: op.validTo }
+        : rules.resolveTemporalExpiryV1(op.text, todayIso);
+    const dates = {
+      ...(temporal.expiresAt
+        ? { expiresAt: endOfDayIfDateOnly(temporal.expiresAt) }
+        : {}),
+      ...(temporal.validTo
+        ? { validTo: endOfDayIfDateOnly(temporal.validTo) }
+        : {}),
+    };
+
+    if (policy.policy === "ask_first") {
+      rtStageSensitiveMemory(ctx, rules, {
+        category: savedMemoryCategory(op.category),
+        conversationId,
+        ...dates,
+        messageHash: sourceMsg.messageHash,
+        ...(isProjectFact ? { projectId } : {}),
+        reason: policy.reason,
+        scope: isProjectFact ? "workspace_private" : "user_private",
+        ...(sourceMsg.conversationTitle
+          ? { sourceConversationTitle: sourceMsg.conversationTitle }
+          : {}),
+        ...(target ? { supersedeIds: [target.id] } : {}),
+        text: op.text,
+      });
+      continue;
+    }
+
+    const inferred = inferCanonicalMemorySlot(op.text);
+    const result = memory.remember(
+      {
+        access,
+        candidate: {
+          category: savedMemoryCategory(op.category),
+          confidence: 0.95,
+          createdBy: "user",
+          ...dates,
+          naturalLanguage: op.text,
+          object: inferred.object,
+          observedAt: nowIso,
+          predicate: inferred.predicate,
+          ...(isProjectFact ? { projectId } : {}),
+          provenance: [
+            {
+              evidenceId: `ai_extract_${randomUUID()}`,
+              observedAt: nowIso,
+              sourceConversationId: conversationId,
+              ...(sourceMsg.conversationTitle
+                ? { sourceConversationTitle: sourceMsg.conversationTitle }
+                : {}),
+              sourceType: "user_statement",
+              trust: "explicit_user",
+            },
+          ],
+          scope: {
+            ownerUserId: ctx.state.session.scope.userId,
+            scopeId: isProjectFact
+              ? ctx.state.session.scope.workspaceId
+              : ctx.state.session.scope.userId,
+            type: isProjectFact ? "workspace_private" : "user_private",
+          },
+          sensitivity: "internal",
+          sourceConversationId: conversationId,
+          ...(sourceMsg.conversationTitle
+            ? { sourceConversationTitle: sourceMsg.conversationTitle }
+            : {}),
+        },
+        contractVersion: "2026-08-11",
+        mode: "explicit_remember",
+      },
+      {
+        candidateVector: embedLocalDeterministic(
+          `${inferred.predicate} ${op.text} ${inferred.object}`,
+        ),
+        ...(supersedeIds.size > 0 ? { supersedeIds: [...supersedeIds] } : {}),
+      },
+    );
+    if (
+      result.decision !== "committed" ||
+      !result.record ||
+      result.reconciliationAction === "NOOP"
+    ) {
+      continue;
+    }
+    const supersededIds = result.supersededIds ?? [];
+    changedIds.push(result.record.id, ...supersededIds);
+    notices.push({
+      action: result.reconciliationAction === "ADD" ? "added" : "updated",
+      conversationId,
+      kind: "saved",
+      messageHash: sourceMsg.messageHash,
+      recordId: result.record.id,
+      ...(supersededIds.length > 0
+        ? { supersededIds: [...supersededIds] }
+        : {}),
+      text: result.record.naturalLanguage,
+    });
+  }
+
+  if (changedIds.length > 0) {
+    rtPersistMemoryAndVectorCacheSync(ctx, memory);
+    for (const notice of notices) ctx.state.onMemoryNotice?.(notice);
+    ctx.state.onMemorySynced?.([...new Set(changedIds)]);
+  }
+  return reply !== undefined;
+}
+
+const PENDING_EXTRACTION_TABLE = "memory.pending_extraction.v1";
+const PENDING_EXTRACTION_RESOURCE_ID = "batches";
+
+/** Keeps words not yet looked at (encrypted, like the chat itself) when the app closes. */
+export function rtSavePendingMemoryExtraction(
+  ctx: FounderRuntimeContext,
+): void {
+  const batches = [
+    ...ctx.state.memoryExtractionInFlight,
+    ...ctx.state.memoryExtractionBatches.values(),
+  ].filter((batch) => batch.messages.length > 0);
+  for (const batch of batches) {
+    if (batch.timer) clearTimeout(batch.timer);
+  }
+  ctx.state.memoryExtractionBatches.clear();
+  if (batches.length === 0) return;
+  try {
+    ctx.state.localState.transaction((transaction) => {
+      transaction.replaceCurrent({
+        payload: {
+          batches: batches.map(({ conversationId, messages }) => ({
+            conversationId,
+            messages: messages.map((message) => ({ ...message })),
+          })),
+          version: 1,
+        },
+        resourceId: PENDING_EXTRACTION_RESOURCE_ID,
+        scope: ctx.state.session.scope,
+        table: PENDING_EXTRACTION_TABLE,
+      });
+    });
+  } catch (error) {
+    console.warn(
+      `[memory] pending words not kept (${backgroundErrorName(error)})`,
+    );
+  }
+}
+
+/** Loads the saving rules and picks up words left over from the last run. */
+export async function rtStartMemoryExtraction(
+  ctx: FounderRuntimeContext,
+): Promise<void> {
+  await loadChatRuntimeModule();
+  ctx.state.founderState.keepCrossProjectRecallOnForNewUser();
+  try {
+    const stored = ctx.state.localState.readCurrent<unknown>(
+      PENDING_EXTRACTION_TABLE,
+      ctx.state.session.scope,
+      PENDING_EXTRACTION_RESOURCE_ID,
+    )?.payload;
+    const batches =
+      isRecord(stored) && Array.isArray(stored["batches"])
+        ? stored["batches"]
+        : [];
+    if (batches.length === 0) return;
+    ctx.state.localState.transaction((transaction) => {
+      transaction.replaceCurrent({
+        payload: { batches: [], version: 1 },
+        resourceId: PENDING_EXTRACTION_RESOURCE_ID,
+        scope: ctx.state.session.scope,
+        table: PENDING_EXTRACTION_TABLE,
+      });
+    });
+    for (const raw of batches) {
+      if (!isRecord(raw) || typeof raw["conversationId"] !== "string") continue;
+      const conversationId = raw["conversationId"];
+      // A chat deleted since then takes its unsaved words with it.
+      if (!ctx.state.founderState.findConversation(conversationId)) continue;
+      const messages = (
+        Array.isArray(raw["messages"]) ? raw["messages"] : []
+      ).filter(
+        (message): message is MemoryExtractionMessageV1 =>
+          isRecord(message) &&
+          typeof message["text"] === "string" &&
+          typeof message["messageHash"] === "string" &&
+          (message["classification"] === "public" ||
+            message["classification"] === "internal" ||
+            message["classification"] === "confidential"),
+      );
+      if (messages.length === 0) continue;
+      const batch: MemoryExtractionBatchV1 = { conversationId, messages };
+      ctx.state.memoryExtractionBatches.set(conversationId, batch);
+      scheduleMemoryExtraction(ctx, batch, MEMORY_EXTRACTION_QUIET_WINDOW_MS);
+    }
+  } catch (error) {
+    console.warn(
+      `[memory] pending words not restored (${backgroundErrorName(error)})`,
+    );
+  }
 }
 
 /** Auto-promotes checkpoint-extracted decisions into Project Decisions suggestions. */
@@ -1813,22 +3133,93 @@ function wrapDimensionSafeMemorySearch(
   });
 }
 
-export function rtRememberAutomaticChatStatement(
+export async function rtRememberAutomaticChatStatement(
   ctx: FounderRuntimeContext,
   prompt: string,
   sensitivity: DataClassification,
-): readonly FounderStateModule.PersistedMemorySavedV1[] {
+  conversationContext?: {
+    readonly conversationId?: string;
+    readonly conversationTitle?: string;
+  },
+): Promise<readonly FounderStateModule.PersistedMemorySavedV1[]> {
   if (ctx.state.founderState.loadAutomaticMemoryPreference() !== "on")
     return [];
   if (sensitivity === "confidential" || sensitivity === "restricted") {
     return [];
   }
+  const conversationId = conversationContext?.conversationId;
+  if (
+    conversationId &&
+    isConversationEphemeralOrGoogleIsolated(ctx, conversationId)
+  ) {
+    return [];
+  }
   const extracted = extractExplicitUserMemories(prompt);
   if (!extracted.length) return [];
+  const chatRuntimeModule = await loadChatRuntimeModule();
   const memory = rtLoadMemoryWithCachedEmbeddingsSync(ctx);
   const now = new Date(ctx.state.now()).toISOString();
+  const messageHash = hashMemorySourceMessage(prompt);
+  const conversationTitle = conversationContext?.conversationTitle;
   const saved: FounderStateModule.PersistedMemorySavedV1[] = [];
+  const changedIds: string[] = [];
+
   for (const candidate of extracted) {
+    const strict = chatRuntimeModule.classifyMemorySavePolicyV1(
+      candidate.naturalLanguage,
+      prompt,
+    );
+    if (strict.policy === "never_save") continue;
+    // An ordinary fact next to something sensitive ("I live in Leeds and my
+    // budget is £800") is judged on its own words.
+    const alone = chatRuntimeModule.classifyMemorySavePolicyV1(
+      candidate.naturalLanguage,
+    );
+    const policy = alone.policy === "auto_save" ? alone : strict;
+    const asked =
+      chatRuntimeModule.explicitRememberTextV1(prompt) !== undefined;
+    if (
+      isMemoryFactDeclined(ctx, chatRuntimeModule, candidate.naturalLanguage, {
+        askedAt: asked ? ctx.state.now() : undefined,
+        conversationId,
+        messageHash,
+      })
+    ) {
+      continue;
+    }
+    if (policy.policy === "ask_first") {
+      const scope =
+        candidate.scopeHint === "workspace_private"
+          ? ("workspace_private" as const)
+          : ("user_private" as const);
+      rtStageSensitiveMemory(ctx, chatRuntimeModule, {
+        category: candidate.category,
+        ...(conversationId ? { conversationId } : {}),
+        ...(candidate.expiresAt ? { expiresAt: candidate.expiresAt } : {}),
+        messageHash,
+        ...(ctx.state.projectId ? { projectId: ctx.state.projectId } : {}),
+        reason: policy.reason,
+        scope,
+        ...(conversationTitle
+          ? { sourceConversationTitle: conversationTitle }
+          : {}),
+        text: candidate.naturalLanguage,
+      });
+      continue;
+    }
+    if (
+      ownActiveMemoryRecords(ctx, memory).some(
+        (record) =>
+          record.scope.type === "user_private" &&
+          chatRuntimeModule.compareMemoryTextsV1(
+            candidate.naturalLanguage,
+            record.naturalLanguage,
+          ) === "same",
+      )
+    ) {
+      continue;
+    }
+
     const scopeType: "user_private" | "workspace_private" =
       candidate.scopeHint === "workspace_private"
         ? "workspace_private"
@@ -1866,14 +3257,22 @@ export function rtRememberAutomaticChatStatement(
             {
               evidenceId: `chat_statement_${randomUUID()}`,
               observedAt: now,
+              ...(conversationId
+                ? { sourceConversationId: conversationId }
+                : {}),
+              ...(conversationTitle
+                ? { sourceConversationTitle: conversationTitle }
+                : {}),
               sourceType: "user_statement",
               trust: "explicit_user",
             },
           ],
           scope,
-          // User-profile memories are never downgraded to public merely because
-          // the surrounding prompt was safe to send to a provider.
           sensitivity: "internal",
+          ...(conversationId ? { sourceConversationId: conversationId } : {}),
+          ...(conversationTitle
+            ? { sourceConversationTitle: conversationTitle }
+            : {}),
           ...(candidate.expiresAt ? { expiresAt: candidate.expiresAt } : {}),
         },
         contractVersion: "2026-08-11",
@@ -1886,6 +3285,7 @@ export function rtRememberAutomaticChatStatement(
       result.record &&
       result.reconciliationAction !== "NOOP"
     ) {
+      changedIds.push(result.record.id, ...(result.supersededIds ?? []));
       saved.push({
         action:
           result.reconciliationAction === "SUPERSEDE"
@@ -1893,13 +3293,35 @@ export function rtRememberAutomaticChatStatement(
             : result.reconciliationAction === "UPDATE"
               ? "updated"
               : "added",
+        messageHash,
         recordId: result.record.id,
         scope: scopeType,
+        ...(result.supersededIds && result.supersededIds.length > 0
+          ? { supersededIds: [...result.supersededIds] }
+          : {}),
+        text: result.record.naturalLanguage,
+      });
+      ctx.state.onMemoryNotice?.({
+        action:
+          result.reconciliationAction === "UPDATE" ||
+          result.reconciliationAction === "SUPERSEDE"
+            ? "updated"
+            : "added",
+        ...(conversationId ? { conversationId } : {}),
+        kind: "saved",
+        messageHash,
+        recordId: result.record.id,
+        ...(result.supersededIds && result.supersededIds.length > 0
+          ? { supersededIds: [...result.supersededIds] }
+          : {}),
         text: result.record.naturalLanguage,
       });
     }
   }
-  rtPersistMemoryAndVectorCacheSync(ctx, memory);
+  if (saved.length > 0) {
+    rtPersistMemoryAndVectorCacheSync(ctx, memory);
+    ctx.state.onMemorySynced?.([...new Set(changedIds)]);
+  }
   return saved;
 }
 
@@ -2046,27 +3468,18 @@ export function rtLoadLocalOnlyMemoryTexts(
   return texts;
 }
 
-const CORE_OWNER_PROFILE_PREDICATE_PREFIXES = [
-  "user.identity.",
-  "user.family.",
-  "user.household.",
-  "user.pet.",
-  "user.relationship.",
-  "user.profile.",
-  "user.preference.",
-  "user.diet.",
-  "user.allergy.",
-  "user.constraint.",
-  "user.work.",
-] as const;
+const OWNER_PROFILE_DEFAULT_MAX_CHARS = 4_800;
+const OWNER_PROFILE_MAX_RECORDS = 40;
 
-const OWNER_PROFILE_DEFAULT_MAX_CHARS = 1_800;
-const OWNER_PROFILE_MAX_RECORDS = 18;
-
-function hasCoreOwnerProfilePredicate(predicate: string): boolean {
-  const lower = predicate.toLowerCase();
-  return CORE_OWNER_PROFILE_PREDICATE_PREFIXES.some((prefix) =>
-    lower.startsWith(prefix),
+function isAllergyMemoryRecord(record: {
+  readonly naturalLanguage: string;
+  readonly predicate: string;
+}): boolean {
+  const lower = record.predicate.toLowerCase();
+  return (
+    lower.startsWith("user.diet.allergy") ||
+    lower.startsWith("user.allergy.") ||
+    /\ballerg(?:y|ic|ies)\b|\banaphylax/iu.test(record.naturalLanguage)
   );
 }
 
@@ -2129,7 +3542,6 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
 ): Promise<FounderMemoryEngine> {
   const memory = await rtLoadMemoryWithCachedEmbeddingsAsync(ctx);
   const localOnlyIds = rtLoadLocalOnlyMemoryIds(ctx);
-  const queryVector = embedLocalDeterministic(options.prompt);
   const recordedHint = turnLowerTrustMemoryHints.get(ctx);
   const withholdPersonalMemories =
     options.withholdPersonalMemories ??
@@ -2152,137 +3564,83 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
     },
   );
 
-  const recordPassesGate = (
-    record: {
-      readonly category: string;
-      readonly id: string;
-      readonly naturalLanguage: string;
-      readonly object?: unknown;
-      readonly pinned?: boolean;
-      readonly predicate?: string;
-    },
-    promptText: string,
-    rawScore?: number,
-  ): boolean => {
+  // Step 2 (30 Dec 2026): let the model decide which saved facts matter to the
+  // question; enforce only hard privacy boundaries here.
+  const recordPassesGate = (record: {
+    readonly id: string;
+    readonly sensitivity?: DataClassification;
+  }): boolean => {
     if (withholdPersonalMemories) {
       return false;
     }
     if (localOnlyIds.has(record.id) && !options.allowLocalOnly) {
       return false;
     }
-    return isMemoryRelevantToPrompt(promptText, record, {
-      ...(options.activeCodeWorkspace !== undefined
-        ? { activeCodeWorkspace: options.activeCodeWorkspace }
-        : {}),
-      ...(options.codingSessionActive !== undefined
-        ? { codingSessionActive: options.codingSessionActive }
-        : {}),
-      ...(options.hasAttachedImages !== undefined
-        ? { hasAttachedImages: options.hasAttachedImages }
-        : {}),
-      queryVector:
-        promptText === options.prompt
-          ? queryVector
-          : embedLocalDeterministic(promptText),
-      ...(rawScore !== undefined ? { rawScore } : {}),
-      ...(options.recentMessages
-        ? { recentMessages: options.recentMessages }
-        : {}),
-    });
+    if (!options.allowLocalOnly && record.sensitivity === "restricted") {
+      return false;
+    }
+    return true;
   };
 
   const filterPackage = <
     T extends {
       readonly conflicts: readonly {
         readonly record: {
-          readonly category: string;
           readonly id: string;
-          readonly naturalLanguage: string;
-          readonly object?: unknown;
-          readonly pinned?: boolean;
-          readonly predicate?: string;
+          readonly sensitivity?: DataClassification;
         };
         readonly score: number;
       }[];
       readonly currentFacts: readonly {
         readonly record: {
-          readonly category: string;
           readonly id: string;
-          readonly naturalLanguage: string;
-          readonly object?: unknown;
-          readonly pinned?: boolean;
-          readonly predicate?: string;
+          readonly sensitivity?: DataClassification;
         };
         readonly score: number;
       }[];
       readonly decisions: readonly {
         readonly record: {
-          readonly category: string;
           readonly id: string;
-          readonly naturalLanguage: string;
-          readonly object?: unknown;
-          readonly pinned?: boolean;
-          readonly predicate?: string;
+          readonly sensitivity?: DataClassification;
         };
         readonly score: number;
       }[];
       readonly openItems: readonly {
         readonly record: {
-          readonly category: string;
           readonly id: string;
-          readonly naturalLanguage: string;
-          readonly object?: unknown;
-          readonly pinned?: boolean;
-          readonly predicate?: string;
+          readonly sensitivity?: DataClassification;
         };
         readonly score: number;
       }[];
       readonly preferences: readonly {
         readonly record: {
-          readonly category: string;
           readonly id: string;
-          readonly naturalLanguage: string;
-          readonly object?: unknown;
-          readonly pinned?: boolean;
-          readonly predicate?: string;
+          readonly sensitivity?: DataClassification;
         };
         readonly score: number;
       }[];
       readonly procedures: readonly {
         readonly record: {
-          readonly category: string;
           readonly id: string;
-          readonly naturalLanguage: string;
-          readonly object?: unknown;
-          readonly pinned?: boolean;
-          readonly predicate?: string;
+          readonly sensitivity?: DataClassification;
         };
         readonly score: number;
       }[];
     },
   >(
     pkg: T,
-    promptText: string,
   ): T => ({
     ...pkg,
-    conflicts: pkg.conflicts.filter((item) =>
-      recordPassesGate(item.record, promptText, item.score),
-    ),
+    conflicts: pkg.conflicts.filter((item) => recordPassesGate(item.record)),
     currentFacts: pkg.currentFacts.filter((item) =>
-      recordPassesGate(item.record, promptText, item.score),
+      recordPassesGate(item.record),
     ),
-    decisions: pkg.decisions.filter((item) =>
-      recordPassesGate(item.record, promptText, item.score),
-    ),
-    openItems: pkg.openItems.filter((item) =>
-      recordPassesGate(item.record, promptText, item.score),
-    ),
+    decisions: pkg.decisions.filter((item) => recordPassesGate(item.record)),
+    openItems: pkg.openItems.filter((item) => recordPassesGate(item.record)),
     preferences: pkg.preferences.filter((item) =>
-      recordPassesGate(item.record, promptText, item.score),
+      recordPassesGate(item.record),
     ),
-    procedures: pkg.procedures.filter((item) =>
-      recordPassesGate(item.record, promptText, item.score),
-    ),
+    procedures: pkg.procedures.filter((item) => recordPassesGate(item.record)),
   });
 
   return new Proxy(memory, {
@@ -2303,9 +3661,6 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
           );
           if (withholdPersonalMemories) return undefined;
 
-          const baseCardIds = new Set(
-            (baseCard?.records ?? []).map((record) => record.id),
-          );
           const allTenantRecords =
             typeof target.indexableRecords === "function"
               ? target.indexableRecords(access.tenantId)
@@ -2316,9 +3671,9 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
           const asOfMs = Date.parse(asOf);
           const isEverydayLifeTurn = personalContextKind === "everyday_life";
 
-          // Pull the full active, accessible, non-confidential candidate set BEFORE
-          // gating or length capping so imported work/coding memories cannot crowd
-          // out household, family, pet, or home-location memories.
+          // Include all active, accessible, non-confidential user-private records
+          // (no predicate allowlist or topic regex gate) so allergies, device/app
+          // details, and household facts are all available to the model.
           const fullCandidates = allTenantRecords.filter((record) => {
             if (record.tenantId !== access.tenantId) return false;
             if (record.status !== "active") return false;
@@ -2351,33 +3706,19 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
             ) {
               return false;
             }
-
-            if (isEverydayLifeTurn) {
-              return (
-                isHouseholdOrFamilyMemoryRecord(record) ||
-                isHomeLocationOrStayMemoryRecord(record) ||
-                record.pinned === true ||
-                baseCardIds.has(record.id) ||
-                (hasCoreOwnerProfilePredicate(record.predicate) &&
-                  record.confidence >= 0.75)
-              );
-            }
-            return (
-              record.pinned === true ||
-              baseCardIds.has(record.id) ||
-              ((hasCoreOwnerProfilePredicate(record.predicate) ||
-                isHouseholdOrFamilyMemoryRecord(record) ||
-                isHomeLocationOrStayMemoryRecord(record)) &&
-                record.confidence >= 0.75)
-            );
+            return true;
           });
 
-          const relevantRecords = fullCandidates.filter((record) =>
-            recordPassesGate(record, options.prompt),
+          const allowedRecords = fullCandidates.filter((record) =>
+            recordPassesGate(record),
           );
-          if (relevantRecords.length === 0) return undefined;
+          if (allowedRecords.length === 0) return undefined;
 
-          const ordered = [...relevantRecords].sort((left, right) => {
+          const ordered = [...allowedRecords].sort((left, right) => {
+            const allergyDiff =
+              Number(isAllergyMemoryRecord(right)) -
+              Number(isAllergyMemoryRecord(left));
+            if (allergyDiff !== 0) return allergyDiff;
             if (isEverydayLifeTurn) {
               const priorityDiff =
                 everydayOwnerProfilePriority(left) -
@@ -2409,7 +3750,7 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
               ? maxCharacters
               : OWNER_PROFILE_DEFAULT_MAX_CHARS;
           const header =
-            "Core Owner Profile (remembered facts about the person you are helping, not about you):";
+            "Core Owner Profile (remembered facts about the person you are helping, not about you — use only what genuinely matters to this question, do not mention personal facts on general knowledge questions, and never put personal names, savings or financial figures, or other private details into any web search query, and leave allergies, medicines and health conditions out of search queries altogether: search for the general topic, then apply them yourself when you answer):";
           const lines: string[] = [header];
           const selected: typeof ordered = [];
           let usedChars = header.length;
@@ -2444,7 +3785,7 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
           ctxOptions?: Parameters<FounderMemoryEngine["contextPackage"]>[1],
         ) => {
           const pkg = target.contextPackage(query, ctxOptions);
-          return filterPackage(pkg, query.query);
+          return filterPackage(pkg);
         };
       }
       if (prop === "contextPackageSemantic") {
@@ -2455,7 +3796,7 @@ export async function rtLoadRelevanceGatedMemoryForTurn(
           >[1],
         ) => {
           const pkg = await target.contextPackageSemantic(query, ctxOptions);
-          return filterPackage(pkg, query.query);
+          return filterPackage(pkg);
         };
       }
       const value = Reflect.get(target, prop, receiver);

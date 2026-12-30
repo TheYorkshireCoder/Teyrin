@@ -520,7 +520,16 @@ export function createCompanionLifecycleController(deps: {
   readonly onBypassPermissionsChanged?: (enabled: boolean) => void;
   readonly confirmBypassPermissions?: () => Promise<void>;
   readonly openConnectionSetup?: (connectionId: string) => void;
-  readonly requestCloudSyncHandoff?: (deviceName: string) => Promise<{
+  readonly getComputerCloudStatus?: () => Promise<{
+    readonly hasPaidPlan: boolean;
+    readonly planId?: string;
+    readonly planName?: string;
+    readonly syncEnabled: boolean;
+  }>;
+  readonly requestCloudSyncHandoff?: (
+    deviceName: string,
+    options?: { readonly preAuthorized?: boolean },
+  ) => Promise<{
     readonly activationCode?: string;
     readonly billingUrl?: string;
     readonly planId?: string;
@@ -841,10 +850,17 @@ export function createCompanionLifecycleController(deps: {
             },
           }
         : {}),
+      ...(deps.getComputerCloudStatus
+        ? {
+            getComputerCloudStatus: () => deps.getComputerCloudStatus!(),
+          }
+        : {}),
       ...(deps.requestCloudSyncHandoff
         ? {
-            requestCloudSyncHandoff: (deviceName: string) =>
-              deps.requestCloudSyncHandoff!(deviceName),
+            requestCloudSyncHandoff: (
+              deviceName: string,
+              options?: { readonly preAuthorized?: boolean },
+            ) => deps.requestCloudSyncHandoff!(deviceName, options),
           }
         : {}),
       ...(deps.onBypassPermissionsChanged
@@ -1025,6 +1041,39 @@ export function createCompanionLifecycleController(deps: {
     });
     await server.start();
     companionServer = server;
+    try {
+      deps.getFounderRuntime()?.setMemoryEventCallbacks(
+        {
+          onMemoryNotice: (notice) => {
+            server.publishMemoryNotice({
+              type: "memory.notice",
+              ...(notice.conversationId
+                ? { conversationId: notice.conversationId }
+                : {}),
+              kind: notice.kind,
+              ...(notice.recordId ? { recordId: notice.recordId } : {}),
+              ...(notice.pendingId ? { pendingId: notice.pendingId } : {}),
+              text: notice.text,
+              ...(notice.action ? { action: notice.action } : {}),
+              ...(notice.supersededIds
+                ? { supersededIds: notice.supersededIds }
+                : {}),
+              ...(notice.reason ? { reason: notice.reason } : {}),
+            });
+          },
+          onMemorySynced: (changedIds) => {
+            server.publishMemorySynced({
+              type: "memory.synced",
+              serverTime: new Date().toISOString(),
+              changedIds,
+            });
+          },
+        },
+        "companion",
+      );
+    } catch {
+      // Founder runtime may not be mounted during minimal companion-only startup.
+    }
     deps.syncDesktopTray(config);
     await syncPhoneLink(config);
   }
@@ -1101,7 +1150,12 @@ export function createCompanionLifecycleController(deps: {
   }
 
   async function createCompanionPairingSession(
-    asLink = false,
+    optionsOrAsLink:
+      | boolean
+      | {
+          readonly asLink?: boolean;
+          readonly includeCloudHandoff?: boolean;
+        } = false,
   ): Promise<CompanionPairingViewV1> {
     const config = deps.requireFounderRuntime().getCompanionConfig();
     if (!config.enabled || !companionServer?.isRunning) {
@@ -1116,7 +1170,7 @@ export function createCompanionLifecycleController(deps: {
       serverUrl,
       hostName,
       fingerprint,
-      asLink,
+      optionsOrAsLink,
     );
     return {
       expiresAt: session.expiresAt,

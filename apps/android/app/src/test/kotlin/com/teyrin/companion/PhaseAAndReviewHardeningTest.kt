@@ -1295,22 +1295,18 @@ class PhaseAAndReviewHardeningTest {
         advanceUntilIdle()
         assertEquals("Second consecutive sync must STILL produce ZERO ping-pong pushes", 0, pushedEnvelopes.count { it.kind == "memory" })
 
-        // 2. Finding 1: Model memory_save tool call creates a PENDING suggestion ONLY (never active or synced until owner taps Save)!
+        // 2. Memory Steps 3/5/6: Clear explicit fact auto-saves immediately with a "Saved · Undo" notice,
+        //    pushes encrypted kind:"memory" record, and can be undone cleanly!
         repo.sendMessage("Remember my dog is called Mylo")
         advanceUntilIdle()
-        assertFalse(
-            "Model memory_save must NOT activate before explicit owner confirmation",
-            repo.uiState.value.personalMemories.any { it.slot == "user.pet.mylo" },
+        assertTrue(
+            "Clear explicit fact should auto-save immediately under Steps 3/5/6",
+            repo.uiState.value.personalMemories.any { it.slot == "user.pet.mylo" && it.text == "Your dog is called Mylo." },
         )
-        val pendingMylo = repo.uiState.value.pendingMemorySuggestions.firstOrNull { it.slot == "user.pet.mylo" }
-        assertNotNull("Expected pending_confirmation suggestion for Mylo", pendingMylo)
-        assertEquals(PersonalMemoryEntryV1.STATUS_PENDING_CONFIRMATION, pendingMylo!!.status)
-        assertEquals("Pending memory suggestion must NOT push to E2EE sync before confirmation", 0, pushedEnvelopes.count { it.kind == "memory" })
-
-        // Owner explicitly taps Save -> activates & pushes encrypted kind:"memory" record!
-        repo.confirmPersonalMemorySuggestion(pendingMylo.id)
-        advanceUntilIdle()
-        assertTrue(repo.uiState.value.personalMemories.any { it.slot == "user.pet.mylo" && it.text == "Your dog is called Mylo." })
+        assertTrue(
+            "Auto-saved memory should surface a Saved · Undo notice",
+            repo.uiState.value.activeMemoryNotices.any { it.text == "Your dog is called Mylo." },
+        )
         assertTrue(repo.uiState.value.pendingMemorySuggestions.none { it.slot == "user.pet.mylo" })
 
         val memEnvelope = pushedEnvelopes.lastOrNull { it.kind == "memory" }
@@ -1330,7 +1326,7 @@ class PhaseAAndReviewHardeningTest {
         val badSecret = listOf("sk", "ant", "api03", "1234567890abcdef1234567890").joinToString("-")
         repo.savePersonalMemory("user.secret.key", "profile", "My key is $badSecret")
         advanceUntilIdle()
-        assertTrue(repo.uiState.value.errorMessage.orEmpty().contains("Sync refused"))
+        assertTrue(repo.uiState.value.errorMessage.orEmpty().contains("never saved in memory"))
         assertTrue(repo.uiState.value.personalMemories.none { it.slot == "user.secret.key" })
 
         // 4. Delete memory pushes deletion tombstone and removes from UI list!

@@ -31,6 +31,7 @@ import {
   scrubDiffSecrets,
   toCompanionCodeWorkspaceSummary,
   toCompanionConversationDetail,
+  toCompanionConversationSummary,
 } from "../src/main/companion-bridge.js";
 import { withMainConversationId } from "../src/main/conversation-id.js";
 import {
@@ -4249,4 +4250,291 @@ test("0.10.15 Finding 1: companion listConversations with 30 long chats never fr
     "Idle background enricher should quietly populate previews when no chat is running",
   );
   activeChat = true;
+});
+
+test("companion pairing with includeCloudHandoff grants single-use pre-authorized handoff and bootstrap exposes computerCloudStatus", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "teyrin-companion-handoff-"));
+  const nowMs = Date.UTC(2026, 11, 30, 12, 0, 0);
+  const auth = await CompanionAuthStoreV1.create({
+    vaultPath: join(tempDir, "devices.enc"),
+    encrypt: (buf) => buf,
+    decrypt: (buf) => buf,
+    now: () => new Date(nowMs),
+  });
+  const preAuthCalls: boolean[] = [];
+  const server = await CompanionServerV1.create({
+    auth,
+    port: 0,
+    now: () => new Date(nowMs),
+    bridge: {
+      getHostName: () => "Mac mini",
+      listModels: async () => [],
+      listConversations: async () => [],
+      getConversation: async () => null,
+      renameConversation: async () => undefined,
+      setConversationPinned: async () => undefined,
+      deleteConversation: async () => undefined,
+      startChat: async () => ({ conversationId: "c1", runId: "r1" }),
+      cancelChat: async () => true,
+      uploadAttachment: async (req) => ({
+        fileId: "f1",
+        fileName: req.fileName,
+      }),
+      downloadArtifact: async () => null,
+      listProjects: async () => ({ activeProjectId: "p1", projects: [] }),
+      selectProject: async () => undefined,
+      listPendingApprovals: () => [],
+      decideApproval: async () => undefined,
+      listBriefings: async () => [],
+      runBriefingNow: async () => ({ started: true }),
+      getComputerCloudStatus: async () => ({
+        hasPaidPlan: true,
+        planId: "professional",
+        planName: "Plus",
+        syncEnabled: true,
+      }),
+      requestCloudSyncHandoff: async (_deviceName, options) => {
+        preAuthCalls.push(options?.preAuthorized === true);
+        return {
+          planId: "professional",
+          planName: "Plus",
+          syncEnabled: true,
+          syncProviderKeys: false,
+        };
+      },
+    },
+  });
+  const port = await server.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const pairing = auth.issuePairingSession(
+      "https://teyrin-host.example.ts.net",
+      "Mac mini",
+      undefined,
+      { includeCloudHandoff: true },
+    );
+    const pairRes = await fetch(`${baseUrl}/api/v1/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pairingCode: pairing.payload.pairingCode,
+        deviceName: "Pixel 10",
+        platform: "android",
+        appVersion: "1.5.15",
+      }),
+    });
+    assert.equal(pairRes.status, 200);
+    const paired = (await pairRes.json()) as {
+      accessToken: string;
+      cloudHandoffReady?: boolean;
+      deviceId: string;
+    };
+    assert.equal(paired.cloudHandoffReady, true);
+
+    const bootRes = await fetch(`${baseUrl}/api/v1/bootstrap`, {
+      headers: { Authorization: `Bearer ${paired.accessToken}` },
+    });
+    assert.equal(bootRes.status, 200);
+    const bootBody = (await bootRes.json()) as {
+      computerCloudStatus?: {
+        hasPaidPlan: boolean;
+        planId?: string;
+        planName?: string;
+        syncEnabled: boolean;
+      };
+    };
+    assert.deepEqual(bootBody.computerCloudStatus, {
+      hasPaidPlan: true,
+      planId: "professional",
+      planName: "Plus",
+      syncEnabled: true,
+    });
+
+    // First handoff after pairing with checkbox ticked is pre-authorized once.
+    const h1 = await fetch(`${baseUrl}/api/v1/cloud-sync/handoff`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${paired.accessToken}` },
+    });
+    assert.equal(h1.status, 200);
+    // Second handoff is NOT pre-authorized (single-use consumption).
+    const h2 = await fetch(`${baseUrl}/api/v1/cloud-sync/handoff`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${paired.accessToken}` },
+    });
+    assert.equal(h2.status, 200);
+    assert.deepEqual(preAuthCalls, [true, false]);
+  } finally {
+    await server.stop();
+    await rm(tempDir, {
+      force: true,
+      maxRetries: 5,
+      recursive: true,
+      retryDelay: 50,
+    });
+  }
+});
+
+test("createCompanionRuntimeBridge forwards getComputerCloudStatus and requestCloudSyncHandoff and strips rich-card previews", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "teyrin-companion-bridge-fwd-"));
+  const nowMs = Date.UTC(2026, 11, 30, 12, 30, 0);
+  const auth = await CompanionAuthStoreV1.create({
+    vaultPath: join(tempDir, "devices.enc"),
+    encrypt: (buf) => buf,
+    decrypt: (buf) => buf,
+    now: () => new Date(nowMs),
+  });
+  let receivedPreAuth: boolean | undefined;
+  const bridge = createCompanionRuntimeBridge({
+    approvalBroker: new ApprovalBrokerV1(),
+    getFounderRuntime: () =>
+      ({
+        codeState: () => ({ activeWorkspaceId: null, workspaces: [] }),
+        getActiveProjectId: () => "workspace_root",
+        getConversations: () => [],
+        getProviderState: async () => ({ configured: false, profiles: [] }),
+        getScheduleRunLogs: () => [],
+        listLocalClis: async () => [],
+        listSidebarConversations: () => [],
+        projectCatalogue: () => ({ projects: [] }),
+      }) as never,
+    getScheduledTaskRuntime: () => ({ list: () => [] }) as never,
+    getWorkspaceRuntime: () =>
+      ({
+        projectCatalogue: () => ({ projects: [], revision: 1 }),
+      }) as never,
+    startChat: async () => {
+      throw new Error("unused");
+    },
+    cancelChat: () => false,
+    getComputerCloudStatus: async () => ({
+      hasPaidPlan: true,
+      planId: "professional",
+      planName: "Plus",
+      syncEnabled: true,
+    }),
+    requestCloudSyncHandoff: async (_deviceName, options) => {
+      receivedPreAuth = options?.preAuthorized;
+      return {
+        planId: "professional",
+        planName: "Plus",
+        syncEnabled: true,
+        syncProviderKeys: false,
+      };
+    },
+  });
+  const server = await CompanionServerV1.create({
+    auth,
+    bridge,
+    port: 0,
+    now: () => new Date(nowMs),
+  });
+  const port = await server.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const pairing = auth.issuePairingSession(
+      "https://teyrin-host.example.ts.net",
+      "Mac mini",
+      undefined,
+      { includeCloudHandoff: true },
+    );
+    const pairRes = await fetch(`${baseUrl}/api/v1/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pairingCode: pairing.payload.pairingCode,
+        deviceName: "Pixel",
+        platform: "android",
+        appVersion: "1.5.15",
+      }),
+    });
+    const paired = (await pairRes.json()) as { accessToken: string };
+    const bootRes = await fetch(`${baseUrl}/api/v1/bootstrap`, {
+      headers: { Authorization: `Bearer ${paired.accessToken}` },
+    });
+    const bootText = await bootRes.text();
+    assert.equal(bootRes.status, 200, bootText);
+    const boot = JSON.parse(bootText) as {
+      computerCloudStatus?: { planName?: string; syncEnabled?: boolean };
+    };
+    assert.equal(boot.computerCloudStatus?.planName, "Plus");
+    assert.equal(boot.computerCloudStatus?.syncEnabled, true);
+
+    const handoffRes = await fetch(`${baseUrl}/api/v1/cloud-sync/handoff`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${paired.accessToken}` },
+    });
+    assert.equal(handoffRes.status, 200);
+    assert.equal(receivedPreAuth, true);
+
+    // Review Finding 3: copied pairing links MUST NEVER pre-authorise recovery key handoff.
+    receivedPreAuth = undefined;
+    const linkPairing = auth.issuePairingSession(
+      "https://teyrin-host.example.ts.net",
+      "Mac mini",
+      undefined,
+      { asLink: true, includeCloudHandoff: true },
+    );
+    const linkPairRes = await fetch(`${baseUrl}/api/v1/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pairingCode: linkPairing.payload.pairingCode,
+        deviceName: "Second Phone",
+        platform: "android",
+        appVersion: "1.5.15",
+      }),
+    });
+    const linkPaired = (await linkPairRes.json()) as {
+      accessToken: string;
+      cloudHandoffReady?: boolean;
+    };
+    assert.equal(linkPaired.cloudHandoffReady, undefined);
+    const linkHandoffRes = await fetch(`${baseUrl}/api/v1/cloud-sync/handoff`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${linkPaired.accessToken}` },
+    });
+    assert.equal(linkHandoffRes.status, 200);
+    assert.equal(receivedPreAuth, false);
+  } finally {
+    await server.stop();
+    await rm(tempDir, {
+      force: true,
+      maxRetries: 5,
+      recursive: true,
+      retryDelay: 50,
+    });
+  }
+
+  const weatherSummary = toCompanionConversationSummary({
+    id: "c_weather",
+    title: "Weather",
+    updatedAt: "2026-12-30T12:00:00.000Z",
+    pinned: false,
+    runs: [],
+    messages: [
+      {
+        id: "m1",
+        role: "assistant",
+        content:
+          '```teyrin-weather\n{"location":"Northumberland, UK"}\n```\nCool and breezy today [[cite:web_1]].',
+      },
+    ],
+  });
+  assert.equal(weatherSummary.preview, "Cool and breezy today .");
+
+  const cardOnlySummary = toCompanionConversationSummary({
+    id: "c_weather_only",
+    title: "Weather only",
+    updatedAt: "2026-12-30T12:00:00.000Z",
+    pinned: false,
+    runs: [],
+    messages: [
+      {
+        id: "m1",
+        role: "assistant",
+        content: 'teyrin-weather {"location":"Northumberland, UK"}',
+      },
+    ],
+  });
+  assert.equal(cardOnlySummary.preview, "Weather forecast");
 });

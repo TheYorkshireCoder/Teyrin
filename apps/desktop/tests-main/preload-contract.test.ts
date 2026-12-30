@@ -732,6 +732,11 @@ test("Track 1 Goal Engine: Run-until-complete & Pause/Resume/Stop IPC contracts 
       "teyrin:cloud-sync:pause-previous-briefings",
       "workspace.configure",
     ],
+    [
+      "acknowledgeRecoveryKey",
+      "teyrin:cloud-sync:acknowledge-recovery-key",
+      "workspace.configure",
+    ],
   ] as const) {
     assert.match(preloadSource, new RegExp(`${methodName}:`));
     assert.match(preloadSource, new RegExp(channelName));

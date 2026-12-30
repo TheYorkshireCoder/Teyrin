@@ -153,6 +153,94 @@ class MarkdownParserTest {
     }
 
     @Test
+    fun `bare HTML br tags become newlines while inline code and unsafe HTML stay literal`() {
+        for (tag in listOf("<br>", "<br/>", "<br />", "<BR />")) {
+            val annotated = inline("Café pizza.$tag New Garden Tap")
+            assertEquals("Café pizza.\nNew Garden Tap", annotated.text)
+        }
+        val inCode = inline("Use `<br>` for breaks.")
+        assertEquals("Use <br> for breaks.", inCode.text)
+        assertFalse(inCode.text.contains('\n'))
+
+        for (unsafe in listOf("<script>alert(1)</script>", "<br onclick=\"x\">")) {
+            val annotated = inline("Safe $unsafe text")
+            assertEquals("Safe $unsafe text", annotated.text)
+        }
+    }
+
+    @Test
+    fun `streaming text smoother glides smoothly and snaps tags and rich cards atomically`() {
+        val burst = "a".repeat(300)
+        val afterOneFrame = advanceSmoothedStreamLength(0, burst, 16L)
+        assertTrue("Expected incremental step, got $afterOneFrame", afterOneFrame in 10..60)
+        assertTrue(afterOneFrame < burst.length)
+
+        // Never splits a UTF-16 surrogate pair.
+        val emoji = "Hi 😀 there"
+        for (cur in 0 until emoji.length) {
+            val next = advanceSmoothedStreamLength(cur, emoji, 16L)
+            if (next in 1 until emoji.length) {
+                assertFalse("Split surrogate at $next", Character.isHighSurrogate(emoji[next - 1]))
+            }
+        }
+
+        // Complete citation tag reveals atomically.
+        val cited = "Open today [[cite:web_12345]] until 4pm."
+        val snapCite = advanceSmoothedStreamLength(0, cited, 16L)
+        if (snapCite > cited.indexOf("[[cite:")) {
+            assertTrue("Must jump past closing ]], got $snapCite", snapCite >= cited.indexOf("]]") + 2)
+        }
+
+        // Incomplete trailing citation tag holds before [[cite:.
+        val partialCite = "Open today [[cite:web_12"
+        val held = advanceSmoothedStreamLength(10, partialCite, 50L)
+        assertEquals(partialCite.indexOf("[["), held)
+
+        // Complete rich-card fence reveals atomically.
+        val withCard = "Intro.\n```teyrin-weather\n{\"location\":\"Gateshead\"}\n```\nAfter."
+        val cardStart = withCard.indexOf("```teyrin-weather")
+        val cardEnd = withCard.indexOf("```\n") + 4
+        val stepped = advanceSmoothedStreamLength(cardStart, withCard, 16L)
+        assertEquals(cardEnd, stepped)
+    }
+
+    @Test
+    fun `width-aware tables keep short three-column quote tables side-by-side and right-align amounts`() {
+        assertFalse(
+            shouldStackTableForWidth(
+                naturalWidthsDp = listOf(60f, 70f, 65f),
+                availableWidthDp = 320f,
+                gapDp = 14f,
+                maxCellChars = 8,
+            ),
+        )
+        assertTrue(
+            shouldStackTableForWidth(
+                naturalWidthsDp = listOf(120f, 180f, 140f),
+                availableWidthDp = 320f,
+                gapDp = 14f,
+                maxCellChars = 24,
+            ),
+        )
+        assertTrue(
+            shouldStackTableForWidth(
+                naturalWidthsDp = listOf(60f, 70f, 65f),
+                availableWidthDp = 320f,
+                gapDp = 14f,
+                maxCellChars = 60,
+            ),
+        )
+        val rows = listOf(
+            listOf("B", "£995", "Best"),
+            listOf("A", "£1,008", "+£13"),
+            listOf("C", "£1,010", "+£15"),
+        )
+        assertFalse(isRightAlignedTableColumn(rows, 0))
+        assertTrue(isRightAlignedTableColumn(rows, 1))
+        assertTrue(isRightAlignedTableColumn(rows, 2))
+    }
+
+    @Test
     fun `numbered lists keep their numbers across blank lines and nesting`() {
         val list = parseMarkdownBlocks("1. One\n   - detail\n\n2. Two\n\n3. Three").single() as MarkdownBlock.BulletList
         assertEquals(listOf("One", "detail", "Two", "Three"), list.items)

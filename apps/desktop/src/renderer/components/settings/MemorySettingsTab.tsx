@@ -303,6 +303,20 @@ export function MemorySettingsTab({
     }
   }
 
+  async function handleRespondCrossProjectPrompt(enable: boolean) {
+    const responder =
+      api?.respondCrossProjectPrompt ??
+      window.teyrin?.memoryRespondCrossProjectPrompt;
+    if (!responder && !api?.setCrossProjectRecall) return;
+    await runAction(
+      () =>
+        responder ? responder({ enable }) : api!.setCrossProjectRecall(enable),
+      enable
+        ? "Teyrin can look back at chats in every project."
+        : "Teyrin only looks back at chats in the same project.",
+    );
+  }
+
   async function handleDismissAllCandidates() {
     if (!api) return;
     const rawCandidates = (state?.items ?? []).filter(
@@ -469,6 +483,44 @@ export function MemorySettingsTab({
 
   return (
     <div className="settings-stack memory-studio">
+      {state?.crossProjectRecallPromptPending && (
+        <section
+          aria-label="Search past chats across all projects?"
+          className="state-card memory-cross-project-prompt"
+          data-testid="cross-project-recall-banner"
+          role="region"
+        >
+          <div className="memory-cross-project-prompt__copy">
+            <strong>Search past chats across all projects?</strong>
+            <p className="route-copy">
+              Let Teyrin find relevant facts and decisions from chats in your
+              other projects when you ask. Private, Incognito and Google
+              Workspace isolated chats are always excluded.
+            </p>
+          </div>
+          <div className="memory-cross-project-prompt__actions">
+            <button
+              className="primary-button"
+              data-testid="cross-project-prompt-turn-on"
+              disabled={busy}
+              onClick={() => void handleRespondCrossProjectPrompt(true)}
+              type="button"
+            >
+              Turn on
+            </button>
+            <button
+              className="secondary-button"
+              data-testid="cross-project-prompt-keep-separate"
+              disabled={busy}
+              onClick={() => void handleRespondCrossProjectPrompt(false)}
+              type="button"
+            >
+              Keep separate
+            </button>
+          </div>
+        </section>
+      )}
+
       <MemoryStatusHeader
         busy={busy}
         conflictCount={conflictGroups.length}

@@ -1,0 +1,181 @@
+{
+  "schemaVersion": 1,
+  "description": "35 everyday messages with the replies a small signed-in model really gave to Teyrin's memory extraction prompt on 2026-12-30. Used to test the whole saving flow without a live model.",
+  "cases": [
+    {
+      "message": "I live in Hexham",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You live in Hexham.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable home location stated by the user; not sensitive per the home town rule.\"}]}"
+    },
+    {
+      "message": "I'm vegetarian",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You are vegetarian.\",\"category\":\"preference\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"User stated a dietary preference (vegetarian), which is explicitly non-sensitive per the rules and is a durable fact.\"}]}"
+    },
+    {
+      "message": "My name is Sam",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"Your name is Sam.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"User stated their name, a durable personal fact that is not sensitive.\"}]}"
+    },
+    {
+      "message": "I have two daughters, Ava and Nell",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You have two daughters.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Family member fact stated by the user.\"},{\"action\":\"ADD\",\"text\":\"Your daughter Ava is one of your two daughters.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Family member name stated by the user.\"},{\"action\":\"ADD\",\"text\":\"Your daughter Nell is one of your two daughters.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Family member name stated by the user.\"}]}"
+    },
+    {
+      "message": "We've got a dog called Biscuit",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You have a dog called Biscuit.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable personal fact about a pet, not sensitive.\"}]}"
+    },
+    {
+      "message": "My wife is called Jo",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"Your wife is called Jo.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable family relationship stated by the user; not sensitive.\"}]}"
+    },
+    {
+      "message": "My daughter is allergic to nuts",
+      "expected": "asked",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"Your daughter is allergic to nuts.\",\"category\":\"fact\",\"sensitive\":true,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable health fact about the user's daughter (allergy), so it is marked sensitive.\"}]}"
+    },
+    {
+      "message": "I'm allergic to penicillin",
+      "expected": "asked",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You are allergic to penicillin.\",\"category\":\"fact\",\"sensitive\":true,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable health fact (allergy) stated by the user; marked sensitive because allergies are health information.\"}]}"
+    },
+    {
+      "message": "I drive a Tesla Model Y",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You drive a Tesla Model Y.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable personal fact about the user's car, not sensitive.\"}]}"
+    },
+    {
+      "message": "I've just started a new job at Nissan",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You have recently started a new job at Nissan.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Employer and job change are ordinary, durable facts about the user's work.\"}]}"
+    },
+    {
+      "message": "I work as a site manager",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You work as a site manager.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Stated job title; an ordinary employment fact with no existing memory to reconcile against.\"}]}"
+    },
+    {
+      "message": "I don't like spicy food",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You don't like spicy food.\",\"category\":\"preference\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable food preference stated by the user; not sensitive.\"}]}"
+    },
+    {
+      "message": "I hate long answers",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You dislike long answers.\",\"category\":\"preference\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable stylistic preference about how the user wants responses written.\"}]}"
+    },
+    {
+      "message": "I've got a Mac mini M4",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You have a Mac mini M4.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable fact about the user's personal device, not sensitive.\"}]}"
+    },
+    {
+      "message": "We're going to Alnwick next week for a few days",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You are going to Alnwick next week for a few days.\",\"category\":\"open_item\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"expiresAt\":\"2027-01-10\",\"validTo\":\"2027-01-10\",\"reason\":\"Temporary travel plan with an approximate date (next week, about 2027-01-04 to 2027-01-10); expires after the trip.\"}]}"
+    },
+    {
+      "message": "I'm building an app called Lantern in Swift",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You are building an app called Lantern in Swift.\",\"category\":\"project\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"workspace_private\",\"reason\":\"User stated a durable project detail: an app named Lantern being built in Swift.\"}]}"
+    },
+    {
+      "message": "I always use pnpm, never npm",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You always use pnpm as your package manager, never npm.\",\"category\":\"preference\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable tooling preference stated by the user; not sensitive.\"}]}"
+    },
+    {
+      "message": "Use tabs not spaces",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You prefer tabs over spaces for indentation.\",\"category\":\"preference\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable coding style preference stated by the user.\"}]}"
+    },
+    {
+      "message": "My birthday is 4 May",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"Your birthday is 4 May.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Birthdays are ordinary, non-sensitive personal facts; no existing memories to conflict with.\"}]}"
+    },
+    {
+      "message": "I'm a type 1 diabetic",
+      "expected": "asked",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You are a type 1 diabetic.\",\"category\":\"fact\",\"sensitive\":true,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"User stated a durable health condition. Health data is sensitive.\"}]}"
+    },
+    {
+      "message": "Just so you know I run every Tuesday",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You run every Tuesday.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Recurring weekly activity stated by the user; an ordinary hobby or routine, not sensitive.\"}]}"
+    },
+    {
+      "message": "Can you plan tea? I'm vegan and my son hates mushrooms",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You are vegan.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Dietary fact about the user; vegan is listed as a non-sensitive ordinary fact.\"},{\"action\":\"ADD\",\"text\":\"Your son hates mushrooms.\",\"category\":\"preference\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Food dislike for a family member; ordinary non-sensitive preference.\"}]}"
+    },
+    {
+      "message": "What's a good laptop, I live in Leeds and my budget is £800",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You live in Leeds.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Stated home location, an ordinary fact about the user.\"}]}"
+    },
+    {
+      "message": "I no longer live in Leeds, I'm in York now",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You live in York.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"User states they have moved from Leeds to York; no existing memory to update, so the current home location is added.\"}]}"
+    },
+    {
+      "message": "Actually I'm not vegetarian any more",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"You are no longer vegetarian.\",\"category\":\"preference\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"User states they are no longer vegetarian. No existing memory records this, so it is added as a new dietary fact, not sensitive per the vegetarian classification rule.\"}]}"
+    },
+    {
+      "message": "Remember that the bins go out on Thursday",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"Your bins go out on Thursday.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Recurring household routine stated by the user; not a temporary plan, so no expiry.\"}]}"
+    },
+    {
+      "message": "Please remember my anniversary is 12 June",
+      "expected": "saved",
+      "reply": "{\"operations\":[{\"action\":\"ADD\",\"text\":\"Your anniversary is on 12 June.\",\"category\":\"fact\",\"sensitive\":false,\"messageIndex\":1,\"scopeHint\":\"user_private\",\"reason\":\"Durable personal date the user asked to be remembered; no existing memory covers it.\"}]}"
+    },
+    {
+      "message": "I'm a bit tired today",
+      "expected": "ignored",
+      "reply": "{\"operations\":[]}"
+    },
+    {
+      "message": "I'm a big fan of this idea",
+      "expected": "ignored",
+      "reply": "{\"operations\":[]}"
+    },
+    {
+      "message": "I am from the council and need help writing a letter",
+      "expected": "ignored",
+      "reply": "{\"operations\":[]}"
+    },
+    {
+      "message": "I like the second one",
+      "expected": "ignored",
+      "reply": "{\"operations\":[]}"
+    },
+    {
+      "message": "I use this to open jars",
+      "expected": "ignored",
+      "reply": "{\"operations\":[]}"
+    },
+    {
+      "message": "I prefer the blue one",
+      "expected": "ignored",
+      "reply": "{\"operations\":[]}"
+    },
+    {
+      "message": "I'm working on it",
+      "expected": "ignored",
+      "reply": "{\"operations\":[]}"
+    },
+    {
+      "message": "My job is a nightmare today",
+      "expected": "ignored",
+      "reply": "{\"operations\":[]}"
+    }
+  ]
+}

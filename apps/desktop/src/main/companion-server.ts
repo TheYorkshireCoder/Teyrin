@@ -31,6 +31,7 @@ import type {
   CompanionChatStartRequestV1,
   CompanionChiefOfStaffResponseV1,
   CompanionCodeWorkspacesResponseV1,
+  CompanionComputerCloudStatusV1,
   CompanionConnectionsResponseV1,
   CompanionConversationDetailV1,
   CompanionConversationSummaryV1,
@@ -38,6 +39,15 @@ import type {
   CompanionEventBusV1,
   CompanionIncognitoAttachmentUploadRequestV1,
   CompanionIncognitoAttachmentUploadResponseV1,
+  CompanionMemoryNoticeEventPayloadV1,
+  CompanionMemoryPendingRespondRequestV1,
+  CompanionMemoryPendingRespondResponseV1,
+  CompanionMemorySyncedEventPayloadV1,
+  CompanionMemorySyncPostResponseV1,
+  CompanionMemorySyncRequestV1,
+  CompanionMemorySyncResponseV1,
+  CompanionMemoryUndoRequestV1,
+  CompanionMemoryUndoResponseV1,
   CompanionMissionControlDiffResponseV1,
   CompanionMissionControlDismissResponseV1,
   CompanionMissionControlMergeResponseV1,
@@ -189,7 +199,11 @@ export interface CompanionRuntimeBridgeV1 {
     readonly connectionId: string;
     readonly message?: string;
   }>;
-  requestCloudSyncHandoff?(deviceName: string): Promise<{
+  getComputerCloudStatus?(): Promise<CompanionComputerCloudStatusV1>;
+  requestCloudSyncHandoff?(
+    deviceName: string,
+    options?: { readonly preAuthorized?: boolean },
+  ): Promise<{
     readonly activationCode?: string;
     readonly billingUrl?: string;
     readonly planId?: string;
@@ -235,6 +249,16 @@ export interface CompanionRuntimeBridgeV1 {
   ): Promise<CompanionMissionControlDismissResponseV1>;
   getChiefOfStaff?(): Promise<CompanionChiefOfStaffResponseV1>;
   runChiefOfStaffBrief?(): Promise<CompanionChiefOfStaffResponseV1>;
+  syncMemoriesGet?(since?: string): Promise<CompanionMemorySyncResponseV1>;
+  syncMemoriesPost?(
+    request: CompanionMemorySyncRequestV1,
+  ): Promise<CompanionMemorySyncPostResponseV1>;
+  undoMemory?(
+    request: CompanionMemoryUndoRequestV1,
+  ): Promise<CompanionMemoryUndoResponseV1>;
+  respondPendingMemory?(
+    request: CompanionMemoryPendingRespondRequestV1,
+  ): Promise<CompanionMemoryPendingRespondResponseV1>;
   approveChiefOfStaffProposal?(
     proposalId: string,
     context: { readonly deviceId: string },
@@ -432,6 +456,7 @@ export class CompanionServerV1 {
   readonly #now: () => Date;
   readonly #pingIntervalMs: number;
   readonly #port: number;
+  readonly #preAuthorizedHandoffByDevice = new Map<string, number>();
   readonly #protocol: typeof CompanionProtocolModule;
   readonly #tokenExpiryByDevice = new Map<string, number>();
   readonly #tokenTtlMs: number;
@@ -749,6 +774,7 @@ export class CompanionServerV1 {
   }
 
   public disconnectDevice(deviceId: string): void {
+    this.#preAuthorizedHandoffByDevice.delete(deviceId);
     this.#bridge.purgeIncognitoDevice?.(deviceId);
     this.#bridge.purgeBuildReleaseDevice?.(deviceId);
     const group = this.#clientsByDevice.get(deviceId);
@@ -791,6 +817,12 @@ export class CompanionServerV1 {
     this.#bus.publish("safety.bypass_permissions_changed", { enabled });
   }
 
+  public publishCloudStatusChanged(
+    status: CompanionComputerCloudStatusV1,
+  ): void {
+    this.#bus.publish("cloud_status.changed", { ...status });
+  }
+
   public publishBriefingCompleted(briefing: CompanionBriefingSummaryV1): void {
     this.#bus.publish("briefing.completed", { ...briefing });
   }
@@ -814,6 +846,18 @@ export class CompanionServerV1 {
     readonly latestItemId?: string;
   }): void {
     this.#bus.publish("proactive.inbox_changed", payload);
+  }
+
+  public publishMemorySynced(
+    payload: CompanionMemorySyncedEventPayloadV1,
+  ): void {
+    this.#bus.publish("memory.synced", { ...payload });
+  }
+
+  public publishMemoryNotice(
+    payload: CompanionMemoryNoticeEventPayloadV1,
+  ): void {
+    this.#bus.publish("memory.notice", { ...payload });
   }
 
   /**
@@ -1002,6 +1046,12 @@ export class CompanionServerV1 {
           expiresAt: expiresAtIso,
         });
         this.#tokenExpiryByDevice.set(paired.deviceId, expiresAtMs);
+        if (paired.cloudHandoffReady === true) {
+          this.#preAuthorizedHandoffByDevice.set(
+            paired.deviceId,
+            this.#now().getTime() + 2 * 60_000,
+          );
+        }
         sendJson(res, 200, {
           ...paired,
           expiresAt: expiresAtIso,
@@ -1048,6 +1098,7 @@ export class CompanionServerV1 {
           projectsState,
           briefings,
           codeWorkspacesState,
+          computerCloudStatus,
         ] = await Promise.all([
           this.#bridge.listModels(),
           this.#bridge.listConversations(),
@@ -1055,6 +1106,9 @@ export class CompanionServerV1 {
           this.#bridge.listBriefings(),
           this.#bridge.listCodeWorkspaces
             ? this.#bridge.listCodeWorkspaces({ deviceId: device.deviceId })
+            : Promise.resolve(undefined),
+          this.#bridge.getComputerCloudStatus
+            ? this.#bridge.getComputerCloudStatus().catch(() => undefined)
             : Promise.resolve(undefined),
         ]);
         const codeWorkspaces =
@@ -1082,6 +1136,7 @@ export class CompanionServerV1 {
             automationsV1:
               typeof this.#bridge.setAutomationEnabled === "function",
           },
+          ...(computerCloudStatus ? { computerCloudStatus } : {}),
           latestSeq: this.#bus.latestSeq,
           models,
           conversations,
@@ -1820,11 +1875,23 @@ export class CompanionServerV1 {
           });
           return;
         }
+        const expiresAtHandoff = this.#preAuthorizedHandoffByDevice.get(
+          device.deviceId,
+        );
+        let preAuthorized = false;
+        if (expiresAtHandoff !== undefined) {
+          this.#preAuthorizedHandoffByDevice.delete(device.deviceId);
+          if (this.#now().getTime() <= expiresAtHandoff) {
+            preAuthorized = true;
+          }
+        }
         res.setHeader("Cache-Control", "no-store");
         sendJson(
           res,
           200,
-          await this.#bridge.requestCloudSyncHandoff(device.deviceName),
+          await this.#bridge.requestCloudSyncHandoff(device.deviceName, {
+            preAuthorized,
+          }),
         );
         return;
       }
@@ -1968,6 +2035,90 @@ export class CompanionServerV1 {
           actor,
         );
         sendJson(res, 200, { snoozed: true, auditActor: actor, item });
+        return;
+      }
+
+      if (
+        method === "GET" &&
+        (path === "/api/v1/memories/sync" || path === "/v1/memories/sync")
+      ) {
+        if (!this.#bridge.syncMemoriesGet) {
+          sendJson(res, 503, { error: "Memory sync is unavailable." });
+          return;
+        }
+        const since =
+          new URL(req.url ?? path, "http://127.0.0.1").searchParams.get(
+            "since",
+          ) ?? undefined;
+        sendJson(res, 200, await this.#bridge.syncMemoriesGet(since));
+        return;
+      }
+
+      if (
+        method === "POST" &&
+        (path === "/api/v1/memories/sync" || path === "/v1/memories/sync")
+      ) {
+        if (!this.#bridge.syncMemoriesPost) {
+          sendJson(res, 503, { error: "Memory sync is unavailable." });
+          return;
+        }
+        const body = this.#protocol.validateMemorySyncRequest(
+          await readJsonBody(req, 2 * 1024 * 1024),
+        );
+        const result = await this.#bridge.syncMemoriesPost(body);
+        this.publishMemorySynced({
+          type: "memory.synced",
+          serverTime: result.serverTime,
+          changedIds: result.items.map((item) => item.recordId),
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (
+        method === "POST" &&
+        (path === "/api/v1/memories/undo" || path === "/v1/memories/undo")
+      ) {
+        if (!this.#bridge.undoMemory) {
+          sendJson(res, 503, { error: "Memory undo is unavailable." });
+          return;
+        }
+        const body = this.#protocol.validateMemoryUndoRequest(
+          await readJsonBody(req, 32 * 1024),
+        );
+        const result = await this.#bridge.undoMemory(body);
+        this.publishMemorySynced({
+          type: "memory.synced",
+          serverTime: new Date(this.#now()).toISOString(),
+          changedIds: [result.deletedId, ...result.restoredIds],
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (
+        method === "POST" &&
+        (path === "/api/v1/memories/pending/respond" ||
+          path === "/v1/memories/pending/respond")
+      ) {
+        if (!this.#bridge.respondPendingMemory) {
+          sendJson(res, 503, {
+            error: "Pending memory response is unavailable.",
+          });
+          return;
+        }
+        const body = this.#protocol.validateMemoryPendingRespondRequest(
+          await readJsonBody(req, 32 * 1024),
+        );
+        const result = await this.#bridge.respondPendingMemory(body);
+        if (result.recordId) {
+          this.publishMemorySynced({
+            type: "memory.synced",
+            serverTime: new Date(this.#now()).toISOString(),
+            changedIds: [result.recordId],
+          });
+        }
+        sendJson(res, 200, result);
         return;
       }
 

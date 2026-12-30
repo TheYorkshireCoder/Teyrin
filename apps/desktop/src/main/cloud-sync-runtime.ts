@@ -500,6 +500,8 @@ export interface CloudSyncStatusViewV1 {
     readonly projects: number;
     readonly skills: number;
   };
+  /** True when the owner turned Cloud Sync off or deleted cloud data on this computer. */
+  readonly manuallyDisabled?: boolean;
   readonly oldestRestorePointAt?: string;
   /** True ONLY when another device has actually joined/synced with this vault (or unverified probe failure). */
   readonly ownerScopeShared: boolean;
@@ -509,6 +511,8 @@ export interface CloudSyncStatusViewV1 {
   readonly phoneWakeAlerts: boolean;
   readonly planId?: CloudSyncPaidLicenceV1["planId"];
   readonly planName?: string;
+  /** True when Cloud Sync was turned on automatically and the owner has not yet saved/dismissed the recovery key reminder. */
+  readonly recoveryKeyBackupPending?: boolean;
   readonly schemaVersion: 1;
   readonly serviceUrl?: string;
   readonly skippedItems: readonly CloudSyncSkippedItemV1[];
@@ -573,6 +577,7 @@ interface CloudSyncSavedV1 {
   readonly lastSoloVaultEnvelopeCount?: number;
   readonly lastSyncedAt?: string;
   readonly leftBehindVaultSummary?: CloudSyncLeftBehindVaultSummaryV1;
+  readonly manuallyDisabled?: boolean;
   readonly oldestRestorePointAt?: string;
   readonly ownerScopeShared?: boolean;
   readonly ownerScopeSharedUnverified?: boolean;
@@ -585,6 +590,7 @@ interface CloudSyncSavedV1 {
   readonly pushedDigests: Record<string, string>;
   readonly recordRevisions: Record<string, number>;
   readonly recoveryKey?: string;
+  readonly recoveryKeyBackupPending?: boolean;
   readonly schemaVersion: 1;
   readonly skippedItems?: readonly CloudSyncSkippedItemV1[];
   readonly syncDeletions?: boolean;
@@ -1675,158 +1681,304 @@ export class CloudSyncRuntime {
     readonly status: CloudSyncStatusViewV1;
     readonly syncResult: CloudSyncRunResultV1;
   }> {
+    return this.#inTurn(() => this.#setupNewVaultUnlocked(options));
+  }
+
+  /**
+   * Automatically creates a new encrypted sync vault on first paid activation
+   * when this computer has never opted out and no other active device exists
+   * for the subscription on the sync server. Fail-soft: never throws to callers.
+   */
+  public autoSetupOnFirstSubscription(): Promise<{
+    readonly autoEnabled: boolean;
+    readonly status: CloudSyncStatusViewV1;
+  }> {
     return this.#inTurn(async () => {
       const loaded = await this.#load();
-      const channel = this.#requireChannel();
-      const paid = await this.#requirePaidLicence();
+      if (!this.#options.channel) {
+        return { autoEnabled: false, status: await this.#buildStatus(loaded) };
+      }
+      const paid = await this.#options.getPaidLicence().catch(() => undefined);
+      if (!paid) {
+        return { autoEnabled: false, status: await this.#buildStatus(loaded) };
+      }
+      if (loaded.enabled && loaded.recoveryKey) {
+        return { autoEnabled: false, status: await this.#buildStatus(loaded) };
+      }
+      if (
+        loaded.manuallyDisabled === true ||
+        Boolean(loaded.pendingSetupRecoveryKey?.trim())
+      ) {
+        return { autoEnabled: false, status: await this.#buildStatus(loaded) };
+      }
       const verified = await this.#verifyVaultMembershipBeforeSwitch(loaded);
-      const existing = verified.saved;
-      const effectiveShared =
-        existing.ownerScopeShared === true || verified.effectiveShared;
-
-      // Finding 2: Persist a newly generated recovery key encrypted inside
-      // `cloud-sync.enc` as `pendingSetupRecoveryKey` BEFORE calling
-      // `/v1/cloud-owner/migrate` or pushing the first sync record. If setup
-      // is interrupted at any step and retried, resume with that exact same
-      // key instead of abandoning already-migrated connectors under a lost key.
-      let recoveryKey: string | undefined;
-      let keys: CloudSyncModule.DerivedSyncKeysV1 | undefined;
-      if (existing.pendingSetupRecoveryKey) {
-        try {
-          const candidate = normalizeRecoveryKeyInput(
-            existing.pendingSetupRecoveryKey,
-          );
-          keys = this.#cloudSync.deriveSyncKeys(candidate);
-          recoveryKey = candidate;
-        } catch {
-          recoveryKey = undefined;
-          keys = undefined;
-        }
+      if (
+        verified.saved.ownerScopeShared === true ||
+        verified.effectiveShared ||
+        verified.unverifiedProbeFailure
+      ) {
+        return {
+          autoEnabled: false,
+          status: await this.#buildStatus(verified.saved),
+        };
       }
-      if (!recoveryKey || !keys) {
-        recoveryKey = this.#cloudSync.generateSyncRecoveryKey();
-        keys = this.#cloudSync.deriveSyncKeys(recoveryKey);
-        await this.#save({
-          ...existing,
-          pendingSetupRecoveryKey: recoveryKey,
-        });
-      }
-      const targetOwnerId = deriveCloudOwnerId(recoveryKey);
-
-      // Finding 1, 2 & 4: Migrate existing connectors/briefings ONLY when solo
-      // ownership is confirmed, unless the caller explicitly passed
-      // `migrateSharedConnectors: true`.
-      const migration = await this.#migrateOwnerBeforeSwitch(
-        existing,
-        targetOwnerId,
-        channel,
+      const hasOtherActiveDevice = await this.#hasOtherActiveRemoteDevice(
+        this.#options.channel,
         paid,
-        {
-          ...(options?.migrateSharedConnectors !== undefined
-            ? { migrateSharedConnectors: options.migrateSharedConnectors }
-            : {}),
-          soloOwnershipConfirmed: verified.soloOwnershipConfirmed,
-        },
       );
-
-      const client = new this.#cloudSync.SyncClientV1({
-        baseUrl: channel.serviceUrl,
-        deviceName: this.#deviceName,
-        ...(this.#options.fetcher ? { fetcher: this.#options.fetcher } : {}),
-        keys,
-        licenceToken: paid.token,
-        platform: this.#platform,
-      });
-
-      // Push an encrypted vault manifest AND this device's encrypted membership
-      // record so other computers can verify both that the vault exists and who
-      // has joined it (even before any chats exist).
-      const nowIso = new Date(this.#now()).toISOString();
-      const manifestPayload = { createdAt: nowIso, version: 1 };
-      const memberId = vaultMemberRecordId(paid.deviceId);
-      const memberPayload = { joinedAt: nowIso, version: 1 };
-      await client.push([
-        {
-          id: VAULT_MANIFEST_RECORD_ID,
-          kind: "vault_manifest",
-          payload: manifestPayload,
-          revision: 1,
-          updatedAt: nowIso,
-        },
-        {
-          id: memberId,
-          kind: "vault_manifest",
-          payload: memberPayload,
-          revision: 1,
-          updatedAt: nowIso,
-        },
-      ]);
-
-      const existingOwnerId = this.#resolveExistingOwnerId(existing);
-      const declinedSharedMigration =
-        effectiveShared &&
-        options?.migrateSharedConnectors !== true &&
-        Boolean(existingOwnerId && existingOwnerId !== targetOwnerId);
-      const leftBehindVaultSummary =
-        declinedSharedMigration && existingOwnerId
-          ? await this.#inspectLeftBehindVault(
-              existingOwnerId,
-              channel,
-              paid,
-              existing,
-            )
-          : undefined;
-      const keepPromotedConnectors =
-        migration.migrated ||
-        !effectiveShared ||
-        existingOwnerId === targetOwnerId;
-
-      const initial: CloudSyncSavedV1 = {
-        activeOwnerId: targetOwnerId,
-        ...(existing.conversationTaint
-          ? { conversationTaint: existing.conversationTaint }
-          : {}),
-        cursor: 0,
-        enabled: true,
-        lastNamespaceId: keys.namespaceId,
-        ...(leftBehindVaultSummary ? { leftBehindVaultSummary } : {}),
-        // Finding 2: A brand-new vault starts unshared (`false`) until another
-        // device actually joins!
-        ownerScopeShared: false,
-        ...(existing.ownerSecret ? { ownerSecret: existing.ownerSecret } : {}),
-        // Clear pendingSetupRecoveryKey ONLY after #syncUnlocked completes.
-        pendingSetupRecoveryKey: recoveryKey,
-        phoneWakeAlerts: true,
-        ...(declinedSharedMigration && existingOwnerId
-          ? { previousSharedOwnerId: existingOwnerId }
-          : {}),
-        projectIdMap: {},
-        ...(keepPromotedConnectors && existing.promotedConnectors
-          ? { promotedConnectors: existing.promotedConnectors }
-          : {}),
-        pushedDigests: {
-          [`vault_manifest:${VAULT_MANIFEST_RECORD_ID}`]:
-            digestPayload(manifestPayload),
-          [`vault_manifest:${memberId}`]: digestPayload(memberPayload),
-        },
-        recordRevisions: {
-          [`vault_manifest:${VAULT_MANIFEST_RECORD_ID}`]: 1,
-          [`vault_manifest:${memberId}`]: 1,
-        },
-        recoveryKey,
-        schemaVersion: 1,
-        syncDeletions: true,
-        syncedProjects: {},
-      };
-      await this.#save(initial);
-      this.#tokenVault.invalidateAll();
-      const syncResult = await this.#syncUnlocked(initial);
-      return {
-        recoveryKey,
-        status: syncResult.status,
-        syncResult,
-      };
+      if (hasOtherActiveDevice) {
+        return {
+          autoEnabled: false,
+          status: await this.#buildStatus(verified.saved),
+        };
+      }
+      try {
+        const result = await this.#setupNewVaultUnlocked({
+          markRecoveryKeyBackupPending: true,
+        });
+        return { autoEnabled: true, status: result.status };
+      } catch {
+        const latest = await this.#load();
+        return { autoEnabled: false, status: await this.#buildStatus(latest) };
+      }
     });
+  }
+
+  public acknowledgeRecoveryKeyBackup(): Promise<CloudSyncStatusViewV1> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      if (!saved.recoveryKeyBackupPending) {
+        return this.#buildStatus(saved);
+      }
+      const next: CloudSyncSavedV1 = {
+        ...saved,
+        recoveryKeyBackupPending: false,
+      };
+      await this.#save(next);
+      return this.#buildStatus(next);
+    });
+  }
+
+  async #hasOtherActiveRemoteDevice(
+    channel: SyncChannelV1,
+    paid: CloudSyncPaidLicenceV1,
+  ): Promise<boolean> {
+    const controller = new AbortController();
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const timeoutSentinel = Symbol("auto_setup_devices_timeout");
+    try {
+      const fetcher = this.#options.fetcher ?? fetch;
+      const fetchDevices = async () => {
+        const res = await fetcher(`${channel.serviceUrl}/v1/sync/devices`, {
+          headers: {
+            Authorization: `Bearer ${paid.token}`,
+            "Content-Type": "application/json",
+            "X-Teyrin-Device-Name": this.#deviceName,
+            "X-Teyrin-Platform": this.#platform,
+          },
+          method: "GET",
+          signal: controller.signal,
+        });
+        if (!res.ok) return undefined;
+        return (await res.json()) as {
+          readonly devices?: readonly {
+            readonly deviceId?: unknown;
+            readonly revoked?: unknown;
+          }[];
+        };
+      };
+      const result = await Promise.race([
+        fetchDevices(),
+        new Promise<typeof timeoutSentinel>((resolve) => {
+          timeoutHandle = setTimeout(() => {
+            controller.abort();
+            resolve(timeoutSentinel);
+          }, this.#membershipProbeTimeoutMs);
+          timeoutHandle.unref?.();
+        }),
+      ]);
+      if (
+        result === timeoutSentinel ||
+        !result ||
+        !Array.isArray(result.devices)
+      ) {
+        // Fail closed when the server cannot confirm no other device exists.
+        return true;
+      }
+      return result.devices.some(
+        (device) =>
+          device.revoked !== true &&
+          typeof device.deviceId === "string" &&
+          device.deviceId !== paid.deviceId,
+      );
+    } catch {
+      return true;
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
+  }
+
+  async #setupNewVaultUnlocked(options?: {
+    readonly markRecoveryKeyBackupPending?: boolean;
+    readonly migrateSharedConnectors?: boolean;
+  }): Promise<{
+    readonly recoveryKey: string;
+    readonly status: CloudSyncStatusViewV1;
+    readonly syncResult: CloudSyncRunResultV1;
+  }> {
+    const loaded = await this.#load();
+    const channel = this.#requireChannel();
+    const paid = await this.#requirePaidLicence();
+    const verified = await this.#verifyVaultMembershipBeforeSwitch(loaded);
+    const existing = verified.saved;
+    const effectiveShared =
+      existing.ownerScopeShared === true || verified.effectiveShared;
+
+    // Finding 2: Persist a newly generated recovery key encrypted inside
+    // `cloud-sync.enc` as `pendingSetupRecoveryKey` BEFORE calling
+    // `/v1/cloud-owner/migrate` or pushing the first sync record. If setup
+    // is interrupted at any step and retried, resume with that exact same
+    // key instead of abandoning already-migrated connectors under a lost key.
+    let recoveryKey: string | undefined;
+    let keys: CloudSyncModule.DerivedSyncKeysV1 | undefined;
+    if (existing.pendingSetupRecoveryKey) {
+      try {
+        const candidate = normalizeRecoveryKeyInput(
+          existing.pendingSetupRecoveryKey,
+        );
+        keys = this.#cloudSync.deriveSyncKeys(candidate);
+        recoveryKey = candidate;
+      } catch {
+        recoveryKey = undefined;
+        keys = undefined;
+      }
+    }
+    if (!recoveryKey || !keys) {
+      recoveryKey = this.#cloudSync.generateSyncRecoveryKey();
+      keys = this.#cloudSync.deriveSyncKeys(recoveryKey);
+      await this.#save({
+        ...existing,
+        pendingSetupRecoveryKey: recoveryKey,
+      });
+    }
+    const targetOwnerId = deriveCloudOwnerId(recoveryKey);
+
+    // Finding 1, 2 & 4: Migrate existing connectors/briefings ONLY when solo
+    // ownership is confirmed, unless the caller explicitly passed
+    // `migrateSharedConnectors: true`.
+    const migration = await this.#migrateOwnerBeforeSwitch(
+      existing,
+      targetOwnerId,
+      channel,
+      paid,
+      {
+        ...(options?.migrateSharedConnectors !== undefined
+          ? { migrateSharedConnectors: options.migrateSharedConnectors }
+          : {}),
+        soloOwnershipConfirmed: verified.soloOwnershipConfirmed,
+      },
+    );
+
+    const client = new this.#cloudSync.SyncClientV1({
+      baseUrl: channel.serviceUrl,
+      deviceName: this.#deviceName,
+      ...(this.#options.fetcher ? { fetcher: this.#options.fetcher } : {}),
+      keys,
+      licenceToken: paid.token,
+      platform: this.#platform,
+    });
+
+    // Push an encrypted vault manifest AND this device's encrypted membership
+    // record so other computers can verify both that the vault exists and who
+    // has joined it (even before any chats exist).
+    const nowIso = new Date(this.#now()).toISOString();
+    const manifestPayload = { createdAt: nowIso, version: 1 };
+    const memberId = vaultMemberRecordId(paid.deviceId);
+    const memberPayload = { joinedAt: nowIso, version: 1 };
+    await client.push([
+      {
+        id: VAULT_MANIFEST_RECORD_ID,
+        kind: "vault_manifest",
+        payload: manifestPayload,
+        revision: 1,
+        updatedAt: nowIso,
+      },
+      {
+        id: memberId,
+        kind: "vault_manifest",
+        payload: memberPayload,
+        revision: 1,
+        updatedAt: nowIso,
+      },
+    ]);
+
+    const existingOwnerId = this.#resolveExistingOwnerId(existing);
+    const declinedSharedMigration =
+      effectiveShared &&
+      options?.migrateSharedConnectors !== true &&
+      Boolean(existingOwnerId && existingOwnerId !== targetOwnerId);
+    const leftBehindVaultSummary =
+      declinedSharedMigration && existingOwnerId
+        ? await this.#inspectLeftBehindVault(
+            existingOwnerId,
+            channel,
+            paid,
+            existing,
+          )
+        : undefined;
+    const keepPromotedConnectors =
+      migration.migrated ||
+      !effectiveShared ||
+      existingOwnerId === targetOwnerId;
+
+    const initial: CloudSyncSavedV1 = {
+      activeOwnerId: targetOwnerId,
+      ...(existing.conversationTaint
+        ? { conversationTaint: existing.conversationTaint }
+        : {}),
+      cursor: 0,
+      enabled: true,
+      lastNamespaceId: keys.namespaceId,
+      ...(leftBehindVaultSummary ? { leftBehindVaultSummary } : {}),
+      // Finding 2: A brand-new vault starts unshared (`false`) until another
+      // device actually joins!
+      ownerScopeShared: false,
+      ...(existing.ownerSecret ? { ownerSecret: existing.ownerSecret } : {}),
+      // Clear pendingSetupRecoveryKey ONLY after #syncUnlocked completes.
+      pendingSetupRecoveryKey: recoveryKey,
+      phoneWakeAlerts: true,
+      ...(declinedSharedMigration && existingOwnerId
+        ? { previousSharedOwnerId: existingOwnerId }
+        : {}),
+      projectIdMap: {},
+      ...(keepPromotedConnectors && existing.promotedConnectors
+        ? { promotedConnectors: existing.promotedConnectors }
+        : {}),
+      pushedDigests: {
+        [`vault_manifest:${VAULT_MANIFEST_RECORD_ID}`]:
+          digestPayload(manifestPayload),
+        [`vault_manifest:${memberId}`]: digestPayload(memberPayload),
+      },
+      recordRevisions: {
+        [`vault_manifest:${VAULT_MANIFEST_RECORD_ID}`]: 1,
+        [`vault_manifest:${memberId}`]: 1,
+      },
+      recoveryKey,
+      ...(options?.markRecoveryKeyBackupPending
+        ? { recoveryKeyBackupPending: true }
+        : {}),
+      schemaVersion: 1,
+      syncDeletions: true,
+      syncedProjects: {},
+    };
+    await this.#save(initial);
+    this.#tokenVault.invalidateAll();
+    const syncResult = await this.#syncUnlocked(initial);
+    return {
+      recoveryKey,
+      status: syncResult.status,
+      syncResult,
+    };
   }
 
   public connectExistingVault(
@@ -1979,6 +2131,12 @@ export class CloudSyncRuntime {
       const saved = await this.#load();
       if (!saved.enabled || !saved.recoveryKey) {
         throw new Error("Cloud Sync is not turned on for this computer.");
+      }
+      if (saved.recoveryKeyBackupPending) {
+        await this.#save({
+          ...saved,
+          recoveryKeyBackupPending: false,
+        });
       }
       return { recoveryKey: saved.recoveryKey };
     });
@@ -2439,6 +2597,7 @@ export class CloudSyncRuntime {
         ...(existing.leftBehindVaultSummary
           ? { leftBehindVaultSummary: existing.leftBehindVaultSummary }
           : {}),
+        manuallyDisabled: true,
         // Distinguish confirmed multi-device sharing from temporary probe
         // failure on a bad connection (`ownerScopeSharedUnverified: true`).
         ownerScopeShared: isConfirmedShared,
@@ -2581,6 +2740,7 @@ export class CloudSyncRuntime {
       const cleared: CloudSyncSavedV1 = {
         ...this.#emptySaved(),
         ...(ownerId ? { activeOwnerId: ownerId } : {}),
+        manuallyDisabled: true,
         ...(existing.ownerSecret ? { ownerSecret: existing.ownerSecret } : {}),
       };
       await this.#save(cleared);
@@ -2958,6 +3118,9 @@ export class CloudSyncRuntime {
         pushedDigests,
         recordRevisions,
         ...(saved.recoveryKey ? { recoveryKey: saved.recoveryKey } : {}),
+        ...(saved.recoveryKeyBackupPending === true
+          ? { recoveryKeyBackupPending: true }
+          : {}),
         schemaVersion: 1,
         ...(skippedItems.length > 0 ? { skippedItems } : {}),
         syncDeletions: applyRemoteDeletions,
@@ -3955,6 +4118,7 @@ export class CloudSyncRuntime {
         projects: projectCount,
         skills: skillCount,
       },
+      ...(saved.manuallyDisabled === true ? { manuallyDisabled: true } : {}),
       ...(saved.oldestRestorePointAt
         ? { oldestRestorePointAt: saved.oldestRestorePointAt }
         : {}),
@@ -3966,6 +4130,9 @@ export class CloudSyncRuntime {
         : {}),
       phoneWakeAlerts: saved.phoneWakeAlerts !== false,
       ...(paid ? { planId: paid.planId, planName: paid.planName } : {}),
+      ...(saved.recoveryKeyBackupPending === true
+        ? { recoveryKeyBackupPending: true }
+        : {}),
       schemaVersion: 1,
       ...(this.#options.channel
         ? { serviceUrl: this.#options.channel.serviceUrl }
@@ -4105,6 +4272,10 @@ export class CloudSyncRuntime {
               },
             }
           : {}),
+        ...(parsed["manuallyDisabled"] === true ||
+        (parsed["enabled"] !== true && parsed["manuallyDisabled"] === undefined)
+          ? { manuallyDisabled: true }
+          : {}),
         ...(typeof parsed["oldestRestorePointAt"] === "string"
           ? { oldestRestorePointAt: parsed["oldestRestorePointAt"] }
           : {}),
@@ -4155,6 +4326,9 @@ export class CloudSyncRuntime {
             : {},
         ...(typeof parsed["recoveryKey"] === "string"
           ? { recoveryKey: parsed["recoveryKey"] }
+          : {}),
+        ...(parsed["recoveryKeyBackupPending"] === true
+          ? { recoveryKeyBackupPending: true }
           : {}),
         schemaVersion: 1,
         ...(Array.isArray(parsed["skippedItems"])

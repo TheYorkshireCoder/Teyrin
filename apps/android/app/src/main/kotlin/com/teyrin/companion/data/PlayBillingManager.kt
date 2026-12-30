@@ -26,6 +26,7 @@ data class MobileStorePlanUi(
     val localizedPriceLabel: String? = null,
     val summary: String,
     val features: List<String>,
+    val computersIncluded: Int = 3,
 ) {
     val displayPrice: String get() = localizedPriceLabel ?: fallbackPriceLabel
 }
@@ -81,6 +82,7 @@ object MobileStoreCatalog {
                 "Bring your own API keys + Cloud Web Search",
                 "Unlocks Mac, Windows & Linux via activation code",
             ),
+            computersIncluded = 3,
         ),
         MobileStorePlanUi(
             productId = SKU_PLUS,
@@ -92,21 +94,23 @@ object MobileStoreCatalog {
                 "Included zero-retention Teyrin models with no API keys needed",
                 "Cloud Web Search with verified citations & rich cards",
                 "Opt-in Cloud Connectors with one-tap approvals",
-                "Syncs seamlessly across 2 computers & 2 phones",
+                "Syncs seamlessly across 3 computers & 2 phones",
             ),
+            computersIncluded = 3,
         ),
         MobileStorePlanUi(
             productId = SKU_PRO,
             planId = "pro",
             title = "Pro",
             fallbackPriceLabel = "£34.99 / month",
-            summary = "Higher included model allowance, 1-year backup history & up to 4 computers.",
+            summary = "Higher included model allowance, 1-year backup history & up to 5 computers.",
             features = listOf(
                 "3× Plus model allowance with Priority pacing",
                 "365-day encrypted backup history",
                 "All Cloud Web Search & Cloud Connector capabilities",
-                "Syncs seamlessly across 4 computers & 2 phones",
+                "Syncs seamlessly across 5 computers & 2 phones",
             ),
+            computersIncluded = 5,
         ),
     )
 

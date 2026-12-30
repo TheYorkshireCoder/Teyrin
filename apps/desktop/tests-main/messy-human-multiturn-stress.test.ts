@@ -1754,6 +1754,76 @@ test("Adversarial QA Stress 1: International ambiguous places & Region/Units (GB
   }
 });
 
+test("weather-tools formats negative feels-like and daily ranges with 'to' instead of double hyphens", async () => {
+  const weatherFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("geocoding-api.open-meteo.com")) {
+      return Response.json({
+        results: [
+          {
+            admin1: "England",
+            country: "United Kingdom",
+            latitude: 54.92,
+            longitude: -1.8,
+            name: "Gateshead",
+          },
+        ],
+      });
+    }
+    const hours = Array.from({ length: 48 }, (_, i) => {
+      const day = i < 24 ? "2026-12-30" : "2026-12-31";
+      const hh = String(i % 24).padStart(2, "0");
+      return `${day}T${hh}:00`;
+    });
+    return Response.json({
+      current: {
+        apparent_temperature: -1.8,
+        temperature_2m: 0.4,
+        time: "2026-12-30T12:00",
+        weather_code: 3,
+        wind_speed_10m: 18,
+      },
+      daily: {
+        precipitation_probability_max: [10, 10],
+        temperature_2m_max: [4.0, -1.0],
+        temperature_2m_min: [1.0, -3.0],
+        time: ["2026-12-30", "2026-12-31"],
+        weather_code: [3, 3],
+        wind_speed_10m_max: [20, 24],
+      },
+      hourly: {
+        apparent_temperature: hours.map((_, i) => (i % 2 === 0 ? -2.0 : -1.0)),
+        precipitation_probability: hours.map(() => 10),
+        temperature_2m: hours.map(() => -1.5),
+        time: hours,
+        weather_code: hours.map(() => 3),
+        wind_speed_10m: hours.map((_, i) => (i % 2 === 0 ? 16 : 24)),
+      },
+    });
+  };
+  const [tool] = buildWeatherTools({
+    fetchImplementation: weatherFetch,
+    regionalPreferences: { regionCountry: "GB", unitSystem: "uk" },
+  });
+  const res = await tool!.execute(
+    { day: "tomorrow", location: "Gateshead" },
+    undefined,
+  );
+  assert.equal(res.status, "success");
+  const proseOnly = res.content.split("```teyrin-weather")[0]!;
+  assert.match(proseOnly, /feels like -2°C to -1°C/u);
+  assert.equal(proseOnly.includes("-2°C–-1°C"), false);
+  const cardJson = /```teyrin-weather\n([\s\S]+?)\n```/u.exec(res.content)?.[1];
+  assert.ok(cardJson);
+  const card = JSON.parse(cardJson) as {
+    tempRangeC: string;
+    windSummary: string;
+  };
+  assert.equal(card.tempRangeC, "-3 to -1°C");
+  assert.match(card.windSummary, /feels like -2 to -1°C/u);
+  assert.equal(card.windSummary.includes("-2–-1°C"), false);
+});
+
 test("Adversarial QA Stress 2: Bank holidays, seasonal schedules, closure precedence, last entry, and weather-window intersection", () => {
   const baseInput = {
     attachedImagesCount: 0,
@@ -2265,4 +2335,89 @@ test("everyday opening-tone guidance forbids tool-narration preamble and announc
   ]);
   assert.match(prefetchMsg, /Start straight with the direct answer/iu);
   assert.match(prefetchMsg, /I've got the live weather/iu);
+  assert.match(
+    STRICT_HOUSE_ANSWER_STYLE_SYSTEM_GUIDANCE_V1,
+    /NEVER recommend events whose dates have already passed/iu,
+  );
+  assert.ok(
+    EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1.length < 2_200,
+    `Expected < 2200 chars, got ${EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1.length}`,
+  );
+  assert.match(
+    EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1,
+    /filter out past events before today's date/iu,
+  );
+  assert.match(
+    prefetchMsg,
+    /never recommend events, markets, or seasonal activities that have already ended/iu,
+  );
+});
+
+test("open things-to-do outing prompts classify as everyday_life, trigger public-only prefetch, and keep technical prompts unaffected", async () => {
+  const { classifyPersonalChatContextV1 } =
+    await import("../src/main/founder-runtime-helpers.js");
+  const {
+    formatPrefetchedPublicWebContextMessage,
+    planQuickEverydayPublicPrefetchV1,
+  } = await import("../src/main/everyday-public-prefetch.js");
+
+  assert.equal(
+    classifyPersonalChatContextV1("What is there to do in Hexham"),
+    "everyday_life",
+  );
+  assert.equal(
+    classifyPersonalChatContextV1("What's there to do near Consett?"),
+    "everyday_life",
+  );
+  assert.equal(
+    classifyPersonalChatContextV1("Places to visit in Corbridge"),
+    "everyday_life",
+  );
+  assert.equal(
+    classifyPersonalChatContextV1("Fix the failing TypeScript test in my repo"),
+    "none",
+  );
+
+  const plan = planQuickEverydayPublicPrefetchV1({
+    attachedImagesCount: 0,
+    classification: "internal",
+    codingSessionActive: false,
+    conversationFilesCount: 0,
+    effectiveChatMode: "auto",
+    googleWorkspaceIsolated: false,
+    hasActiveCodeWorkspace: false,
+    hasExtraTools: false,
+    hasSlashExpansion: false,
+    heavyWorkflow: false,
+    isPrivate: false,
+    prompt: "What is there to do in Hexham",
+    reviewOnly: false,
+    scheduledReadOnly: false,
+  });
+  assert.ok(
+    plan,
+    "Expected fast public prefetch for 'What is there to do in Hexham'",
+  );
+  assert.equal(plan.factKind, "recommendations");
+  assert.equal(plan.placeSubject, "Hexham");
+  assert.equal(plan.queries.length, 2);
+  assert.ok(plan.queries.every((q) => /hexham/iu.test(q)));
+  const formatted = formatPrefetchedPublicWebContextMessage(
+    [
+      {
+        query: plan.queries[0]!,
+        results: [
+          {
+            snippet: "Hexham Abbey is open daily 10am to 4pm.",
+            sourceId: "web_hex1",
+            title: "Hexham Abbey",
+            url: "https://www.hexhamabbey.org.uk",
+          },
+        ],
+      },
+    ],
+    { plan },
+  );
+  assert.match(formatted, /Worth noting:/iu);
+  assert.match(formatted, /What I'd do today/iu);
 });

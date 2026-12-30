@@ -1709,6 +1709,46 @@
   flex: none;
 }
 
+.memory-saved-chip__notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.memory-saved-chip__sep {
+  color: var(--teyrin-subtle);
+}
+
+.memory-saved-chip__restored {
+  color: var(--teyrin-muted);
+  font-size: var(--teyrin-text-xs);
+  white-space: nowrap;
+}
+
+.memory-sensitive-card {
+  border-color: var(--teyrin-accent-border);
+  background: var(--teyrin-surface);
+}
+
+.memory-chip-btn--undo {
+  padding: 0 5px;
+  color: var(--teyrin-accent);
+}
+
+.memory-chip-btn--undo:hover:not(:disabled) {
+  background: var(--teyrin-accent-soft);
+  color: var(--teyrin-accent);
+}
+
+.memory-used-row__source {
+  color: var(--teyrin-muted);
+  font-size: var(--teyrin-text-xs);
+}
+
+.memory-used-source-btn {
+  color: var(--teyrin-accent);
+}
+
 .memory-saved-summary {
   align-self: flex-start;
   display: inline-flex;

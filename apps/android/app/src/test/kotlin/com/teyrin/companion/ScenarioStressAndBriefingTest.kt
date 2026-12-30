@@ -1206,5 +1206,7 @@ class ScenarioStressAndBriefingTest {
         assertTrue(systemPrompt.contains("Start straight with the answer"))
         assertTrue(systemPrompt.contains("I've got the live weather"))
         assertTrue(systemPrompt.contains("from your saved memories"))
+        assertTrue(systemPrompt.contains("never recommend events, markets, or activities whose dates already passed before today"))
+        assertTrue(systemPrompt.contains("include today's exact date rather than a bare month name"))
     }
 }

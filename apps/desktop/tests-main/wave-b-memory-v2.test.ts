@@ -215,14 +215,20 @@ test("(a) zero-Ollama local semantic embedder matches 'allergic to peanuts' -> '
             type: "response.started" as const,
           };
           yield {
-            delta: { text: "Try apples or pretzels.", type: "text" as const },
+            delta: {
+              text: "Try apples or pretzels, and nothing with peanuts in.",
+              type: "text" as const,
+            },
             index: 0,
             requestId: request.id,
             type: "response.delta" as const,
           };
           yield {
             content: [
-              { text: "Try apples or pretzels.", type: "text" as const },
+              {
+                text: "Try apples or pretzels, and nothing with peanuts in.",
+                type: "text" as const,
+              },
             ],
             finishReason: "stop" as const,
             model: request.model,
@@ -1027,7 +1033,7 @@ test("Tier 2 & 3 + CLI-only fallback: globalInstructions, non-coding .teyrin/ins
   );
 });
 
-test("(h) memory relevance gating blocks unrelated personal memories on IRA questions, enforces localOnly on cloud routes, and includes concise house answer-style guidance", async (t) => {
+test("(h) Step 2 memory injection enforces localOnly on cloud routes, includes relevance/privacy guidance, and keeps concise house answer-style guidance", async (t) => {
   mockHealthyHostMemory(t);
   await withTempDir(async (dir) => {
     const capturedByProvider: {
@@ -1118,7 +1124,8 @@ test("(h) memory relevance gating blocks unrelated personal memories on IRA ques
       );
       assert.equal(localOnlyRecord?.localOnly, true);
 
-      // 1. Unrelated IRA question on cloud route: must NOT dump town, age, or business notes,
+      // 1. IRA question on cloud route: Step 2 shares active non-localOnly facts
+      //    with the relevance/privacy instruction while keeping localOnly blocked,
       //    and MUST include concise house answer-style guidance in the system prompt.
       const iraConv = "conv_ira_relevance";
       const iraExec = runtime.prepareChatExecution({
@@ -1141,9 +1148,12 @@ test("(h) memory relevance gating blocks unrelated personal memories on IRA ques
       }
       assert.ok(iraEvents.length > 0);
       const iraCall = capturedByProvider.at(-1)!;
-      assert.equal(iraCall.fullText.includes("Harrogate"), false);
-      assert.equal(iraCall.fullText.includes("47 years old"), false);
-      assert.equal(iraCall.fullText.includes("Acme Widgets"), false);
+      assert.equal(iraCall.fullText.includes("Harrogate"), true);
+      assert.match(iraCall.fullText, /use only what genuinely matters/iu);
+      assert.match(
+        iraCall.fullText,
+        /do not mention personal facts on general knowledge questions/iu,
+      );
       assert.equal(iraCall.fullText.includes("cellar safe"), false);
       assert.match(iraCall.systemText, /Lead with the direct answer first/u);
       assert.match(iraCall.systemText, /only when they change the answer/u);

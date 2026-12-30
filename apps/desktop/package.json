@@ -1,6 +1,6 @@
 {
   "name": "@teyrin/desktop",
-  "version": "0.10.29",
+  "version": "0.10.30",
   "private": true,
   "description": "Teyrin desktop application",
   "desktopName": "teyrin.desktop",
@@ -112,6 +112,7 @@
       "assets/teyrin-trayTemplate@2x.png",
       "!node_modules/@teyrin/*/src/**/*",
       "!node_modules/@teyrin/*/schemas/**/*",
+      "!node_modules/@teyrin/*/fixtures/**/*",
       "!node_modules/@teyrin/*/tsconfig.json",
       "!node_modules/@teyrin/*/dist/**/*.test.*",
       "!node_modules/@teyrin/file-extraction/dist/fixtures.*",

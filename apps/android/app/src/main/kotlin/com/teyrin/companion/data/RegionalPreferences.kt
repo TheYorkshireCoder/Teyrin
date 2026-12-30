@@ -110,21 +110,34 @@ object RegionalFormatting {
     fun formatTempValue(tempC: Int, effectiveUnit: String): String =
         if (effectiveUnit == "us") "${celsiusToFahrenheit(tempC)}°F" else "${tempC}°C"
 
+    private fun joinTempRange(lo: Int, hi: Int, unit: String, defaultDash: String = "–"): String =
+        if (hi < 0) "$lo to $hi$unit" else "$lo$defaultDash$hi$unit"
+
+    private val NEGATIVE_UPPER_TEMP_RANGE_REGEX = Regex(
+        """(?<![\d.])(-?\d+(?:\.\d+)?)\s*(–|-)\s*(-\d+(?:\.\d+)?)\s*(°\s*[CF]|°)(?![A-Za-z%])""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun formatTempRange(tempRangeC: String, effectiveUnit: String): String {
         val trimmed = tempRangeC.trim()
         if (trimmed.isEmpty()) return trimmed
         if (effectiveUnit != "us") {
+            val normalizedNeg = NEGATIVE_UPPER_TEMP_RANGE_REGEX.replace(trimmed) { m ->
+                val rawUnit = m.groupValues[4].replace(Regex("""\s+"""), "")
+                val unit = if (rawUnit == "°") "°C" else rawUnit
+                "${m.groupValues[1]} to ${m.groupValues[3]}$unit"
+            }
             return when {
-                trimmed.contains("°C", ignoreCase = true) || trimmed.contains("°F", ignoreCase = true) -> trimmed
-                trimmed.endsWith("°") -> "${trimmed}C"
-                trimmed.last().isDigit() -> "${trimmed}°C"
-                else -> trimmed
+                normalizedNeg.contains("°C", ignoreCase = true) || normalizedNeg.contains("°F", ignoreCase = true) -> normalizedNeg
+                normalizedNeg.endsWith("°") -> "${normalizedNeg}C"
+                normalizedNeg.last().isDigit() -> "${normalizedNeg}°C"
+                else -> normalizedNeg
             }
         }
         val out = TEMP_RANGE_REGEX.replace(trimmed) { match ->
             val lo = match.groupValues[1].toDoubleOrNull() ?: return@replace match.value
             val hi = match.groupValues[3].toDoubleOrNull() ?: return@replace match.value
-            "${celsiusToFahrenheit(lo.roundToInt())}–${celsiusToFahrenheit(hi.roundToInt())}°F"
+            joinTempRange(celsiusToFahrenheit(lo.roundToInt()), celsiusToFahrenheit(hi.roundToInt()), "°F")
         }
         if (out != trimmed) {
             return SINGLE_TEMP_REGEX.replace(out) { m ->
@@ -175,11 +188,17 @@ object RegionalFormatting {
                 val a = m.groupValues[1].toDoubleOrNull()?.roundToInt() ?: return@replace m.value
                 val dash = m.groupValues[2]
                 val b = m.groupValues[3].toDoubleOrNull()?.roundToInt() ?: return@replace m.value
-                "${celsiusToFahrenheit(a)}$dash${celsiusToFahrenheit(b)}°F"
+                joinTempRange(celsiusToFahrenheit(a), celsiusToFahrenheit(b), "°F", dash)
             }
             out = INLINE_SINGLE_C_REGEX.replace(out) { m ->
                 val v = m.groupValues[1].toDoubleOrNull()?.roundToInt() ?: return@replace m.value
                 "${celsiusToFahrenheit(v)}°F"
+            }
+        } else {
+            out = NEGATIVE_UPPER_TEMP_RANGE_REGEX.replace(out) { m ->
+                val rawUnit = m.groupValues[4].replace(Regex("""\s+"""), "")
+                val unit = if (rawUnit == "°") "°C" else rawUnit
+                "${m.groupValues[1]} to ${m.groupValues[3]}$unit"
             }
         }
         return out

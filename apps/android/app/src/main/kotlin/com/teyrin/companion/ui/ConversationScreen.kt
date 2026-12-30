@@ -14,6 +14,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,6 +62,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,11 +89,15 @@ import com.teyrin.companion.data.OkHttpCloudConnectorClient
 import com.teyrin.companion.data.OkHttpDirectAiClient
 import com.teyrin.companion.data.PendingAttachment
 import com.teyrin.companion.data.PendingExternalToolApproval
+import com.teyrin.companion.data.MemorySavedNoticeDto
+import com.teyrin.companion.data.PendingSensitiveMemoryItem
 import com.teyrin.companion.data.PersonalMemoryEntryV1
 import com.teyrin.companion.data.readAttachmentFromUri
 import com.teyrin.companion.ui.theme.LocalTeyrinColors
 import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private val CONSEQUENTIAL_SIDE_EFFECT_REGEX = Regex(
@@ -137,6 +143,9 @@ fun ConversationScreen(
     onResolveExternalToolApproval: (PendingExternalToolApproval, Boolean) -> Unit = { _, _ -> },
     onConfirmMemorySuggestion: (String) -> Unit = {},
     onDismissMemorySuggestion: (String) -> Unit = {},
+    onUndoSavedMemory: (String, String?, String?) -> Unit = { _, _, _ -> },
+    onDismissMemoryNotice: (String) -> Unit = {},
+    onRespondPendingSensitiveMemory: (String, Boolean) -> Unit = { _, _ -> },
     onStartObjective: (
         prompt: String,
         projectId: String?,
@@ -307,6 +316,16 @@ fun ConversationScreen(
             it.sourceConversationId == null || it.sourceConversationId == state.activeConversationId
         }
     }
+    val relevantSensitiveMemories = remember(state.pendingSensitiveMemories, state.activeConversationId) {
+        state.pendingSensitiveMemories.filter {
+            it.conversationId == null || it.conversationId == state.activeConversationId
+        }
+    }
+    val relevantMemoryNotices = remember(state.activeMemoryNotices, state.activeConversationId) {
+        state.activeMemoryNotices.filter {
+            !it.undone && (it.conversationId == null || it.conversationId == state.activeConversationId)
+        }
+    }
     val dismissedDraftId = pendingDismissDraftId
     if (dismissedDraftId != null) {
         AlertDialog(
@@ -356,21 +375,42 @@ fun ConversationScreen(
         relevantCloudApprovals.size +
         relevantExternalApprovals.size +
         relevantMemorySuggestions.size +
+        relevantSensitiveMemories.size +
+        relevantMemoryNotices.size +
         (if (showStandaloneProgress) 1 else 0) + 1
     LaunchedEffect(
         state.activeConversationId,
-        state.activeMessages.size,
-        relevantApprovals.size,
-        relevantCloudApprovals.size,
-        relevantExternalApprovals.size,
-        relevantMemorySuggestions.size,
-        lastMessage?.content?.length,
-        lastMessage?.toolSteps?.size,
-        lastMessage?.thinking?.length,
+        itemCount,
         state.activeRunId,
     ) {
         // Counted from the data: right after a change the list still reports its previous size.
         if (followLatest) listState.scrollToItem(itemCount - 1)
+    }
+    LaunchedEffect(state.activeConversationId, state.activeRunId, followLatest) {
+        if (state.activeRunId == null || !followLatest) return@LaunchedEffect
+        while (kotlin.coroutines.coroutineContext.isActive) {
+            if (listState.isScrollInProgress) {
+                snapshotFlow { listState.isScrollInProgress }.first { !it }
+                continue
+            }
+            if (!listState.canScrollForward) {
+                snapshotFlow { listState.canScrollForward }.first { it }
+                continue
+            }
+            withFrameNanos { }
+            if (!followLatest || listState.isScrollInProgress) continue
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()
+            val lastIndex = itemCount - 1
+            if (lastVisible == null || lastVisible.index < lastIndex) {
+                listState.scrollToItem(lastIndex)
+            } else {
+                val overshoot = (lastVisible.offset + lastVisible.size) - listState.layoutInfo.viewportEndOffset
+                if (overshoot > 1) {
+                    val step = overshoot.toFloat().coerceAtMost(maxOf(16f, overshoot * 0.32f))
+                    listState.scrollBy(step)
+                }
+            }
+        }
     }
 
     LaunchedEffect(state.statusMessage) {
@@ -560,6 +600,7 @@ fun ConversationScreen(
                                 onOpenOptions = { showOptions = true },
                                 onSelectStarter = { draft = it },
                                 reconnectPrompt = state.activeTranscriptReconnectPrompt,
+                                isStandaloneCloudMode = state.isStandaloneCloudMode || state.pairedComputers.isEmpty(),
                                 modifier = Modifier.fillParentMaxHeight(0.92f),
                             )
                         }
@@ -683,6 +724,32 @@ fun ConversationScreen(
                         )
                     }
 
+                    items(relevantSensitiveMemories, key = { "memsens_${it.pendingId}" }) { pending ->
+                        PendingSensitiveMemoryCard(
+                            item = pending,
+                            onRemember = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onRespondPendingSensitiveMemory(pending.pendingId, true)
+                            },
+                            onDecline = {
+                                onRespondPendingSensitiveMemory(pending.pendingId, false)
+                            },
+                        )
+                    }
+
+                    items(relevantMemoryNotices, key = { "memnotice_${it.recordId}" }) { notice ->
+                        SavedMemoryUndoNoticeCard(
+                            notice = notice,
+                            onUndo = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onUndoSavedMemory(notice.recordId, notice.conversationId, notice.messageHash)
+                            },
+                            onDismiss = {
+                                onDismissMemoryNotice(notice.recordId)
+                            },
+                        )
+                    }
+
                     items(relevantRejectedDrafts, key = { "rejected_${it.id}" }) { rejected ->
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -728,13 +795,13 @@ fun ConversationScreen(
                     }
 
                     item(key = "bottom-anchor") {
-                        Spacer(modifier = Modifier.height(1.dp))
+                        Spacer(modifier = Modifier.height(56.dp))
                     }
                 }
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !followLatest && listState.canScrollForward,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
                     enter = fadeIn() + scaleIn(initialScale = 0.8f),
                     exit = fadeOut() + scaleOut(targetScale = 0.8f),
                 ) {
@@ -1206,6 +1273,103 @@ internal fun ExternalToolApprovalCard(
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
                 ) { Text("Deny") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SavedMemoryUndoNoticeCard(
+    notice: MemorySavedNoticeDto,
+    onUndo: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = when (notice.action) {
+                        "updated" -> "Updated · Saved"
+                        "removed" -> "Removed"
+                        else -> "Saved"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = notice.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(onClick = onUndo) {
+                Text("Undo")
+            }
+            TextButton(onClick = onDismiss) {
+                Text("OK")
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PendingSensitiveMemoryCard(
+    item: PendingSensitiveMemoryItem,
+    onRemember: () -> Unit,
+    onDecline: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Remember this?",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            if (item.reason.isNotBlank()) {
+                Text(
+                    text = item.reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = item.text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                    .padding(10.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onRemember,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Remember") }
+                OutlinedButton(
+                    onClick = onDecline,
+                    modifier = Modifier.weight(1f),
+                ) { Text("No") }
             }
         }
     }

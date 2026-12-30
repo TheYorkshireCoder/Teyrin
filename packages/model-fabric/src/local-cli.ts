@@ -1884,7 +1884,7 @@ function formatToolProtocolSection(
     "Teyrin Tool Calling Protocol:",
     "You have access to Teyrin's host-managed tools listed below via this text tag protocol (even if your CLI's own built-in tools are disabled): when you emit a tool-call tag block as plain text, Teyrin's host intercepts it, executes the tool against the user's real workspace, and returns the result on the next turn.",
     nativeWebSearch
-      ? "- Your own built-in web search is ON for this turn. For current or public facts (opening hours, prices, news, releases, sports, anything that may have changed), use it first, straight away and without announcing it. One or two searches are usually enough; answer as soon as you can. Name each page you relied on with an ordinary Markdown link, [site name](https://full.address), next to the fact it supports: any other citation mark is invisible to the person. Do not add a separate list of sources as well. Judge whether a page is current for the date asked about, and prefer the official site. Never put private details, personal names or file contents in a search. For a weather forecast, prefer `weather.forecast` when it is listed. Use Teyrin's `web.search` only if your own search is unavailable or finds nothing useful."
+      ? "- Your own built-in web search is ON for this turn. For current or public facts (opening hours, prices, news, releases, sports, anything that may have changed), use it first, straight away and without announcing it. One or two searches are usually enough; answer as soon as you can. Name each page you relied on with an ordinary Markdown link, [site name](https://full.address), next to the fact it supports: any other citation mark is invisible to the person. Do not add a separate list of sources as well. Judge whether a page is current for the date asked about, and prefer the official site. Never put private details, personal names, financial or savings figures, or file contents in any web search query. Leave the person's allergies, medicines and health conditions out of search queries altogether, unless their question is itself about one: search for the general topic, then apply what you know when you answer. For a weather forecast, prefer `weather.forecast` when it is listed. Use Teyrin's `web.search` only if your own search is unavailable or finds nothing useful."
       : "",
     `- NEVER invoke your CLI's own built-in shell, exec, tool_search, file, ${nativeWebSearch ? "or browser" : "browser, or web"} tools (they run in an empty scratch directory and cannot see the workspace), and NEVER claim a listed Teyrin tool is missing from your CLI session — simply emit the tag block directly as plain text.`,
     "- Whenever external, current, or workspace information is needed (such as live weather, news, prices, web search, web pages, files, email, calendar, code, documents, or connected services), DO NOT guess and DO NOT say you lack tools or internet access — invoke the appropriate tool.",
@@ -2422,6 +2422,8 @@ interface CliStreamState {
   completedCodexItemIds?: Set<string>;
   /** Text already emitted for the current streamed Claude assistant message. */
   currentClaudeMessageText?: string;
+  /** Queries already surfaced as thinking activity for Codex native web search. */
+  emittedCodexSearchQueries?: Set<string>;
   emittedText: string;
   emittedThinking: string;
   errorMessage?: string;
@@ -2816,8 +2818,14 @@ function parseCodexLine(
         // Anything said before a search ("I'll check…") is not the answer.
         const preamble = state.heldCodexMessage;
         delete state.heldCodexMessage;
-        const activity =
-          type === "item.completed" && query ? searchActivityText(query) : "";
+        let activity = "";
+        if (query) {
+          state.emittedCodexSearchQueries ??= new Set<string>();
+          if (!state.emittedCodexSearchQueries.has(query)) {
+            state.emittedCodexSearchQueries.add(query);
+            activity = searchActivityText(query);
+          }
+        }
         const thinkingDelta = `${preamble ? `${preamble}\n` : ""}${activity}`;
         return thinkingDelta ? { thinkingDelta } : {};
       }

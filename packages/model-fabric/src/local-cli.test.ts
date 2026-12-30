@@ -3203,6 +3203,91 @@ test("a ChatGPT account searches for itself and only its answer is shown", async
   assert.ok(events.some((event) => event.type === "response.completed"));
 });
 
+test("a ChatGPT account searches for itself, deduplicates shown search queries, and forbids private details in search prompts", async () => {
+  let capturedPrompt = "";
+  const model = "codex-cli-default";
+  const lines = [
+    {
+      item: {
+        id: "s1",
+        query: "Tatton Park opening times",
+        type: "web_search",
+      },
+      type: "item.started",
+    },
+    {
+      item: {
+        id: "s1",
+        query: "Tatton Park opening times",
+        type: "web_search",
+      },
+      type: "item.completed",
+    },
+    {
+      item: {
+        id: "s2",
+        query: "Tatton Park dog rules",
+        type: "web_search_call",
+      },
+      type: "item.started",
+    },
+    {
+      item: {
+        id: "m2",
+        text: "Dogs are welcome on leads.",
+        type: "agent_message",
+      },
+      type: "item.completed",
+    },
+    codexDone,
+  ];
+  const adapter = createLocalCliAdapter({
+    allowNativeWebSearch: () => true,
+    platform: "win32",
+    policy: makePolicy("codex-cli", "https://chatgpt.com", [model]),
+    providerId: "codex-cli",
+    resolveCommand: async () => "C:\\bin\\cli.exe",
+    spawnImplementation: () => {
+      const child = new MockChildProcess();
+      const chunks: Buffer[] = [];
+      child.stdin.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      child.stdin.on("finish", () => {
+        capturedPrompt = Buffer.concat(chunks).toString("utf8");
+        for (const line of lines) {
+          child.stdout.write(`${JSON.stringify(line)}\n`);
+        }
+        child.stdout.end();
+        child.emit("close", 0, null);
+      });
+      return child;
+    },
+  });
+  const events: ModelEvent[] = [];
+  for await (const event of adapter.stream(searchableRequest(model), {
+    apiKey: "",
+  })) {
+    events.push(event);
+  }
+  const completed = events.find((ev) => ev.type === "response.completed");
+  assert.ok(completed && completed.type === "response.completed");
+  const thinking = completed.content
+    .filter((block) => block.type === "thinking")
+    .map((block) => block.thinking)
+    .join("");
+  assert.equal(
+    thinking.match(/Searching the web: Tatton Park opening times/gu)?.length,
+    1,
+  );
+  assert.equal(
+    thinking.match(/Searching the web: Tatton Park dog rules/gu)?.length,
+    1,
+  );
+  assert.match(
+    capturedPrompt,
+    /Never put private details, personal names, financial or savings figures, or file contents in any web search query\. Leave the person's allergies, medicines and health conditions out of search queries altogether/u,
+  );
+});
+
 test("a ChatGPT answer still arrives when the closing event is missing", async () => {
   const { text } = await runNativeSearch("codex-cli", codexAnswer, {
     allow: true,

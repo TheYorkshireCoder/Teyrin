@@ -1,6 +1,7 @@
 import { app, safeStorage, shell } from "electron";
 import { join } from "node:path";
 
+import { publishComputerCloudStatus } from "./main-ipc-cloud-sync.js";
 import type { MainIpcContext } from "./main-context.js";
 import { readBillingChannel, SubscriptionRuntime } from "./subscription.js";
 
@@ -20,7 +21,13 @@ export function openSubscription(): Promise<SubscriptionRuntime> {
 }
 
 export function registerSubscriptionIpc(ctx: MainIpcContext): void {
-  const { getFounderRuntime, requireNativeConfirmation, secureHandle } = ctx;
+  const {
+    getCompanionServer,
+    getFounderRuntime,
+    getPrimaryWindow,
+    requireNativeConfirmation,
+    secureHandle,
+  } = ctx;
   const loading = openSubscription();
   // Used-up models are rested for hours; a payment or plan change ends that.
   const wakeModels = async <T>(view: T): Promise<T> => {
@@ -29,10 +36,25 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
       .catch(() => undefined);
     return view;
   };
+  const isPaidState = (state: string | undefined): boolean =>
+    state === "active" || state === "grace";
+  const notifyCloudChanged = () => {
+    void publishComputerCloudStatus(getCompanionServer, getPrimaryWindow);
+  };
   if (readBillingChannel(app.getAppPath())) {
     // Contacts the billing service only if this computer has a plan.
     const renew = () =>
-      void loading.then((runtime) => runtime.refresh()).catch(() => undefined);
+      void loading
+        .then(async (runtime) => {
+          const before = await runtime.status().catch(() => undefined);
+          const after = await runtime.refresh();
+          if (before?.state === "waiting" && isPaidState(after.state)) {
+            notifyCloudChanged();
+          } else if (isPaidState(before?.state) !== isPaidState(after.state)) {
+            notifyCloudChanged();
+          }
+        })
+        .catch(() => undefined);
     setTimeout(renew, 60_000).unref();
     setInterval(renew, DAY_MS).unref();
   }
@@ -43,8 +65,20 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
   secureHandle("teyrin:subscription:plans", "workspace.read", async () =>
     (await loading).plans(),
   );
-  secureHandle("teyrin:subscription:refresh", "workspace.configure", async () =>
-    wakeModels(await (await loading).refresh(true)),
+  secureHandle(
+    "teyrin:subscription:refresh",
+    "workspace.configure",
+    async () => {
+      const runtime = await loading;
+      const before = await runtime.status().catch(() => undefined);
+      const next = await wakeModels(await runtime.refresh(true));
+      if (!isPaidState(before?.state) && isPaidState(next.state)) {
+        notifyCloudChanged();
+      } else if (isPaidState(before?.state) !== isPaidState(next.state)) {
+        notifyCloudChanged();
+      }
+      return next;
+    },
   );
   secureHandle("teyrin:subscription:usage", "workspace.read", async () =>
     (await loading).usage(),
@@ -102,7 +136,13 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
   secureHandle(
     "teyrin:subscription:activate",
     "workspace.configure",
-    async (code) => wakeModels(await (await loading).activateWithCode(code)),
+    async (code) => {
+      const next = await wakeModels(
+        await (await loading).activateWithCode(code),
+      );
+      notifyCloudChanged();
+      return next;
+    },
   );
   secureHandle(
     "teyrin:subscription:add-computer",
@@ -120,7 +160,9 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
         "Remove this computer from the plan",
         "Teyrin keeps working here on the Personal plan and nothing is deleted. This does not cancel the subscription; use Manage billing for that.",
       );
-      return wakeModels(await (await loading).removeComputer());
+      const next = await wakeModels(await (await loading).removeComputer());
+      notifyCloudChanged();
+      return next;
     },
   );
 }

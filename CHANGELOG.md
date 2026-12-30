@@ -4,6 +4,25 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.30 (30 December 2026)
+
+### Added
+
+- **Automatic background memory saving & direct Mac↔Phone sync (`packages/contracts`, `packages/memory`, `packages/founder-state`, `packages/companion-protocol`, `apps/desktop`, Android `1.5.16`):**
+  - Added batched background memory extraction from the owner's own words only (20-second quiet timer, off switch, never reading web pages, files, emails, Incognito, Private Vault, or isolated Google chats), including small background routes on signed-in Claude (`haiku`) and ChatGPT (`gpt-6-luna`) accounts.
+  - Clear everyday facts save automatically with **Saved · Undo**; replaced or retracted facts show **Removed · Undo** with persistent undo suppression; sensitive facts (health, allergies, disabilities, beliefs, finances, and similar details for anyone mentioned) stay in temporary memory only behind **Remember this?**; passwords, PINs, API keys, bank/card/IBAN, and ID numbers are blocked everywhere including `memory_save`.
+  - Shared personal memory across projects with `[Project: <name>]` labels for project facts, cross-project past-chat search defaulted on for new users (with a one-time prompt for existing users), and direct encrypted Mac↔Phone memory sync (`/api/v1/memories/sync`, `/undo`, `/pending/respond`, live WebSocket notices) without requiring Cloud Sync.
+  - Added expandable **Used** memory pills under answers showing source chat title, date, project, and a jump button, kept provider-native web search enabled alongside saved memories (with strict privacy exclusions for health, personal names, finances, and file contents), and updated `docs/PRIVACY.md` and `site/privacy.html`.
+
+### Fixed
+
+- **Automatic memory reliability fixes (Mac & Android `1.5.16`):**
+  - Prevented background saving from overwriting concurrent owner edits, scoped `"remember that..."` strictly to the message it appeared in, ensured the model's `sensitive` flag can only add caution, excluded local-only/confidential/restricted facts from background prompts (routing confidential messages to local models only), deduplicated rephrased facts across Mac and phone, persisted unread extraction queues encrypted across Mac restarts, avoided repeated notices on phone-link restarts, and kept health details out of web searches unless asked.
+- **Everyday chat, quote accuracy, sync & UX polish (`apps/desktop`, Android `1.5.16`):**
+  - Rejected past events in everyday outing answers and prevented unrelated past outing chats from hijacking short follow-up turns (including Bullions Farm / Gibside follow-ups).
+  - Rendered bare `<br>` HTML tags as clean line breaks on Desktop and Android, split web-read vs browser-step activity labels, fixed negative temperature range formatting (`-2 to -1°C`), suppressed robotic preference meta-talk and bottom duplicate Sources lists, and added smooth frame-paced answer streaming with gentle auto-scroll.
+  - Added deterministic integer minor-unit VAT & delivery quote comparison, verdict-first placement of weather/photo cards on Android, width-aware tables and cleaner chart labels, bare/table preview stripping across Mac and Android, Cloud Sync handoff forwarding and explicit 1-click setup, auto-hiding recovery keys and transfer codes, and reconciled 3/3/5 plan device counts across Desktop, licensing, and Android `1.5.16 (30)`.
+
 ## 0.10.29 (30 December 2026)
 
 ### Added

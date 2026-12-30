@@ -122,6 +122,7 @@ import {
   fetchPublicPlaceGalleryV1,
   type PlaceGalleryWebEvidenceV1,
 } from "./place-images.js";
+import { computeVerifiedQuoteComparisonGuidanceV1 } from "./quote-comparison.js";
 import {
   extractValidatedRichCardsFromToolOutput,
   mergeValidatedRichCardsIntoReply,
@@ -133,6 +134,7 @@ import {
   AsyncEventQueue,
   applyHouseAnswerStyleAndLocalMemoryGuard,
   classifyPersonalChatContextV1,
+  filterCrossConversationRecallForTurnV1,
   formatExplicitTodayTomorrowGroundingV1,
   isEverydayPersonalOutingOrLifePrompt,
   assertFounderChatInput,
@@ -151,6 +153,7 @@ import {
 } from "./founder-runtime-integrations.js";
 import { rtCodeWorkspaces } from "./founder-runtime-workspaces.js";
 import {
+  keepOnlyMemoriesUsedInReply,
   rtActiveProjectDecisionsContext,
   rtAfterChatTurn,
   rtLoadActiveProjectInstructions,
@@ -681,10 +684,17 @@ async function* streamTimedChat(
         }
       : baseInputClassification;
   if (!options?.execution && !effectiveExcludeMemory) {
-    rtRememberAutomaticChatStatement(
+    const convTitle = ctx.state.founderState.findConversation(
+      resolvedConversationId,
+    )?.title;
+    await rtRememberAutomaticChatStatement(
       ctx,
       chat.prompt,
       inputClassification.classification,
+      {
+        conversationId: resolvedConversationId,
+        ...(convTitle ? { conversationTitle: convTitle } : {}),
+      },
     );
   }
   const requestId = options?.execution?.requestId ?? randomUUID();
@@ -1463,46 +1473,12 @@ async function* streamTimedChat(
         ctx.state.founderState.loadChatRunMetadata(run.runId)?.toolSteps ?? [],
     )
     .map((step) => step.name);
-  const hasSavedPersonalContext = (() => {
-    if (effectiveExcludeMemory) return false;
-    try {
-      const memory = ctx.state.founderState.loadMemory();
-      const access = {
-        ...(ctx.state.projectId ? { projectId: ctx.state.projectId } : {}),
-        sessionId: ctx.state.session.sessionId,
-        teamIds: [] as readonly string[],
-        ...ctx.state.session.scope,
-      };
-      const asOfIso = new Date(nowMs()).toISOString();
-      const profile = memory.synthesizeOwnerProfile(access, asOfIso);
-      if (profile && profile.records.length > 0) return true;
-      const pkg = memory.contextPackage({
-        access,
-        asOf: asOfIso,
-        contractVersion: "2026-08-11",
-        limit: 1,
-        maxSensitivity: "restricted",
-        purpose: "assistant_context",
-        query: chat.prompt,
-      });
-      return (
-        pkg.currentFacts.length > 0 ||
-        pkg.preferences.length > 0 ||
-        pkg.decisions.length > 0 ||
-        pkg.openItems.length > 0
-      );
-    } catch {
-      return true;
-    }
-  })();
   nativeWebSearchTurnAllowed = () =>
     turnAllowsNativeWebSearch({
       attachmentCount: conversationFiles.length + attachedImages.length,
       codingSessionActive,
       earlierToolNames,
       googleWorkspaceIsolated: turnState.googleWorkspaceIsolated === true,
-      hasProjectContext: Boolean(ctx.state.projectId),
-      hasSavedPersonalContext,
       ...(chat.intent ? { intent: chat.intent } : {}),
       isPrivate,
       webAllowedWithoutAsking:
@@ -2356,9 +2332,26 @@ async function* streamTimedChat(
     usageCostUsd,
     webSession,
   });
-  const effectiveInitialContext = prefetchedPublicContextMessage
-    ? [...initialContext, prefetchedPublicContextMessage]
-    : initialContext;
+  const verifiedQuoteGuidance = computeVerifiedQuoteComparisonGuidanceV1(
+    chat.prompt,
+  );
+  const effectiveInitialContext = [
+    ...initialContext,
+    ...(prefetchedPublicContextMessage ? [prefetchedPublicContextMessage] : []),
+    ...(verifiedQuoteGuidance
+      ? [
+          {
+            classification: "internal" as const,
+            message: {
+              content: [{ text: verifiedQuoteGuidance, type: "text" as const }],
+              id: `quote_calc_${conversationId}_${taskId}`.slice(0, 64),
+              role: "user" as const,
+              sourceTrust: "user" as const,
+            },
+          },
+        ]
+      : []),
+  ];
 
   timing.mark("request_prepared");
   // Pre-query hybrid semantic + BM25 recall off-blocking-path (bounded so
@@ -2903,43 +2896,99 @@ async function* streamTimedChat(
             }),
           onMemoryUsed: (used) => {
             capturedMemoryUsed.length = 0;
+            // Shown once the reply is finished, and only for facts it used.
             capturedMemoryUsed.push(...used);
-            emitMemoryTelemetry({ memoryUsed: used });
           },
         }),
     hooks,
     ...(!isPrivate && ctx.state.projectId
       ? { projectId: ctx.state.projectId }
       : {}),
+    resolveProjectName: (pid) => ctx.state.resolveProjectName?.(pid) ?? pid,
     ...(effectiveExcludeMemory
       ? {}
       : {
           recall: (query, recallOptions) => {
+            const enrichHit = <
+              T extends {
+                readonly content: string;
+                readonly conversationId: string;
+                readonly role?: string;
+              },
+            >(
+              hit: T,
+            ): T => {
+              let next = hit;
+              if (next.role === "assistant") {
+                const cleaned = stripInlineDataImagesFromText(next.content);
+                if (cleaned !== next.content) {
+                  next = { ...next, content: cleaned };
+                }
+              }
+              if (next.conversationId !== conversationId) {
+                try {
+                  const summary = ctx.state.founderState
+                    .listSidebarConversations()
+                    .find((c) => c.conversationId === next.conversationId);
+                  const projectName = summary?.projectId
+                    ? ctx.state.resolveProjectName?.(summary.projectId)
+                    : undefined;
+                  if (summary?.title || projectName) {
+                    next = {
+                      ...next,
+                      ...(summary?.title
+                        ? { conversationTitle: summary.title }
+                        : {}),
+                      ...(projectName ? { projectName } : {}),
+                    };
+                  }
+                } catch {
+                  // Metadata enrichment is best-effort.
+                }
+              }
+              return next;
+            };
             const sanitizeHits = <
-              T extends { readonly content: string; readonly role?: string },
+              T extends {
+                readonly content: string;
+                readonly conversationId: string;
+                readonly role?: string;
+              },
+            >(
+              hits: readonly T[],
+            ): readonly T[] => hits.map(enrichHit);
+            const filterRecallForTurn = <
+              T extends {
+                readonly content: string;
+                readonly conversationId: string;
+                readonly role?: string;
+              },
             >(
               hits: readonly T[],
             ): readonly T[] =>
-              hits.map((hit) => {
-                if (hit.role !== "assistant") return hit;
-                const cleaned = stripInlineDataImagesFromText(hit.content);
-                return cleaned === hit.content
-                  ? hit
-                  : { ...hit, content: cleaned };
+              filterCrossConversationRecallForTurnV1(hits, {
+                activeCodeWorkspace: Boolean(activeCodeWorkspace),
+                codingSessionActive,
+                conversationId,
+                hasAttachedImages: attachedImages.length > 0,
+                prompt: query,
+                recentMessages: recentTurnMessages,
               });
             if (prequeriedSemanticRecall && query === chat.prompt) {
-              const filtered = prequeriedSemanticRecall
-                .filter(
+              const filtered = filterRecallForTurn(
+                prequeriedSemanticRecall.filter(
                   (hit) => !recallOptions.excludeEventIds.has(hit.eventId),
-                )
-                .slice(0, 4);
+                ),
+              ).slice(0, 4);
               if (filtered.length > 0) return sanitizeHits(filtered);
             }
             return sanitizeHits(
-              ctx.state.conversationMemory.recall(query, {
-                ...recallOptions,
-                maxCrossConversationClassification,
-              }),
+              filterRecallForTurn(
+                ctx.state.conversationMemory.recall(query, {
+                  ...recallOptions,
+                  maxCrossConversationClassification,
+                }),
+              ),
             );
           },
         }),
@@ -2984,9 +3033,13 @@ async function* streamTimedChat(
       runUsage.costUsd = undefined;
       return 0;
     },
-    chatLoopPolicy: activeCodeWorkspaceRoot
-      ? { ...chatLoopPolicy, workspaceRoot: activeCodeWorkspaceRoot }
-      : chatLoopPolicy,
+    chatLoopPolicy: {
+      ...chatLoopPolicy,
+      citationRepairMode: "strip_and_attach" as const,
+      ...(activeCodeWorkspaceRoot
+        ? { workspaceRoot: activeCodeWorkspaceRoot }
+        : {}),
+    },
     founderState: escalationSafeFounderState,
     initialContext: effectiveInitialContext,
     onRunUsage: (usage) => {
@@ -5099,6 +5152,11 @@ async function* streamTimedChat(
               }
             }
           }
+          keepOnlyMemoriesUsedInReply(
+            capturedMemoryUsed,
+            cleanedCompletedContent ?? event.content ?? streamedResponseText,
+          );
+          emitMemoryTelemetry({ memoryUsed: [...capturedMemoryUsed] });
           queue.push({
             ...event,
             ...(cleanedCompletedContent !== undefined
@@ -5227,6 +5285,10 @@ async function* streamTimedChat(
                 .find((entry) => entry.eventId === assistantMessageId)?.message
                 .content ?? "")
             : "");
+        keepOnlyMemoriesUsedInReply(
+          capturedMemoryUsed,
+          finalAssistantTextForClaims,
+        );
         const persistedCitationsWithClaims = capturedCitations.map(
           (cite, idx) => {
             if (cite.claim) return cite;
@@ -5594,6 +5656,9 @@ async function* streamTimedChat(
   }
   webSession?.seal();
   options?.onUsage?.(turnState.estimatedCostUsdCents);
+  const completedConvTitle = isPrivate
+    ? undefined
+    : ctx.state.founderState.findConversation(conversationId)?.title;
   rtAfterChatTurn(
     ctx,
     conversationId,
@@ -5601,6 +5666,7 @@ async function* streamTimedChat(
     chat.prompt,
     turnState.observedClassification,
     effectiveExcludeMemory || turnState.googleWorkspaceIsolated === true,
+    completedConvTitle,
   );
 }
 

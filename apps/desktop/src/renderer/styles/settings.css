@@ -794,6 +794,32 @@
 }
 
 /* Search & filter bar */
+.memory-cross-project-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  border-color: var(--teyrin-accent-border);
+  background: var(--teyrin-accent-soft);
+}
+
+.memory-cross-project-prompt__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.memory-cross-project-prompt__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
 .memory-saved-head {
   display: flex;
   flex-wrap: wrap;

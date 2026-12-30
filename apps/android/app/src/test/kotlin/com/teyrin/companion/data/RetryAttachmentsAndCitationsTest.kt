@@ -238,5 +238,15 @@ class RetryAttachmentsAndCitationsTest {
             "Wind 10–12 mph · feels like 8–10°C",
             RegionalFormatting.formatWindSummary("Wind 16–20 km/h · feels like 8–10°C", "uk"),
         )
+        assertEquals(
+            "Wind 10–15 mph · feels like -2 to -1°C",
+            RegionalFormatting.formatWindSummary("Wind 16–24 km/h · feels like -2--1°C", "uk"),
+        )
+        assertEquals(
+            "Wind 10–15 mph · feels like -2 to -1°C",
+            RegionalFormatting.formatWindSummary("Wind 16–24 km/h · feels like -2–-1°C", "uk"),
+        )
+        assertEquals("-2 to -1°C", RegionalFormatting.formatTempRange("-2–-1°C", "uk"))
+        assertEquals("-2 to -1°C", RegionalFormatting.formatTempRange("-2--1°C", "metric"))
     }
 }

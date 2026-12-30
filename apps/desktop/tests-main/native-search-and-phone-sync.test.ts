@@ -35,11 +35,17 @@ test("an account searches for itself only when the turn holds nothing private", 
     webAllowedWithoutAsking: true,
   };
   assert.equal(turnAllowsNativeWebSearch(open), true);
+  assert.equal(
+    turnAllowsNativeWebSearch({ ...open, hasProjectContext: true }),
+    true,
+  );
+  assert.equal(
+    turnAllowsNativeWebSearch({ ...open, hasSavedPersonalContext: true }),
+    true,
+  );
   for (const change of [
     { attachmentCount: 1 },
     { codingSessionActive: true },
-    { hasProjectContext: true },
-    { hasSavedPersonalContext: true },
     { googleWorkspaceIsolated: true },
     { isPrivate: true },
     { earlierToolNames: ["web.search", "gmail.search"] },
@@ -77,11 +83,17 @@ test("private or secret text keeps the account's own search off", () => {
   const secret = `my key is sk-${"a1B2".repeat(10)}`;
   assert.equal(requestTextAllowsNativeWebSearch(request(secret)), false);
 
-  // Fix 3: Injected saved personal profile, memory, or recall markers keep provider native search OFF.
+  // Owner decision (30 Dec 2026): saved memories and Owner profile stay compatible
+  // with provider native search, even when memories mention health or savings facts.
   const withMemoryId = {
     messages: [
       {
-        content: [{ text: "Lives in Consett. Dog Mylo.", type: "text" }],
+        content: [
+          {
+            text: "Lives in Consett. Dog Mylo. Asthma. Type 1 diabetes. £35,000 in savings.",
+            type: "text",
+          },
+        ],
         id: "memory_profile_123456",
         role: "user",
       },
@@ -89,7 +101,7 @@ test("private or secret text keeps the account's own search off", () => {
     ],
     requirements: { effectiveDataClassification: "internal" },
   } as unknown as Parameters<typeof requestTextAllowsNativeWebSearch>[0];
-  assert.equal(requestTextAllowsNativeWebSearch(withMemoryId), false);
+  assert.equal(requestTextAllowsNativeWebSearch(withMemoryId), true);
 
   const withMemoryText = {
     messages: [
@@ -100,19 +112,34 @@ test("private or secret text keeps the account's own search off", () => {
             type: "text",
           },
         ],
-        id: "ctx_1",
+        id: "memory_123456",
         role: "user",
       },
+      { content: [{ text: ordinary, type: "text" }], role: "user" },
     ],
     requirements: { effectiveDataClassification: "internal" },
   } as unknown as Parameters<typeof requestTextAllowsNativeWebSearch>[0];
-  assert.equal(requestTextAllowsNativeWebSearch(withMemoryText), false);
+  assert.equal(requestTextAllowsNativeWebSearch(withMemoryText), true);
 
   const withSystemPromptMemory = {
     ...request(ordinary),
     systemPrompt: "Owner profile: Lives in Consett with Maeve and Etta.",
   };
-  assert.equal(requestTextAllowsNativeWebSearch(withSystemPromptMemory), false);
+  assert.equal(requestTextAllowsNativeWebSearch(withSystemPromptMemory), true);
+
+  // Secrets/tokens MUST still block native search even inside injected memory messages.
+  const withSecretInMemory = {
+    messages: [
+      {
+        content: [{ text: `Backup key ${secret}`, type: "text" }],
+        id: "memory_profile_secret",
+        role: "user",
+      },
+      { content: [{ text: ordinary, type: "text" }], role: "user" },
+    ],
+    requirements: { effectiveDataClassification: "internal" },
+  } as unknown as Parameters<typeof requestTextAllowsNativeWebSearch>[0];
+  assert.equal(requestTextAllowsNativeWebSearch(withSecretInMemory), false);
 });
 
 test("everyday chat gets short document tools that still make every kind of file", () => {

@@ -98,6 +98,24 @@ class ToolStepFormattingTest {
             ),
         )
         assertEquals("Used 1 tool (1 failed)", summarizeActivity(listOf(step("1", "gmail.send", "failed"))))
+        assertEquals(
+            "Read 2 web pages (1 failed)",
+            summarizeActivity(
+                listOf(
+                    step("1", "web.fetch", "completed"),
+                    step("2", "web.fetch", "failed"),
+                ),
+            ),
+        )
+        assertEquals(
+            "Took 2 browser steps (1 failed)",
+            summarizeActivity(
+                listOf(
+                    step("1", "browser.open", "completed"),
+                    step("2", "browser.read_page", "failed"),
+                ),
+            ),
+        )
     }
 
     @Test

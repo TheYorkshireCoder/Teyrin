@@ -159,7 +159,7 @@ function mockCloudSyncTeyrin(
           return snap;
         },
         createDeviceTransferCode: async () => ({
-          expiresAt: Date.parse("2026-12-27T09:20:00.000Z"),
+          expiresAt: Date.now() + 10 * 60_000,
           transferCode: "K7M9P2Q4",
         }),
         deleteBackup: async (input: { snapshotId: string }) => {
@@ -431,6 +431,19 @@ test("Cloud Sync Settings UI: paid user sets up vault, views recovery key, syncs
   await expect(page.getByTestId("cloud-sync-transfer-code-value")).toHaveText(
     "K7M9P2Q4",
   );
+  // Switching focus away (blur) immediately clears BOTH secrets from DOM & accessibility tree.
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(page.getByTestId("cloud-sync-recovery-key-box")).toHaveCount(0);
+  await expect(page.getByTestId("cloud-sync-transfer-code-box")).toHaveCount(0);
+  expect(await page.evaluate(() => document.body.innerText)).not.toContain(
+    "TEYRIN-SYNC-ABCDEF01",
+  );
+  expect(await page.evaluate(() => document.body.innerText)).not.toContain(
+    "K7M9P2Q4",
+  );
+  // Re-reveal transfer code to verify manual Hide code button also clears cleanly.
+  await page.getByTestId("cloud-sync-create-transfer-code").click();
+  await expect(page.getByTestId("cloud-sync-transfer-code-box")).toBeVisible();
   await page.getByTestId("cloud-sync-dismiss-transfer-code").click();
   await expect(page.getByTestId("cloud-sync-transfer-code-box")).toHaveCount(0);
 

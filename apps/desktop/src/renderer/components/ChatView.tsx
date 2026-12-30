@@ -18,6 +18,7 @@ import type {
   RichArtifactRef,
   RichChatMessage,
   RichCitation,
+  RichMemorySavedItem,
   SplitPaneDrawerState,
 } from "../store/chat-store";
 import type {
@@ -40,7 +41,12 @@ import { TeyrinRibbonMark } from "./BrandLogos";
 import { CodeRemoteStatusPill } from "./CodeRemoteStatusPill";
 import { Composer, type ChatMode, type ChatModePreference } from "./Composer";
 import { IncognitoBanner } from "./IncognitoBanner";
-import { MessageItem } from "./MessageItem";
+import {
+  MemorySavedChips,
+  MessageItem,
+  SensitiveMemoryPromptList,
+  type SensitiveMemoryPromptItem,
+} from "./MessageItem";
 import { OfflineQuoteExampleCard } from "./OfflineQuoteExampleCard";
 import { SplitPane } from "./SplitPane";
 import { VoiceModeOverlay } from "./VoiceModeOverlay";
@@ -390,6 +396,139 @@ export function ChatView({
   const [chatSearchQuery, setChatSearchQuery] = useState("");
   const [chatSearchIndex, setChatSearchIndex] = useState(0);
   const chatSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingMemoryPrompts, setPendingMemoryPrompts] = useState<
+    readonly SensitiveMemoryPromptItem[]
+  >([]);
+  const [standaloneSavedByConv, setStandaloneSavedByConv] = useState<
+    Readonly<Record<string, readonly RichMemorySavedItem[]>>
+  >({});
+
+  useEffect(() => {
+    let cancelled = false;
+    const listPending =
+      window.teyrin?.memory?.listPending ?? window.teyrin?.memoryListPending;
+    if (typeof listPending === "function") {
+      void listPending()
+        .then((items) => {
+          if (cancelled || !Array.isArray(items)) return;
+          setPendingMemoryPrompts((prev) => {
+            const byId = new Map<string, SensitiveMemoryPromptItem>();
+            for (const item of prev) byId.set(item.pendingId, item);
+            for (const item of items) {
+              if (!item?.pendingId || !item.text) continue;
+              byId.set(item.pendingId, {
+                ...(item.conversationId
+                  ? { conversationId: item.conversationId }
+                  : {}),
+                ...(item.messageHash ? { messageHash: item.messageHash } : {}),
+                pendingId: item.pendingId,
+                ...(item.reason ? { reason: item.reason } : {}),
+                scope:
+                  item.scope === "workspace_private"
+                    ? "workspace_private"
+                    : "user_private",
+                text: item.text,
+              });
+            }
+            return [...byId.values()];
+          });
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId]);
+
+  useEffect(() => {
+    const subscribeNotice =
+      window.teyrin?.memory?.onMemoryNotice ??
+      window.teyrin?.memory?.onNotice ??
+      window.teyrin?.onMemoryNotice;
+    if (typeof subscribeNotice !== "function") return undefined;
+    return subscribeNotice((rawNotice) => {
+      if (!rawNotice || typeof rawNotice !== "object") return;
+      const notice = rawNotice as MemoryNoticeEventView;
+      const text = typeof notice.text === "string" ? notice.text.trim() : "";
+      if (!text) return;
+      if (notice.kind === "ask_sensitive") {
+        const pendingId =
+          typeof notice.pendingId === "string" && notice.pendingId.trim()
+            ? notice.pendingId.trim()
+            : `pend_${Date.now()}`;
+        setPendingMemoryPrompts((prev) => {
+          if (prev.some((p) => p.pendingId === pendingId)) return prev;
+          return [
+            ...prev,
+            {
+              ...(notice.conversationId
+                ? { conversationId: notice.conversationId }
+                : {}),
+              ...(notice.messageHash
+                ? { messageHash: notice.messageHash }
+                : {}),
+              pendingId,
+              ...(notice.reason ? { reason: notice.reason } : {}),
+              scope: "user_private",
+              text,
+            },
+          ];
+        });
+        return;
+      }
+      if (notice.kind === "saved") {
+        const recordId =
+          typeof notice.recordId === "string" && notice.recordId.trim()
+            ? notice.recordId.trim()
+            : "";
+        if (!recordId) return;
+        const savedItem: RichMemorySavedItem = {
+          action: notice.action ?? "added",
+          ...(notice.messageHash ? { messageHash: notice.messageHash } : {}),
+          recordId,
+          scope: "user_private",
+          ...(Array.isArray(notice.supersededIds) &&
+          notice.supersededIds.length > 0
+            ? { supersededIds: notice.supersededIds }
+            : {}),
+          text,
+        };
+        const targetConvId =
+          notice.conversationId ??
+          chatStore.getState().activeConversationId ??
+          "__active__";
+        const attached =
+          targetConvId !== "__active__" &&
+          chatStore.appendSavedMemoryNotice(targetConvId, savedItem);
+        if (!attached) {
+          setStandaloneSavedByConv((prev) => {
+            const existing = prev[targetConvId] ?? [];
+            const idx = existing.findIndex((e) => e.recordId === recordId);
+            const nextList =
+              idx >= 0
+                ? existing.map((e, i) => (i === idx ? savedItem : e))
+                : [...existing, savedItem];
+            return { ...prev, [targetConvId]: nextList };
+          });
+        }
+      }
+    });
+  }, []);
+
+  const visiblePendingPrompts = useMemo(
+    () =>
+      pendingMemoryPrompts.filter(
+        (item) =>
+          !item.conversationId ||
+          !conversationId ||
+          item.conversationId === conversationId,
+      ),
+    [pendingMemoryPrompts, conversationId],
+  );
+  const visibleStandaloneSaved = useMemo(
+    () => standaloneSavedByConv[conversationId ?? "__active__"] ?? [],
+    [standaloneSavedByConv, conversationId],
+  );
 
   const normalizedChatSearch = chatSearchQuery.trim().toLowerCase();
   const matchedMessageIds = useMemo(() => {
@@ -810,8 +949,13 @@ export function ChatView({
 
   const contentSignature = useMemo(() => {
     const last = messages.at(-1);
-    return `${messages.length}:${last?.content.length ?? 0}:${last?.thinking?.length ?? 0}:${last?.toolSteps?.length ?? 0}:${last?.memorySaved?.length ?? 0}:${last?.memoryUsed?.length ?? 0}:${last?.orchestration?.status ?? ""}:${last?.orchestration?.localAttempts ?? 0}:${last?.orchestration?.checks?.length ?? 0}:${last?.orchestration?.goalSteps?.length ?? 0}:${last?.orchestration?.completedSteps ?? 0}:${last?.orchestration?.pausedReason ?? ""}:${last?.orchestration?.agents?.length ?? 0}:${currentApprovals.length}`;
-  }, [messages, currentApprovals.length]);
+    return `${messages.length}:${last?.content.length ?? 0}:${last?.thinking?.length ?? 0}:${last?.toolSteps?.length ?? 0}:${last?.memorySaved?.length ?? 0}:${last?.memoryUsed?.length ?? 0}:${last?.orchestration?.status ?? ""}:${last?.orchestration?.localAttempts ?? 0}:${last?.orchestration?.checks?.length ?? 0}:${last?.orchestration?.goalSteps?.length ?? 0}:${last?.orchestration?.completedSteps ?? 0}:${last?.orchestration?.pausedReason ?? ""}:${last?.orchestration?.agents?.length ?? 0}:${currentApprovals.length}:${visiblePendingPrompts.length}:${visibleStandaloneSaved.length}`;
+  }, [
+    messages,
+    currentApprovals.length,
+    visiblePendingPrompts.length,
+    visibleStandaloneSaved.length,
+  ]);
 
   useEffect(() => {
     autoScrollRef.current = true;
@@ -825,11 +969,63 @@ export function ChatView({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (autoScrollRef.current) {
+    if (autoScrollRef.current && !isStreaming) {
       el.scrollTop = el.scrollHeight;
       setShowJumpLatest(false);
     }
-  }, [contentSignature]);
+  }, [contentSignature, isStreaming]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !isStreaming) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let rafId = 0;
+
+    const easeToBottom = () => {
+      rafId = 0;
+      if (!autoScrollRef.current) return;
+      const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (remaining <= 1) return;
+      if (reduced || remaining > 480) {
+        el.scrollTop = el.scrollHeight;
+        setShowJumpLatest(false);
+        return;
+      }
+      el.scrollTop += Math.max(2, Math.ceil(remaining * 0.35));
+      setShowJumpLatest(false);
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+        rafId = window.requestAnimationFrame(easeToBottom);
+      }
+    };
+
+    const scheduleEase = () => {
+      if (!autoScrollRef.current || rafId !== 0) return;
+      if (reduced) {
+        el.scrollTop = el.scrollHeight;
+        setShowJumpLatest(false);
+        return;
+      }
+      rafId = window.requestAnimationFrame(easeToBottom);
+    };
+
+    const observedTarget = el.firstElementChild ?? el;
+    const observer =
+      typeof ResizeObserver === "function"
+        ? new ResizeObserver(scheduleEase)
+        : null;
+    observer?.observe(observedTarget);
+    scheduleEase();
+
+    return () => {
+      observer?.disconnect();
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [contentSignature, isStreaming]);
 
   function handleScroll() {
     const el = scrollRef.current;
@@ -1893,8 +2089,10 @@ export function ChatView({
                   >
                     <MessageItem
                       chatMode={messageMode ?? suggestedChatMode}
+                      conversationId={conversationId ?? undefined}
                       currencyDisplay={currencyDisplay}
                       message={message}
+                      onJumpToConversation={onJumpToConversation}
                       onNewChat={onNewChat}
                       onOpenMissionControl={onOpenMissionControl}
                       onRerunWithMode={
@@ -2052,6 +2250,52 @@ export function ChatView({
                   </div>
                 );
               })}
+
+              {visibleStandaloneSaved.length > 0 && (
+                <MemorySavedChips
+                  conversationId={conversationId ?? undefined}
+                  items={visibleStandaloneSaved}
+                />
+              )}
+
+              {visiblePendingPrompts.length > 0 && (
+                <SensitiveMemoryPromptList
+                  items={visiblePendingPrompts}
+                  onResolved={(item, decision, recordId) => {
+                    setPendingMemoryPrompts((prev) =>
+                      prev.filter((p) => p.pendingId !== item.pendingId),
+                    );
+                    if (decision === "accept" && recordId) {
+                      const savedItem: RichMemorySavedItem = {
+                        action: "added",
+                        ...(item.messageHash
+                          ? { messageHash: item.messageHash }
+                          : {}),
+                        recordId,
+                        scope: item.scope ?? "user_private",
+                        text: item.text,
+                      };
+                      const targetConvId =
+                        item.conversationId ?? conversationId ?? "__active__";
+                      const attached =
+                        targetConvId !== "__active__" &&
+                        chatStore.appendSavedMemoryNotice(
+                          targetConvId,
+                          savedItem,
+                        );
+                      if (!attached) {
+                        setStandaloneSavedByConv((prev) => ({
+                          ...prev,
+                          [targetConvId]: [
+                            ...(prev[targetConvId] ?? []),
+                            savedItem,
+                          ],
+                        }));
+                      }
+                    }
+                  }}
+                />
+              )}
 
               {!showWorkPanel &&
                 currentApprovals.map((approval) => (

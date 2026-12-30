@@ -304,7 +304,7 @@ function extractClause(input: string): ExplicitUserMemory | undefined {
     );
 
   const communication = value(
-    /^(?:i prefer|please (?:always )?use|always use)\s+(.{2,180})$/iu,
+    /^(?:please (?:always )?use|always use)\s+(.{2,180})$/iu,
   );
   if (communication && preferenceIsSafe(communication))
     return memory(
@@ -341,7 +341,7 @@ function extractClause(input: string): ExplicitUserMemory | undefined {
     );
 
   const interest = value(
-    /^(?:i like|i enjoy|my favourite (?:sport|hobby|activity|topic) is)\s+(.{2,160})$/iu,
+    /^my favourite (?:sport|hobby|activity|topic) is\s+(.{2,160})$/iu,
   );
   if (interest && usefulStatementIsSafe(interest))
     return memory(
@@ -360,10 +360,8 @@ function extractClause(input: string): ExplicitUserMemory | undefined {
       hashedPredicate("user.context.note", explicitlyRemembered),
     );
 
-  const role = value(
-    /^(?:i work as|i am a|i['’]m a|my role is|my job is)\s+(.{2,120})$/iu,
-  );
-  if (role && profileValueIsSafe(role))
+  const role = value(/^(?:i work as|my role is)\s+(.{2,120})$/iu);
+  if (role && roleValueIsSafe(role))
     return memory("fact", `Your role is ${role}.`, role, "user.profile.role");
 
   const organisation = value(/^(?:i work at|i work for)\s+(.{2,120})$/iu);
@@ -405,7 +403,7 @@ function extractClause(input: string): ExplicitUserMemory | undefined {
     );
 
   const region = value(
-    /^(?:i am based in|i['’]m based in|i live in|i am from|i['’]m from)\s+(.{2,80})$/iu,
+    /^(?:i am based in|i['’]m based in|i live in)\s+(.{2,80})$/iu,
   );
   if (region && profileValueIsSafe(region) && looksLikeBroadLocation(region))
     return memory(
@@ -425,7 +423,7 @@ function extractClause(input: string): ExplicitUserMemory | undefined {
     );
 
   const goal = value(
-    /^(?:i(?:'m| am) working on|my current project is|my current goal is|i want to achieve)\s+(.{2,180})$/iu,
+    /^(?:my current project is|my current goal is|i want to achieve)\s+(.{2,180})$/iu,
   );
   if (goal && profileValueIsSafe(goal))
     return {
@@ -441,7 +439,7 @@ function extractClause(input: string): ExplicitUserMemory | undefined {
     };
 
   const context = value(
-    /^(?:i use|i manage|i'm responsible for|i am responsible for|my business is|i run|i usually work with)\s+(.{2,180})$/iu,
+    /^(?:i manage|i'm responsible for|i am responsible for|my business is|i run|i usually work with)\s+(.{2,180})$/iu,
   );
   if (context && usefulStatementIsSafe(context))
     return memory(
@@ -502,6 +500,13 @@ function preferenceIsSafe(value: string): boolean {
 
 function profileValueIsSafe(value: string): boolean {
   return !/\b(?:confidential|restricted|secret|password|token|client number)\b/iu.test(
+    value,
+  );
+}
+
+function roleValueIsSafe(value: string): boolean {
+  if (!profileValueIsSafe(value)) return false;
+  return !/\b(?:tired|exhausted|hungry|sick|ill|bored|stressed|busy|happy|sad|fine|okay|ok|late|early|new here|beginner|diabetic|diabetes|asthma|epilepsy|pregnant|adhd|autistic|cancer|depression|anxiety|allergic|coeliac|celiac|condition|syndrome|disorder)\b/iu.test(
     value,
   );
 }

@@ -127,6 +127,7 @@ data class CompanionPreferences(
     val currencyDisplay: String = "AUTO",
     val dateFormat: String = "auto",
     val regionalUpdatedAt: String = "",
+    val automaticMemoryEnabled: Boolean = true,
 )
 
 @Serializable
@@ -163,6 +164,15 @@ data class PairResponseDto(
     val hostName: String,
     val protocolVersion: String,
     val expiresAt: String? = null,
+    val cloudHandoffReady: Boolean = false,
+)
+
+@Serializable
+data class ComputerCloudStatusDto(
+    val hasPaidPlan: Boolean = false,
+    val planId: String? = null,
+    val planName: String? = null,
+    val syncEnabled: Boolean = false,
 )
 
 @Serializable
@@ -320,6 +330,117 @@ data class ChatMessageDto(
     val queuedForRun: Boolean = false,
     /** "stopped", "interrupted" or "failed" when the answer ended early. */
     val outcome: String? = null,
+    val memoriesUsed: List<MemoryUsedDto> = emptyList(),
+    val memoryNotice: MemorySavedNoticeDto? = null,
+)
+
+@Serializable
+data class MemoryUsedDto(
+    val recordId: String,
+    val shortLabel: String,
+    val text: String = "",
+    val sourceConversationId: String? = null,
+    val sourceConversationTitle: String? = null,
+    val sourceDate: String? = null,
+    val projectId: String? = null,
+    val projectName: String? = null,
+)
+
+@Serializable
+data class MemorySavedNoticeDto(
+    val recordId: String,
+    val text: String,
+    val shortLabel: String = "",
+    val action: String = "added",
+    val conversationId: String? = null,
+    val messageHash: String? = null,
+    val supersededIds: List<String> = emptyList(),
+    val undone: Boolean = false,
+)
+
+/**
+ * STRICTLY in-memory only — NEVER serialized or persisted to KeystoreVault, SQLite, or Cloud Sync.
+ */
+data class PendingSensitiveMemoryItem(
+    val pendingId: String,
+    val text: String,
+    val category: String = "fact",
+    val slot: String = "",
+    val reason: String = "",
+    val conversationId: String? = null,
+    val conversationTitle: String? = null,
+    val messageHash: String? = null,
+    val expiresAt: String? = null,
+    val projectId: String? = null,
+    val projectName: String? = null,
+    val fromDesktopLink: Boolean = false,
+    /** The saved fact this one replaces, once the owner says yes. */
+    val supersedesId: String? = null,
+)
+
+@Serializable
+data class CompanionSyncMemoryItemDto(
+    val recordId: String,
+    val text: String,
+    val category: String = "fact",
+    val scope: String = "user_private",
+    val projectId: String? = null,
+    val projectName: String? = null,
+    val pinned: Boolean? = null,
+    val updatedAt: String,
+    val expiresAt: String? = null,
+    val sourceConversationId: String? = null,
+    val sourceConversationTitle: String? = null,
+    val deleted: Boolean? = null,
+    val deletedAt: String? = null,
+    val restoredFromUndo: Boolean? = null,
+)
+
+@Serializable
+data class CompanionMemorySyncResponseDto(
+    val contractVersion: String = "2026-08-30",
+    val serverTime: String,
+    val items: List<CompanionSyncMemoryItemDto> = emptyList(),
+)
+
+@Serializable
+data class CompanionMemorySyncRequestDto(
+    val items: List<CompanionSyncMemoryItemDto> = emptyList(),
+)
+
+@Serializable
+data class CompanionMemorySyncApplyResponseDto(
+    val applied: Int = 0,
+    val serverTime: String,
+    val items: List<CompanionSyncMemoryItemDto> = emptyList(),
+)
+
+@Serializable
+data class CompanionMemoryUndoRequestDto(
+    val recordId: String,
+    val conversationId: String? = null,
+    val messageHash: String? = null,
+    /** Brings back a fact Teyrin removed, instead of undoing a save. */
+    val restore: Boolean = false,
+)
+
+@Serializable
+data class CompanionMemoryUndoResponseDto(
+    val ok: Boolean = true,
+    val deletedId: String = "",
+    val restoredIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class CompanionMemoryPendingRespondRequestDto(
+    val pendingId: String,
+    val decision: String,
+)
+
+@Serializable
+data class CompanionMemoryPendingRespondResponseDto(
+    val ok: Boolean = true,
+    val recordId: String? = null,
 )
 
 @Serializable
@@ -705,6 +826,7 @@ data class BootstrapResponseDto(
     val hostName: String,
     val protocolVersion: String,
     val capabilities: CompanionCapabilitiesDto = CompanionCapabilitiesDto(),
+    val computerCloudStatus: ComputerCloudStatusDto? = null,
     val latestSeq: Long = 0,
     val models: List<ModelOptionDto> = emptyList(),
     val conversations: List<ConversationSummaryDto> = emptyList(),
@@ -971,6 +1093,10 @@ data class CompanionUiState(
     val cloudSyncProviderKeys: Boolean = false,
     val cloudSyncBusy: Boolean = false,
     val cloudSyncLastSyncedAt: String? = null,
+    val computerCloudPlanId: String? = null,
+    val computerCloudPlanName: String? = null,
+    val computerCloudSyncEnabled: Boolean = false,
+    val dismissedComputerCloudBannerKey: String? = null,
     val configuredDirectProviders: List<String> = emptyList(),
     val directModels: List<ModelOptionDto> = emptyList(),
     val activeSendDestinationLabel: String = "",
@@ -986,12 +1112,27 @@ data class CompanionUiState(
     val googleWorkspaceIsolatedConversationIds: Set<String> = emptySet(),
     val personalMemories: List<PersonalMemoryEntryV1> = emptyList(),
     val pendingMemorySuggestions: List<PersonalMemoryEntryV1> = emptyList(),
+    /** STRICTLY in-memory sensitive "ask_first" candidates — zero disk persistence before "Remember". */
+    val pendingSensitiveMemories: List<PendingSensitiveMemoryItem> = emptyList(),
+    val activeMemoryNotices: List<MemorySavedNoticeDto> = emptyList(),
     val standaloneProjects: List<StandaloneProjectV1> = emptyList(),
     val enhancedCloudVoiceAvailable: Boolean = false,
     val cloudBriefings: List<CloudBriefingDto> = emptyList(),
     val cloudBriefingRuns: List<CloudBriefingRunDto> = emptyList(),
     val cloudBriefingsBusy: Boolean = false,
-)
+) {
+    val computerCloudBannerKey: String
+        get() = "${activeComputerId.orEmpty()}:${computerCloudPlanId.orEmpty()}:$computerCloudSyncEnabled"
+
+    val shouldPromptComputerCloudImport: Boolean
+        get() {
+            if (isDemoMode || connectionState != ConnectionState.CONNECTED || cloudSyncBusy) return false
+            val needsPlan = !computerCloudPlanName.isNullOrBlank() && cloudPlanName.isNullOrBlank()
+            val needsSync = computerCloudSyncEnabled && !cloudSyncEnabled && !hasCloudRecoveryKey
+            if (!needsPlan && !needsSync) return false
+            return dismissedComputerCloudBannerKey != computerCloudBannerKey
+        }
+}
 
 data class ConversationSearchMatch(
     val conversation: ConversationSummaryDto,

@@ -221,7 +221,7 @@ internal fun formatFileSize(bytes: Long): String = when {
     else -> "${"%.1f".format(bytes / (1024.0 * 1024.0))} MB"
 }
 
-private enum class ActivityKind { READ, SEARCH, EDIT, DELETE, MOVE, COMMAND, GIT, WEATHER, WEB_SEARCH, WEB_PAGE, SCREEN, OTHER }
+private enum class ActivityKind { READ, SEARCH, EDIT, DELETE, MOVE, COMMAND, GIT, WEATHER, WEB_SEARCH, WEB_FETCH, BROWSER, SCREEN, OTHER }
 
 private fun kindOf(name: String): ActivityKind = when {
     name == "code.read" || name == "files.read" || name == "documents.read" -> ActivityKind.READ
@@ -234,7 +234,8 @@ private fun kindOf(name: String): ActivityKind = when {
     name.startsWith("git.") -> ActivityKind.GIT
     name == "weather.forecast" || name.startsWith("weather.") -> ActivityKind.WEATHER
     name == "web.search" -> ActivityKind.WEB_SEARCH
-    name == "web.fetch" || name.startsWith("browser.") -> ActivityKind.WEB_PAGE
+    name == "web.fetch" -> ActivityKind.WEB_FETCH
+    name.startsWith("browser.") -> ActivityKind.BROWSER
     name.startsWith("computer.") -> ActivityKind.SCREEN
     else -> ActivityKind.OTHER
 }
@@ -265,7 +266,8 @@ internal fun summarizeActivity(steps: List<ToolStepDto>): String {
             ActivityKind.GIT -> "took ${counted(total, "Git step")}"
             ActivityKind.WEATHER -> "checked the weather"
             ActivityKind.WEB_SEARCH -> if (total == 1) "searched the web" else "searched the web $total times"
-            ActivityKind.WEB_PAGE -> "took ${counted(total, "browser step")}"
+            ActivityKind.WEB_FETCH -> "read ${counted(total, "web page")}"
+            ActivityKind.BROWSER -> "took ${counted(total, "browser step")}"
             ActivityKind.SCREEN -> "took ${counted(total, "step")} on your computer"
             ActivityKind.OTHER -> "used ${counted(total, "tool")}"
         }

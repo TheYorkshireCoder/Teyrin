@@ -74,6 +74,7 @@ import com.teyrin.companion.data.ArtifactRefDto
 import com.teyrin.companion.data.ChatMessageDto
 import com.teyrin.companion.data.CitationDto
 import com.teyrin.companion.data.DetectedMobileArtifact
+import com.teyrin.companion.data.MemoryUsedDto
 import com.teyrin.companion.data.MobileDocumentExporter
 import com.teyrin.companion.data.OrchestrationStepDto
 import com.teyrin.companion.data.OrchestrationSummaryDto
@@ -241,13 +242,20 @@ internal fun AssistantMessageBlock(
         }
 
         if (message.content.isNotBlank()) {
-            SelectionContainer {
-                MarkdownContent(
-                    text = message.content,
-                    citations = message.citations,
-                    isStreaming = isStreaming,
-                    onOpenSources = if (uniqueCitations.isNotEmpty()) { { showSources = true } } else null,
-                )
+            val displayContent = rememberSmoothedStreamText(
+                messageId = message.id,
+                targetText = message.content,
+                isStreaming = isStreaming,
+            )
+            if (displayContent.isNotEmpty()) {
+                SelectionContainer {
+                    MarkdownContent(
+                        text = displayContent,
+                        citations = message.citations,
+                        isStreaming = isStreaming,
+                        onOpenSources = if (uniqueCitations.isNotEmpty()) { { showSources = true } } else null,
+                    )
+                }
             }
         }
 
@@ -326,6 +334,8 @@ internal fun AssistantMessageBlock(
 
         if (uniqueCitations.isNotEmpty()) {
             val sem = LocalTeyrinColors.current
+            val hasInlineCitations = message.content.contains("[[cite:") || message.content.contains("[[source:")
+            val sourcesLabel = if (hasInlineCitations) "Sources" else "Pages checked"
             val primaryDomain = remember(uniqueCitations) { shortCitationDomain(uniqueCitations.first()) }
             val countLabel = if (uniqueCitations.size == 1) {
                 primaryDomain
@@ -337,7 +347,7 @@ internal fun AssistantMessageBlock(
                     .clip(RoundedCornerShape(999.dp))
                     .background(MaterialTheme.colorScheme.surface)
                     .border(1.dp, sem.border, RoundedCornerShape(999.dp))
-                    .clickable(onClickLabel = "View sources", role = Role.Button) { showSources = true }
+                    .clickable(onClickLabel = "View $sourcesLabel", role = Role.Button) { showSources = true }
                     .heightIn(min = 38.dp)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -350,7 +360,7 @@ internal fun AssistantMessageBlock(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = "Sources",
+                    text = sourcesLabel,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -386,6 +396,9 @@ internal fun AssistantMessageBlock(
                 }
             }
         } else if (message.content.isNotBlank()) {
+            if (message.memoriesUsed.isNotEmpty()) {
+                MemoriesUsedPillsRow(memoriesUsed = message.memoriesUsed)
+            }
             ReplyFooter(
                 message = message,
                 onReport = onReport,
@@ -399,7 +412,9 @@ internal fun AssistantMessageBlock(
         ActivitySheet(message = message, isStreaming = isStreaming, onDismiss = { showActivity = false })
     }
     if (showSources && uniqueCitations.isNotEmpty()) {
+        val hasInlineCitations = message.content.contains("[[cite:") || message.content.contains("[[source:")
         SourcesSheet(
+            title = if (hasInlineCitations) "Sources" else "Pages checked",
             citations = uniqueCitations,
             onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
             onDismiss = { showSources = false },
@@ -409,11 +424,12 @@ internal fun AssistantMessageBlock(
 
 @Composable
 private fun SourcesSheet(
+    title: String = "Sources",
     citations: List<CitationDto>,
     onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    TeyrinSheet(title = "Sources", onDismiss = onDismiss) {
+    TeyrinSheet(title = title, onDismiss = onDismiss) {
         GroupPanel {
             Column(modifier = Modifier.padding(vertical = 6.dp)) {
                 for (cite in citations) {
@@ -473,6 +489,92 @@ private fun SourcesSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Subtle expandable "Used: <shortLabel>" pill(s) showing which saved facts informed a reply. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MemoriesUsedPillsRow(memoriesUsed: List<MemoryUsedDto>) {
+    var expandedId by remember(memoriesUsed) { mutableStateOf<String?>(null) }
+    val sem = LocalTeyrinColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (mem in memoriesUsed) {
+                val isExpanded = expandedId == mem.recordId
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, sem.border, RoundedCornerShape(999.dp))
+                        .clickable(
+                            onClickLabel = if (isExpanded) "Hide memory details" else "Show memory details",
+                            role = Role.Button,
+                        ) {
+                            expandedId = if (isExpanded) null else mem.recordId
+                        }
+                        .heightIn(min = 32.dp)
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Used: ${mem.shortLabel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+        val selected = memoriesUsed.firstOrNull { it.recordId == expandedId }
+        AnimatedVisibility(visible = selected != null) {
+            selected?.let { mem ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (mem.text.isNotBlank()) {
+                        Text(
+                            text = mem.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    val metaParts = buildList {
+                        val chatTitle = mem.sourceConversationTitle?.takeIf { it.isNotBlank() }
+                        val date = mem.sourceDate?.takeIf { it.isNotBlank() }
+                        when {
+                            chatTitle != null && date != null -> add("From \"$chatTitle\" · $date")
+                            chatTitle != null -> add("From \"$chatTitle\"")
+                            date != null -> add("Saved $date")
+                        }
+                        mem.projectName?.takeIf { it.isNotBlank() }?.let { add("Project: $it") }
+                    }
+                    if (metaParts.isNotEmpty()) {
+                        Text(
+                            text = metaParts.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

@@ -428,9 +428,20 @@ export async function completeInBackground(
 
   const hardLocalOnly =
     input.localOnly === true || isLocalOnlyPresetActive(ctx);
+  const cliMemoryEligible =
+    input.purpose === "memory" &&
+    !hardLocalOnly &&
+    !input.googleWorkspaceIsolated &&
+    !needsVision &&
+    (input.classification === "public" ||
+      input.classification === "internal") &&
+    ctx.state.founderState.loadAutomaticMemoryPreference() === "on";
   // Background memory/checkpoint work stays on API-key or local Ollama routes
-  // so it never silently spawns subscription CLI subprocesses or uses manual-only routes.
-  const baseConfigured = (await rtConfiguredProviders(ctx)).filter(
+  // so it never silently spawns subscription CLI subprocesses or uses manual-only routes,
+  // EXCEPT signed-in claude-cli (small/Haiku) and codex-cli (small/mini) for
+  // non-private, non-Google-isolated memory extraction when automatic memory is on.
+  const allConfigured = await rtConfiguredProviders(ctx);
+  const baseConfigured = allConfigured.filter(
     (definition) =>
       !isLocalCliProviderId(definition.id) &&
       definition.manualOnly !== true &&
@@ -442,7 +453,16 @@ export async function completeInBackground(
   const configured = input.googleWorkspaceIsolated
     ? filterGoogleWorkspaceCompliantProviders(baseConfigured)
     : baseConfigured;
-  if (configured.length === 0) return undefined;
+  const cliMemoryFallbackDefinitions = cliMemoryEligible
+    ? allConfigured.filter(
+        (definition) =>
+          (definition.id === "claude-cli" || definition.id === "codex-cli") &&
+          definition.manualOnly !== true,
+      )
+    : [];
+  if (configured.length === 0 && cliMemoryFallbackDefinitions.length === 0) {
+    return undefined;
+  }
 
   const rawAvailable = await rtAvailableModels(ctx, configured);
   const available = input.googleWorkspaceIsolated
@@ -563,7 +583,7 @@ export async function completeInBackground(
       // Ineligible for this classification or configuration; try the next cheapest route.
     }
   }
-  if (!definition) {
+  if (!definition && configured.length > 0) {
     if (hardLocalOnly) return undefined;
     try {
       definition = await rtResolveProvider(
@@ -574,9 +594,31 @@ export async function completeInBackground(
         configured,
       );
     } catch {
-      return undefined;
+      if (cliMemoryFallbackDefinitions.length === 0) {
+        return undefined;
+      }
     }
   }
+
+  let useCliMemoryAdapter = false;
+  if (!definition && cliMemoryFallbackDefinitions.length > 0) {
+    const cliDef =
+      cliMemoryFallbackDefinitions.find((d) => d.id === "claude-cli") ??
+      cliMemoryFallbackDefinitions[0];
+    if (cliDef) {
+      const smallModel = cliDef.id === "claude-cli" ? "haiku" : "gpt-6-luna";
+      const patchedPolicy = {
+        ...cliDef.policy,
+        endpointProfile: {
+          ...cliDef.policy.endpointProfile,
+          permittedModels: [smallModel],
+        },
+      };
+      definition = { ...cliDef, policy: patchedPolicy };
+      useCliMemoryAdapter = true;
+    }
+  }
+  if (!definition) return undefined;
 
   const model = definition.policy.endpointProfile.permittedModels[0];
   if (!model) return undefined;
@@ -584,16 +626,24 @@ export async function completeInBackground(
     return undefined;
   }
 
-  const apiKey = definition.requiresCredential
-    ? await rtReadProviderCredential(
-        ctx,
-        definition.id as Exclude<FounderProviderId, "ollama">,
-        definition.configurationDigest,
-      )
-    : "ollama-local";
-  const adapter = ctx.state.createBoundedProviderAdapter({
-    policy: definition.policy,
-  });
+  const apiKey = useCliMemoryAdapter
+    ? "local-cli"
+    : definition.requiresCredential
+      ? await rtReadProviderCredential(
+          ctx,
+          definition.id as Exclude<FounderProviderId, "ollama">,
+          definition.configurationDigest,
+        )
+      : "ollama-local";
+  const adapter = useCliMemoryAdapter
+    ? ctx.state.createLocalCliAdapter({
+        allowNativeWebSearch: () => false,
+        policy: definition.policy,
+        providerId: definition.id as "claude-cli" | "codex-cli",
+      })
+    : ctx.state.createBoundedProviderAdapter({
+        policy: definition.policy,
+      });
   const id = `background_${randomUUID()}`;
   const { getProviderReportedCostUsd, usageCostUsd } =
     await import("@teyrin/model-fabric");

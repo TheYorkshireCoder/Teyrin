@@ -8,11 +8,14 @@ export type CompanionWsEventTypeV1 =
   | "chat.run_started"
   | "chat.run_finished"
   | "approvals.changed"
+  | "cloud_status.changed"
   | "safety.bypass_permissions_changed"
   | "briefing.completed"
   | "conversations.changed"
   | "mission_control.changed"
   | "proactive.inbox_changed"
+  | "memory.synced"
+  | "memory.notice"
   | "replay.gap"
   | "pong";
 
@@ -60,6 +63,15 @@ export interface CompanionPairResponseV1 {
   readonly accessToken: string;
   readonly hostName: string;
   readonly protocolVersion: string;
+  /** True when the owner enabled one-step plan & Cloud Sync handoff while creating this pairing code. */
+  readonly cloudHandoffReady?: boolean;
+}
+
+export interface CompanionComputerCloudStatusV1 {
+  readonly hasPaidPlan: boolean;
+  readonly planId?: string;
+  readonly planName?: string;
+  readonly syncEnabled: boolean;
 }
 
 export interface CompanionDeviceSummaryV1 {
@@ -689,6 +701,7 @@ export interface CompanionBootstrapResponseV1 {
   readonly hostName: string;
   readonly protocolVersion: string;
   readonly capabilities?: CompanionCapabilitiesV1;
+  readonly computerCloudStatus?: CompanionComputerCloudStatusV1;
   readonly latestSeq: number;
   readonly models: readonly CompanionModelOptionV1[];
   readonly conversations: readonly CompanionConversationSummaryV1[];
@@ -1459,4 +1472,236 @@ export function validateBypassPermissionsRequest(
     throw new TypeError("enabled must be a boolean.");
   }
   return { enabled };
+}
+
+/* ------------------------------------------------------------------------- */
+/* Direct encrypted Mac <-> Phone memory sync (additive, 2026-08-30)         */
+/* ------------------------------------------------------------------------- */
+
+export const COMPANION_MEMORY_SYNC_CONTRACT_VERSION = "2026-08-30" as const;
+
+export type CompanionSyncMemoryCategoryV1 = "fact" | "preference" | "project";
+export type CompanionSyncMemoryScopeV1 = "user_private" | "workspace_private";
+
+export interface CompanionSyncMemoryItemV1 {
+  readonly recordId: string;
+  readonly text: string;
+  readonly category: CompanionSyncMemoryCategoryV1;
+  readonly scope: CompanionSyncMemoryScopeV1;
+  readonly projectId?: string;
+  readonly projectName?: string;
+  readonly pinned?: boolean;
+  readonly updatedAt: string;
+  readonly expiresAt?: string;
+  readonly sourceConversationId?: string;
+  readonly sourceConversationTitle?: string;
+  readonly deleted?: boolean;
+  readonly deletedAt?: string;
+  readonly restoredFromUndo?: boolean;
+}
+
+export interface CompanionMemorySyncResponseV1 {
+  readonly contractVersion: typeof COMPANION_MEMORY_SYNC_CONTRACT_VERSION;
+  readonly serverTime: string;
+  readonly items: readonly CompanionSyncMemoryItemV1[];
+}
+
+export interface CompanionMemorySyncRequestV1 {
+  readonly items: readonly CompanionSyncMemoryItemV1[];
+}
+
+export interface CompanionMemorySyncPostResponseV1 {
+  readonly applied: number;
+  readonly serverTime: string;
+  readonly items: readonly CompanionSyncMemoryItemV1[];
+}
+
+export interface CompanionMemoryUndoRequestV1 {
+  readonly recordId: string;
+  readonly conversationId?: string;
+  readonly messageHash?: string;
+  /** Brings back a fact Teyrin removed, instead of undoing a save. */
+  readonly restore?: boolean;
+}
+
+export interface CompanionMemoryUndoResponseV1 {
+  readonly ok: true;
+  readonly deletedId: string;
+  readonly restoredIds: readonly string[];
+}
+
+export interface CompanionMemoryPendingRespondRequestV1 {
+  readonly pendingId: string;
+  readonly decision: "accept" | "dismiss";
+}
+
+export interface CompanionMemoryPendingRespondResponseV1 {
+  readonly ok: true;
+  readonly recordId?: string;
+}
+
+export interface CompanionMemorySyncedEventPayloadV1 {
+  readonly type: "memory.synced";
+  readonly serverTime: string;
+  readonly changedIds: readonly string[];
+}
+
+export interface CompanionMemoryNoticeEventPayloadV1 {
+  readonly type: "memory.notice";
+  readonly conversationId?: string;
+  readonly kind: "saved" | "ask_sensitive";
+  readonly recordId?: string;
+  readonly pendingId?: string;
+  readonly text: string;
+  readonly action?: "added" | "removed" | "updated";
+  readonly supersededIds?: readonly string[];
+  readonly reason?: string;
+}
+
+const MAX_SYNC_MEMORY_ITEMS = 500;
+const SYNC_MEMORY_CATEGORIES = new Set<CompanionSyncMemoryCategoryV1>([
+  "fact",
+  "preference",
+  "project",
+]);
+const SYNC_MEMORY_SCOPES = new Set<CompanionSyncMemoryScopeV1>([
+  "user_private",
+  "workspace_private",
+]);
+
+export function validateSyncMemoryItem(
+  value: unknown,
+): CompanionSyncMemoryItemV1 {
+  const record = asPlainObject(value, "Sync memory item");
+  const recordId = readRequiredString(record, "recordId", 128);
+  if (!ID_RE.test(recordId)) {
+    throw new TypeError("recordId is not a valid identifier.");
+  }
+  const deleted = record["deleted"];
+  if (deleted !== undefined && typeof deleted !== "boolean") {
+    throw new TypeError("deleted must be a boolean.");
+  }
+  let text: string;
+  if (deleted === true) {
+    const rawText = record["text"];
+    if (typeof rawText !== "string" || rawText.length > 4_000) {
+      throw new TypeError("text must be a string up to 4000 characters.");
+    }
+    text = rawText.trim();
+  } else {
+    text = readRequiredString(record, "text", 4_000);
+  }
+  const category = record["category"] as CompanionSyncMemoryCategoryV1;
+  if (!SYNC_MEMORY_CATEGORIES.has(category)) {
+    throw new TypeError("category must be fact, preference, or project.");
+  }
+  const scope = record["scope"] as CompanionSyncMemoryScopeV1;
+  if (!SYNC_MEMORY_SCOPES.has(scope)) {
+    throw new TypeError("scope must be user_private or workspace_private.");
+  }
+  const updatedAt = assertValidIsoTimestamp(
+    readRequiredString(record, "updatedAt", 64),
+    "updatedAt",
+  );
+  const projectId = readOptionalId(record, "projectId");
+  const projectName =
+    record["projectName"] === undefined
+      ? undefined
+      : readRequiredString(record, "projectName", 160);
+  const pinned = record["pinned"];
+  if (pinned !== undefined && typeof pinned !== "boolean") {
+    throw new TypeError("pinned must be a boolean.");
+  }
+  const expiresAt =
+    record["expiresAt"] === undefined
+      ? undefined
+      : assertValidIsoTimestamp(
+          readRequiredString(record, "expiresAt", 64),
+          "expiresAt",
+        );
+  const sourceConversationId = readOptionalId(record, "sourceConversationId");
+  const sourceConversationTitle =
+    record["sourceConversationTitle"] === undefined
+      ? undefined
+      : readRequiredString(record, "sourceConversationTitle", 240);
+  const deletedAt =
+    record["deletedAt"] === undefined
+      ? undefined
+      : assertValidIsoTimestamp(
+          readRequiredString(record, "deletedAt", 64),
+          "deletedAt",
+        );
+  const restoredFromUndo = record["restoredFromUndo"];
+  if (restoredFromUndo !== undefined && typeof restoredFromUndo !== "boolean") {
+    throw new TypeError("restoredFromUndo must be a boolean.");
+  }
+  return {
+    recordId,
+    text,
+    category,
+    scope,
+    ...(projectId ? { projectId } : {}),
+    ...(projectName ? { projectName } : {}),
+    ...(pinned !== undefined ? { pinned } : {}),
+    updatedAt,
+    ...(expiresAt ? { expiresAt } : {}),
+    ...(sourceConversationId ? { sourceConversationId } : {}),
+    ...(sourceConversationTitle ? { sourceConversationTitle } : {}),
+    ...(deleted !== undefined ? { deleted } : {}),
+    ...(deletedAt ? { deletedAt } : {}),
+    ...(restoredFromUndo !== undefined ? { restoredFromUndo } : {}),
+  };
+}
+
+export function validateMemorySyncRequest(
+  value: unknown,
+): CompanionMemorySyncRequestV1 {
+  const record = asPlainObject(value, "Memory sync request");
+  if (!Array.isArray(record["items"])) {
+    throw new TypeError("items must be an array.");
+  }
+  if (record["items"].length > MAX_SYNC_MEMORY_ITEMS) {
+    throw new TypeError(
+      `At most ${MAX_SYNC_MEMORY_ITEMS} memory items may be synced per request.`,
+    );
+  }
+  return {
+    items: record["items"].map(validateSyncMemoryItem),
+  };
+}
+
+export function validateMemoryUndoRequest(
+  value: unknown,
+): CompanionMemoryUndoRequestV1 {
+  const record = asPlainObject(value, "Memory undo request");
+  const recordId = readRequiredString(record, "recordId", 128);
+  if (!ID_RE.test(recordId)) {
+    throw new TypeError("recordId is not a valid identifier.");
+  }
+  const conversationId = readOptionalId(record, "conversationId");
+  const messageHash =
+    record["messageHash"] === undefined
+      ? undefined
+      : readRequiredString(record, "messageHash", 128);
+  return {
+    recordId,
+    ...(conversationId ? { conversationId } : {}),
+    ...(messageHash ? { messageHash } : {}),
+    ...(record["restore"] === true ? { restore: true } : {}),
+  };
+}
+
+export function validateMemoryPendingRespondRequest(
+  value: unknown,
+): CompanionMemoryPendingRespondRequestV1 {
+  const record = asPlainObject(value, "Memory pending respond request");
+  const pendingId = readRequiredString(record, "pendingId", 128);
+  if (!ID_RE.test(pendingId)) {
+    throw new TypeError("pendingId is not a valid identifier.");
+  }
+  const decision = record["decision"];
+  if (decision !== "accept" && decision !== "dismiss") {
+    throw new TypeError("decision must be 'accept' or 'dismiss'.");
+  }
+  return { pendingId, decision };
 }

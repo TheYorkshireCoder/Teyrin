@@ -268,8 +268,13 @@ export function convertMarkedInlineTokens(
         break;
       }
       case "html": {
-        // Security (AGENTS.md Rule 2): never interpret untrusted raw HTML; render verbatim as text.
-        pushTextNode(out, token.raw);
+        // Security (AGENTS.md Rule 2): never interpret untrusted raw HTML; only
+        // bare `<br>` / `<br/>` / `<br />` (no attributes) maps to a safe break.
+        if (/^<br\s*\/?>$/iu.test(token.raw.trim())) {
+          out.push({ kind: "break" });
+        } else {
+          pushTextNode(out, token.raw);
+        }
         break;
       }
       case "strong": {

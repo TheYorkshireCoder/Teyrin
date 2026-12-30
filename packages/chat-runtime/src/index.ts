@@ -44,14 +44,52 @@ import {
   type ModelUsage,
 } from "@teyrin/contracts";
 import type { FounderStateRepository } from "@teyrin/founder-state";
-import type { MemoryEngine } from "@teyrin/memory";
+import {
+  MEMORY_EXTRACTION_SYSTEM_PROMPT_V1,
+  buildMemoryExtractionUserPromptV1,
+  classifyMemorySavePolicyV1,
+  compareMemoryTextsV1,
+  containsNeverSaveContentV1,
+  explicitRememberTextV1,
+  findMemorySourceMessageV1,
+  isMemoryFactUsedInReplyV1,
+  isThrowawayMemoryTextV1,
+  memoryFactFingerprintV1,
+  selectFactsForExtractionV1,
+  formatShortMemoryUsedLabelV1,
+  parseMemoryExtractionResponseV1,
+  resolveTemporalExpiryV1,
+  type MemoryEngine,
+} from "@teyrin/memory";
+export {
+  MEMORY_EXTRACTION_SYSTEM_PROMPT_V1,
+  buildMemoryExtractionUserPromptV1,
+  classifyMemorySavePolicyV1,
+  compareMemoryTextsV1,
+  containsNeverSaveContentV1,
+  explicitRememberTextV1,
+  findMemorySourceMessageV1,
+  isMemoryFactUsedInReplyV1,
+  isThrowawayMemoryTextV1,
+  memoryFactFingerprintV1,
+  selectFactsForExtractionV1,
+  formatShortMemoryUsedLabelV1,
+  parseMemoryExtractionResponseV1,
+  resolveTemporalExpiryV1,
+};
 import type { TransactionalTaskEventStoreV2 } from "@teyrin/task-runtime";
 
 export interface DesktopMemoryUsedV1 {
   readonly pinned?: boolean;
+  readonly projectId?: string;
+  readonly projectName?: string;
   readonly recordId: string;
   readonly scope: "user_private" | "workspace_private";
   readonly score?: number;
+  readonly shortLabel?: string;
+  readonly sourceConversationId?: string;
+  readonly sourceConversationTitle?: string;
+  readonly sourceDate?: string;
   readonly text: string;
 }
 
@@ -114,6 +152,8 @@ export interface DesktopChatRuntimeOptions {
   readonly parentExecution?: ParentChatExecutionV1;
   /** Active project identifier for scoping workspace_private memories. */
   readonly projectId?: string;
+  /** Optional resolver turning a projectId into a human-readable project name. */
+  readonly resolveProjectName?: (projectId: string) => string | undefined;
   readonly providerFabric: ChatProviderFabric;
   readonly recall?: ConversationRecallV1;
   /**
@@ -347,8 +387,13 @@ export class DesktopChatRuntime {
       teamIds: [] as readonly string[],
       ...input.session.scope,
     };
+    const allowCrossProjectProjectFacts =
+      this.options.founderState.loadCrossProjectRecallPreference();
     const query = {
       access,
+      ...(allowCrossProjectProjectFacts
+        ? { allowCrossProjectProjectFacts: true }
+        : {}),
       asOf,
       contractVersion: MEMORY_CONTRACT_VERSION,
       limit: MEMORY_CONTEXT_LIMIT,
@@ -373,6 +418,38 @@ export class DesktopChatRuntime {
     const seen = new Set<string>();
     const usedTelemetry: DesktopMemoryUsedV1[] = [];
 
+    const toUsedTelemetry = (
+      record: ReturnType<MemoryEngine["exportTenantState"]>["records"][number],
+      score: number,
+    ): DesktopMemoryUsedV1 => {
+      const sourceEvidence = record.provenance[0];
+      const sourceConversationId =
+        record.sourceConversationId ?? sourceEvidence?.sourceConversationId;
+      const sourceConversationTitle =
+        record.sourceConversationTitle ??
+        sourceEvidence?.sourceConversationTitle;
+      const projectName = record.projectId
+        ? (this.options.resolveProjectName?.(record.projectId) ??
+          record.projectId)
+        : undefined;
+      return {
+        ...(record.pinned === true ? { pinned: true } : {}),
+        ...(record.projectId ? { projectId: record.projectId } : {}),
+        ...(projectName ? { projectName } : {}),
+        recordId: record.id,
+        scope:
+          record.scope.type === "workspace_private"
+            ? "workspace_private"
+            : "user_private",
+        score,
+        shortLabel: formatShortMemoryUsedLabelV1(record),
+        ...(sourceConversationId ? { sourceConversationId } : {}),
+        ...(sourceConversationTitle ? { sourceConversationTitle } : {}),
+        sourceDate: record.observedAt.slice(0, 10),
+        text: record.naturalLanguage,
+      };
+    };
+
     const profileCard = memory.synthesizeOwnerProfile(access, asOf);
     if (profileCard && profileCard.records.length > 0) {
       messages.push({
@@ -391,16 +468,7 @@ export class DesktopChatRuntime {
       });
       for (const record of profileCard.records) {
         seen.add(record.id);
-        usedTelemetry.push({
-          ...(record.pinned === true ? { pinned: true } : {}),
-          recordId: record.id,
-          scope:
-            record.scope.type === "workspace_private"
-              ? "workspace_private"
-              : "user_private",
-          score: 1,
-          text: record.naturalLanguage,
-        });
+        usedTelemetry.push(toUsedTelemetry(record, 1));
       }
     }
 
@@ -412,22 +480,21 @@ export class DesktopChatRuntime {
     ]) {
       if (seen.has(result.record.id)) continue;
       seen.add(result.record.id);
-      usedTelemetry.push({
-        ...(result.record.pinned === true ? { pinned: true } : {}),
-        recordId: result.record.id,
-        scope:
-          result.record.scope.type === "workspace_private"
-            ? "workspace_private"
-            : "user_private",
-        score: Math.round(result.score * 100) / 100,
-        text: result.record.naturalLanguage,
-      });
+      const usedItem = toUsedTelemetry(
+        result.record,
+        Math.round(result.score * 100) / 100,
+      );
+      usedTelemetry.push(usedItem);
+      const projectPrefix =
+        result.record.scope.type === "workspace_private" && usedItem.projectName
+          ? `[Project: ${usedItem.projectName}] `
+          : "";
       messages.push({
         classification: result.record.sensitivity,
         message: {
           content: [
             {
-              text: `A remembered fact about the person you are helping, not about you:\n${result.record.naturalLanguage}`,
+              text: `A remembered fact about the person you are helping, not about you:\n${projectPrefix}${result.record.naturalLanguage}`,
               type: "text" as const,
             },
           ],

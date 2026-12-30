@@ -193,6 +193,11 @@ export interface MainIpcContext {
   ) => Promise<void>;
   readonly getCompanionStatusView: () => Promise<CompanionStatusViewV1>;
   readonly createCompanionPairingSession: (
-    asLink?: boolean,
+    optionsOrAsLink?:
+      | boolean
+      | {
+          readonly asLink?: boolean;
+          readonly includeCloudHandoff?: boolean;
+        },
   ) => Promise<CompanionPairingViewV1>;
 }

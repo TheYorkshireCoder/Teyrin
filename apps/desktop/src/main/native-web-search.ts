@@ -2,13 +2,22 @@ import type { DataClassification, ModelRequest } from "@teyrin/contracts" with {
   "resolution-mode": "import",
 };
 
+import { classifyUserPrompt } from "./prompt-classification.js";
 import { outboundSensitivityBlock } from "./web-research-session.js";
 
 /*
  * Claude and ChatGPT accounts can search the web themselves, and do it better
  * than a search Teyrin runs for them. The catch is that Teyrin cannot check
- * those queries before they are sent, as it does for its own `web.search`. So
- * the account's search is used only when there is nothing private to leak.
+ * those queries before they are sent, as it does for its own `web.search`.
+ *
+ * Owner decision (30 December 2026): saved memories and Project chats stay
+ * compatible with the account's own web search. Teyrin instructs the model
+ * never to put personal names, health conditions linked to a person, savings
+ * or financial figures, private details, or file contents in any search query,
+ * never sends local-only memories to cloud providers, and keeps native search
+ * strictly off for Incognito, Private Vault, Google-isolated, coding,
+ * attached-file, non-public earlier-tool, research-mode, confidential/restricted,
+ * and sensitive-message turns.
  */
 
 /** Signed-in accounts whose own web search Teyrin can switch on. */
@@ -31,9 +40,15 @@ export interface NativeWebSearchTurnV1 {
   /** Tools used earlier in the chat; their answers are still in it. */
   readonly earlierToolNames: readonly string[];
   readonly googleWorkspaceIsolated: boolean;
-  /** Project chats may carry private project instructions or decisions. */
+  /**
+   * @deprecated Kept for caller compatibility; owner decision (30 Dec 2026)
+   * keeps native web search enabled in Project chats.
+   */
   readonly hasProjectContext?: boolean;
-  /** Saved personal profile, memory, or recalled history must stay out of provider-run searches. */
+  /**
+   * @deprecated Kept for caller compatibility; owner decision (30 Dec 2026)
+   * keeps native web search enabled when saved personal memories are active.
+   */
   readonly hasSavedPersonalContext?: boolean;
   /** Incognito and Private Vault chats never search. */
   readonly isPrivate: boolean;
@@ -51,8 +66,6 @@ export function turnAllowsNativeWebSearch(
     turn.webAllowedWithoutAsking &&
     turn.attachmentCount === 0 &&
     !turn.codingSessionActive &&
-    !turn.hasProjectContext &&
-    !turn.hasSavedPersonalContext &&
     !turn.googleWorkspaceIsolated &&
     !turn.isPrivate &&
     turn.earlierToolNames.every((name) => PUBLIC_TOOLS.has(name)) &&
@@ -65,11 +78,15 @@ const NATIVE_SEARCH_CLASSIFICATIONS: ReadonlySet<DataClassification> = new Set([
   "internal",
 ]);
 
-const PERSONAL_CONTEXT_MESSAGE_ID_RE =
-  /^(?:memory_profile_|memory_|recall_|conversation_memory_)/iu;
-
-const PERSONAL_CONTEXT_TEXT_MARKER_RE =
-  /(?:A remembered fact about the person you are helping|Owner profile|Saved personal memory|Personal memory|Recalled from earlier|\[Memory\]|Remembered about)/iu;
+function isInjectedMemoryMessage(
+  message: ModelRequest["messages"][number],
+): boolean {
+  return (
+    typeof message.id === "string" &&
+    (message.id.startsWith("memory_profile_") ||
+      message.id.startsWith("memory_"))
+  );
+}
 
 /** Whether everything the person has written in this request is safe to search. */
 export function requestTextAllowsNativeWebSearch(
@@ -84,27 +101,15 @@ export function requestTextAllowsNativeWebSearch(
   ) {
     return false;
   }
-  if (
-    typeof request.systemPrompt === "string" &&
-    PERSONAL_CONTEXT_TEXT_MARKER_RE.test(request.systemPrompt)
-  ) {
-    return false;
-  }
   return request.messages.every((message) => {
-    if (
-      typeof message.id === "string" &&
-      PERSONAL_CONTEXT_MESSAGE_ID_RE.test(message.id)
-    ) {
-      return false;
-    }
-    if (
-      message.content.some(
+    if (isInjectedMemoryMessage(message)) {
+      return message.content.every(
         (block) =>
-          block.type === "text" &&
-          PERSONAL_CONTEXT_TEXT_MARKER_RE.test(block.text),
-      )
-    ) {
-      return false;
+          block.type !== "text" ||
+          (outboundSensitivityBlock(block.text) !==
+            "it contains a secret or token" &&
+            classifyUserPrompt(block.text).classification !== "restricted"),
+      );
     }
     return (
       message.role !== "user" ||

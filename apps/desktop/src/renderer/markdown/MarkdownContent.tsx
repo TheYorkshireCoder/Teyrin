@@ -313,6 +313,28 @@ const CHART_SERIES_COLORS = [
   "var(--teyrin-important-callout)",
 ] as const;
 
+const RANK_OR_INDEX_HEADER_RE =
+  /^(?:rank|#|no\.?|number|order|position|pos\.?|index)$/iu;
+const PURE_INT_RE = /^\d+$/u;
+
+function isRankOrIndexColumn(
+  headerText: string,
+  rows: readonly (readonly (readonly InlineNode[])[])[],
+  colIdx: number,
+): boolean {
+  if (RANK_OR_INDEX_HEADER_RE.test(headerText.trim())) {
+    return true;
+  }
+  const nonEmpty = rows
+    .slice(0, 50)
+    .map((r) => inlineText(r[colIdx] ?? []).trim())
+    .filter((v) => v.length > 0);
+  if (nonEmpty.length < 2) return false;
+  return nonEmpty.every(
+    (value, idx) => PURE_INT_RE.test(value) && Number(value) === idx + 1,
+  );
+}
+
 const TABLE_INITIAL_ROW_CAP = 25;
 
 /** A table the reader can filter, sort by column, view as chart, select cells from, and export. */
@@ -333,9 +355,22 @@ const TableView = memo(function TableView({
   const [copied, setCopied] = useState(false);
   const [copiedDoc, setCopiedDoc] = useState(false);
 
+  const rankColumns = useMemo(() => {
+    const set = new Set<number>();
+    for (let c = 0; c < block.headers.length; c += 1) {
+      if (
+        isRankOrIndexColumn(inlineText(block.headers[c] ?? []), block.rows, c)
+      ) {
+        set.add(c);
+      }
+    }
+    return set;
+  }, [block.headers, block.rows]);
+
   const numericColumns = useMemo(() => {
     const indices: number[] = [];
     for (let c = 0; c < block.headers.length; c += 1) {
+      if (rankColumns.has(c)) continue;
       let hasNumber = false;
       for (const row of block.rows.slice(0, 50)) {
         if (parseTableCellNumber(inlineText(row[c] ?? [])) !== null) {
@@ -346,7 +381,19 @@ const TableView = memo(function TableView({
       if (hasNumber) indices.push(c);
     }
     return indices.slice(0, 4);
-  }, [block.headers, block.rows]);
+  }, [block.headers, block.rows, rankColumns]);
+
+  const chartLabelColIdx = useMemo(() => {
+    for (let c = 0; c < block.headers.length; c += 1) {
+      if (!rankColumns.has(c) && !numericColumns.includes(c)) {
+        return c;
+      }
+    }
+    for (let c = 0; c < block.headers.length; c += 1) {
+      if (!rankColumns.has(c)) return c;
+    }
+    return 0;
+  }, [block.headers, numericColumns, rankColumns]);
 
   const rows = useMemo(() => {
     const query = filterText.trim().toLowerCase();
@@ -478,15 +525,17 @@ const TableView = memo(function TableView({
             : `${block.rows.length} row${block.rows.length === 1 ? "" : "s"}`}
         </span>
         <div className="md-table-controls">
-          <input
-            aria-label="Filter table rows"
-            className="md-table-filter"
-            data-testid="table-filter-input"
-            onChange={(event) => setFilterText(event.target.value)}
-            placeholder="Filter rows…"
-            type="search"
-            value={filterText}
-          />
+          {block.rows.length > 4 && (
+            <input
+              aria-label="Filter table rows"
+              className="md-table-filter"
+              data-testid="table-filter-input"
+              onChange={(event) => setFilterText(event.target.value)}
+              placeholder="Filter rows…"
+              type="search"
+              value={filterText}
+            />
+          )}
           {numericColumns.length > 0 && (
             <div
               className="md-table-view-toggle"
@@ -578,7 +627,8 @@ const TableView = memo(function TableView({
           <div className="work-studio__bars">
             {visibleRows.map(({ index, row }) => {
               const label =
-                inlineText(row[0] ?? []).trim() || `Row ${index + 1}`;
+                inlineText(row[chartLabelColIdx] ?? []).trim() ||
+                `Row ${index + 1}`;
               return (
                 <div
                   className="work-studio__bar-group"

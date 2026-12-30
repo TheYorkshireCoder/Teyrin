@@ -16,6 +16,7 @@ import {
   STRICT_HOUSE_ANSWER_STYLE_SYSTEM_GUIDANCE_V1,
   applyHouseAnswerStyleAndLocalMemoryGuard,
   classifyPersonalChatContextV1,
+  filterCrossConversationRecallForTurnV1,
   isMemoryAllowedForToolSearchV1,
   isMemoryRelevantToPrompt,
 } from "../src/main/founder-runtime-helpers.js";
@@ -27,6 +28,15 @@ import {
   extractPlaceGallerySubjectV1,
   fetchPublicPlaceGalleryV1,
 } from "../src/main/place-images.js";
+import {
+  computeVerifiedQuoteComparisonGuidanceV1,
+  evaluateQuoteComparisonV1,
+} from "../src/main/quote-comparison.js";
+import { detectAmbiguousShopOrPersonVenueClarificationV1 } from "../src/main/everyday-public-prefetch.js";
+import { formatCompanionConversationPreview } from "../src/main/companion-bridge.js";
+import { PLANS } from "@teyrin/licensing";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   extractValidatedRichCardsFromToolOutput,
   mergeValidatedRichCardsIntoReply,
@@ -1382,4 +1392,286 @@ test("Wave 7 Addendum (#154/#162): conversational typo/comparison correction ('G
     assert.match(priorAsst, /Superseded earlier assistant draft/u);
     assert.equal(priorAsst.includes("over Nano"), false);
   }
+});
+
+test("filterCrossConversationRecallForTurnV1 blocks unrelated past Gibside chats from hijacking pub follow-ups", () => {
+  const sameConvHit = {
+    content: "Cosiest pub near bullions farm Holiday cottage",
+    conversationId: "conv_pub",
+    eventId: "ev_same_1",
+  };
+  const gibsideHit = {
+    content:
+      "Thinking of Gibside tomorrow with the dog and kids, café and Garden Tap pub near Consett",
+    conversationId: "conv_gibside",
+    eventId: "ev_gib_1",
+  };
+  const turn1Pub = [
+    {
+      content: "Cosiest pub near bullions farm Holiday cottage",
+      role: "user",
+    },
+    {
+      content: "The Baa at Edmundbyers is about a mile from Bullions Farm.",
+      role: "assistant",
+    },
+  ];
+
+  // Turn 2 follow-up drops cross-conversation hits while keeping same-conversation hits.
+  assert.deepEqual(
+    filterCrossConversationRecallForTurnV1([sameConvHit, gibsideHit], {
+      conversationId: "conv_pub",
+      prompt: "Needs to have traditional pub food and be good for kids",
+      recentMessages: turn1Pub,
+    }),
+    [sameConvHit],
+  );
+
+  // Explicit reference to a past chat allows cross-conversation recall even on Turn 2+.
+  assert.deepEqual(
+    filterCrossConversationRecallForTurnV1([sameConvHit, gibsideHit], {
+      conversationId: "conv_pub",
+      prompt: "Remember when we talked about Gibside in our earlier chat?",
+      recentMessages: turn1Pub,
+    }),
+    [sameConvHit, gibsideHit],
+  );
+
+  // Turn 1 everyday outing drops hits sharing only generic words (pub, near, farm, cottage, kids, dog).
+  assert.deepEqual(
+    filterCrossConversationRecallForTurnV1([gibsideHit], {
+      conversationId: "conv_pub",
+      prompt: "Cosiest pub near bullions farm Holiday cottage",
+      recentMessages: [],
+    }),
+    [],
+  );
+
+  // Turn 1 non-everyday recall stays untouched.
+  const allergyHit = {
+    content: "Juniper is allergic to chicken.",
+    conversationId: "conv_pets",
+    eventId: "ev_allergy",
+  };
+  assert.deepEqual(
+    filterCrossConversationRecallForTurnV1([allergyHit], {
+      conversationId: "conv_new",
+      prompt: "What is Juniper allergic to?",
+      recentMessages: [],
+    }),
+    [allergyHit],
+  );
+});
+
+test("evaluateQuoteComparisonV1 computes exact pence ranking, VAT-on-delivery caveat, and flags incomplete quotes", () => {
+  const prompt =
+    "Three quotes. A is GBP 840 plus 20% VAT. B is GBP 950 including VAT plus GBP 45 delivery. C is GBP 1010 all in. Rank by total in a table and tell me the saving over second place. No web.";
+  const res = evaluateQuoteComparisonV1(prompt);
+  assert.ok(res);
+  assert.equal(res.currencyCode, "GBP");
+  assert.deepEqual(
+    res.rankedItems.map((i) => [i.label, i.totalMinor, i.deltaFromWinnerMinor]),
+    [
+      ["B", 99_500, 0],
+      ["A", 100_800, 1_300],
+      ["C", 101_000, 1_500],
+    ],
+  );
+  assert.equal(res.savingOverSecondMinor, 1_300);
+  assert.ok(res.deliveryVatCaveat);
+  assert.equal(res.deliveryVatCaveat.adjustedTotalMinor, 100_400);
+  assert.equal(res.deliveryVatCaveat.adjustedWinnerLabel, "B");
+  assert.equal(res.deliveryVatCaveat.adjustedSavingMinor, 400);
+
+  const guidance = computeVerifiedQuoteComparisonGuidanceV1(prompt);
+  assert.ok(guidance);
+  assert.match(guidance, /Winner: B at £995, saving £13 over A \(£1,008\)/u);
+  assert.match(guidance, /B becomes £1,004 and B wins by £4/u);
+  assert.doesNotMatch(guidance, /do NOT recalculate/iu);
+
+  const incomplete = evaluateQuoteComparisonV1(
+    "Two quotes. A is £500 plus delivery TBC. B is £620 all in. Rank them.",
+  );
+  assert.ok(incomplete);
+  assert.equal(incomplete.rankedItems.length, 1);
+  assert.equal(incomplete.incompleteItems.length, 1);
+  assert.equal(incomplete.incompleteItems[0]?.label, "A");
+
+  // Review Finding 1: EVERY ambiguous, scaled, recurring, discounted, embedded,
+  // extra-condition, or mixed-currency prompt MUST fail closed (return null).
+  for (const tricky of [
+    "Three quotes. A is £500 ex VAT. B is £590 inc VAT. Which is cheaper?",
+    "Two quotes. A is £1.5m. B is £900,000. Rank them.",
+    "Two quotes. A is £30 a month for 24 months. B is £600 total. Which is cheaper?",
+    "Three quotes. A is £1,000 and quote B is £900 plus 20% VAT. C is £1,150. Rank them.",
+    "Two quotes. A is £900 plus £80 fitting. B is £950 including fitting. Compare.",
+    "Two quotes. A is £2,000 less £300 trade-in. B is £1,800. Which is cheaper?",
+    "Two quotes. A is $1,000. B is £900. Compare totals.",
+  ]) {
+    assert.equal(
+      evaluateQuoteComparisonV1(tricky),
+      null,
+      `Expected fail-closed null for "${tricky}"`,
+    );
+  }
+
+  // Non-comparison prose must never trigger.
+  assert.equal(
+    evaluateQuoteComparisonV1("Can dogs go to Alnwick Castle tomorrow?"),
+    null,
+  );
+});
+
+test("Review Finding 4 & 7: Turn 2+ keeps matching/coding recall and chain holiday hours + open source skip branch clarification", () => {
+  const activeHistory = [
+    { content: "Working on the backend now", role: "user" },
+    { content: "Sure, what do you need?", role: "assistant" },
+  ];
+  // Coding session keeps cross-conversation hits unfiltered.
+  const stagingHit = {
+    content: "Staging database runs on port 8472.",
+    conversationId: "conv_old",
+    eventId: "e_stage",
+  };
+  assert.deepEqual(
+    filterCrossConversationRecallForTurnV1([stagingHit], {
+      codingSessionActive: true,
+      conversationId: "conv_active",
+      prompt: "Which port did I pick for the staging database?",
+      recentMessages: activeHistory,
+    }),
+    [stagingHit],
+  );
+  // All 4 non-coding Finding 4 prompts keep matching hits on Turn 2+.
+  for (const [prompt, hitContent] of [
+    [
+      "Which port did I pick for the staging database?",
+      "Staging database runs on port 8472.",
+    ],
+    [
+      "What did I decide about the retry limit in the payments service?",
+      "Payments service retry limit is 4.",
+    ],
+    [
+      "What was the name of the plumber I used?",
+      "Plumber Dave fixed the leak.",
+    ],
+    [
+      "Remind me what I told you about the API key rotation plan",
+      "API key rotation plan is quarterly.",
+    ],
+  ] as const) {
+    const hit = {
+      content: hitContent,
+      conversationId: "conv_past",
+      eventId: "e_1",
+    };
+    assert.deepEqual(
+      filterCrossConversationRecallForTurnV1([hit], {
+        conversationId: "conv_now",
+        prompt,
+        recentMessages: activeHistory,
+      }),
+      [hit],
+      `Expected Turn 2+ recall kept for "${prompt}"`,
+    );
+  }
+  // Pub follow-up still drops unrelated Gibside chat!
+  assert.deepEqual(
+    filterCrossConversationRecallForTurnV1(
+      [
+        {
+          content: "Thinking of Gibside tomorrow with the dog and kids",
+          conversationId: "conv_gib",
+          eventId: "e_gib",
+        },
+      ],
+      {
+        conversationId: "conv_pub",
+        prompt: "Needs to have traditional pub food and be good for kids",
+        recentMessages: [
+          { content: "Cosiest pub near bullions farm cottage", role: "user" },
+          { content: "The Baa at Edmundbyers.", role: "assistant" },
+        ],
+      },
+    ),
+    [],
+  );
+
+  // Review Finding 7: national holiday chain hours & "open source" never trigger branch prompt.
+  assert.equal(
+    detectAmbiguousShopOrPersonVenueClarificationV1(
+      "Is Aldi open on New Year's Day?",
+    ),
+    undefined,
+  );
+  assert.equal(
+    detectAmbiguousShopOrPersonVenueClarificationV1(
+      "Is Greggs open on New Year's Day?",
+    ),
+    undefined,
+  );
+  assert.equal(
+    detectAmbiguousShopOrPersonVenueClarificationV1("Is Subway open source?"),
+    undefined,
+  );
+});
+
+test("cross-platform plan computer limits match packages/licensing (Cloud Sync 3, Plus 3, Pro 5)", () => {
+  assert.equal(PLANS.cloud_sync.computersPerSeat, 3);
+  assert.equal(PLANS.professional.computersPerSeat, 3);
+  assert.equal(PLANS.pro.computersPerSeat, 5);
+
+  const desktopRoot = existsSync(
+    resolve(__dirname, "../src/renderer/components/settings/PlanCard.tsx"),
+  )
+    ? resolve(__dirname, "..")
+    : resolve(__dirname, "../..");
+  const desktopPlanCard = readFileSync(
+    resolve(desktopRoot, "src/renderer/components/settings/PlanCard.tsx"),
+    "utf8",
+  );
+  assert.match(desktopPlanCard, /across up to 3 computers/u);
+  assert.match(desktopPlanCard, /across up to 5 computers/u);
+  assert.match(desktopPlanCard, /computersPerSeat:\s*3/u);
+  assert.match(desktopPlanCard, /computersPerSeat:\s*5/u);
+
+  const androidBilling = readFileSync(
+    resolve(
+      desktopRoot,
+      "../android/app/src/main/kotlin/com/teyrin/companion/data/PlayBillingManager.kt",
+    ),
+    "utf8",
+  );
+  assert.match(androidBilling, /across 3 computers & 2 phones/u);
+  assert.doesNotMatch(androidBilling, /across 2 computers/u);
+  assert.doesNotMatch(androidBilling, /across 4 computers/u);
+  assert.match(androidBilling, /across 5 computers & 2 phones/u);
+  assert.match(androidBilling, /up to 5 computers/u);
+});
+
+test("formatCompanionConversationPreview strips markdown table separators and pipes cleanly", () => {
+  const tableAndSummary = [
+    "| Rank | Quote | Total |",
+    "| --- | --- | --- |",
+    "| 1 | B | £995 |",
+    "| 2 | A | £1,008 |",
+    "",
+    "B is cheapest at £995, saving £13 over A.",
+  ].join("\n");
+  assert.equal(
+    formatCompanionConversationPreview(tableAndSummary),
+    "B is cheapest at £995, saving £13 over A.",
+  );
+
+  const tableOnly = [
+    "| Quote | Total | Extra |",
+    "|---|---|---|",
+    "| B | £995 | Best |",
+    "| A | £1,008 | +£13 |",
+  ].join("\n");
+  assert.equal(
+    formatCompanionConversationPreview(tableOnly),
+    "B £995 Best · A £1,008 +£13",
+  );
 });

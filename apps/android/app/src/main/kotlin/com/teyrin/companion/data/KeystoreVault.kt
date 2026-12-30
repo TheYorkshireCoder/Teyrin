@@ -52,9 +52,27 @@ data class PersonalMemoryEntryV1(
     val deleted: Boolean = false,
     val status: String = STATUS_ACTIVE,
     val sourceConversationId: String? = null,
+    val sourceConversationTitle: String? = null,
+    val sourceDate: String? = null,
+    val scope: String = "user_private",
+    val projectId: String? = null,
+    val projectName: String? = null,
+    val pinned: Boolean = false,
+    val expiresAt: String? = null,
+    val deletedAt: String? = null,
+    val restoredFromUndo: Boolean = false,
+    val supersedesIds: List<String> = emptyList(),
+    val sourceMessageHash: String? = null,
+    val localOnly: Boolean = false,
+    val classification: String? = null,
 ) {
     val isActive: Boolean get() = !deleted && status == STATUS_ACTIVE
     val isPendingConfirmation: Boolean get() = !deleted && status == STATUS_PENDING_CONFIRMATION
+    val isSyncAllowed: Boolean
+        get() = !isPendingConfirmation &&
+            !localOnly &&
+            classification?.lowercase() != "restricted" &&
+            (sourceConversationId == null || (!sourceConversationId.startsWith("incog_") && !sourceConversationId.startsWith("vault_")))
 
     companion object {
         const val STATUS_ACTIVE = "active"
@@ -105,6 +123,10 @@ data class CloudAccountVaultV1(
     val googleWorkspaceIsolatedConversationIds: Set<String> = emptySet(),
     val conversationSecurityStates: Map<String, ConversationSecurityStateV1> = emptyMap(),
     val personalMemories: List<PersonalMemoryEntryV1> = emptyList(),
+    val suppressedMemoryMessageHashes: Set<String> = emptySet(),
+    val suppressedMemoryFactKeys: Set<String> = emptySet(),
+    val supersededMemorySnapshots: Map<String, PersonalMemoryEntryV1> = emptyMap(),
+    val directMemorySyncCursor: String? = null,
     val standaloneProjects: List<StandaloneProjectV1> = emptyList(),
     val pushDeviceToken: String? = null,
     val personalOwnerSecret: String = CloudSyncCrypto.generateRandomHexSecret(32),

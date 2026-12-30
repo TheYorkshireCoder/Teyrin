@@ -16,6 +16,8 @@ export const HISTORY_BUDGET_SHARE = 0.6;
 
 /** A recalled turn is quoted, not replayed: long answers are cut short. */
 const RECALL_CHARACTERS = 1_500;
+/** Recalled turns from separate past chats stay brief so they cannot dominate the active turn. */
+const CROSS_CONVERSATION_RECALL_CHARACTERS = 600;
 
 /** How a checkpoint reads in the prompt: the summary and what it must keep. */
 export function checkpointContent(checkpoint: CheckpointSummary): string {
@@ -39,11 +41,28 @@ export function recallContent(
   result: RecallResult,
   conversationId: string,
 ): string {
-  const origin =
-    result.conversationId === conversationId
-      ? "From earlier in this conversation"
-      : "From a past conversation";
-  return `${origin} (${result.occurredAt.slice(0, 10)}, ${result.role}):\n${result.content.slice(0, RECALL_CHARACTERS)}`;
+  const sameConversation = result.conversationId === conversationId;
+  const date = result.occurredAt.slice(0, 10);
+  const meta = result as RecallResult & {
+    readonly conversationTitle?: string;
+    readonly projectName?: string;
+  };
+  let origin: string;
+  if (sameConversation) {
+    origin = `From earlier in this conversation (${date}, ${result.role}):`;
+  } else if (meta.projectName && meta.conversationTitle) {
+    origin = `[Project: ${meta.projectName} · From your chat "${meta.conversationTitle}" on ${date}] (${result.role}):`;
+  } else if (meta.conversationTitle) {
+    origin = `[From your chat "${meta.conversationTitle}" on ${date}] (${result.role}):`;
+  } else if (meta.projectName) {
+    origin = `[Project: ${meta.projectName} · From a past chat on ${date}] (${result.role}):`;
+  } else {
+    origin = `From a past conversation (separate chat — background only) (${date}, ${result.role}):`;
+  }
+  const limit = sameConversation
+    ? RECALL_CHARACTERS
+    : CROSS_CONVERSATION_RECALL_CHARACTERS;
+  return `${origin}\n${result.content.slice(0, limit)}`;
 }
 
 const RANK: Record<DataClassification, number> = {

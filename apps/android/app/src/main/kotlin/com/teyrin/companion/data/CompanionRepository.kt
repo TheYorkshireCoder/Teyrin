@@ -9,6 +9,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +65,9 @@ private const val SYNC_PENDING_STATUS = "Sync pending — will retry when connec
 private const val LEGACY_STANDALONE_CLOUD_CACHE_ID = "teyrin_standalone_cloud_v1"
 private val CITE_MARKER_REGEX = Regex("\\[\\[cite:[^\\]]*\\]\\]|\\[\\[source:[^\\]]*\\]\\]|(?<!\\[)\\[source:[^\\s\\]]*\\](?!\\]|\\()|(?i)(?<!\\[)\\[source\\](?!\\]|\\()", RegexOption.IGNORE_CASE)
 
+private const val MEMORY_ACTION_REMOVED = "removed"
+private const val MEMORY_EXTRACTION_QUIET_MS = 20_000L
+
 class CompanionRepository(
     private val scope: CoroutineScope,
     private val credentialStore: CompanionCredentialStore,
@@ -110,10 +114,35 @@ class CompanionRepository(
     private val pendingExternalToolContinuations = LinkedHashMap<String, PendingExternalToolContinuation>()
     /// P0 Fix 2: Original message -> attachments/permission/side-effect binding so Try again never steals draft files.
     private val retryBindingsByUserMessageId = LinkedHashMap<String, RetryMessageBinding>()
+    /// STRICTLY in-memory sensitive "ask_first" candidates — zero disk persistence before owner taps "Remember".
+    private val inMemoryPendingSensitiveMemories = LinkedHashMap<String, PendingSensitiveMemoryItem>()
+    /// STRICTLY in-memory queue of the user's own typed messages awaiting batched background memory extraction.
+    private val pendingExtractionQueue = LinkedHashMap<String, MutableList<QueuedExtractionMessage>>()
+    private val memoryExtractionTimers = HashMap<String, Job>()
+    private val memoryExtractionMutex = Mutex()
+    /** When the owner last undid or declined a fact or message, by fingerprint. */
+    private val memoryDeclinedAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val directMemorySyncMutex = Mutex()
     @Volatile
     private var started = false
     @Volatile
     private var cloudConnectorsLoaded = false
+
+    private data class QueuedExtractionMessage(
+        val text: String,
+        val messageHash: String,
+        val conversationId: String,
+        val conversationTitle: String,
+        val createdAtIso: String,
+        val projectId: String?,
+        val projectName: String?,
+        val providerId: String,
+        val modelId: String,
+        val billingUrl: String,
+        val authToken: String,
+        val queuedAtMs: Long = System.currentTimeMillis(),
+        val attempts: Int = 0,
+    )
 
     private data class PendingExternalToolContinuation(
         val batchId: String,
@@ -638,6 +667,12 @@ class CompanionRepository(
             )
         }
         connectAndSync(creds)
+        if (response.cloudHandoffReady) {
+            val cloudNow = runCatching { credentialStore.loadCloudAccount() }.getOrDefault(CloudAccountVaultV1())
+            if (cloudNow.licenceToken.isNullOrBlank() || !cloudNow.syncEnabled) {
+                importCloudFromPairedComputer(autoFromPairing = true)
+            }
+        }
     }
 
     fun switchComputer(deviceId: String) {
@@ -1564,6 +1599,9 @@ class CompanionRepository(
                         models = mergedModels,
                         directModels = directModelsNow,
                         cloudChatActive = cloudNow.hasAnyDirectAi() && state.preferCloudChat,
+                        computerCloudPlanId = bootstrap.computerCloudStatus?.planId,
+                        computerCloudPlanName = bootstrap.computerCloudStatus?.planName,
+                        computerCloudSyncEnabled = bootstrap.computerCloudStatus?.syncEnabled == true,
                         activeSendDestinationLabel = computeSendDestinationLabel(
                             isIncognito = state.isIncognito,
                             hostName = bootstrap.hostName,
@@ -2488,7 +2526,7 @@ class CompanionRepository(
                     updatedAt = nowIso,
                     pinned = state.conversations.find { it.id == convId }?.pinned ?: false,
                     projectId = state.activeProjectId,
-                    preview = replyMsg.content.lineSequence().firstOrNull { it.isNotBlank() }?.take(120).orEmpty(),
+                    preview = MobileCloudResearch.formatChatPreview(replyMsg.content),
                     hasActiveRun = false,
                 )
                 listOf(summary) + state.conversations.filterNot { it.id == convId }
@@ -3741,8 +3779,10 @@ class CompanionRepository(
         if (shouldRouteConversationMutationToCloud(conversationId, creds)) {
             val acct = credentialStore.loadCloudAccount()
             val cloudScope = cloudScopeIdFor(acct)
-            synchronized(cloudStateLock) {
+            val (updatedAcct, remainingSensitive) = synchronized(cloudStateLock) {
                 removeContinuationsForConversationLocked(conversationId)
+                inMemoryPendingSensitiveMemories.entries.removeAll { it.value.conversationId == conversationId }
+                pendingExtractionQueue.remove(conversationId)
                 cacheStore.deleteConversationForComputer(cloudScope, conversationId)
                 cloudConversations = cloudConversations.filterNot { it.id == conversationId }
                 val liveAcct = credentialStore.loadCloudAccount()
@@ -3750,7 +3790,7 @@ class CompanionRepository(
                 val cleanedMemories = liveAcct.personalMemories.filterNot {
                     it.isPendingConfirmation && it.sourceConversationId == conversationId
                 }
-                val updatedAcct = if (
+                val nextAcct = if (
                     cleanedStates.size != liveAcct.conversationSecurityStates.size ||
                     cleanedMemories.size != liveAcct.personalMemories.size
                 ) {
@@ -3761,26 +3801,28 @@ class CompanionRepository(
                 } else {
                     liveAcct
                 }
-                val showCloud = acct.hasAnyDirectAi() || acct.syncEnabled
-                val merged = mergeVisibleConversations(computerConversations, cloudConversations, showCloud)
-                _uiState.update { state ->
-                    val wasActive = state.activeConversationId == conversationId && merged.none { it.id == conversationId }
-                    state.copy(
-                        conversations = merged,
-                        pendingExternalToolApprovals = state.pendingExternalToolApprovals.filterNot { it.conversationId == conversationId },
-                        pendingMemorySuggestions = updatedAcct.personalMemories.filter { it.isPendingConfirmation },
-                        activeConversationId = if (wasActive) null else state.activeConversationId,
-                        activeConversationTitle = if (wasActive) "New chat" else state.activeConversationTitle,
-                        activeMessages = if (wasActive) emptyList() else state.activeMessages,
-                        activeMessageOrigins = if (wasActive) emptyMap() else state.activeMessageOrigins,
-                        statusMessage = if (deleteEverywhere) {
-                            "Chat deleted everywhere."
-                        } else {
-                            "Removed chat from this phone only."
-                        },
-                    )
-                }
                 persistCloudSnapshotLocked(cloudScope)
+                nextAcct to inMemoryPendingSensitiveMemories.values.toList()
+            }
+            val showCloud = acct.hasAnyDirectAi() || acct.syncEnabled
+            val merged = mergeVisibleConversations(computerConversations, cloudConversations, showCloud)
+            _uiState.update { state ->
+                val wasActive = state.activeConversationId == conversationId && merged.none { it.id == conversationId }
+                state.copy(
+                    conversations = merged,
+                    pendingExternalToolApprovals = state.pendingExternalToolApprovals.filterNot { it.conversationId == conversationId },
+                    pendingMemorySuggestions = updatedAcct.personalMemories.filter { it.isPendingConfirmation },
+                    pendingSensitiveMemories = remainingSensitive,
+                    activeConversationId = if (wasActive) null else state.activeConversationId,
+                    activeConversationTitle = if (wasActive) "New chat" else state.activeConversationTitle,
+                    activeMessages = if (wasActive) emptyList() else state.activeMessages,
+                    activeMessageOrigins = if (wasActive) emptyMap() else state.activeMessageOrigins,
+                    statusMessage = if (deleteEverywhere) {
+                        "Chat deleted everywhere."
+                    } else {
+                        "Removed chat from this phone only."
+                    },
+                )
             }
             if (deleteEverywhere && acct.syncEnabled && !acct.recoveryKey.isNullOrBlank() && !acct.licenceToken.isNullOrBlank()) {
                 scope.launch { runCatching { pushCloudConversationDeletion(credentialStore.loadCloudAccount(), conversationId) } }
@@ -4533,6 +4575,26 @@ class CompanionRepository(
         }
         if (enabled) {
             refreshLocationPreview()
+        }
+    }
+
+    fun setAutomaticMemoryEnabled(enabled: Boolean) {
+        val nextPrefs = _uiState.value.preferences.copy(automaticMemoryEnabled = enabled)
+        credentialStore.savePreferences(nextPrefs)
+        if (!enabled) {
+            synchronized(cloudStateLock) {
+                pendingExtractionQueue.clear()
+            }
+        }
+        _uiState.update {
+            it.copy(
+                preferences = nextPrefs,
+                statusMessage = if (enabled) {
+                    "Automatic memory is on. Everyday facts save with Undo; sensitive details always ask first."
+                } else {
+                    "Automatic memory is turned off."
+                },
+            )
         }
     }
 
@@ -5531,15 +5593,17 @@ class CompanionRepository(
     }
 
     private fun markConversationGoogleIsolated(conversationId: String) {
-        val updated = synchronized(cloudStateLock) {
+        val (updated, remainingSensitive) = synchronized(cloudStateLock) {
             removeContinuationsForConversationLocked(conversationId)
+            inMemoryPendingSensitiveMemories.entries.removeAll { it.value.conversationId == conversationId }
+            pendingExtractionQueue.remove(conversationId)
             val live = credentialStore.loadCloudAccount()
             val alreadyIsolated = conversationId in live.googleWorkspaceIsolatedConversationIds
             val cleanedMemories = live.personalMemories.filterNot {
                 it.isPendingConfirmation && it.sourceConversationId == conversationId
             }
             val changed = !alreadyIsolated || cleanedMemories.size != live.personalMemories.size
-            if (changed) {
+            val nextVault = if (changed) {
                 live.copy(
                     googleWorkspaceIsolatedConversationIds = live.googleWorkspaceIsolatedConversationIds + conversationId,
                     personalMemories = cleanedMemories,
@@ -5547,12 +5611,14 @@ class CompanionRepository(
             } else {
                 live
             }
+            nextVault to inMemoryPendingSensitiveMemories.values.toList()
         }
         _uiState.update { state ->
             state.copy(
                 googleWorkspaceIsolatedConversationIds = updated.googleWorkspaceIsolatedConversationIds,
                 pendingExternalToolApprovals = state.pendingExternalToolApprovals.filterNot { it.conversationId == conversationId },
                 pendingMemorySuggestions = updated.personalMemories.filter { it.isPendingConfirmation },
+                pendingSensitiveMemories = remainingSensitive,
             )
         }
     }
@@ -5573,60 +5639,1007 @@ class CompanionRepository(
         }
     }
 
-    /**
-     * Finding 1 (Rule 2): Model-initiated `memory_save` calls NEVER activate, inject,
-     * or sync a memory automatically. They persist strictly as `pending_confirmation`
-     * suggestions until the owner explicitly taps Save.
-     */
-    private fun proposePersonalMemoryInternal(
+    private fun stageInMemorySensitiveMemory(
+        text: String,
+        category: String,
+        slot: String,
+        reason: String,
+        conversationId: String?,
+        conversationTitle: String?,
+        messageHash: String?,
+        expiresAt: String? = null,
+        projectId: String? = null,
+        projectName: String? = null,
+        pendingId: String? = null,
+        fromDesktopLink: Boolean = false,
+        supersedesId: String? = null,
+    ): PendingSensitiveMemoryItem? {
+        val cleanText = text.trim().take(500)
+        if (cleanText.isEmpty()) return null
+        val live = synchronized(cloudStateLock) { credentialStore.loadCloudAccount() }
+        if (conversationId != null && (conversationId.startsWith("incog_") || conversationId.startsWith("vault_") || conversationId in live.googleWorkspaceIsolatedConversationIds)) {
+            return null
+        }
+        if (isMemoryFactDeclined(live, cleanText, messageHash, askedAtMs = null)) return null
+
+        val item = PendingSensitiveMemoryItem(
+            pendingId = pendingId?.takeIf { it.isNotBlank() }
+                ?: "pend_${UUID.randomUUID().toString().replace("-", "").take(16)}",
+            text = cleanText,
+            category = MemoryExtractionPolicy.toDirectSyncCategory(category),
+            slot = slot.ifBlank { MemoryExtractionPolicy.deriveMemorySlot(category, cleanText) },
+            reason = reason,
+            conversationId = conversationId,
+            conversationTitle = conversationTitle,
+            messageHash = messageHash,
+            expiresAt = expiresAt,
+            projectId = projectId,
+            projectName = projectName,
+            fromDesktopLink = fromDesktopLink,
+            supersedesId = supersedesId,
+        )
+        synchronized(cloudStateLock) {
+            // Ask once, however the same fact was worded.
+            inMemoryPendingSensitiveMemories.entries.removeAll {
+                MemoryExtractionPolicy.compareMemoryTexts(it.value.text, cleanText) == MemoryTextComparison.SAME
+            }
+            inMemoryPendingSensitiveMemories[item.pendingId] = item
+        }
+        _uiState.update {
+            it.copy(pendingSensitiveMemories = synchronized(cloudStateLock) { inMemoryPendingSensitiveMemories.values.toList() })
+        }
+        return item
+    }
+
+    fun respondToPendingSensitiveMemory(pendingId: String, accept: Boolean) {
+        val targetId = pendingId.trim()
+        if (targetId.isEmpty()) return
+        scope.launch {
+            val item = synchronized(cloudStateLock) {
+                inMemoryPendingSensitiveMemories.remove(targetId)
+            }
+            _uiState.update {
+                it.copy(pendingSensitiveMemories = synchronized(cloudStateLock) { inMemoryPendingSensitiveMemories.values.toList() })
+            }
+            if (item == null) return@launch
+
+            if (item.fromDesktopLink) {
+                credentialStore.loadCredentials()?.let { creds ->
+                    runCatching {
+                        api.respondPendingMemory(
+                            creds,
+                            CompanionMemoryPendingRespondRequestDto(
+                                pendingId = item.pendingId,
+                                decision = if (accept) "accept" else "dismiss",
+                            ),
+                        )
+                    }
+                }
+            }
+
+            if (!accept) {
+                // The sensitive text itself is never stored, only one-way fingerprints of it.
+                val declinedKey = MemoryExtractionPolicy.factFingerprint(item.text)
+                memoryDeclinedAtMs[declinedKey] = System.currentTimeMillis()
+                synchronized(cloudStateLock) {
+                    val live = credentialStore.loadCloudAccount()
+                    val nextHashes = if (!item.messageHash.isNullOrBlank()) {
+                        live.suppressedMemoryMessageHashes + item.messageHash
+                    } else {
+                        live.suppressedMemoryMessageHashes
+                    }
+                    val nextFactKeys = live.suppressedMemoryFactKeys + declinedKey
+                    credentialStore.saveCloudAccount(
+                        live.copy(
+                            suppressedMemoryMessageHashes = nextHashes,
+                            suppressedMemoryFactKeys = nextFactKeys,
+                        ),
+                    )
+                }
+                _uiState.update { it.copy(statusMessage = "Won't remember that.") }
+                return@launch
+            }
+
+            val isIsolated = synchronized(cloudStateLock) {
+                val live = credentialStore.loadCloudAccount()
+                item.conversationId != null && (
+                    item.conversationId.startsWith("incog_") ||
+                        item.conversationId.startsWith("vault_") ||
+                        item.conversationId in live.googleWorkspaceIsolatedConversationIds
+                    )
+            }
+            if (isIsolated) {
+                _uiState.update { it.copy(errorMessage = "Memories from private or Google Workspace isolated chats cannot be saved.") }
+                return@launch
+            }
+
+            saveAutoMemoryInternal(
+                slot = item.slot,
+                category = item.category,
+                text = item.text,
+                conversationId = item.conversationId,
+                conversationTitle = item.conversationTitle,
+                messageHash = item.messageHash,
+                expiresAt = item.expiresAt,
+                supersedesHintId = item.supersedesId,
+                projectId = item.projectId,
+                projectName = item.projectName,
+                emitNotice = true,
+                action = if (item.supersedesId != null) "updated" else "added",
+                askedAtMs = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun dismissMemoryNotice(recordId: String) {
+        val target = recordId.trim()
+        if (target.isEmpty()) return
+        _uiState.update { state ->
+            state.copy(activeMemoryNotices = state.activeMemoryNotices.filterNot { it.recordId == target })
+        }
+    }
+
+    fun undoSavedMemory(
+        recordId: String,
+        conversationId: String? = null,
+        messageHash: String? = null,
+    ) {
+        val targetId = recordId.trim()
+        if (targetId.isEmpty()) return
+        val removedNotice = _uiState.value.activeMemoryNotices
+            .firstOrNull { it.recordId == targetId && it.action == MEMORY_ACTION_REMOVED }
+        if (removedNotice != null) {
+            scope.launch { restoreRemovedMemory(removedNotice) }
+            return
+        }
+        scope.launch {
+            val undoOutcome = synchronized(cloudStateLock) {
+                val live = credentialStore.loadCloudAccount()
+                val existing = live.personalMemories.firstOrNull { it.id == targetId }
+                val nowIso = Instant.now().toString()
+                val nextMemories = live.personalMemories.toMutableList()
+                val restoredIds = mutableListOf<String>()
+                val recordsToSync = mutableListOf<SyncPlaintextRecordDto>()
+                val nextSnapshots = live.supersededMemorySnapshots.toMutableMap()
+
+                val effectiveMsgHash = messageHash?.takeIf { it.isNotBlank() } ?: existing?.sourceMessageHash
+                val nextHashes = if (!effectiveMsgHash.isNullOrBlank()) {
+                    live.suppressedMemoryMessageHashes + effectiveMsgHash
+                } else {
+                    live.suppressedMemoryMessageHashes
+                }
+                val undoneText = existing?.text?.takeIf { it.isNotBlank() }
+                    ?: _uiState.value.activeMemoryNotices.firstOrNull { it.recordId == targetId }?.text
+                val undoneKey = undoneText?.let { MemoryExtractionPolicy.factFingerprint(it) }
+                val nextFactKeys = live.suppressedMemoryFactKeys + listOfNotNull(undoneKey)
+                for (key in listOfNotNull(undoneKey, effectiveMsgHash)) {
+                    memoryDeclinedAtMs[key] = System.currentTimeMillis()
+                }
+
+                val tombSlot = existing?.slot ?: "user.fact.${targetId.take(12)}"
+                val tombCat = existing?.category ?: "fact"
+                val tombstone = (existing ?: PersonalMemoryEntryV1(
+                    id = targetId,
+                    slot = tombSlot,
+                    category = tombCat,
+                    text = "",
+                    updatedAt = nowIso,
+                )).copy(
+                    text = "",
+                    deleted = true,
+                    deletedAt = nowIso,
+                    updatedAt = nowIso,
+                    restoredFromUndo = false,
+                    status = PersonalMemoryEntryV1.STATUS_ACTIVE,
+                )
+                nextMemories.removeAll { it.id == targetId }
+                nextMemories.add(tombstone)
+
+                val shouldFlushCloud = live.syncEnabled && !live.recoveryKey.isNullOrBlank() && !live.licenceToken.isNullOrBlank()
+                if (shouldFlushCloud && tombstone.isSyncAllowed) {
+                    val recKey = "memory:$targetId"
+                    val nextRev = (live.knownRecordRevisions[recKey] ?: 0) + 1
+                    recordsToSync.add(
+                        SyncPlaintextRecordDto(
+                            deleted = true,
+                            id = targetId,
+                            kind = "memory",
+                            payload = MobileCloudResearch.buildCanonicalMemoryPayload(tombstone),
+                            revision = nextRev,
+                            updatedAt = nowIso,
+                        ),
+                    )
+                }
+
+                // Restore any fact(s) superseded by the undone save.
+                val supersedeList = existing?.supersedesIds.orEmpty()
+                for (oldId in supersedeList) {
+                    val snapshot = nextSnapshots.remove(oldId)
+                    val currentOld = nextMemories.firstOrNull { it.id == oldId }
+                    val restored = when {
+                        snapshot != null -> snapshot.copy(
+                            deleted = false,
+                            deletedAt = null,
+                            restoredFromUndo = true,
+                            updatedAt = nowIso,
+                            status = PersonalMemoryEntryV1.STATUS_ACTIVE,
+                        )
+                        currentOld != null && currentOld.text.isNotBlank() -> currentOld.copy(
+                            deleted = false,
+                            deletedAt = null,
+                            restoredFromUndo = true,
+                            updatedAt = nowIso,
+                            status = PersonalMemoryEntryV1.STATUS_ACTIVE,
+                        )
+                        else -> null
+                    } ?: continue
+                    nextMemories.removeAll { it.id == oldId }
+                    nextMemories.add(restored)
+                    restoredIds.add(oldId)
+                    if (shouldFlushCloud && restored.isSyncAllowed) {
+                        val recKey = "memory:$oldId"
+                        val nextRev = (live.knownRecordRevisions[recKey] ?: 0) + 1
+                        recordsToSync.add(
+                            SyncPlaintextRecordDto(
+                                id = oldId,
+                                kind = "memory",
+                                payload = MobileCloudResearch.buildCanonicalMemoryPayload(restored),
+                                revision = nextRev,
+                                updatedAt = nowIso,
+                            ),
+                        )
+                    }
+                }
+
+                var updated = live.copy(
+                    personalMemories = nextMemories,
+                    suppressedMemoryMessageHashes = nextHashes,
+                    suppressedMemoryFactKeys = nextFactKeys,
+                    supersededMemorySnapshots = nextSnapshots,
+                )
+                for (rec in recordsToSync) {
+                    updated = enqueueVaultPendingRecordLocked(updated, rec)
+                }
+                credentialStore.saveCloudAccount(updated)
+                Triple(updated, effectiveMsgHash, restoredIds to shouldFlushCloud)
+            }
+            val (updated, effectiveMsgHash, flushMeta) = undoOutcome
+            val (_, shouldFlushCloud) = flushMeta
+            _uiState.update { state ->
+                val updatedNotices = state.activeMemoryNotices.filterNot { it.recordId == targetId }
+                val updatedMessages = state.activeMessages.map { msg ->
+                    if (msg.memoryNotice?.recordId == targetId) {
+                        msg.copy(memoryNotice = msg.memoryNotice.copy(undone = true))
+                    } else {
+                        msg
+                    }
+                }
+                state.copy(
+                    personalMemories = updated.personalMemories.filter { m -> m.isActive },
+                    pendingMemorySuggestions = updated.personalMemories.filter { m -> m.isPendingConfirmation },
+                    activeMemoryNotices = updatedNotices,
+                    activeMessages = updatedMessages,
+                    statusMessage = "Removed — Teyrin won't save that again.",
+                )
+            }
+
+            // Push Undo tombstone over direct Mac link (when paired).
+            credentialStore.loadCredentials()?.let { creds ->
+                runCatching {
+                    api.undoSyncedMemory(
+                        creds,
+                        CompanionMemoryUndoRequestDto(
+                            recordId = targetId,
+                            conversationId = conversationId,
+                            messageHash = effectiveMsgHash,
+                        ),
+                    )
+                }
+            }
+            // Push Undo tombstone (and restored facts) over E2EE Cloud Sync (when enabled).
+            if (shouldFlushCloud) {
+                val key = updated.recoveryKey!!
+                val keys = CloudSyncCrypto.deriveSyncKeys(key)
+                val deviceName = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim().ifBlank { "Android Phone" }
+                runCatching {
+                    flushPendingRecordsChecked(
+                        startedAccountGen = cloudAccountGeneration.get(),
+                        startedKeyConsentGen = keySyncConsentGeneration.get(),
+                        startedDeviceId = updated.deviceId,
+                        startedRecoveryKey = key,
+                        keys = keys,
+                        deviceName = deviceName,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun saveAutoMemoryInternal(
         slot: String,
         category: String,
         text: String,
         conversationId: String?,
+        conversationTitle: String?,
+        messageHash: String?,
+        expiresAt: String? = null,
+        supersedesHintId: String? = null,
+        projectId: String? = null,
+        projectName: String? = null,
+        scope: String = "user_private",
+        emitNotice: Boolean = true,
+        action: String = "added",
+        /** When the owner explicitly asked for this to be remembered, or tapped Remember. */
+        askedAtMs: Long? = null,
     ): Result<PersonalMemoryEntryV1> = runCatching {
         val cleanSlot = slot.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), ".").trim('.').take(120)
+            .ifBlank { MemoryExtractionPolicy.deriveMemorySlot(category, text) }
         val cleanCategory = MobileCloudResearch.normalizePersonalMemoryCategory(category, cleanSlot)
         val cleanText = text.trim().take(500)
-        require(cleanSlot.isNotBlank()) { "Memory slot cannot be empty." }
         require(cleanText.isNotBlank()) { "Memory text cannot be empty." }
         val nowIso = Instant.now().toString()
-        val entry = PersonalMemoryEntryV1(
-            id = "memsug_${UUID.randomUUID().toString().replace("-", "").take(16)}",
-            slot = cleanSlot,
-            category = cleanCategory,
-            text = cleanText,
-            updatedAt = nowIso,
-            deleted = false,
-            status = PersonalMemoryEntryV1.STATUS_PENDING_CONFIRMATION,
-            sourceConversationId = conversationId,
-        )
-        // Still enforce secret screening before storing even a suggestion.
-        CloudSyncCrypto.assertSyncSafeRecord(
-            SyncPlaintextRecordDto(
-                id = makeMemoryRecordId(cleanSlot),
-                kind = "memory",
-                payload = MobileCloudResearch.buildCanonicalMemoryPayload(entry),
-                revision = 1,
-                updatedAt = nowIso,
-            ),
-        )
-        val updated = synchronized(cloudStateLock) {
+        val sourceDate = MemoryExtractionPolicy.toCompactDateLabel(nowIso)
+
+        val saveTuple = synchronized(cloudStateLock) {
             val live = credentialStore.loadCloudAccount()
-            // Replace only any prior pending suggestion for the same slot; NEVER touch active memories!
-            val nextMemories = live.personalMemories.filterNot {
-                it.isPendingConfirmation && it.slot.equals(cleanSlot, ignoreCase = true)
-            } + entry
-            val next = live.copy(personalMemories = nextMemories)
-            credentialStore.saveCloudAccount(next)
-            next
+            if (conversationId != null && (
+                    conversationId.startsWith("incog_") ||
+                        conversationId.startsWith("vault_") ||
+                        conversationId in live.googleWorkspaceIsolatedConversationIds
+                    )
+            ) {
+                throw IllegalStateException("Personal memory saving is disabled in private or Google-isolated chats.")
+            }
+            if (isMemoryFactDeclined(live, cleanText, messageHash, askedAtMs)) {
+                throw IllegalStateException("Suppressed by previous Undo or dismissal.")
+            }
+
+            val replacedEntries = live.personalMemories.filter {
+                it.isActive && (
+                    (supersedesHintId != null && it.id == supersedesHintId) ||
+                        it.slot.equals(cleanSlot, ignoreCase = true)
+                    )
+            }
+            val nextSnapshots = live.supersededMemorySnapshots.toMutableMap()
+            val supersededIds = mutableListOf<String>()
+            val nextMemories = live.personalMemories.toMutableList()
+            val replacedTombstones = replacedEntries.map { old ->
+                old.copy(text = "", deleted = true, deletedAt = nowIso, updatedAt = nowIso, restoredFromUndo = false)
+            }
+            for (old in replacedEntries) {
+                nextSnapshots[old.id] = old
+                supersededIds.add(old.id)
+                nextMemories.removeAll { it.id == old.id }
+            }
+            nextMemories.addAll(replacedTombstones)
+
+            val recordId = if (replacedEntries.isNotEmpty() && action == "updated") {
+                "mem_${CloudSyncCrypto.sha256Hex("$cleanSlot:$nowIso").take(24)}"
+            } else {
+                makeMemoryRecordId(cleanSlot)
+            }
+            val entry = PersonalMemoryEntryV1(
+                id = recordId,
+                slot = cleanSlot,
+                category = cleanCategory,
+                text = cleanText,
+                updatedAt = nowIso,
+                deleted = false,
+                status = PersonalMemoryEntryV1.STATUS_ACTIVE,
+                sourceConversationId = conversationId,
+                sourceConversationTitle = conversationTitle,
+                sourceDate = sourceDate,
+                scope = if (scope == "workspace_private") "workspace_private" else "user_private",
+                projectId = projectId,
+                projectName = projectName,
+                expiresAt = expiresAt,
+                supersedesIds = supersededIds,
+                sourceMessageHash = messageHash,
+                // Asked for again after an Undo: other devices must accept it back.
+                restoredFromUndo = live.personalMemories.any { it.id == recordId && it.deleted },
+            )
+            val payload = MobileCloudResearch.buildCanonicalMemoryPayload(entry)
+            val recKey = "memory:$recordId"
+            val nextRev = (live.knownRecordRevisions[recKey] ?: 0) + 1
+            val syncRec = SyncPlaintextRecordDto(
+                id = recordId,
+                kind = "memory",
+                payload = payload,
+                revision = nextRev,
+                updatedAt = nowIso,
+            )
+            CloudSyncCrypto.assertSyncSafeRecord(syncRec)
+
+            nextMemories.removeAll { it.id == recordId }
+            nextMemories.add(entry)
+
+            var updated = live.copy(
+                personalMemories = nextMemories,
+                supersededMemorySnapshots = nextSnapshots,
+            )
+            val shouldFlushCloud = updated.syncEnabled && !updated.recoveryKey.isNullOrBlank() && !updated.licenceToken.isNullOrBlank()
+            if (shouldFlushCloud && entry.isSyncAllowed) {
+                updated = enqueueVaultPendingRecordLocked(updated, syncRec)
+            }
+            // Other devices must drop the fact this one replaces.
+            for (old in replacedTombstones) {
+                if (!shouldFlushCloud || !old.isSyncAllowed || old.id == recordId) continue
+                updated = enqueueVaultPendingRecordLocked(
+                    updated,
+                    SyncPlaintextRecordDto(
+                        deleted = true,
+                        id = old.id,
+                        kind = "memory",
+                        payload = MobileCloudResearch.buildCanonicalMemoryPayload(old),
+                        revision = (live.knownRecordRevisions["memory:${old.id}"] ?: 0) + 1,
+                        updatedAt = nowIso,
+                    ),
+                )
+            }
+            credentialStore.saveCloudAccount(updated)
+            val notice = if (emitNotice) {
+                MemorySavedNoticeDto(
+                    recordId = entry.id,
+                    text = entry.text,
+                    shortLabel = MemoryExtractionPolicy.formatShortMemoryUsedLabel(entry.text, entry.category),
+                    action = if (supersededIds.isNotEmpty() || action == "updated") "updated" else "added",
+                    conversationId = conversationId,
+                    messageHash = messageHash,
+                    supersededIds = supersededIds,
+                )
+            } else {
+                null
+            }
+            Triple(entry, updated, notice to shouldFlushCloud)
         }
-        _uiState.update {
-            it.copy(
+        val (entry, updated, noticeMeta) = saveTuple
+        val (notice, shouldFlushCloud) = noticeMeta
+        _uiState.update { state ->
+            val nextNotices = if (notice != null) {
+                listOf(notice) + state.activeMemoryNotices.filterNot { it.recordId == notice.recordId }.take(4)
+            } else {
+                state.activeMemoryNotices
+            }
+            state.copy(
                 personalMemories = updated.personalMemories.filter { m -> m.isActive },
                 pendingMemorySuggestions = updated.personalMemories.filter { m -> m.isPendingConfirmation },
+                activeMemoryNotices = nextNotices,
             )
         }
+        // Push over direct Mac link (when paired, no Cloud Sync required).
+        credentialStore.loadCredentials()?.let { creds ->
+            if (entry.isSyncAllowed) {
+                runCatching {
+                    api.pushSyncedMemories(
+                        creds,
+                        CompanionMemorySyncRequestDto(
+                            // The new fact first, then the ones it replaced.
+                            items = (
+                                listOf(entry) + updated.personalMemories.filter {
+                                    it.deleted && it.id in entry.supersedesIds && it.isSyncAllowed
+                                }
+                            ).map { MobileCloudResearch.buildCompanionSyncMemoryItem(it) },
+                        ),
+                    )
+                }
+            }
+        }
+        if (shouldFlushCloud) {
+            val key = updated.recoveryKey!!
+            val keys = CloudSyncCrypto.deriveSyncKeys(key)
+            val deviceName = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim().ifBlank { "Android Phone" }
+            runCatching {
+                flushPendingRecordsChecked(
+                    startedAccountGen = cloudAccountGeneration.get(),
+                    startedKeyConsentGen = keySyncConsentGeneration.get(),
+                    startedDeviceId = updated.deviceId,
+                    startedRecoveryKey = key,
+                    keys = keys,
+                    deviceName = deviceName,
+                )
+            }
+        }
         entry
+    }
+
+    /**
+     * Direct encrypted Mac<->Phone memory sync over the existing paired companion link
+     * (works at home with NO Cloud Sync required). Merges by updatedAt with Undo/delete
+     * tombstone precedence so undone facts never resurrect.
+     */
+    fun syncMemoriesWithDesktop(credsOverride: CompanionCredentials? = null) {
+        val creds = credsOverride ?: credentialStore.loadCredentials() ?: return
+        scope.launch {
+            syncMemoriesWithDesktopSuspend(creds)
+        }
+    }
+
+    internal suspend fun syncMemoriesWithDesktopSuspend(creds: CompanionCredentials) {
+        directMemorySyncMutex.withLock {
+            val (sinceIso, localOutbound) = synchronized(cloudStateLock) {
+                val live = credentialStore.loadCloudAccount()
+                val outbound = live.personalMemories
+                    .filter {
+                        it.isSyncAllowed &&
+                            (it.sourceConversationId == null || it.sourceConversationId !in live.googleWorkspaceIsolatedConversationIds)
+                    }
+                    .map { MobileCloudResearch.buildCompanionSyncMemoryItem(it) }
+                live.directMemorySyncCursor to outbound
+            }
+            val pulled = runCatching { api.pullSyncedMemories(creds, sinceIso) }.getOrNull() ?: return
+            if (pulled.serverTime.isBlank() && pulled.items.isEmpty()) return
+
+            val mergedCursor = pulled.serverTime.ifBlank { Instant.now().toString() }
+            val updatedAfterPull = synchronized(cloudStateLock) {
+                val live = credentialStore.loadCloudAccount()
+                val merged = mergeCompanionSyncedMemories(
+                    existing = live.personalMemories,
+                    incoming = pulled.items,
+                    googleIsolatedIds = live.googleWorkspaceIsolatedConversationIds,
+                )
+                val next = live.copy(
+                    personalMemories = merged,
+                    directMemorySyncCursor = mergedCursor,
+                )
+                credentialStore.saveCloudAccount(next)
+                next
+            }
+            _uiState.update { state ->
+                state.copy(
+                    personalMemories = updatedAfterPull.personalMemories.filter { it.isActive },
+                    pendingMemorySuggestions = updatedAfterPull.personalMemories.filter { it.isPendingConfirmation },
+                )
+            }
+            if (localOutbound.isNotEmpty()) {
+                val pushed = runCatching {
+                    api.pushSyncedMemories(creds, CompanionMemorySyncRequestDto(items = localOutbound))
+                }.getOrNull()
+                if (pushed != null && pushed.items.isNotEmpty()) {
+                    val updatedAfterPush = synchronized(cloudStateLock) {
+                        val live = credentialStore.loadCloudAccount()
+                        val merged = mergeCompanionSyncedMemories(
+                            existing = live.personalMemories,
+                            incoming = pushed.items,
+                            googleIsolatedIds = live.googleWorkspaceIsolatedConversationIds,
+                        )
+                        val next = live.copy(
+                            personalMemories = merged,
+                            directMemorySyncCursor = pushed.serverTime.ifBlank { mergedCursor },
+                        )
+                        credentialStore.saveCloudAccount(next)
+                        next
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            personalMemories = updatedAfterPush.personalMemories.filter { it.isActive },
+                            pendingMemorySuggestions = updatedAfterPush.personalMemories.filter { it.isPendingConfirmation },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun mergeCompanionSyncedMemories(
+        existing: List<PersonalMemoryEntryV1>,
+        incoming: List<CompanionSyncMemoryItemDto>,
+        googleIsolatedIds: Set<String>,
+    ): List<PersonalMemoryEntryV1> {
+        val byId = LinkedHashMap<String, PersonalMemoryEntryV1>()
+        for (item in existing) {
+            byId[item.id] = item
+        }
+        for (remote in incoming) {
+            if (remote.recordId.isBlank()) continue
+            val srcConv = remote.sourceConversationId
+            if (srcConv != null && (srcConv.startsWith("incog_") || srcConv.startsWith("vault_") || srcConv in googleIsolatedIds)) {
+                continue
+            }
+            val current = byId[remote.recordId]
+            if (current != null && (current.localOnly || current.classification?.lowercase() == "restricted")) {
+                continue
+            }
+            val remoteDeleted = remote.deleted == true
+            val remoteRestored = remote.restoredFromUndo == true
+            val accept = when {
+                current == null -> true
+                // Undo/delete tombstone precedence: deleted facts NEVER resurrect unless explicitly restored from Undo later.
+                current.deleted && !remoteDeleted -> remoteRestored && remote.updatedAt > current.updatedAt
+                !current.deleted && remoteDeleted -> remote.updatedAt >= current.updatedAt
+                else -> remote.updatedAt > current.updatedAt || (remote.updatedAt == current.updatedAt && remoteRestored)
+            }
+            if (!accept) continue
+            // The same fact saved separately on both devices: keep one copy, under the Mac's ID.
+            if (current == null && !remoteDeleted && remote.text.isNotBlank()) {
+                val twin = byId.values.firstOrNull {
+                    it.isActive && !it.localOnly && it.classification?.lowercase() != "restricted" &&
+                        it.scope == (if (remote.scope == "workspace_private") "workspace_private" else "user_private") &&
+                        it.projectId == remote.projectId &&
+                        MemoryExtractionPolicy.compareMemoryTexts(it.text, remote.text) == MemoryTextComparison.SAME
+                }
+                if (twin != null) {
+                    byId[twin.id] = twin.copy(
+                        text = "",
+                        deleted = true,
+                        deletedAt = remote.updatedAt,
+                        updatedAt = maxOf(twin.updatedAt, remote.updatedAt),
+                        restoredFromUndo = false,
+                    )
+                }
+            }
+            val slot = current?.slot?.ifBlank { null }
+                ?: MemoryExtractionPolicy.deriveMemorySlot(remote.category, remote.text.ifBlank { remote.recordId })
+            byId[remote.recordId] = PersonalMemoryEntryV1(
+                id = remote.recordId,
+                slot = slot,
+                category = MobileCloudResearch.normalizePersonalMemoryCategory(remote.category, slot),
+                text = if (remoteDeleted) "" else remote.text.trim(),
+                updatedAt = remote.updatedAt,
+                deleted = remoteDeleted,
+                status = PersonalMemoryEntryV1.STATUS_ACTIVE,
+                sourceConversationId = remote.sourceConversationId ?: current?.sourceConversationId,
+                sourceConversationTitle = remote.sourceConversationTitle ?: current?.sourceConversationTitle,
+                sourceDate = MemoryExtractionPolicy.toCompactDateLabel(remote.updatedAt) ?: current?.sourceDate,
+                scope = if (remote.scope == "workspace_private") "workspace_private" else "user_private",
+                projectId = remote.projectId,
+                projectName = remote.projectName,
+                pinned = remote.pinned == true,
+                expiresAt = remote.expiresAt,
+                deletedAt = remote.deletedAt ?: if (remoteDeleted) remote.updatedAt else null,
+                restoredFromUndo = remoteRestored,
+                supersedesIds = current?.supersedesIds.orEmpty(),
+                sourceMessageHash = current?.sourceMessageHash,
+            )
+        }
+        return byId.values.toList()
+    }
+
+    private fun enqueueUserMessageForMemoryExtraction(
+        rawUserMessage: String,
+        convId: String,
+        convTitle: String,
+        createdAtIso: String,
+        projectId: String?,
+        projectName: String?,
+        providerId: String,
+        modelId: String,
+        billingUrl: String,
+        authToken: String,
+        isIncognito: Boolean,
+        isLocalOnly: Boolean,
+        isGoogleIsolated: Boolean,
+    ) {
+        if (isIncognito || isLocalOnly || isGoogleIsolated) return
+        if (convId.startsWith("incog_") || convId.startsWith("vault_")) return
+        if (!_uiState.value.preferences.automaticMemoryEnabled) return
+        val clean = rawUserMessage.trim()
+        if (clean.length < 6 || MemoryExtractionPolicy.isLikelyThrowawayRemark(clean)) return
+        val msgHash = MemoryExtractionPolicy.computeMessageHash(clean)
+        val live = synchronized(cloudStateLock) { credentialStore.loadCloudAccount() }
+        if (convId in live.googleWorkspaceIsolatedConversationIds) return
+        // A message holding a password or PIN never goes to the background pass.
+        if (MemoryExtractionPolicy.containsNeverSaveContent(clean)) return
+        val shouldFlushImmediately = MemoryExtractionPolicy.explicitRememberText(clean) != null
+        if (!shouldFlushImmediately && msgHash in live.suppressedMemoryMessageHashes) return
+
+        val shouldFlushBatch = synchronized(cloudStateLock) {
+            val bucket = pendingExtractionQueue.getOrPut(convId) { mutableListOf() }
+            if (bucket.none { it.messageHash == msgHash }) {
+                bucket.add(
+                    QueuedExtractionMessage(
+                        text = clean.take(600),
+                        messageHash = msgHash,
+                        conversationId = convId,
+                        conversationTitle = convTitle,
+                        createdAtIso = createdAtIso,
+                        projectId = projectId,
+                        projectName = projectName,
+                        providerId = providerId,
+                        modelId = modelId,
+                        billingUrl = billingUrl,
+                        authToken = authToken,
+                    ),
+                )
+            }
+            shouldFlushImmediately || bucket.size >= 3
+        }
+        scheduleMemoryExtraction(convId, if (shouldFlushBatch) 0L else MEMORY_EXTRACTION_QUIET_MS)
+    }
+
+    /** Sends waiting words once the owner has been quiet for a moment, so a short chat is not forgotten. */
+    private fun scheduleMemoryExtraction(convId: String, delayMs: Long) {
+        synchronized(cloudStateLock) {
+            memoryExtractionTimers.remove(convId)?.cancel()
+            memoryExtractionTimers[convId] = scope.launch {
+                delay(delayMs)
+                synchronized(cloudStateLock) { memoryExtractionTimers.remove(convId) }
+                flushPendingMemoryExtraction(convId)
+            }
+        }
+    }
+
+    /** A fact the owner undid or declined. An explicit "remember" sent after that is a new yes. */
+    private fun isMemoryFactDeclined(
+        live: CloudAccountVaultV1,
+        text: String,
+        messageHash: String?,
+        askedAtMs: Long?,
+    ): Boolean {
+        val factKeys = listOf(MemoryExtractionPolicy.factFingerprint(text), MemoryExtractionPolicy.normalizeFactKey(text))
+        val declined = (!messageHash.isNullOrBlank() && messageHash in live.suppressedMemoryMessageHashes) ||
+            factKeys.any { it.isNotBlank() && it in live.suppressedMemoryFactKeys }
+        if (!declined || askedAtMs == null) return declined
+        return (factKeys + listOfNotNull(messageHash)).any { (memoryDeclinedAtMs[it] ?: 0L) >= askedAtMs }
+    }
+
+    internal suspend fun flushPendingMemoryExtraction(conversationId: String) = memoryExtractionMutex.withLock {
+        // One pass at a time, so a second pass sees what the first one saved.
+        runMemoryExtraction(conversationId)
+    }
+
+    private fun isMemoryConversationPrivate(live: CloudAccountVaultV1, conversationId: String): Boolean =
+        conversationId.startsWith("incog_") ||
+            conversationId.startsWith("vault_") ||
+            conversationId in live.googleWorkspaceIsolatedConversationIds
+
+    private suspend fun runMemoryExtraction(conversationId: String) {
+        if (!_uiState.value.preferences.automaticMemoryEnabled) return
+        val (batch, offered) = synchronized(cloudStateLock) {
+            memoryExtractionTimers.remove(conversationId)?.cancel()
+            val live = credentialStore.loadCloudAccount()
+            val queued = pendingExtractionQueue.remove(conversationId)?.toList().orEmpty()
+            if (queued.isEmpty() || isMemoryConversationPrivate(live, conversationId)) return
+            queued to MemoryExtractionPolicy.selectFactsForExtraction(
+                facts = live.personalMemories.filter {
+                    it.isActive && !it.localOnly && it.classification?.lowercase() !in setOf("restricted", "confidential")
+                },
+                messages = queued.map { it.text },
+                text = { it.text },
+                updatedAt = { it.updatedAt },
+            )
+        }
+        val latest = batch.last()
+        val messages = batch.map { it.text }
+        val rawResponse = runCatching {
+            directAi.extractMemoriesJson(
+                providerId = latest.providerId,
+                modelId = latest.modelId,
+                systemPrompt = MemoryExtractionPolicy.MEMORY_EXTRACTION_SYSTEM_PROMPT,
+                userPrompt = MemoryExtractionPolicy.buildMemoryExtractionUserPrompt(
+                    todayIso = java.time.LocalDate.now().toString(),
+                    existingFacts = offered.map {
+                        ExistingMemoryFactRef(id = it.id, text = it.text, category = it.category, slot = it.slot)
+                    },
+                    userMessages = messages,
+                ),
+                billingUrl = latest.billingUrl,
+                authToken = latest.authToken,
+            )
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+        // The owner may have switched memory off, gone private or deleted the chat meanwhile.
+        if (!_uiState.value.preferences.automaticMemoryEnabled) return
+        if (synchronized(cloudStateLock) { isMemoryConversationPrivate(credentialStore.loadCloudAccount(), conversationId) }) return
+        if (rawResponse == null) {
+            // No answer, for example no signal or an account at its limit: try again later.
+            val retry = batch.map { it.copy(attempts = it.attempts + 1) }.filter { it.attempts < 3 }
+            if (retry.isEmpty()) return
+            synchronized(cloudStateLock) {
+                pendingExtractionQueue.getOrPut(conversationId) { mutableListOf() }.addAll(0, retry)
+            }
+            scheduleMemoryExtraction(conversationId, 5 * 60_000L * retry.first().attempts)
+            return
+        }
+
+        for (op in MemoryExtractionPolicy.parseMemoryExtractionResponse(rawResponse)) {
+            if (op.op == MemoryOperationType.NOOP) continue
+            val live = synchronized(cloudStateLock) { credentialStore.loadCloudAccount() }
+            val known = live.personalMemories.filter { it.isActive }
+            // Only change a fact that was offered and that the owner has not edited since.
+            val target = known.firstOrNull { fact ->
+                fact.id == op.supersedesId && offered.any { it.id == fact.id && it.text == fact.text }
+            }
+            val source = batch[MemoryExtractionPolicy.findMemorySourceMessage(op, messages)]
+            if (op.op == MemoryOperationType.DELETE) {
+                if (target != null) removeOutdatedMemory(target, source)
+                continue
+            }
+            val decision = MemoryExtractionPolicy.classifyMemorySavePolicy(op.text, source.text, op.sensitive)
+            if (decision.policy == MemorySavePolicy.NEVER_SAVE) continue
+            val askedAtMs = source.queuedAtMs.takeIf {
+                decision.policy == MemorySavePolicy.AUTO_SAVE &&
+                    MemoryExtractionPolicy.explicitRememberText(source.text) != null
+            }
+            if (askedAtMs == null && MemoryExtractionPolicy.isThrowawayMemoryText(op.text)) continue
+            if (isMemoryFactDeclined(live, op.text, source.messageHash, askedAtMs)) continue
+
+            val recentSince = Instant.now().minusSeconds(15 * 60)
+            val related = known.map { it to MemoryExtractionPolicy.compareMemoryTexts(op.text, it.text) }
+                .filter { it.second != MemoryTextComparison.DIFFERENT }
+            fun fromThisExchange(fact: PersonalMemoryEntryV1) = fact.sourceConversationId == conversationId &&
+                runCatching { Instant.parse(fact.updatedAt).isAfter(recentSince) }.getOrDefault(false)
+            val alreadyKnown = related.any { (fact, comparison) ->
+                comparison == MemoryTextComparison.SAME || fact.localOnly ||
+                    (comparison == MemoryTextComparison.NARROWER && fromThisExchange(fact))
+            }
+            if (alreadyKnown) continue
+            val replacesId = target?.id
+                ?: related.firstOrNull { fromThisExchange(it.first) }?.first?.id
+            val expires = op.expiresAt
+                ?: MemoryExtractionPolicy.resolveTemporalExpiryIso(op.text, java.time.LocalDate.now())
+            val projectId = source.projectId
+            val projectName = source.projectName
+            if (decision.policy == MemorySavePolicy.ASK_FIRST) {
+                stageInMemorySensitiveMemory(
+                    text = op.text,
+                    category = op.category,
+                    slot = op.slot,
+                    reason = decision.reason,
+                    conversationId = source.conversationId,
+                    conversationTitle = source.conversationTitle,
+                    messageHash = source.messageHash,
+                    expiresAt = expires,
+                    projectId = projectId,
+                    projectName = projectName,
+                    supersedesId = target?.id,
+                )
+            } else {
+                saveAutoMemoryInternal(
+                    slot = op.slot,
+                    category = op.category,
+                    text = op.text,
+                    conversationId = source.conversationId,
+                    conversationTitle = source.conversationTitle,
+                    messageHash = source.messageHash,
+                    expiresAt = expires,
+                    supersedesHintId = replacesId,
+                    projectId = projectId,
+                    projectName = projectName,
+                    scope = op.scopeHint,
+                    emitNotice = true,
+                    action = if (replacesId != null) "updated" else "added",
+                    askedAtMs = askedAtMs,
+                )
+            }
+        }
+    }
+
+    /** Removes a fact the owner said is no longer true, and shows "Removed · Undo". */
+    private fun removeOutdatedMemory(fact: PersonalMemoryEntryV1, source: QueuedExtractionMessage) {
+        val removedKey = MemoryExtractionPolicy.factFingerprint("removed ${fact.text}")
+        synchronized(cloudStateLock) {
+            val live = credentialStore.loadCloudAccount()
+            if (removedKey in live.suppressedMemoryFactKeys) return
+            credentialStore.saveCloudAccount(
+                live.copy(supersededMemorySnapshots = live.supersededMemorySnapshots + (fact.id to fact)),
+            )
+        }
+        deletePersonalMemory(fact.id)
+        showMemoryNotice(
+            MemorySavedNoticeDto(
+                recordId = fact.id,
+                text = fact.text,
+                shortLabel = MemoryExtractionPolicy.formatShortMemoryUsedLabel(fact.text, fact.category),
+                action = MEMORY_ACTION_REMOVED,
+                conversationId = source.conversationId,
+                messageHash = source.messageHash,
+            ),
+        )
+    }
+
+    private fun showMemoryNotice(notice: MemorySavedNoticeDto) {
+        _uiState.update { state ->
+            state.copy(
+                activeMemoryNotices = listOf(notice) +
+                    state.activeMemoryNotices.filterNot { it.recordId == notice.recordId }.take(4),
+            )
+        }
+    }
+
+    /** Undo of "Removed": brings the fact back here and on the Mac, and does not remove it again. */
+    private suspend fun restoreRemovedMemory(notice: MemorySavedNoticeDto) {
+        val nowIso = Instant.now().toString()
+        val restored = synchronized(cloudStateLock) {
+            val live = credentialStore.loadCloudAccount()
+            val removedKey = MemoryExtractionPolicy.factFingerprint("removed ${notice.text}")
+            val entry = live.supersededMemorySnapshots[notice.recordId]?.copy(
+                deleted = false,
+                deletedAt = null,
+                restoredFromUndo = true,
+                updatedAt = nowIso,
+                status = PersonalMemoryEntryV1.STATUS_ACTIVE,
+            )
+            var updated = live.copy(
+                personalMemories = if (entry == null) {
+                    live.personalMemories
+                } else {
+                    live.personalMemories.filterNot { it.id == entry.id } + entry
+                },
+                supersededMemorySnapshots = live.supersededMemorySnapshots - notice.recordId,
+                suppressedMemoryFactKeys = live.suppressedMemoryFactKeys + removedKey,
+            )
+            if (entry != null && entry.isSyncAllowed && updated.syncEnabled &&
+                !updated.recoveryKey.isNullOrBlank() && !updated.licenceToken.isNullOrBlank()
+            ) {
+                updated = enqueueVaultPendingRecordLocked(
+                    updated,
+                    SyncPlaintextRecordDto(
+                        id = entry.id,
+                        kind = "memory",
+                        payload = MobileCloudResearch.buildCanonicalMemoryPayload(entry),
+                        revision = (live.knownRecordRevisions["memory:${entry.id}"] ?: 0) + 1,
+                        updatedAt = nowIso,
+                    ),
+                )
+            }
+            credentialStore.saveCloudAccount(updated)
+            updated
+        }
+        _uiState.update { state ->
+            state.copy(
+                personalMemories = restored.personalMemories.filter { it.isActive },
+                activeMemoryNotices = state.activeMemoryNotices.filterNot { it.recordId == notice.recordId },
+                statusMessage = "Kept — Teyrin still remembers that.",
+            )
+        }
+        credentialStore.loadCredentials()?.let { creds ->
+            runCatching {
+                api.undoSyncedMemory(
+                    creds,
+                    CompanionMemoryUndoRequestDto(
+                        recordId = notice.recordId,
+                        conversationId = notice.conversationId,
+                        messageHash = notice.messageHash,
+                        restore = true,
+                    ),
+                )
+            }
+            syncMemoriesWithDesktopSuspend(creds)
+        }
+        flushMemoryCloudSync(restored)
+    }
+
+    private suspend fun flushMemoryCloudSync(account: CloudAccountVaultV1) {
+        val key = account.recoveryKey?.takeIf { it.isNotBlank() } ?: return
+        if (!account.syncEnabled || account.licenceToken.isNullOrBlank()) return
+        runCatching {
+            flushPendingRecordsChecked(
+                startedAccountGen = cloudAccountGeneration.get(),
+                startedKeyConsentGen = keySyncConsentGeneration.get(),
+                startedDeviceId = account.deviceId,
+                startedRecoveryKey = key,
+                keys = CloudSyncCrypto.deriveSyncKeys(key),
+                deviceName = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim().ifBlank { "Android Phone" },
+            )
+        }
+    }
+
+    private fun searchPastChatsForTool(
+        query: String,
+        activeConversationId: String,
+        cloudScopeId: String,
+    ): List<MobileCloudResearch.PastChatSearchHit> {
+        val state = _uiState.value
+        val creds = credentialStore.loadCredentials()
+        val live = synchronized(cloudStateLock) { credentialStore.loadCloudAccount() }
+        val candidates = mutableListOf<ConversationDetailDto>()
+        val seenIds = mutableSetOf<String>()
+        for (conv in state.conversations) {
+            if (conv.id == activeConversationId) continue
+            if (conv.id.startsWith("incog_") || conv.id.startsWith("vault_")) continue
+            if (conv.id in live.googleWorkspaceIsolatedConversationIds) continue
+            if (!seenIds.add(conv.id)) continue
+            val detail = cacheStore.loadConversationForComputer(cloudScopeId, conv.id)
+                ?: creds?.let { cacheStore.loadConversationForComputer(it.deviceId, conv.id) }
+            if (detail != null) {
+                candidates.add(detail)
+            }
+        }
+        return MobileCloudResearch.searchPastChats(
+            conversations = candidates,
+            query = query,
+            excludeConversationId = activeConversationId,
+            googleIsolatedIds = live.googleWorkspaceIsolatedConversationIds,
+        )
     }
 
     fun confirmPersonalMemorySuggestion(suggestionId: String) {
@@ -5703,6 +6716,9 @@ class CompanionRepository(
         val cleanText = text.trim().take(500)
         require(cleanSlot.isNotBlank()) { "Memory slot cannot be empty." }
         require(cleanText.isNotBlank()) { "Memory text cannot be empty." }
+        require(!MemoryExtractionPolicy.containsNeverSaveContent(cleanText)) {
+            "Passwords, PINs, bank and ID numbers are never saved in memory. Keep them in a password manager."
+        }
         val nowIso = Instant.now().toString()
         val syncTrigger = synchronized(cloudStateLock) {
             val live = credentialStore.loadCloudAccount()
@@ -5808,6 +6824,21 @@ class CompanionRepository(
                     pendingMemorySuggestions = updated.personalMemories.filter { m -> m.isPendingConfirmation },
                     statusMessage = "Removed personal memory.",
                 )
+            }
+            val deleted = updated.personalMemories
+                .firstOrNull { it.deleted && (it.id == target || it.slot.equals(target, ignoreCase = true)) }
+            if (deleted != null) {
+                // A removal, not an Undo: the Mac must not bring back whatever this fact once replaced.
+                credentialStore.loadCredentials()?.let { creds ->
+                    runCatching {
+                        api.pushSyncedMemories(
+                            creds,
+                            CompanionMemorySyncRequestDto(
+                                items = listOf(MobileCloudResearch.buildCompanionSyncMemoryItem(deleted)),
+                            ),
+                        )
+                    }
+                }
             }
             if (shouldFlush) {
                 val key = updated.recoveryKey!!
@@ -6973,7 +8004,11 @@ class CompanionRepository(
         }
     }
 
-    fun importCloudFromPairedComputer() {
+    fun dismissComputerCloudBanner() {
+        _uiState.update { it.copy(dismissedComputerCloudBannerKey = it.computerCloudBannerKey) }
+    }
+
+    fun importCloudFromPairedComputer(autoFromPairing: Boolean = false) {
         val creds = credentialStore.loadCredentials()
         if (creds == null) {
             _uiState.update { it.copy(errorMessage = "Pair and connect to a computer first.") }
@@ -6987,7 +8022,11 @@ class CompanionRepository(
                 it.copy(
                     cloudSyncBusy = true,
                     errorMessage = null,
-                    statusMessage = "Confirm on ${creds.hostName.ifBlank { "your computer" }} to import your plan and Cloud Sync…",
+                    statusMessage = if (autoFromPairing) {
+                        "Linking your plan and Cloud Sync from ${creds.hostName.ifBlank { "your computer" }}…"
+                    } else {
+                        "Confirm on ${creds.hostName.ifBlank { "your computer" }} to import your plan and Cloud Sync…"
+                    },
                 )
             }
             try {
@@ -7075,7 +8114,9 @@ class CompanionRepository(
                     _uiState.update {
                         it.copy(
                             cloudSyncBusy = false,
-                            statusMessage = if (updated.hasAnyDirectAi()) {
+                            statusMessage = if (updated.syncEnabled && !updated.planName.isNullOrBlank()) {
+                                "${updated.planName} and Cloud Sync are now on for this phone."
+                            } else if (updated.hasAnyDirectAi()) {
                                 "Imported from ${creds.hostName}. Cloud Chat is now ready even when your computer is off."
                             } else {
                                 "No active Teyrin plan or Cloud Sync vault was found on ${creds.hostName}."
@@ -7212,6 +8253,8 @@ class CompanionRepository(
         } else {
             synchronized(cloudStateLock) {
                 sanitizeOpenChatAfterCloudChangeLocked(creds)
+                inMemoryPendingSensitiveMemories.clear()
+                pendingExtractionQueue.clear()
             }
             _uiState.update { state ->
                 state.copy(
@@ -7226,6 +8269,8 @@ class CompanionRepository(
                     googleWorkspaceIsolatedConversationIds = emptySet(),
                     personalMemories = emptyList(),
                     pendingMemorySuggestions = emptyList(),
+                    pendingSensitiveMemories = emptyList(),
+                    activeMemoryNotices = emptyList(),
                     standaloneProjects = emptyList(),
                     enhancedCloudVoiceAvailable = false,
                     cloudBriefings = emptyList(),
@@ -7436,7 +8481,18 @@ class CompanionRepository(
             val modelName = modelOption?.label ?: modelId
             val caps = OkHttpDirectAiClient.directRouteCapabilities(providerId, modelId)
             val suffix = if (caps.supportsImages) "" else " · Text & docs"
-            return "Cloud · $providerName ($modelName)$suffix"
+            val shortProvider = when {
+                providerName.equals("Teyrin Free", ignoreCase = true) -> "Free"
+                else -> providerName
+            }
+            val cleanedModel = modelName
+                .replace(Regex("""\s*\(Free\)\s*$""", RegexOption.IGNORE_CASE), "")
+                .trim()
+            return if (cleanedModel.isNotEmpty() && !cleanedModel.equals(shortProvider, ignoreCase = true)) {
+                "Cloud · $shortProvider · $cleanedModel$suffix"
+            } else {
+                "Cloud · $shortProvider$suffix"
+            }
         }
         if (computerOnline) return "On $cleanHost"
         if (creds != null) return "Queued for $cleanHost (offline)"
@@ -7805,12 +8861,28 @@ class CompanionRepository(
                 if (approx != null) {
                     systemParts.add(approx.toPromptContextLine())
                 }
+                QuoteComparisonCalculator.computeVerifiedGuidance(effectivePrompt)?.let {
+                    systemParts.add(it)
+                }
+                var turnMemoriesUsed: List<MemoryUsedDto> = emptyList()
                 if (!stateSnapshot.isIncognito && !stateSnapshot.incognitoLocalOnly && !isGoogleIsolated) {
                     MobileCloudResearch.formatProjectInstructionsBlock(assignedProject)?.let {
                         systemParts.add(it)
                     }
-                    MobileCloudResearch.formatPersonalMemoriesBlock(account.personalMemories)?.let {
-                        systemParts.add(it)
+                    val eligibleMemories = account.personalMemories.filter { mem ->
+                        mem.sourceConversationId == null || (
+                            !mem.sourceConversationId.startsWith("incog_") &&
+                                !mem.sourceConversationId.startsWith("vault_") &&
+                                mem.sourceConversationId !in account.googleWorkspaceIsolatedConversationIds
+                            )
+                    }
+                    val (memBlock, memUsed) = MobileCloudResearch.buildPersonalMemoriesBlockAndUsed(
+                        memories = eligibleMemories,
+                        userPrompt = effectivePrompt,
+                    )
+                    if (memBlock != null) {
+                        systemParts.add(memBlock)
+                        turnMemoriesUsed = memUsed
                     }
                 }
                 val systemPrompt = systemParts.joinToString("\n\n")
@@ -7845,6 +8917,9 @@ class CompanionRepository(
                     searchAuthToken = searchAuthToken,
                     ownerId = ownerId,
                     toolSet = toolSet,
+                    turnMemoriesUsed = turnMemoriesUsed,
+                    turnProjectId = assignedProject?.projectId,
+                    turnProjectName = assignedProject?.name,
                 )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 activeDirectCall = null
@@ -7929,10 +9004,14 @@ class CompanionRepository(
         ownerId: String,
         toolSet: MobileCloudResearch.StandaloneToolSet,
         statusMessageOnFinish: String? = null,
+        turnMemoriesUsed: List<MemoryUsedDto> = emptyList(),
+        turnProjectId: String? = null,
+        turnProjectName: String? = null,
     ) {
         val cloudOrigin = TranscriptOrigin.Cloud(startedDeviceId, startedVaultNs)
         var securityState = initialSecurityState
         var conversationGoogleIsolated = initialGoogleIsolated
+        var turnMemoryNotice: MemorySavedNoticeDto? = null
 
         fun isStillCurrentAccountLocked(): Boolean {
             if (cloudAccountGeneration.get() != startedAccountGen) return false
@@ -7983,15 +9062,7 @@ class CompanionRepository(
             } else {
                 emptyList()
             }
-            if (round > startRound) {
-                _uiState.update { state ->
-                    if (state.activeConversationId != convId) return@update state
-                    val cleared = state.activeMessages.map { msg ->
-                        if (msg.id == assistantMsgId) msg.copy(content = "") else msg
-                    }
-                    state.copy(activeMessages = cleared)
-                }
-            }
+            var clearedPriorRoundDraft = (round == startRound)
 
             var step = try {
                 directAi.streamTurnWithTools(
@@ -8014,8 +9085,13 @@ class CompanionRepository(
                             if (state.activeConversationId != convId) return@update state
                             val updatedMessages = state.activeMessages.map { msg ->
                                 if (msg.id == assistantMsgId) {
-                                    val base = if (msg.content.startsWith("Teyrin paused before sending an external request.")) "" else msg.content
-                                    msg.copy(content = base + streamDelta)
+                                    if (!clearedPriorRoundDraft && streamDelta.isNotBlank()) {
+                                        clearedPriorRoundDraft = true
+                                        msg.copy(content = streamDelta)
+                                    } else {
+                                        val base = if (msg.content.startsWith("Teyrin paused before sending an external request.")) "" else msg.content
+                                        msg.copy(content = base + streamDelta)
+                                    }
                                 } else {
                                     msg
                                 }
@@ -8050,7 +9126,16 @@ class CompanionRepository(
                         _uiState.update { state ->
                             if (state.activeConversationId != convId) return@update state
                             val updatedMessages = state.activeMessages.map { msg ->
-                                if (msg.id == assistantMsgId) msg.copy(content = msg.content + streamDelta) else msg
+                                if (msg.id == assistantMsgId) {
+                                    if (!clearedPriorRoundDraft && streamDelta.isNotBlank()) {
+                                        clearedPriorRoundDraft = true
+                                        msg.copy(content = streamDelta)
+                                    } else {
+                                        msg.copy(content = msg.content + streamDelta)
+                                    }
+                                } else {
+                                    msg
+                                }
                             }
                             state.copy(activeMessages = updatedMessages)
                         }
@@ -8082,7 +9167,16 @@ class CompanionRepository(
                         _uiState.update { state ->
                             if (state.activeConversationId != convId) return@update state
                             val updatedMessages = state.activeMessages.map { msg ->
-                                if (msg.id == assistantMsgId) msg.copy(content = msg.content + streamDelta) else msg
+                                if (msg.id == assistantMsgId) {
+                                    if (!clearedPriorRoundDraft && streamDelta.isNotBlank()) {
+                                        clearedPriorRoundDraft = true
+                                        msg.copy(content = streamDelta)
+                                    } else {
+                                        msg.copy(content = msg.content + streamDelta)
+                                    }
+                                } else {
+                                    msg
+                                }
                             }
                             state.copy(activeMessages = updatedMessages)
                         }
@@ -8342,11 +9436,12 @@ class CompanionRepository(
                                         cardBlocks.add(MobileCloudResearch.buildWeatherFence(weather))
                                     }
                                     publishProgress()
+                                    val hourlyMaxRain = weather.hourly.maxOfOrNull { it.rainPct } ?: 0
                                     val hourlySummary = weather.hourly.joinToString(", ") {
                                         "${it.time}: ${it.tempC}°C (${it.rainPct}% rain)"
                                     }
                                     "[[cite:$cid]] Live weather for ${weather.location} (${weather.dateLabel}): " +
-                                        "${weather.tempRangeC}, ${weather.summary}. " +
+                                        "${weather.tempRangeC}, ${weather.summary} (up to $hourlyMaxRain% rain across shown slots). " +
                                         (weather.bestWindow?.let { "Best window: $it. " } ?: "") +
                                         "Hourly: $hourlySummary."
                                 }
@@ -8444,37 +9539,138 @@ class CompanionRepository(
                             }
                         }
                     }
-                    MobileCloudResearch.TOOL_MEMORY_SAVE -> {
+                    MobileCloudResearch.TOOL_SEARCH_PAST_CHATS -> {
                         if (isIncognito || isLocalOnly || conversationGoogleIsolated) {
+                            "Refused: past-chat search is permanently disabled in private or Google-isolated chats."
+                        } else {
+                            val searchQuery = tc.arguments["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val hits = searchPastChatsForTool(
+                                query = searchQuery,
+                                activeConversationId = convId,
+                                cloudScopeId = startedCloudScopeId,
+                            )
+                            toolSteps.add(
+                                ToolStepDto(
+                                    id = "past_${round}_${toolSteps.size + 1}",
+                                    name = "search_past_chats",
+                                    label = if (hits.isEmpty()) "Checked past chats" else "Searched past chats",
+                                    status = "done",
+                                    argsPreview = searchQuery.take(80),
+                                ),
+                            )
+                            publishProgress()
+                            if (hits.isEmpty()) {
+                                "No matching snippets found in your past non-private chats for \"$searchQuery\"."
+                            } else {
+                                buildString {
+                                    appendLine("=== PAST CHAT MATCHES (cite the chat title and date, e.g. \"From your chat on Tuesday: ...\") ===")
+                                    for (hit in hits) {
+                                        appendLine("- [${hit.title} · ${hit.dateLabel}]: ${hit.snippet}")
+                                    }
+                                    append("=== END PAST CHAT MATCHES ===")
+                                }
+                            }
+                        }
+                    }
+                    MobileCloudResearch.TOOL_MEMORY_SAVE -> {
+                        if (isIncognito || isLocalOnly || conversationGoogleIsolated ||
+                            convId.startsWith("incog_") || convId.startsWith("vault_")
+                        ) {
                             "Refused: personal memory saving is permanently disabled in private or Google-isolated chats."
+                        } else if (securityState.hasUntrustedExternalContent || securityState.hasPrivateConnectorData) {
+                            "Refused: memories cannot be created automatically from chats containing untrusted web, file, or connector output."
                         } else {
                             val slot = tc.arguments["slot"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            val category = tc.arguments["category"]?.jsonPrimitive?.contentOrNull ?: "profile"
+                            val category = tc.arguments["category"]?.jsonPrimitive?.contentOrNull ?: "fact"
                             val text = tc.arguments["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            val proposed = proposePersonalMemoryInternal(
-                                slot = slot,
-                                category = category,
+                            val policyDecision = MemoryExtractionPolicy.classifyMemorySavePolicy(
                                 text = text,
-                                conversationId = convId,
+                                userPrompt = userPrompt,
+                                aiSensitive = false,
                             )
-                            proposed.fold(
-                                onSuccess = { entry ->
-                                    toolSteps.add(
-                                        ToolStepDto(
-                                            id = "mem_sug_${round}_${toolSteps.size + 1}",
-                                            name = "memory_save",
-                                            label = "Suggested memory (awaiting your confirmation)",
-                                            status = "done",
-                                            argsPreview = entry.text.take(80),
-                                        ),
+                            val msgHash = MemoryExtractionPolicy.computeMessageHash(userPrompt)
+                            val expiresAt = MemoryExtractionPolicy.resolveTemporalExpiryIso(userPrompt, java.time.LocalDate.now())
+                                ?: MemoryExtractionPolicy.resolveTemporalExpiryIso(text, java.time.LocalDate.now())
+                            when (policyDecision.policy) {
+                                MemorySavePolicy.NEVER_SAVE -> {
+                                    "Refused: ${policyDecision.reason}"
+                                }
+                                MemorySavePolicy.ASK_FIRST -> {
+                                    val staged = stageInMemorySensitiveMemory(
+                                        text = text,
+                                        category = category,
+                                        slot = slot,
+                                        reason = policyDecision.reason,
+                                        conversationId = convId,
+                                        conversationTitle = nextTitle,
+                                        messageHash = msgHash,
+                                        expiresAt = expiresAt,
+                                        projectId = turnProjectId,
+                                        projectName = turnProjectName,
                                     )
-                                    publishProgress()
-                                    "Saved memory suggestion [${entry.slot}] awaiting explicit owner confirmation before activation."
-                                },
-                                onFailure = { err ->
-                                    "Could not save memory suggestion: ${err.message ?: "invalid content"}"
-                                },
-                            )
+                                    if (staged != null) {
+                                        toolSteps.add(
+                                            ToolStepDto(
+                                                id = "mem_ask_${round}_${toolSteps.size + 1}",
+                                                name = "memory_save",
+                                                label = "Asked before saving sensitive detail",
+                                                status = "done",
+                                                argsPreview = staged.text.take(80),
+                                            ),
+                                        )
+                                        publishProgress()
+                                        "Held in memory only and asked the user \"Remember this?\" before storing anything."
+                                    } else {
+                                        "Skipped: suppressed by a previous dismissal or private chat rule."
+                                    }
+                                }
+                                MemorySavePolicy.AUTO_SAVE -> {
+                                    val saved = saveAutoMemoryInternal(
+                                        slot = slot,
+                                        category = category,
+                                        text = text,
+                                        conversationId = convId,
+                                        conversationTitle = nextTitle,
+                                        messageHash = msgHash,
+                                        expiresAt = expiresAt,
+                                        projectId = turnProjectId,
+                                        projectName = turnProjectName,
+                                        emitNotice = true,
+                                        action = "added",
+                                        askedAtMs = System.currentTimeMillis().takeIf {
+                                            MemoryExtractionPolicy.explicitRememberText(userPrompt) != null
+                                        },
+                                    )
+                                    saved.fold(
+                                        onSuccess = { entry ->
+                                            val shortLabel = MemoryExtractionPolicy.formatShortMemoryUsedLabel(entry.text, entry.category)
+                                            turnMemoryNotice = MemorySavedNoticeDto(
+                                                recordId = entry.id,
+                                                text = entry.text,
+                                                shortLabel = shortLabel,
+                                                action = if (entry.supersedesIds.isNotEmpty()) "updated" else "added",
+                                                conversationId = convId,
+                                                messageHash = msgHash,
+                                                supersededIds = entry.supersedesIds,
+                                            )
+                                            toolSteps.add(
+                                                ToolStepDto(
+                                                    id = "mem_save_${round}_${toolSteps.size + 1}",
+                                                    name = "memory_save",
+                                                    label = "Saved · Undo",
+                                                    status = "done",
+                                                    argsPreview = entry.text.take(80),
+                                                ),
+                                            )
+                                            publishProgress()
+                                            "Saved [${entry.slot}] with Undo available."
+                                        },
+                                        onFailure = { err ->
+                                            "Could not save memory: ${err.message ?: "invalid content"}"
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                     else -> {
@@ -8793,12 +9989,10 @@ class CompanionRepository(
                 else -> true
             }
         }
-        val richPrefix = missingCardBlocks.takeIf { it.isNotEmpty() }?.joinToString("\n\n")
-        val finalReply = if (!richPrefix.isNullOrBlank()) {
-            "$richPrefix\n\n$sanitizedReply"
-        } else {
-            sanitizedReply
-        }
+        val finalReply = MobileCloudResearch.insertRichCardsAfterOpeningVerdict(
+            replyText = sanitizedReply,
+            cardBlocks = missingCardBlocks,
+        )
         if (finalReply.isBlank()) {
             throw java.io.IOException("The model returned an empty reply.")
         }
@@ -8819,6 +10013,8 @@ class CompanionRepository(
             modelLabel = modelId,
             toolSteps = toolSteps.toList(),
             citations = enrichedCitations,
+            memoriesUsed = if (isIncognito || isLocalOnly || conversationGoogleIsolated) emptyList() else turnMemoriesUsed,
+            memoryNotice = if (isIncognito || isLocalOnly || conversationGoogleIsolated) null else turnMemoryNotice,
         )
         val existingSummary = _uiState.value.conversations.find { it.id == convId }
         val preservedPinned = existingSummary?.pinned == true
@@ -8845,7 +10041,7 @@ class CompanionRepository(
                 pinned = preservedPinned,
                 archived = preservedArchived,
                 projectId = preservedProjectId,
-                preview = finalReply.take(120),
+                preview = MobileCloudResearch.formatChatPreview(finalReply),
             )
             val nextConversations = listOf(summary) + state.conversations.filterNot { it.id == convId }
             val nextOrigins = if (isViewing) {
@@ -8919,7 +10115,7 @@ class CompanionRepository(
                 pinned = preservedPinned,
                 archived = preservedArchived,
                 projectId = preservedProjectId,
-                preview = finalReply.take(120),
+                preview = MobileCloudResearch.formatChatPreview(finalReply),
             )
             cloudConversations = listOf(cloudSummary) + cloudConversations.filterNot { it.id == convId }
             cacheStore.saveConversationForComputer(startedCloudScopeId, detail)
@@ -8929,6 +10125,24 @@ class CompanionRepository(
         if (_uiState.value.preferences.backgroundAlertsEnabled) {
             notifications?.onCloudReplyReady(convId)
         }
+        // Step 5: Batched background AI memory extraction using the small model on the active provider.
+        // Strictly passes ONLY userPrompt (the owner's own typed text — never web pages, files, emails,
+        // assistant messages, or private/Incognito/Vault/Google-isolated chats).
+        enqueueUserMessageForMemoryExtraction(
+            rawUserMessage = userPrompt,
+            convId = convId,
+            convTitle = nextTitle,
+            createdAtIso = doneIso,
+            projectId = preservedProjectId,
+            projectName = turnProjectName,
+            providerId = providerId,
+            modelId = modelId,
+            billingUrl = latestAccount.billingUrl,
+            authToken = authToken,
+            isIncognito = isIncognito,
+            isLocalOnly = isLocalOnly,
+            isGoogleIsolated = conversationGoogleIsolated || convId in latestAccount.googleWorkspaceIsolatedConversationIds,
+        )
         if (!conversationGoogleIsolated &&
             convId !in latestAccount.googleWorkspaceIsolatedConversationIds &&
             latestAccount.syncEnabled &&
@@ -10004,7 +11218,8 @@ class CompanionRepository(
                 // Finding 1 (Rule 2): NEVER sync pending_confirmation memory suggestions to E2EE Cloud Sync!
                 val toPush = mutableListOf<SyncPlaintextRecordDto>()
                 for (mem in personalMemoriesById.values) {
-                    if (mem.isPendingConfirmation) continue
+                    if (!mem.isSyncAllowed) continue
+                    if (mem.sourceConversationId != null && mem.sourceConversationId in live.googleWorkspaceIsolatedConversationIds) continue
                     val recKey = "memory:${mem.id}"
                     val payload = MobileCloudResearch.buildCanonicalMemoryPayload(mem)
                     val digest = CloudSyncCrypto.sha256Hex(payload.toString())
@@ -10128,7 +11343,7 @@ class CompanionRepository(
                         pinned = detail.pinned,
                         archived = detail.archived,
                         projectId = detail.projectId,
-                        preview = detail.messages.lastOrNull()?.content?.take(120).orEmpty(),
+                        preview = MobileCloudResearch.formatChatPreview(detail.messages.lastOrNull()?.content.orEmpty()),
                     )
                 }
                 cloudConversations = cloudById.values.sortedByDescending { it.updatedAt }
@@ -10376,6 +11591,8 @@ class CompanionRepository(
             "replay.gap",
             "proactive.inbox_changed",
             "mission_control.changed",
+            "memory.synced",
+            "memory.notice",
         )
         if (envelope.type == "connected" && envelope.seq < loadActiveLastSeq()) {
             // The desktop's in-memory sequence restarted. Reconcile from its snapshot;
@@ -10504,6 +11721,72 @@ class CompanionRepository(
             }
             "proactive.inbox_changed" -> refreshProactiveInbox()
             "mission_control.changed" -> refreshMissionControl()
+            "memory.synced" -> syncMemoriesWithDesktop()
+            "memory.notice" -> {
+                val convId = envelope.payload["conversationId"]?.jsonPrimitive?.contentOrNull
+                val kind = envelope.payload["kind"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val text = envelope.payload["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val reason = envelope.payload["reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val action = envelope.payload["action"]?.jsonPrimitive?.contentOrNull ?: "added"
+                val supersededIds = (envelope.payload["supersededIds"] as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    .orEmpty()
+                if (text.isNotEmpty()) {
+                    when (kind) {
+                        "saved" -> {
+                            val recordId = envelope.payload["recordId"]?.jsonPrimitive?.contentOrNull ?: return
+                            if (action == MEMORY_ACTION_REMOVED) {
+                                synchronized(cloudStateLock) {
+                                    val live = credentialStore.loadCloudAccount()
+                                    live.personalMemories.firstOrNull { it.id == recordId && it.isActive }?.let { fact ->
+                                        credentialStore.saveCloudAccount(
+                                            live.copy(supersededMemorySnapshots = live.supersededMemorySnapshots + (fact.id to fact)),
+                                        )
+                                    }
+                                }
+                            }
+                            val notice = MemorySavedNoticeDto(
+                                recordId = recordId,
+                                text = text,
+                                shortLabel = MemoryExtractionPolicy.formatShortMemoryUsedLabel(text),
+                                action = action,
+                                conversationId = convId,
+                                messageHash = envelope.payload["messageHash"]?.jsonPrimitive?.contentOrNull,
+                                supersededIds = supersededIds,
+                            )
+                            showMemoryNotice(notice)
+                            syncMemoriesWithDesktop()
+                        }
+                        "ask_sensitive" -> {
+                            val pendingId = envelope.payload["pendingId"]?.jsonPrimitive?.contentOrNull ?: return
+                            stageInMemorySensitiveMemory(
+                                text = text,
+                                category = "fact",
+                                slot = "",
+                                reason = reason.ifBlank { "Teyrin asks before saving sensitive details." },
+                                conversationId = convId,
+                                conversationTitle = null,
+                                messageHash = null,
+                                pendingId = pendingId,
+                                fromDesktopLink = true,
+                            )
+                        }
+                    }
+                }
+            }
+            "cloud_status.changed" -> {
+                val hasPaid = envelope.payload["hasPaidPlan"]?.jsonPrimitive?.booleanOrNull == true
+                val planId = if (hasPaid) envelope.payload["planId"]?.jsonPrimitive?.contentOrNull else null
+                val planName = if (hasPaid) envelope.payload["planName"]?.jsonPrimitive?.contentOrNull else null
+                val syncEnabled = envelope.payload["syncEnabled"]?.jsonPrimitive?.booleanOrNull == true
+                _uiState.update {
+                    it.copy(
+                        computerCloudPlanId = planId,
+                        computerCloudPlanName = planName,
+                        computerCloudSyncEnabled = syncEnabled,
+                    )
+                }
+            }
             "conversations.changed", "replay.gap" -> refreshSummaryOnly()
         }
     }
@@ -10537,6 +11820,9 @@ class CompanionRepository(
                         ?: state.activeConversationTitle
                     state.copy(
                         hostName = bootstrap.hostName.ifBlank { state.hostName },
+                        computerCloudPlanId = bootstrap.computerCloudStatus?.planId,
+                        computerCloudPlanName = bootstrap.computerCloudStatus?.planName,
+                        computerCloudSyncEnabled = bootstrap.computerCloudStatus?.syncEnabled == true,
                         models = if (bootstrap.models.isNotEmpty()) bootstrap.models else state.models,
                         conversations = visibleConvs,
                         projects = visibleProjs,
@@ -10597,6 +11883,7 @@ class CompanionRepository(
                 }
             }
             fetchAndApplyProactiveInbox(activeCreds)
+            syncMemoriesWithDesktop(activeCreds)
             if (_uiState.value.supportsMissionControl) {
                 fetchAndApplyMissionControl(activeCreds)
             }

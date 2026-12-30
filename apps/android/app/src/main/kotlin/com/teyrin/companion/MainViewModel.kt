@@ -227,6 +227,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) = repository.resolveExternalToolApproval(approval, approve)
     fun savePersonalMemory(slot: String, category: String, text: String) =
         repository.savePersonalMemory(slot, category, text)
+    fun setAutomaticMemoryEnabled(enabled: Boolean) =
+        repository.setAutomaticMemoryEnabled(enabled)
+    fun undoSavedMemory(recordId: String, conversationId: String? = null, messageHash: String? = null) =
+        repository.undoSavedMemory(recordId, conversationId, messageHash)
+    fun dismissMemoryNotice(recordId: String) =
+        repository.dismissMemoryNotice(recordId)
+    fun respondToPendingSensitiveMemory(pendingId: String, accept: Boolean) =
+        repository.respondToPendingSensitiveMemory(pendingId, accept)
     fun confirmPersonalMemorySuggestion(suggestionId: String) =
         repository.confirmPersonalMemorySuggestion(suggestionId)
     fun dismissPersonalMemorySuggestion(suggestionId: String) =
@@ -250,6 +258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setCloudSyncProviderKeys(enabled: Boolean) = repository.setCloudSyncProviderKeys(enabled)
     fun syncCloudVaultNow() = repository.syncCloudVaultNow()
     fun importCloudFromPairedComputer() = repository.importCloudFromPairedComputer()
+    fun dismissComputerCloudBanner() = repository.dismissComputerCloudBanner()
     fun signOutCloudAccount() = repository.signOutCloudAccount()
     fun setBypassPermissions(enabled: Boolean) = repository.setBypassPermissions(enabled)
     fun clearFeedback() = repository.clearFeedback()

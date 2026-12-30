@@ -143,6 +143,8 @@ export interface MemoryEvidenceRef {
   readonly evidenceId: string;
   readonly observedAt: string;
   readonly permissionStatus?: "active" | "revoked";
+  readonly sourceConversationId?: string;
+  readonly sourceConversationTitle?: string;
   readonly sourceId?: string;
   readonly sourceType:
     | "user_statement"
@@ -169,6 +171,8 @@ export interface MemoryCandidateInput {
   readonly provenance: readonly MemoryEvidenceRef[];
   readonly scope: MemoryScope;
   readonly sensitivity: DataClassification;
+  readonly sourceConversationId?: string;
+  readonly sourceConversationTitle?: string;
   readonly subject?: MemoryEntityRef;
   readonly validFrom?: string;
   readonly validTo?: string;
@@ -208,6 +212,7 @@ export interface MemoryForgetRequest extends MemoryConfirmationRequest {
 
 export interface MemoryQuery {
   readonly access: MemoryAccessContext;
+  readonly allowCrossProjectProjectFacts?: boolean;
   readonly asOf: string;
   readonly contractVersion: typeof MEMORY_CONTRACT_VERSION;
   readonly limit: number;
@@ -254,6 +259,7 @@ export type MemoryEventType =
   | "memory.updated"
   | "memory.pinned"
   | "memory.superseded"
+  | "memory.restored"
   | "memory.disputed"
   | "memory.expired"
   | "memory.deleted"
@@ -356,6 +362,19 @@ export function assertMemoryWriteRequest(
   if (candidate.projectId !== undefined) {
     assertIdentifier(candidate.projectId, "projectId");
   }
+  if (candidate.sourceConversationId !== undefined) {
+    assertIdentifier(candidate.sourceConversationId, "sourceConversationId");
+  }
+  if (
+    candidate.sourceConversationTitle !== undefined &&
+    (typeof candidate.sourceConversationTitle !== "string" ||
+      candidate.sourceConversationTitle.trim().length === 0 ||
+      candidate.sourceConversationTitle.length > 240)
+  ) {
+    throw new TypeError(
+      "Memory sourceConversationTitle must be between 1 and 240 characters.",
+    );
+  }
   if (
     !Array.isArray(candidate.provenance) ||
     candidate.provenance.length === 0
@@ -399,6 +418,14 @@ export function assertMemoryQuery(
   }
   if (!includes(DATA_CLASSIFICATIONS, value.maxSensitivity)) {
     throw new TypeError("Memory query sensitivity is unsupported.");
+  }
+  if (
+    value.allowCrossProjectProjectFacts !== undefined &&
+    typeof value.allowCrossProjectProjectFacts !== "boolean"
+  ) {
+    throw new TypeError(
+      "Memory query allowCrossProjectProjectFacts must be a boolean.",
+    );
   }
   if (
     value.purpose !== "assistant_context" &&
@@ -471,6 +498,19 @@ function assertEvidence(value: unknown): asserts value is MemoryEvidenceRef {
   }
   if (value.sourceId !== undefined)
     assertIdentifier(value.sourceId, "sourceId");
+  if (value.sourceConversationId !== undefined) {
+    assertIdentifier(value.sourceConversationId, "sourceConversationId");
+  }
+  if (
+    value.sourceConversationTitle !== undefined &&
+    (typeof value.sourceConversationTitle !== "string" ||
+      value.sourceConversationTitle.trim().length === 0 ||
+      value.sourceConversationTitle.length > 240)
+  ) {
+    throw new TypeError(
+      "Memory evidence sourceConversationTitle must be between 1 and 240 characters.",
+    );
+  }
 }
 
 function assertSubject(value: unknown): asserts value is MemoryEntityRef {

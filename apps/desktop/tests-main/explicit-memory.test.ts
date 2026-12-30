@@ -71,7 +71,7 @@ test("does not infer identity from questions or unrelated prose", () => {
 
 test("extracts multiple durable facts and independent preferences from one turn", () => {
   const memories = extractExplicitUserMemories(
-    "My name is Alex and I work for Teyrin. I prefer concise answers; I enjoy cycling.",
+    "My name is Alex and I work for Teyrin. Please always use concise answers; my favourite hobby is cycling.",
   );
   assert.deepEqual(
     memories.map((memory) => [memory.predicate, memory.object]),
@@ -152,4 +152,49 @@ test("Codex #13: assigns separate canonical family child slots so saving a son n
     children.predicate,
   ]);
   assert.equal(distinctSlots.size, 7);
+});
+
+test("Memory Step 1 (M1 & M5): open-ended mood, council, and medical phrases never overwrite job roles or locations", () => {
+  for (const noisy of [
+    "I'm a bit tired today",
+    "I am a bit stressed this week",
+    "I am from the council and need help writing a letter",
+    "I'm a type 1 diabetic",
+    "My job is stressful",
+    "I'm working on a quick draft",
+    "I use Chrome",
+    "I like chips",
+  ]) {
+    assert.deepEqual(
+      extractExplicitUserMemories(noisy),
+      [],
+      `Expected no extracted memory for "${noisy}"`,
+    );
+  }
+  assert.equal(
+    extractExplicitUserMemories("I work as a type 1 diabetic researcher")[0]
+      ?.predicate,
+    undefined,
+  );
+  assert.equal(
+    extractExplicitUserMemories("I work as a site manager")[0]?.predicate,
+    "user.profile.role",
+  );
+  assert.equal(
+    extractExplicitUserMemories("My name is Hedley")[0]?.predicate,
+    "user.identity.name",
+  );
+  assert.equal(
+    extractExplicitUserMemories("I live in York")[0]?.predicate,
+    "user.profile.region",
+  );
+  assert.equal(
+    extractExplicitUserMemories("I am allergic to penicillin")[0]?.predicate,
+    "user.diet.allergy.penicillin",
+  );
+  assert.match(
+    extractExplicitUserMemories("Remember that our staging port is 8472")[0]
+      ?.predicate ?? "",
+    /^user\.context\.note\./u,
+  );
 });

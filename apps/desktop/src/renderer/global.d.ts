@@ -368,18 +368,60 @@ declare global {
   }
 
   interface MemorySavedTelemetryView {
-    readonly action: "added" | "superseded" | "updated";
+    readonly action: "added" | "removed" | "superseded" | "updated";
+    readonly messageHash?: string;
     readonly recordId: string;
     readonly scope: "user_private" | "workspace_private";
+    readonly supersededIds?: readonly string[];
     readonly text: string;
   }
 
   interface MemoryUsedTelemetryView {
     readonly pinned?: boolean;
+    readonly projectName?: string;
     readonly recordId: string;
     readonly scope: "user_private" | "workspace_private";
     readonly score?: number;
+    readonly shortLabel?: string;
+    readonly sourceConversationId?: string;
+    readonly sourceConversationTitle?: string;
+    readonly sourceDate?: string;
     readonly text: string;
+  }
+
+  interface PendingSensitiveMemoryViewV1 {
+    readonly category: string;
+    readonly conversationId?: string;
+    readonly createdAt: string;
+    readonly messageHash: string;
+    readonly pendingId: string;
+    readonly reason: string;
+    readonly scope: "user_private" | "workspace_private";
+    readonly sourceConversationTitle?: string;
+    readonly text: string;
+  }
+
+  interface MemoryNoticeEventView {
+    readonly action?: "added" | "removed" | "updated";
+    readonly conversationId?: string;
+    readonly kind: "ask_sensitive" | "saved";
+    readonly messageHash?: string;
+    readonly pendingId?: string;
+    readonly reason?: string;
+    readonly recordId?: string;
+    readonly supersededIds?: readonly string[];
+    readonly text: string;
+  }
+
+  interface MemoryUndoResultView {
+    readonly deletedId: string;
+    readonly memoryState: FounderMemoryStateView;
+    readonly restoredIds: readonly string[];
+  }
+
+  interface MemoryRespondPendingResultView {
+    readonly memoryState: FounderMemoryStateView;
+    readonly recordId?: string;
   }
 
   interface FounderMemoryStateView {
@@ -388,6 +430,7 @@ declare global {
     readonly candidates: number;
     readonly conflicts: readonly MemoryConflictGroupView[];
     readonly crossProjectRecall: boolean;
+    readonly crossProjectRecallPromptPending?: boolean;
     readonly eventChainValid: boolean;
     readonly items: readonly MemoryItemView[];
     readonly ownerProfileSummary?: string;
@@ -2490,7 +2533,14 @@ declare global {
           readonly status: CompanionStatusView;
         }>;
         /** "link" is for pasting: it lasts ten minutes, not two. */
-        readonly createPairing: (purpose?: "link") => Promise<{
+        readonly createPairing: (
+          input?:
+            | "link"
+            | {
+                readonly includeCloudHandoff?: boolean;
+                readonly purpose?: "link" | "qr";
+              },
+        ) => Promise<{
           readonly expiresAt: string;
           readonly qrPath: string;
           readonly qrViewBoxSize: number;
@@ -3898,6 +3948,15 @@ declare global {
           readonly skipped: number;
           readonly updated: number;
         }>;
+        readonly listPending?: () => Promise<
+          readonly PendingSensitiveMemoryViewV1[]
+        >;
+        readonly onMemoryNotice?: (
+          listener: (notice: MemoryNoticeEventView) => void,
+        ) => () => void;
+        readonly onNotice?: (
+          listener: (notice: MemoryNoticeEventView) => void,
+        ) => () => void;
         readonly previewExternalImport?: (input: {
           readonly defaultScope?: "user_private" | "workspace_private";
           readonly rawText: string;
@@ -3965,6 +4024,13 @@ declare global {
                 readonly keepAllRecordIds: readonly string[];
               },
         ) => Promise<FounderMemoryStateView>;
+        readonly respondCrossProjectPrompt?: (input: {
+          readonly enable: boolean;
+        }) => Promise<FounderMemoryStateView>;
+        readonly respondPending?: (input: {
+          readonly decision: "accept" | "dismiss";
+          readonly pendingId: string;
+        }) => Promise<MemoryRespondPendingResultView>;
         readonly setGlobalInstructions?: (
           instructions: string,
         ) => Promise<string>;
@@ -3988,6 +4054,11 @@ declare global {
           readonly pinned: boolean;
           readonly recordId: string;
         }) => Promise<FounderMemoryStateView>;
+        readonly undo?: (input: {
+          readonly conversationId?: string;
+          readonly messageHash?: string;
+          readonly recordId: string;
+        }) => Promise<MemoryUndoResultView>;
         readonly whyUsed: (recordId: string) => Promise<string>;
       };
       readonly project: {
@@ -4402,6 +4473,25 @@ declare global {
         }>;
       };
       readonly collab?: CollabBridgeGlobalView;
+      readonly memoryListPending?: () => Promise<
+        readonly PendingSensitiveMemoryViewV1[]
+      >;
+      readonly memoryRespondCrossProjectPrompt?: (input: {
+        readonly enable: boolean;
+      }) => Promise<FounderMemoryStateView>;
+      readonly memoryRespondPending?: (input: {
+        readonly decision: "accept" | "dismiss";
+        readonly pendingId: string;
+      }) => Promise<MemoryRespondPendingResultView>;
+      readonly memoryUndo?: (input: {
+        readonly conversationId?: string;
+        readonly messageHash?: string;
+        readonly recordId: string;
+        readonly restore?: boolean;
+      }) => Promise<MemoryUndoResultView>;
+      readonly onMemoryNotice?: (
+        listener: (notice: MemoryNoticeEventView) => void,
+      ) => () => void;
     };
   }
 

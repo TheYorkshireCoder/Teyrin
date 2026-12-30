@@ -544,8 +544,43 @@ fun MarkdownContent(
 
 private const val MEASURED_TABLE_ROWS = 40
 
-/** Tables with 3 or more columns render as clean stacked cards so narrow phone screens never clip or overflow. */
+/** Legacy header-count rule kept for existing callers/tests. */
 internal fun shouldRenderTableAsStackedCards(headerCount: Int): Boolean = headerCount >= 3
+
+private val NUMERIC_CELL_REGEX = Regex(
+    """^(?:[+\-−]?(?:£|\$|€|GBP\s*|USD\s*|EUR\s*)?\d[\d,]*(?:\.\d+)?%?|\bBest\b|—|-)$""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun isRightAlignedTableColumn(rows: List<List<String>>, column: Int): Boolean {
+    val nonEmpty = rows.mapNotNull { row -> row.getOrNull(column)?.trim()?.takeIf { it.isNotEmpty() } }
+    if (nonEmpty.isEmpty()) return false
+    val numericCount = nonEmpty.count { NUMERIC_CELL_REGEX.matches(it) }
+    return numericCount * 2 >= nonEmpty.size && numericCount >= 1
+}
+
+/**
+ * Width-aware stacking decision: keeps compact 3–4 column numeric comparisons
+ * (e.g. `Quote | Total | Extra`) aligned side-by-side when they fit comfortably,
+ * and switches to stacked cards whenever wide prose, 5+ columns, or enlarged text
+ * would crowd the viewport.
+ */
+internal fun shouldStackTableForWidth(
+    naturalWidthsDp: List<Float>,
+    availableWidthDp: Float,
+    gapDp: Float,
+    maxCellChars: Int,
+): Boolean {
+    val colCount = naturalWidthsDp.size
+    if (colCount <= 2) return false
+    if (colCount >= 5) return true
+    if (maxCellChars > 42) return true
+    val totalGap = gapDp * (colCount - 1)
+    val usable = (availableWidthDp - totalGap).coerceAtLeast(0f)
+    if (usable / colCount < 52f) return true
+    val naturalTotal = naturalWidthsDp.sum() + totalGap
+    return naturalTotal > availableWidthDp * 1.05f
+}
 
 /**
  * Allocates proportional column widths strictly within [availableWidthDp] for 1–2 column tables
@@ -656,56 +691,10 @@ private fun MarkdownTable(
     val headerStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
     val cellStyle = MaterialTheme.typography.bodyMedium
 
-    if (shouldRenderTableAsStackedCards(headers.size)) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            for (row in rows) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(scheme.surface)
-                        .border(1.dp, sem.border, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    headers.forEachIndexed { column, header ->
-                        val cellValue = row.getOrElse(column) { "" }.trim()
-                        if (cellValue.isEmpty()) return@forEachIndexed
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            InlineMarkdownText(
-                                text = header,
-                                citations = citations,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = scheme.onSurfaceVariant,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                                isStreaming = isStreaming,
-                                onOpenSources = onOpenSources,
-                            )
-                            InlineMarkdownText(
-                                text = cellValue,
-                                citations = citations,
-                                style = cellStyle,
-                                modifier = Modifier.fillMaxWidth(),
-                                isStreaming = isStreaming,
-                                onOpenSources = onOpenSources,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        return
-    }
-
     val gap = 14.dp
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val available = maxWidth
-        val widths: List<Dp> = remember(headers, rows, citations, available, density, headerStyle, cellStyle) {
+        val measured = remember(headers, rows, citations, available, density, headerStyle, cellStyle) {
             fun natural(text: String, style: TextStyle): Float = with(density) {
                 val displayText = buildInlineAnnotatedString(
                     text = text,
@@ -720,11 +709,73 @@ private fun MarkdownTable(
                 val widest = rows.take(MEASURED_TABLE_ROWS).maxOfOrNull { natural(it.getOrElse(column) { "" }, cellStyle) } ?: 0f
                 maxOf(natural(header, headerStyle), widest)
             }
-            computeCompactTableColumnWidthsDp(
+            val maxCellChars = rows.take(MEASURED_TABLE_ROWS).maxOfOrNull { row ->
+                row.maxOfOrNull { it.trim().length } ?: 0
+            } ?: 0
+            val stack = shouldStackTableForWidth(
+                naturalWidthsDp = naturalWidths,
+                availableWidthDp = available.value,
+                gapDp = gap.value,
+                maxCellChars = maxCellChars,
+            )
+            val widths = computeCompactTableColumnWidthsDp(
                 naturalWidthsDp = naturalWidths,
                 availableWidthDp = available.value,
                 gapDp = gap.value,
             ).map { it.dp }
+            stack to widths
+        }
+        val useStackedCards = measured.first
+        val widths = measured.second
+
+        if (useStackedCards) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                for (row in rows) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(scheme.surface)
+                            .border(1.dp, sem.border, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        headers.forEachIndexed { column, header ->
+                            val cellValue = row.getOrElse(column) { "" }.trim()
+                            if (cellValue.isEmpty()) return@forEachIndexed
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                InlineMarkdownText(
+                                    text = header,
+                                    citations = citations,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = scheme.onSurfaceVariant,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    isStreaming = isStreaming,
+                                    onOpenSources = onOpenSources,
+                                )
+                                InlineMarkdownText(
+                                    text = cellValue,
+                                    citations = citations,
+                                    style = cellStyle,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    isStreaming = isStreaming,
+                                    onOpenSources = onOpenSources,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
+
+        val rightAligned = remember(headers, rows) {
+            headers.indices.map { col -> isRightAlignedTableColumn(rows, col) }
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -738,10 +789,15 @@ private fun MarkdownTable(
                     } else {
                         Modifier.width(widths[column])
                     }
+                    val alignedHeaderStyle = if (rightAligned[column]) {
+                        headerStyle.copy(textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                    } else {
+                        headerStyle
+                    }
                     InlineMarkdownText(
                         text = header,
                         citations = citations,
-                        style = headerStyle,
+                        style = alignedHeaderStyle,
                         modifier = cellModifier,
                         isStreaming = isStreaming,
                         onOpenSources = onOpenSources,
@@ -761,10 +817,15 @@ private fun MarkdownTable(
                         } else {
                             Modifier.width(widths[column])
                         }
+                        val alignedCellStyle = if (rightAligned[column]) {
+                            cellStyle.copy(textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                        } else {
+                            cellStyle
+                        }
                         InlineMarkdownText(
                             text = cell,
                             citations = citations,
-                            style = cellStyle,
+                            style = alignedCellStyle,
                             modifier = cellModifier,
                             isStreaming = isStreaming,
                             onOpenSources = onOpenSources,

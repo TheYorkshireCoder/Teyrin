@@ -2040,6 +2040,26 @@ export function buildWeatherTools(options?: {
               ? Math.max(...daySlotsForWindow.map((slot) => slot.rainPct))
               : 0;
 
+        const formatNumericTempRange = (
+          minVal: number,
+          maxVal: number,
+          unit: string,
+        ): string => {
+          if (minVal === maxVal) return `${minVal}${unit}`;
+          return maxVal < 0
+            ? `${minVal} to ${maxVal}${unit}`
+            : `${minVal}–${maxVal}${unit}`;
+        };
+        const formatFormattedTempRange = (
+          minText: string,
+          maxText: string,
+        ): string => {
+          if (minText === maxText) return minText;
+          return maxText.trimStart().startsWith("-")
+            ? `${minText} to ${maxText}`
+            : `${minText}–${maxText}`;
+        };
+
         let windSummary: string;
         if (dayIndex === 0) {
           windSummary = `Wind ${currentWindKmh} km/h · feels like ${currentFeelsLike}°C`;
@@ -2061,9 +2081,7 @@ export function buildWeatherTools(options?: {
           const feelsMax = dayFeels.length > 0 ? Math.max(...dayFeels) : 0;
           const feelsPart =
             dayFeels.length > 0
-              ? feelsMin !== feelsMax
-                ? ` · feels like ${feelsMin}–${feelsMax}°C`
-                : ` · feels like ${feelsMin}°C`
+              ? ` · feels like ${formatNumericTempRange(feelsMin, feelsMax, "°C")}`
               : "";
           windSummary = `${windPart}${feelsPart}`;
         }
@@ -2075,7 +2093,7 @@ export function buildWeatherTools(options?: {
           location: locationLabel || rawLocation,
           schemaVersion: 1,
           summary: formatWeatherCardSummary(weatherDesc, dailyMaxRain),
-          tempRangeC: `${dailyMin}–${dailyMax}°C`,
+          tempRangeC: formatNumericTempRange(dailyMin, dailyMax, "°C"),
           windSummary,
         };
 
@@ -2114,13 +2132,14 @@ export function buildWeatherTools(options?: {
               : "";
           const feelsText =
             dayFeels.length > 0
-              ? feelsMinText !== feelsMaxText
-                ? ` · feels like ${feelsMinText}–${feelsMaxText}`
-                : ` · feels like ${feelsMinText}`
+              ? ` · feels like ${formatFormattedTempRange(feelsMinText, feelsMaxText)}`
               : "";
           return `${maxWind > 0 ? speedText : "Light wind"}${feelsText}`;
         })();
-        const textTempRange = `${formatTempForUnits(dailyMin, effectiveUnits)}–${formatTempForUnits(dailyMax, effectiveUnits)}`;
+        const textTempRange = formatFormattedTempRange(
+          formatTempForUnits(dailyMin, effectiveUnits),
+          formatTempForUnits(dailyMax, effectiveUnits),
+        );
         const conditionsLine =
           dayIndex === 0
             ? `Current: ${formatTempForUnits(currentTemp, effectiveUnits)} (feels like ${formatTempForUnits(currentFeelsLike, effectiveUnits)}), wind ${formatSpeedForUnits(currentWindKmh, effectiveUnits)}.`

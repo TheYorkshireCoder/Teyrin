@@ -824,3 +824,122 @@ test("Region & Units preferences sync via favourite_models:prefs_regional_v1 wit
     rmSync(dir, { force: true, recursive: true });
   }
 });
+
+test("autoSetupOnFirstSubscription enables sync once, tracks recovery reminder, respects manual disable and other active devices", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-cloud-sync-auto-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const server = makeFakeSyncServer(publicKey);
+  const nowMs = Date.UTC(2026, 11, 30, 12, 0, 0);
+  const dev1 = "11111111-1111-4111-8111-111111111111";
+  const dev2 = "22222222-2222-4222-8222-222222222222";
+  const makePaid = (deviceId: string): CloudSyncPaidLicenceV1 => ({
+    deviceId,
+    planId: "pro",
+    planName: "Pro",
+    state: "active",
+    token: signLicence(
+      {
+        deviceId,
+        expiresAt: nowMs + 30 * 86_400_000,
+        issuedAt: nowMs,
+        paidThrough: nowMs + 30 * 86_400_000,
+        plan: "pro",
+        seats: 1,
+        subscriptionId: "sub_auto_setup_test",
+        v: 1,
+      },
+      privateKey,
+    ),
+  });
+  try {
+    // 1. Fresh first paid activation enables Cloud Sync and sets recoveryKeyBackupPending.
+    const pc1 = await CloudSyncRuntime.create({
+      channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+      dataBridge: makeFakeDataBridge().bridge,
+      deviceName: "Mac",
+      encryption: makeFakeEncryption(),
+      fetcher: server.fetcher,
+      file: join(dir, "pc1.enc"),
+      getPaidLicence: async () => makePaid(dev1),
+      now: () => nowMs,
+      platform: "macos",
+    });
+    const first = await pc1.autoSetupOnFirstSubscription();
+    assert.equal(first.autoEnabled, true);
+    assert.equal(first.status.enabled, true);
+    assert.equal(first.status.recoveryKeyBackupPending, true);
+
+    // Calling again is a no-op.
+    const second = await pc1.autoSetupOnFirstSubscription();
+    assert.equal(second.autoEnabled, false);
+    assert.equal(second.status.recoveryKeyBackupPending, true);
+
+    // Dismissing reminder clears recoveryKeyBackupPending.
+    const acked = await pc1.acknowledgeRecoveryKeyBackup();
+    assert.equal(acked.recoveryKeyBackupPending ?? false, false);
+
+    // After manual disable, auto-setup MUST NOT turn sync back on.
+    const disabled = await pc1.disableOnThisComputer();
+    assert.equal(disabled.enabled, false);
+    assert.equal(disabled.manuallyDisabled, true);
+    const afterDisable = await pc1.autoSetupOnFirstSubscription();
+    assert.equal(afterDisable.autoEnabled, false);
+    assert.equal(afterDisable.status.enabled, false);
+
+    // 2. A second computer under the same subscription sees active dev1 on server -> does NOT create conflicting vault.
+    const pc2 = await CloudSyncRuntime.create({
+      channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+      dataBridge: makeFakeDataBridge().bridge,
+      deviceName: "Laptop",
+      encryption: makeFakeEncryption(),
+      fetcher: server.fetcher,
+      file: join(dir, "pc2.enc"),
+      getPaidLicence: async () => makePaid(dev2),
+      now: () => nowMs + 1_000,
+      platform: "macos",
+    });
+    const pc2Result = await pc2.autoSetupOnFirstSubscription();
+    assert.equal(pc2Result.autoEnabled, false);
+    assert.equal(pc2Result.status.enabled, false);
+
+    // Review Finding 2: a 0.10.29-shaped saved file with enabled: false and no
+    // manuallyDisabled field MUST be treated as opted out and stay off on renewal.
+    const legacyDir = mkdtempSync(join(tmpdir(), "teyrin-cloud-sync-legacy-"));
+    try {
+      const legacyEnc = makeFakeEncryption();
+      const legacyStatePath = join(legacyDir, "cloud-sync.enc");
+      const legacyJson = JSON.stringify({
+        conversationTaint: {},
+        cursor: 0,
+        enabled: false,
+        knownSyncedProviderKeys: {},
+        ownerScopeShared: false,
+        schemaVersion: 1,
+      });
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(legacyStatePath, legacyEnc.encryptString(legacyJson));
+      const dev3 = "33333333-3333-4333-8333-333333333333";
+      const legacyRuntime = await CloudSyncRuntime.create({
+        channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+        dataBridge: makeFakeDataBridge().bridge,
+        deviceName: "Legacy Mac",
+        encryption: legacyEnc,
+        fetcher: server.fetcher,
+        file: legacyStatePath,
+        getPaidLicence: async () => makePaid(dev3),
+        now: () => nowMs + 2_000,
+        platform: "macos",
+      });
+      const legacyStatus = await legacyRuntime.status();
+      assert.equal(legacyStatus.enabled, false);
+      assert.equal(legacyStatus.manuallyDisabled, true);
+      const afterRenewal = await legacyRuntime.autoSetupOnFirstSubscription();
+      assert.equal(afterRenewal.autoEnabled, false);
+      assert.equal(afterRenewal.status.enabled, false);
+    } finally {
+      rmSync(legacyDir, { force: true, recursive: true });
+    }
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});

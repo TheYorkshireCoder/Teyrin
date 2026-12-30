@@ -8,11 +8,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -28,6 +30,8 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LaptopMac
@@ -64,6 +68,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -139,6 +144,7 @@ fun SettingsScreen(
     onSaveDirectProviderKey: (String, String) -> Unit = { _, _ -> },
     onRemoveDirectProviderKey: (String, Boolean) -> Unit = { _, _ -> },
     onSavePersonalMemory: (String, String, String) -> Unit = { _, _, _ -> },
+    onAutomaticMemoryChange: (Boolean) -> Unit = {},
     onConfirmMemorySuggestion: (String) -> Unit = {},
     onDismissMemorySuggestion: (String) -> Unit = {},
     onDeletePersonalMemory: (String) -> Unit = {},
@@ -171,6 +177,7 @@ fun SettingsScreen(
     var showRegionDialog by remember { mutableStateOf(false) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
     var showDateFormatDialog by remember { mutableStateOf(false) }
+    var showAdvancedPlanSetup by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -199,7 +206,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        "Subscribe via Google Play to use Teyrin standalone on your phone and unlock your computers with a one-time activation code.",
+                        "Subscribe via Google Play to use Teyrin standalone on your phone and unlock your computers with a one-time activation code. Subscriptions renew automatically unless cancelled in Google Play.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -219,14 +226,26 @@ fun SettingsScreen(
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Top,
                                 ) {
-                                    Text(plan.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                    Text(plan.displayPrice, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        plan.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    )
+                                    Text(
+                                        plan.displayPrice,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 2,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                    )
                                 }
                                 Text(plan.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 plan.features.forEach { feat ->
@@ -238,7 +257,7 @@ fun SettingsScreen(
                                         MobileStoreCatalog.planTierRank(plan.productId) > MobileStoreCatalog.planTierRank(state.cloudPlanId) ->
                                         "Upgrade · ${plan.displayPrice}"
                                     state.cloudPlanId != null ->
-                                        "Switch plan · ${plan.displayPrice}"
+                                        "Switch · ${plan.displayPrice}"
                                     else -> "Subscribe · ${plan.displayPrice}"
                                 }
                                 Button(
@@ -280,9 +299,15 @@ fun SettingsScreen(
                                         }
                                     },
                                     enabled = !storeBusy && !isCurrent,
-                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(top = 4.dp),
                                 ) {
-                                    Text(actionLabel)
+                                    Text(
+                                        actionLabel,
+                                        maxLines = 2,
+                                        softWrap = true,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    )
                                 }
                             }
                         }
@@ -1051,12 +1076,16 @@ fun SettingsScreen(
             }
 
             if (!state.isDemoMode) {
-                SectionLabel("Cloud Chat, Sync & AI Keys", modifier = Modifier.padding(start = 6.dp, top = 14.dp))
+                SectionLabel("Plan & Sync", modifier = Modifier.padding(start = 6.dp, top = 14.dp))
                 GroupPanel {
-                    if (state.connectionState == ConnectionState.CONNECTED) {
+                    if (state.shouldPromptComputerCloudImport) {
                         GroupRow(
-                            title = "Import plan & Cloud Sync from computer",
-                            subtitle = "One tap to copy your plan and encrypted sync vault (asks on your computer first)",
+                            title = if (!state.computerCloudPlanName.isNullOrBlank()) {
+                                "Turn on ${state.computerCloudPlanName} from ${state.hostName.ifBlank { "computer" }}"
+                            } else {
+                                "Turn on Cloud Sync from ${state.hostName.ifBlank { "computer" }}"
+                            },
+                            subtitle = "One tap — brings your plan and encrypted sync to this phone",
                             icon = Icons.Outlined.CloudDownload,
                             trailing = if (state.cloudSyncBusy) {
                                 { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
@@ -1067,43 +1096,43 @@ fun SettingsScreen(
                         )
                     }
                     GroupRow(
-                        title = state.cloudPlanName?.let { "Teyrin $it active" }
-                            ?: if (state.freeStarterEnabled) "Teyrin Free Starter active" else "Subscribe or manage plan",
-                        subtitle = if (state.cloudPlanName != null) {
-                            "Manage your plan, restore purchases, or upgrade via Google Play"
-                        } else {
-                            "Cloud Sync (£7.99/mo), Plus (£13.99/mo) or Pro (£34.99/mo) on Google Play"
+                        title = state.cloudPlanName?.let { "Teyrin $it" }
+                            ?: if (state.freeStarterEnabled) "Teyrin Free Starter" else "Choose a plan",
+                        subtitle = when {
+                            state.cloudPlanName != null -> "Active · Manage plan or upgrade"
+                            state.freeStarterEnabled -> "Upgrade for more AI & Cloud Sync"
+                            else -> "Free Starter, Cloud Sync, Plus or Pro"
                         },
                         icon = Icons.Outlined.ShoppingBag,
                         showChevron = true,
                         onClick = { showStorePlansDialog = true },
                     )
-                    GroupRow(
-                        title = "Enter activation code",
-                        subtitle = "Already subscribed on desktop? Enter a one-time activation code",
-                        icon = Icons.Outlined.Cloud,
-                        showChevron = true,
-                        onClick = { showPlanCodeDialog = true },
-                    )
-                    if (state.cloudPlanName != null) {
+                    if (state.cloudPlanName == null && !state.freeStarterEnabled) {
                         GroupRow(
-                            title = "Add a computer (Get activation code)",
-                            subtitle = "Use this subscription on your Mac, Windows PC or Linux computer",
-                            icon = Icons.Outlined.LaptopMac,
+                            title = "Enable Teyrin Free Starter",
+                            subtitle = "Free daily chat model — no card needed",
+                            icon = Icons.Outlined.AutoAwesome,
                             showChevron = true,
-                            onClick = onIssueDesktopActivationCode,
+                            onClick = onStartFreeStarter,
                         )
-                        GroupRow(
-                            title = "Transfer subscription to another phone",
-                            subtitle = "Generate a 10-minute one-time code to restore this plan on your second phone",
-                            icon = Icons.Outlined.VpnKey,
-                            showChevron = true,
-                            onClick = onIssueDeviceTransferCode,
+                    }
+                    if (state.cloudPlanName != null || state.cloudSyncEnabled || state.hasCloudRecoveryKey) {
+                        SwitchRow(
+                            title = "Direct Cloud Sync",
+                            subtitle = when {
+                                state.cloudSyncEnabled -> "On · Synced ${formatLastUpdatedLabel(state.cloudSyncLastSyncedAt)}"
+                                state.hasCloudRecoveryKey -> "Paused · Turn back on any time"
+                                else -> "Off · Sync chats, memories and settings encrypted"
+                            },
+                            icon = Icons.Outlined.Sync,
+                            checked = state.cloudSyncEnabled,
+                            enabled = !state.cloudSyncBusy,
+                            onCheckedChange = onSetCloudSyncEnabled,
                         )
                     }
                     SwitchRow(
-                        title = "Cloud Web Search in standalone chat",
-                        subtitle = "Search live web pages with verified clickable citations when your computer is off (always off in Incognito or Local-only chats).",
+                        title = "Cloud Web Search",
+                        subtitle = "Live web citations when your computer is off",
                         icon = Icons.Outlined.Language,
                         checked = state.cloudWebSearchEnabled,
                         onCheckedChange = onCloudWebSearchChange,
@@ -1111,118 +1140,163 @@ fun SettingsScreen(
                     SwitchRow(
                         title = "Enhanced cloud voice",
                         subtitle = if (state.enhancedCloudVoiceAvailable) {
-                            "Optional natural British neural voice in Voice mode. Automatically disabled in Incognito and falls back to on-device voice offline."
+                            "Natural British voice in Voice mode"
                         } else {
-                            "Optional upgrade available on Plus, Pro, and Business plans. Free uses on-device speech and voice at zero cost."
+                            "Included with Plus and Pro plans"
                         },
                         icon = Icons.Outlined.GraphicEq,
                         checked = state.preferences.enhancedCloudVoiceEnabled && state.enhancedCloudVoiceAvailable,
                         enabled = state.enhancedCloudVoiceAvailable,
                         onCheckedChange = onEnhancedCloudVoiceChange,
                     )
-                    if (state.cloudPlanName == null && !state.freeStarterEnabled) {
-                        GroupRow(
-                            title = "Enable Teyrin Free Starter",
-                            subtitle = "Chat right away with the included free model (daily fair-use cap)",
-                            icon = Icons.Outlined.AutoAwesome,
-                            showChevron = true,
-                            onClick = onStartFreeStarter,
-                        )
-                    }
                     if (state.pairedComputers.isNotEmpty() &&
                         (state.cloudPlanName != null || state.freeStarterEnabled || state.configuredDirectProviders.isNotEmpty())
                     ) {
                         SwitchRow(
                             title = "Prefer Cloud Chat",
-                            subtitle = "Chat directly in the cloud even while your computer is online (local files & coding still use your computer).",
+                            subtitle = "Chat in the cloud even when your computer is online",
                             icon = Icons.Outlined.Cloud,
                             checked = state.preferCloudChat,
                             onCheckedChange = onPreferCloudChatChange,
                         )
                     }
                     SwitchRow(
-                        title = "Direct Cloud Sync",
-                        subtitle = if (state.cloudSyncEnabled) {
-                            "On · Synced ${formatLastUpdatedLabel(state.cloudSyncLastSyncedAt)}. Turning off pauses sync while keeping your connectors and briefings active."
-                        } else if (state.hasCloudRecoveryKey) {
-                            "Paused · Turn back on any time with your existing Recovery Key"
+                        title = "Automatic memory",
+                        subtitle = if (state.preferences.automaticMemoryEnabled) {
+                            "Saves everyday facts with Undo; sensitive details ask first"
                         } else {
-                            "Off · Encrypts and syncs chats across your devices and moves your connectors automatically"
+                            "Off · Only saves when you add facts manually"
                         },
-                        icon = Icons.Outlined.Sync,
-                        checked = state.cloudSyncEnabled,
-                        enabled = !state.cloudSyncBusy,
-                        onCheckedChange = onSetCloudSyncEnabled,
+                        icon = Icons.Outlined.AutoAwesome,
+                        checked = state.preferences.automaticMemoryEnabled,
+                        onCheckedChange = onAutomaticMemoryChange,
                     )
-                    GroupRow(
-                        title = if (state.cloudSyncEnabled) "Sync vault now" else "Enter existing Sync Recovery Key",
-                        subtitle = if (state.cloudSyncEnabled) {
-                            "Last synced ${formatLastUpdatedLabel(state.cloudSyncLastSyncedAt)}"
-                        } else {
-                            "Use a Sync Recovery Key from your computer or another phone"
-                        },
-                        icon = Icons.Outlined.VpnKey,
-                        trailing = if (state.cloudSyncBusy) {
-                            { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            if (state.cloudSyncEnabled) onSyncCloudVaultNow() else showRecoveryKeyDialog = true
-                        },
-                    )
-                    if (state.cloudPlanName != null) {
-                        GroupRow(
-                            title = "Delete my synced cloud data",
-                            subtitle = "Wipes only your own synced chats, connectors and briefings",
-                            icon = Icons.Outlined.DeleteOutline,
-                            titleColor = MaterialTheme.colorScheme.error,
-                            onClick = { showDeleteCloudDataConfirm = true },
-                        )
-                    }
-                    if (state.cloudSyncEnabled) {
-                        SwitchRow(
-                            title = "Sync AI model API keys (optional)",
-                            subtitle = if (state.configuredDirectProviders.isNotEmpty()) {
-                                "Active keys: ${state.configuredDirectProviders.joinToString(", ")}"
-                            } else {
-                                "Off by default. Syncs approved model keys encrypted under a separate vault key."
-                            },
-                            icon = Icons.Outlined.VpnKey,
-                            checked = state.cloudSyncProviderKeys,
-                            onCheckedChange = { next ->
-                                if (next) showKeySyncConfirm = true else onSetCloudSyncProviderKeys(false)
-                            },
-                        )
-                    }
                     GroupRow(
                         title = "Personal memories",
                         subtitle = if (state.personalMemories.isNotEmpty()) {
-                            "${state.personalMemories.size} saved · End-to-end encrypted & synced across devices"
+                            "${state.personalMemories.size} saved · Encrypted & synced"
                         } else {
-                            "View or add facts Teyrin remembers (excluded in Incognito & Google-isolated chats)"
+                            "Facts Teyrin remembers about you"
                         },
                         icon = Icons.Outlined.BookmarkBorder,
                         showChevron = true,
                         onClick = { showPersonalMemoriesDialog = true },
                     )
-                    GroupRow(
-                        title = "Own AI model API keys",
-                        subtitle = if (state.configuredDirectProviders.isNotEmpty()) {
-                            "${state.configuredDirectProviders.size} saved (${state.configuredDirectProviders.joinToString(", ")})"
-                        } else {
-                            "Add OpenAI, Anthropic, Mistral, DeepSeek, Gemini or OpenRouter keys"
-                        },
-                        icon = Icons.Outlined.Key,
-                        showChevron = true,
-                        onClick = { showApiKeysDialog = true },
-                    )
-                    if (state.cloudPlanName != null || state.freeStarterEnabled || state.cloudSyncEnabled || state.configuredDirectProviders.isNotEmpty()) {
+                    val showStandaloneActivationRow =
+                        state.connectionState == ConnectionState.UNPAIRED && state.cloudPlanName == null
+                    if (showStandaloneActivationRow) {
                         GroupRow(
-                            title = "Clear cloud chat & keys on this phone",
-                            titleColor = MaterialTheme.colorScheme.error,
-                            onClick = onSignOutCloudAccount,
+                            title = "Already subscribed on desktop?",
+                            subtitle = "Enter your one-time activation code",
+                            icon = Icons.Outlined.Cloud,
+                            showChevron = true,
+                            onClick = { showPlanCodeDialog = true },
                         )
+                    }
+                    GroupRow(
+                        title = "Manual setup & advanced",
+                        subtitle = "Codes, recovery key, own API keys, reset",
+                        icon = if (showAdvancedPlanSetup) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        onClick = { showAdvancedPlanSetup = !showAdvancedPlanSetup },
+                    )
+                    if (showAdvancedPlanSetup) {
+                        if (state.connectionState == ConnectionState.CONNECTED && !state.shouldPromptComputerCloudImport) {
+                            GroupRow(
+                                title = "Import plan & Cloud Sync from computer",
+                                subtitle = "One tap (asks on your computer first)",
+                                icon = Icons.Outlined.CloudDownload,
+                                trailing = if (state.cloudSyncBusy) {
+                                    { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
+                                } else {
+                                    null
+                                },
+                                onClick = onImportCloudFromComputer,
+                            )
+                        }
+                        if (!showStandaloneActivationRow) {
+                            GroupRow(
+                                title = "Enter activation code",
+                                subtitle = "Use a one-time code from desktop",
+                                icon = Icons.Outlined.Cloud,
+                                showChevron = true,
+                                onClick = { showPlanCodeDialog = true },
+                            )
+                        }
+                        if (state.cloudPlanName != null) {
+                            GroupRow(
+                                title = "Add a computer (Get activation code)",
+                                subtitle = "Use this plan on Mac, Windows or Linux",
+                                icon = Icons.Outlined.LaptopMac,
+                                showChevron = true,
+                                onClick = onIssueDesktopActivationCode,
+                            )
+                            GroupRow(
+                                title = "Transfer subscription to another phone",
+                                subtitle = "Creates a 10-minute one-time code",
+                                icon = Icons.Outlined.VpnKey,
+                                showChevron = true,
+                                onClick = onIssueDeviceTransferCode,
+                            )
+                        }
+                        GroupRow(
+                            title = if (state.cloudSyncEnabled) "Sync vault now" else "Enter existing Sync Recovery Key",
+                            subtitle = if (state.cloudSyncEnabled) {
+                                "Last synced ${formatLastUpdatedLabel(state.cloudSyncLastSyncedAt)}"
+                            } else {
+                                "Connect manually to a vault from another device"
+                            },
+                            icon = Icons.Outlined.VpnKey,
+                            trailing = if (state.cloudSyncBusy) {
+                                { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                if (state.cloudSyncEnabled) onSyncCloudVaultNow() else showRecoveryKeyDialog = true
+                            },
+                        )
+                        GroupRow(
+                            title = "Own AI model API keys",
+                            subtitle = if (state.configuredDirectProviders.isNotEmpty()) {
+                                "${state.configuredDirectProviders.size} saved (${state.configuredDirectProviders.joinToString(", ")})"
+                            } else {
+                                "OpenAI, Anthropic, Mistral, DeepSeek, Gemini or OpenRouter"
+                            },
+                            icon = Icons.Outlined.Key,
+                            showChevron = true,
+                            onClick = { showApiKeysDialog = true },
+                        )
+                        if (state.cloudSyncEnabled) {
+                            SwitchRow(
+                                title = "Sync AI model API keys (optional)",
+                                subtitle = if (state.configuredDirectProviders.isNotEmpty()) {
+                                    "Active keys: ${state.configuredDirectProviders.joinToString(", ")}"
+                                } else {
+                                    "Off by default — encrypted under a separate vault key"
+                                },
+                                icon = Icons.Outlined.VpnKey,
+                                checked = state.cloudSyncProviderKeys,
+                                onCheckedChange = { next ->
+                                    if (next) showKeySyncConfirm = true else onSetCloudSyncProviderKeys(false)
+                                },
+                            )
+                        }
+                        if (state.cloudPlanName != null) {
+                            GroupRow(
+                                title = "Delete my synced cloud data",
+                                subtitle = "Wipes your synced chats, connectors and briefings",
+                                icon = Icons.Outlined.DeleteOutline,
+                                titleColor = MaterialTheme.colorScheme.error,
+                                onClick = { showDeleteCloudDataConfirm = true },
+                            )
+                        }
+                        if (state.cloudPlanName != null || state.freeStarterEnabled || state.cloudSyncEnabled || state.configuredDirectProviders.isNotEmpty()) {
+                            GroupRow(
+                                title = "Clear cloud chat & keys on this phone",
+                                titleColor = MaterialTheme.colorScheme.error,
+                                onClick = onSignOutCloudAccount,
+                            )
+                        }
                     }
                 }
             }

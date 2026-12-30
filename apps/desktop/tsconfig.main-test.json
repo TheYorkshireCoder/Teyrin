@@ -414,9 +414,12 @@
     "tests-main/main-shell-chrome.test.ts",
     "src/main/rich-answer-cards.ts",
     "src/main/place-images.ts",
+    "src/main/quote-comparison.ts",
     "tests-main/everyday-chat-personal-intelligence.test.ts",
     "tests-main/everyday-household-memory-recall.test.ts",
     "tests-main/everyday-speed-and-photos.test.ts",
-    "tests-main/messy-human-multiturn-stress.test.ts"
+    "tests-main/messy-human-multiturn-stress.test.ts",
+    "tests-main/memory-steps-3-6.test.ts",
+    "tests-main/memory-saving-flow.test.ts"
   ]
 }

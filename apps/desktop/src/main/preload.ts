@@ -1269,6 +1269,8 @@ contextBridge.exposeInMainWorld("teyrin", {
     usage: () => ipcRenderer.invoke("teyrin:subscription:usage"),
   },
   cloudSync: {
+    acknowledgeRecoveryKey: () =>
+      ipcRenderer.invoke("teyrin:cloud-sync:acknowledge-recovery-key"),
     connectExisting: (input?: { readonly migrateSharedConnectors?: boolean }) =>
       ipcRenderer.invoke("teyrin:cloud-sync:connect-existing", input ?? {}),
     createBackup: (input?: { readonly label?: string }) =>
@@ -1527,8 +1529,14 @@ contextBridge.exposeInMainWorld("teyrin", {
   companion: {
     configureTailscale: () =>
       ipcRenderer.invoke("teyrin:companion:configure-tailscale"),
-    createPairing: (purpose?: "link") =>
-      ipcRenderer.invoke("teyrin:companion:create-pairing", purpose),
+    createPairing: (
+      input?:
+        | "link"
+        | {
+            readonly includeCloudHandoff?: boolean;
+            readonly purpose?: "link" | "qr";
+          },
+    ) => ipcRenderer.invoke("teyrin:companion:create-pairing", input),
     getStatus: () => ipcRenderer.invoke("teyrin:companion:get-status"),
     onSync: (listener: (event: unknown) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, value: unknown) =>
@@ -1749,6 +1757,19 @@ contextBridge.exposeInMainWorld("teyrin", {
     getState: () => ipcRenderer.invoke("teyrin:memory:get-state"),
     importMarkdown: (input: string | { readonly markdown: string }) =>
       ipcRenderer.invoke("teyrin:memory:import-markdown", input),
+    listPending: () => ipcRenderer.invoke("teyrin:memory:list-pending"),
+    onMemoryNotice: (listener: (notice: unknown) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, value: unknown) =>
+        listener(value);
+      ipcRenderer.on("teyrin:memory:notice", handler);
+      return () => ipcRenderer.removeListener("teyrin:memory:notice", handler);
+    },
+    onNotice: (listener: (notice: unknown) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, value: unknown) =>
+        listener(value);
+      ipcRenderer.on("teyrin:memory:notice", handler);
+      return () => ipcRenderer.removeListener("teyrin:memory:notice", handler);
+    },
     previewExternalImport: (input: {
       readonly defaultScope?: "user_private" | "workspace_private";
       readonly rawText: string;
@@ -1789,6 +1810,12 @@ contextBridge.exposeInMainWorld("teyrin", {
             readonly keepAllRecordIds: readonly string[];
           },
     ) => ipcRenderer.invoke("teyrin:memory:resolve-conflict", input),
+    respondCrossProjectPrompt: (input: { readonly enable: boolean }) =>
+      ipcRenderer.invoke("teyrin:memory:respond-cross-project-prompt", input),
+    respondPending: (input: {
+      readonly decision: "accept" | "dismiss";
+      readonly pendingId: string;
+    }) => ipcRenderer.invoke("teyrin:memory:respond-pending", input),
     setAutomaticPreference: (preference: "off" | "on") =>
       ipcRenderer.invoke("teyrin:memory:set-automatic-preference", preference),
     setCrossProjectRecall: (enabled: boolean) =>
@@ -1815,8 +1842,33 @@ contextBridge.exposeInMainWorld("teyrin", {
       readonly pinned: boolean;
       readonly recordId: string;
     }) => ipcRenderer.invoke("teyrin:memory:set-pinned", input),
+    undo: (input: {
+      readonly conversationId?: string;
+      readonly messageHash?: string;
+      readonly recordId: string;
+      readonly restore?: boolean;
+    }) => ipcRenderer.invoke("teyrin:memory:undo", input),
     whyUsed: (recordId: string) =>
       ipcRenderer.invoke("teyrin:memory:why-used", recordId),
+  },
+  memoryListPending: () => ipcRenderer.invoke("teyrin:memory:list-pending"),
+  memoryRespondCrossProjectPrompt: (input: { readonly enable: boolean }) =>
+    ipcRenderer.invoke("teyrin:memory:respond-cross-project-prompt", input),
+  memoryRespondPending: (input: {
+    readonly decision: "accept" | "dismiss";
+    readonly pendingId: string;
+  }) => ipcRenderer.invoke("teyrin:memory:respond-pending", input),
+  memoryUndo: (input: {
+    readonly conversationId?: string;
+    readonly messageHash?: string;
+    readonly recordId: string;
+    readonly restore?: boolean;
+  }) => ipcRenderer.invoke("teyrin:memory:undo", input),
+  onMemoryNotice: (listener: (notice: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: unknown) =>
+      listener(value);
+    ipcRenderer.on("teyrin:memory:notice", handler);
+    return () => ipcRenderer.removeListener("teyrin:memory:notice", handler);
   },
   provider: {
     configure: (input: { providerId: string }) =>

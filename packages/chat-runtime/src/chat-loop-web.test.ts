@@ -185,6 +185,7 @@ async function run(
   contextClassification: DataClassification = "internal",
   failure?: Error,
   onSearch?: (query: unknown) => void,
+  citationRepairMode?: "strict" | "strip_and_attach",
 ) {
   const directory = mkdtempSync(join(tmpdir(), "teyrin-web-loop-"));
   const state = new LocalStateStore({
@@ -194,7 +195,10 @@ async function run(
     },
     profileId: "founder-alpha",
   });
-  const policy = webPolicy(state, failure, onSearch);
+  const basePolicy = webPolicy(state, failure, onSearch);
+  const policy = citationRepairMode
+    ? { ...basePolicy, citationRepairMode }
+    : basePolicy;
   const requests: ModelRequest[] = [];
   const providerFabric: ChatProviderFabric = {
     async *stream(request) {
@@ -501,6 +505,35 @@ test("a web search starts as soon as the next call begins and still runs only on
   assert.equal(
     ledger.filter(({ payload }) => payload.kind === "tool.completed").length,
     2,
+  );
+  assert.equal(events.at(-1)?.type, "chat.completed");
+});
+
+test("citationRepairMode strip_and_attach skips second LLM rewrite, avoids response_reset, strips unknown markers, and attaches verified citations", async () => {
+  const { conversation, events, requests } = await run(
+    (request, number) =>
+      number === 1
+        ? searchCall(request)
+        : text(request, "Hexham Abbey is open daily [[cite:unknown_source]]."),
+    "internal",
+    undefined,
+    undefined,
+    "strip_and_attach",
+  );
+  assert.equal(requests.length, 2);
+  assert.equal(
+    events.some((event) => event.type === "chat.response_reset"),
+    false,
+  );
+  assert.equal(
+    conversation.at(-1)?.message.content,
+    "Hexham Abbey is open daily .",
+  );
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === "chat.citation")
+      .map((event) => event.citation?.citation.sourceId),
+    ["web_source_a", "web_source_b"],
   );
   assert.equal(events.at(-1)?.type, "chat.completed");
 });

@@ -178,6 +178,22 @@ interface CompanionApi {
     suspend fun dismissAllProactiveItems(creds: CompanionCredentials): ProactiveInboxResponseDto =
         ProactiveInboxResponseDto()
     suspend fun snoozeProactiveItem(creds: CompanionCredentials, itemId: String, minutes: Int = 60)
+    suspend fun pullSyncedMemories(
+        creds: CompanionCredentials,
+        since: String? = null,
+    ): CompanionMemorySyncResponseDto = CompanionMemorySyncResponseDto(serverTime = "")
+    suspend fun pushSyncedMemories(
+        creds: CompanionCredentials,
+        request: CompanionMemorySyncRequestDto,
+    ): CompanionMemorySyncApplyResponseDto = CompanionMemorySyncApplyResponseDto(serverTime = "")
+    suspend fun undoSyncedMemory(
+        creds: CompanionCredentials,
+        request: CompanionMemoryUndoRequestDto,
+    ): CompanionMemoryUndoResponseDto = CompanionMemoryUndoResponseDto(ok = false, deletedId = request.recordId)
+    suspend fun respondPendingMemory(
+        creds: CompanionCredentials,
+        request: CompanionMemoryPendingRespondRequestDto,
+    ): CompanionMemoryPendingRespondResponseDto = CompanionMemoryPendingRespondResponseDto(ok = false)
 }
 
 @Serializable
@@ -728,6 +744,44 @@ class OkHttpCompanionApi(
                 .build(),
         )
     }
+
+    override suspend fun pullSyncedMemories(
+        creds: CompanionCredentials,
+        since: String?,
+    ): CompanionMemorySyncResponseDto {
+        val query = since?.takeIf { it.isNotBlank() }?.let { "?since=${encodePathSegment(it)}" }.orEmpty()
+        return executeJson(authGet(creds, "/api/v1/memories/sync$query"))
+    }
+
+    override suspend fun pushSyncedMemories(
+        creds: CompanionCredentials,
+        request: CompanionMemorySyncRequestDto,
+    ): CompanionMemorySyncApplyResponseDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/memories/sync")
+                .post(json.encodeToString(request).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    override suspend fun undoSyncedMemory(
+        creds: CompanionCredentials,
+        request: CompanionMemoryUndoRequestDto,
+    ): CompanionMemoryUndoResponseDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/memories/undo")
+                .post(json.encodeToString(request).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    override suspend fun respondPendingMemory(
+        creds: CompanionCredentials,
+        request: CompanionMemoryPendingRespondRequestDto,
+    ): CompanionMemoryPendingRespondResponseDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/memories/pending/respond")
+                .post(json.encodeToString(request).toRequestBody(jsonMediaType))
+                .build(),
+        )
 
     private fun encodePathSegment(raw: String): String =
         URLEncoder.encode(raw, "UTF-8").replace("+", "%20")

@@ -1,6 +1,6 @@
 # Teyrin privacy policy
 
-Last updated: 29 December 2026.
+Last updated: 30 December 2026.
 
 Teyrin is made by FIELDRADAR LTD, a company registered in England and Wales
 (number 17347198). In this policy, "we" means FIELDRADAR LTD. You can reach us at
@@ -19,6 +19,43 @@ analytics, no advertising and no automatic crash reports.
 
 - **Chats, memory, projects and settings** are in a local database whose contents
   are encrypted (AES-256-GCM).
+- **Automatic memory, sensitive-fact prompts and cross-project recall.** When
+  automatic memory is switched on (you can turn it off at any time in Settings →
+  Memory → Remember things about me), Teyrin batches **only your own chat
+  messages** — never web pages, files, e-mails, connector tool outputs,
+  Incognito or Private Vault chats, or Google Workspace isolated chats — and
+  uses a small model to recognise durable facts and preferences. On your
+  computer this is a local Ollama model or the cheapest suitable account you
+  have connected (a signed-in Claude or ChatGPT account, your API key, or a
+  Teyrin plan), which may not be the one answering your chat; on your phone it
+  is the service answering the chat. Messages marked confidential are only ever
+  read by a local model, and messages that appear to contain a password, PIN or
+  bank or ID number are left out. Your most recent messages wait, encrypted on
+  your computer, until that pass has read them, including if you quit first.
+  Clear everyday facts save straight away with a subtle **Saved · Undo** notice
+  in chat (time-bound plans such as next-week trips carry an automatic expiry
+  date); clicking **Undo** removes the fact immediately, restores any earlier
+  fact it replaced, stops Teyrin saving that fact again unless you ask it to,
+  and syncs the removal across your linked devices and Cloud Sync. Sensitive
+  facts — health (including allergies, medical conditions and disabilities),
+  religion or beliefs, political opinions, ethnicity, sexuality, gender
+  identity, personal finances or debt, and criminal or immigration matters — are
+  held only in temporary in-memory state and ask **“Remember this?”** first
+  (unless you explicitly typed “remember that…”); if you choose **Don't save**,
+  nothing is written to the memory database or included in prompts. Passwords,
+  API keys, recovery keys, bank or card numbers, and government ID numbers are
+  never saved to memory, even if you ask Teyrin to remember them, unless you add
+  the item yourself in the desktop app's memory settings and keep it on that
+  computer only. Teyrin recognises these by their wording, so an unusual one
+  could be missed; you can delete any memory at any time. If you say a saved
+  fact is no longer true, Teyrin removes it and shows Removed · Undo. New
+  installations enable cross-project recall by default so Teyrin can draw on
+  saved project facts and past chats across your projects (showing the short
+  label, project badge, source chat title and date under **Used: …**), while
+  existing users are shown a one-time choice (**Turn on** or **Keep separate**)
+  and can switch it on or off at any time in Settings → Memory; private,
+  Incognito, Private Vault and Google Workspace isolated chats are always
+  excluded.
 - **API keys and sign-in tokens** are encrypted with your computer's own
   protected storage. They are not shown to web pages, documents, commands or AI
   models.
@@ -61,16 +98,30 @@ analytics, no advertising and no automatic crash reports.
 
 ## What leaves your computer, and when
 
-- **AI providers.** Your message, and the parts of chats, files, memory or
-  screenshots the task needs, go to the provider of the model that answers. If
-  you choose Auto, Teyrin picks among the providers you connected. The model
-  picker says where each model runs. With a local model, the message is not sent
-  to an AI provider. Providers handle what they receive under their own policies.
+- **AI providers.** Your message, and the parts of chats, files, memory (up to
+  around 40 short active saved facts, excluding local-only facts, restricted
+  items, Incognito and Private Vault chats, and Google Workspace isolated chats,
+  so the model can use what matters to your question) or screenshots the task
+  needs, go to the provider of the model that answers. When automatic memory is
+  on in Settings → Memory, a zero-tool background pass also sends only your own
+  non-private chat messages (never web pages, files, e-mails, Incognito or
+  Private Vault chats, or Google Workspace isolated chats) to a small model,
+  chosen as described above, to extract durable memories, along with up to 60 of
+  the most relevant facts already saved, so it can update them instead of saving
+  them twice. Facts kept on one device only and restricted facts are never
+  included. If you choose Auto, Teyrin picks among the providers you connected.
+  The model picker says where each model runs. With a local model, the message
+  is not sent to an AI provider. Providers handle what they receive under their
+  own policies.
 - **Private-looking work.** Teyrin marks some messages and files as confidential.
   The cloud providers you connect may receive these unless you untick them,
   during setup or in Settings. Anything marked restricted is never sent to one.
 - **Subscriptions.** If you use Claude, ChatGPT or Gemini through a plan you pay
-  for, the message goes through that company's own app on your computer. That app
+  for, the message goes through that company's own app on your computer (and,
+  when automatic memory is on with a signed-in Claude or ChatGPT account, a
+  small-model zero-tool background pass over your own non-private messages may
+  run through that same signed-in account unless switched off in Settings →
+  Memory). That app
   may keep its own history and send its own usage information.
 - **Services you connect**, such as e-mail, calendars, GitHub or MCP servers,
   when you or a task you started uses them.
@@ -84,15 +135,18 @@ analytics, no advertising and no automatic crash reports.
   constructs short, public search queries — Teyrin never puts your saved
   memories or private history into outgoing web or weather queries, and skips
   public search for Incognito or Local-only chats. When you chat on desktop
-  through your own signed-in Claude or ChatGPT account, that account may
-  search the web itself, under its provider's own privacy terms; Teyrin tells
-  it not to put private details, names or file contents in a search, but
-  cannot check each query first, so this is switched off for coding, Project,
-  Google Workspace isolated, Incognito and Private Vault chats, whenever saved
-  personal memory or recalled history is active on the turn (so public lookup
-  runs separately through Teyrin's inspected search), whenever files or
-  pictures are attached, once private results such as email have been read,
-  and when your message contains sensitive data. On desktop, fast public venue
+  through your own signed-in Claude or ChatGPT account, that account may search
+  the web itself, under its provider's own privacy terms — including in Project
+  chats and when saved memories are active. Teyrin instructs the model never to
+  put personal names, health conditions linked to a person, savings or financial
+  figures, private details or file contents into any web search query, never
+  sends local-only memories or restricted items to cloud providers, and shows
+  the searches made under the answer. Because Teyrin cannot check provider-run
+  queries before they are sent, this remains switched off for coding, Google
+  Workspace isolated, Incognito and Private Vault chats, whenever files or
+  pictures are attached, once private tool results such as email have been read,
+  and when your message contains sensitive data (where public lookup runs
+  separately through Teyrin's own inspected search if allowed). On desktop, fast public venue
   and weather shortcuts filter out personal phrasing, private and sensitive
   topics (including crisis and support venues), two-word names ending in
   common surname-like place words (unless on our known landmarks list), and bare
@@ -149,7 +203,12 @@ analytics, no advertising and no automatic crash reports.
   retain zero audio or transcripts on Teyrin or Cloudflare servers.
 - **Your phone and invited people.** The phone apps and shared projects can connect
   to your computer directly or through a tunnel you set up. Some of those tunnels
-  are run by other companies, such as Tailscale or Cloudflare.
+  are run by other companies, such as Tailscale or Cloudflare. When your phone
+  is paired directly with your computer, portable personal memories, **Undo**
+  removals and **“Remember this?”** decisions sync directly over that encrypted
+  paired link without requiring a paid Cloud Sync subscription — strictly
+  excluding local-only memories, restricted items, Incognito and Private Vault
+  chats, and Google Workspace isolated items.
 - **Our phone connection**, only if you turn it on in Settings → Phone. Your phone
   and computer then meet through our own service, which runs on Cloudflare. What
   they send is encrypted between the two, so neither we nor Cloudflare can read

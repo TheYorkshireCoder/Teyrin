@@ -13,8 +13,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
-    "test": "tsc -p tsconfig.json && node --test dist/memory.test.js",
-    "test:run": "node --test dist/memory.test.js"
+    "test": "tsc -p tsconfig.json && node --test dist/memory.test.js dist/extraction-policy.test.js",
+    "test:run": "node --test dist/memory.test.js dist/extraction-policy.test.js"
   },
   "dependencies": {
     "@teyrin/contracts": "workspace:*"

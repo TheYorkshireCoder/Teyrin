@@ -1094,6 +1094,10 @@ test("(g) Phase R2 #4: stricter memory relevance blocks unrelated FieldRadar/Out
       pinned: true,
       text: "Always reply in concise UK English.",
     });
+    harness.runtime.remember({
+      localOnly: true,
+      text: "My local-only safe code is 9988.",
+    });
 
     for (const [idx, prompt] of unrelatedPrompts.entries()) {
       await collectChat(harness.runtime, {
@@ -1104,16 +1108,21 @@ test("(g) Phase R2 #4: stricter memory relevance blocks unrelated FieldRadar/Out
       });
       const lastCall = harness.calls.at(-1)!;
       const payload = JSON.stringify(lastCall.body.messages ?? []);
-      assert.equal(payload.includes("FieldRadar"), false, prompt);
-      assert.equal(payload.includes("Outlook"), false, prompt);
-      assert.equal(payload.includes("woodworking"), false, prompt);
-      assert.equal(payload.includes("35,000"), false, prompt);
-      assert.equal(payload.includes("Harrogate"), false, prompt);
       assert.equal(payload.includes("concise UK English"), true, prompt);
+      assert.equal(
+        payload.includes("9988"),
+        false,
+        "localOnly memory must never reach a cloud provider",
+      );
+      assert.match(payload, /use only what genuinely matters/iu);
+      assert.match(
+        payload,
+        /do not mention personal facts on general knowledge questions/iu,
+      );
       assert.match(payload, /NEVER invent personal financial/u);
     }
 
-    // Positive control: UK ISA tax prompt DOES include UK residency memory.
+    // Positive control: UK ISA tax prompt keeps UK residency and still blocks localOnly.
     await collectChat(harness.runtime, {
       chatMode: "ask",
       conversationId: "conv_r2_mem_gate_isa",
@@ -1128,8 +1137,23 @@ test("(g) Phase R2 #4: stricter memory relevance blocks unrelated FieldRadar/Out
       true,
       "UK residency memory must be injected on UK ISA/tax question",
     );
-    assert.equal(isaPayload.includes("FieldRadar"), false);
-    assert.equal(isaPayload.includes("Outlook"), false);
+    assert.equal(isaPayload.includes("9988"), false);
+
+    // Incognito chats MUST exclude all saved memories.
+    await collectChat(harness.runtime, {
+      chatMode: "ask",
+      conversationId: "incog_r2_mem_gate",
+      privacyMode: "incognito",
+      prompt: "What is the UK ISA allowance for this tax year?",
+      routeId: "openai",
+    });
+    const incogPayload = JSON.stringify(
+      harness.calls.at(-1)?.body.messages ?? [],
+    );
+    assert.equal(incogPayload.includes("FieldRadar"), false);
+    assert.equal(incogPayload.includes("Harrogate"), false);
+    assert.equal(incogPayload.includes("concise UK English"), false);
+    assert.equal(incogPayload.includes("9988"), false);
   } finally {
     harness.cleanup();
   }

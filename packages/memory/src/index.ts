@@ -96,6 +96,8 @@ export interface MemoryWriteOptions {
   readonly candidateVector?: MemoryEmbeddingVector;
   /** Optional explicit list of active record IDs that this write supersedes. */
   readonly supersedeIds?: readonly string[];
+  /** Keeps a paired device's record ID so the same fact never comes back twice. Ignored when taken. */
+  readonly recordId?: string;
 }
 
 export interface MemoryEditInput {
@@ -120,9 +122,42 @@ export interface MemoryResolveConflictInput {
   readonly supersedeRecordIds?: readonly string[];
 }
 
+export {
+  MEMORY_EXTRACTION_SYSTEM_PROMPT_V1,
+  buildMemoryExtractionUserPromptV1,
+  classifyMemorySavePolicyV1,
+  compareMemoryTextsV1,
+  containsNeverSaveContentV1,
+  explicitRememberTextV1,
+  findMemorySourceMessageV1,
+  isMemoryFactUsedInReplyV1,
+  isThrowawayMemoryTextV1,
+  memoryFactFingerprintV1,
+  selectFactsForExtractionV1,
+  formatShortMemoryUsedLabelV1,
+  parseMemoryExtractionResponseV1,
+  resolveTemporalExpiryV1,
+  type MemoryExtractionActionV1,
+  type MemoryExtractionExistingFactV1,
+  type MemoryExtractionOperationV1,
+  type MemoryExtractionPromptInputV1,
+  type MemoryExtractionScopeHintV1,
+  type MemoryLabelRecordInputV1,
+  type MemorySavePolicyOptionsV1,
+  type MemorySavePolicyResultV1,
+  type MemoryTextComparisonV1,
+  type MemorySavePolicyV1,
+  type MemoryTemporalResolutionV1,
+} from "./extraction-policy.js";
+
 export interface OwnerProfileCard {
   readonly records: readonly MemoryRecord[];
   readonly summary: string;
+}
+
+export interface MemoryUndoResult {
+  readonly deleted: MemoryRecord;
+  readonly restored: readonly MemoryRecord[];
 }
 
 const BM25_K1 = 1.2;
@@ -195,7 +230,12 @@ export class MemoryEngine {
   ): MemoryWriteResult {
     assertMemoryWriteRequest(request);
     this.#assertScopeWrite(request.access, request.candidate.scope);
-    const recordId = `mem_${randomUUID()}`;
+    const recordId =
+      options.recordId &&
+      /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(options.recordId) &&
+      !this.#records.has(options.recordId)
+        ? options.recordId
+        : `mem_${randomUUID()}`;
     const unsafeReason = dangerousReason(request.candidate);
     if (unsafeReason) {
       this.#appendEvent({
@@ -868,6 +908,94 @@ export class MemoryEngine {
     );
   }
 
+  /**
+   * Rolls back a committed memory: marks `recordId` deleted and restores any
+   * record listed in `record.supersedes` back to active (clearing supersededBy
+   * and validTo) when it was superseded by this record. Appends signed audit
+   * events so `verifyEventChain()` remains valid.
+   */
+  undoCommit(
+    access: MemoryAccessContext,
+    recordId: string,
+    reason = "User undid saved memory.",
+  ): MemoryUndoResult {
+    assertMemoryAccessContext(access);
+    const record = this.#requireRecord(access, recordId);
+    if (record.status === "deleted") {
+      return { deleted: record, restored: [] };
+    }
+    const deleted = this.#transition(
+      record,
+      "deleted",
+      "memory.deleted",
+      "user",
+      reason,
+    );
+    const restored: MemoryRecord[] = [];
+    for (const supersededId of record.supersedes) {
+      const target = this.#records.get(supersededId);
+      if (
+        !target ||
+        target.tenantId !== access.tenantId ||
+        !this.#canAccess(access, target.scope) ||
+        target.status !== "superseded" ||
+        (target.supersededBy !== undefined && target.supersededBy !== record.id)
+      ) {
+        continue;
+      }
+      const {
+        supersededBy: _supersededBy,
+        validTo: _validTo,
+        ...base
+      } = target;
+      void _supersededBy;
+      void _validTo;
+      const updated: MemoryRecord = {
+        ...base,
+        status: "active",
+        updatedAt: this.#now().toISOString(),
+        version: target.version + 1,
+      };
+      this.#records.set(updated.id, updated);
+      this.#appendEvent({
+        actor: "user",
+        afterStatus: "active",
+        beforeStatus: target.status,
+        contentHash: hash(updated),
+        reason: `Restored after undoing ${record.id}.`,
+        recordId: updated.id,
+        tenantId: updated.tenantId,
+        type: "memory.restored",
+      });
+      restored.push(updated);
+    }
+    return { deleted, restored };
+  }
+
+  /** Brings back a removed or replaced memory when the owner undoes that change. */
+  restoreForgotten(
+    access: MemoryAccessContext,
+    recordId: string,
+  ): MemoryRecord {
+    assertMemoryAccessContext(access);
+    const record = this.#requireRecord(access, recordId);
+    if (record.status !== "deleted" && record.status !== "superseded") {
+      return record;
+    }
+    const { supersededBy: _supersededBy, validTo: _validTo, ...base } = record;
+    void _supersededBy;
+    return this.#transition(
+      // A replaced fact was closed off when it was replaced; open it again.
+      record.status === "superseded" || !_validTo
+        ? base
+        : { ...base, validTo: _validTo },
+      "active",
+      "memory.restored",
+      "user",
+      "Owner undid the removal.",
+    );
+  }
+
   revokeSource(
     access: MemoryAccessContext,
     sourceId: string,
@@ -1252,7 +1380,9 @@ export class MemoryEngine {
         this.#canAccess(query.access, record.scope) &&
         (query.purpose !== "assistant_context" ||
           record.projectId === undefined ||
-          record.projectId === query.access.projectId) &&
+          record.projectId === query.access.projectId ||
+          (query.allowCrossProjectProjectFacts === true &&
+            record.scope.type === "workspace_private")) &&
         SENSITIVITY_ORDER[record.sensitivity] <=
           SENSITIVITY_ORDER[query.maxSensitivity] &&
         record.provenance.every(
@@ -1761,7 +1891,10 @@ function retrievable(record: MemoryRecord, asOf: string): boolean {
 
 function whyUsed(record: MemoryRecord): string {
   const evidence = record.provenance[0];
-  return `Used because ${evidence?.sourceType.replaceAll("_", " ") ?? "evidence"} was recorded on ${record.observedAt.slice(0, 10)}. Scope: ${scopeLabel(record.scope)}. Confidence: ${Math.round(record.confidence * 100)}%.`;
+  const projectSuffix = record.projectId
+    ? ` Project: ${record.projectId}.`
+    : "";
+  return `Used because ${evidence?.sourceType.replaceAll("_", " ") ?? "evidence"} was recorded on ${record.observedAt.slice(0, 10)}. Scope: ${scopeLabel(record.scope)}.${projectSuffix} Confidence: ${Math.round(record.confidence * 100)}%.`;
 }
 
 function scopeLabel(scope: MemoryScope): string {

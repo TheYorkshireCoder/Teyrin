@@ -114,6 +114,26 @@ function planBridge(): PlanBridge | undefined {
     ?.subscription;
 }
 
+interface PlanCloudSyncBridge {
+  readonly onUpdated?: (listener: () => void) => () => void;
+  readonly setupNew?: () => Promise<{
+    readonly status: {
+      readonly enabled: boolean;
+      readonly recoveryKeyBackupPending?: boolean;
+    };
+  }>;
+  readonly status: () => Promise<{
+    readonly enabled: boolean;
+    readonly recoveryKeyBackupPending?: boolean;
+  }>;
+}
+
+function cloudSyncBridge(): PlanCloudSyncBridge | undefined {
+  return (
+    window.teyrin as { readonly cloudSync?: PlanCloudSyncBridge } | undefined
+  )?.cloudSync;
+}
+
 function describe(view: PlanView): string {
   const date = view.paidThrough
     ? formatRegionalDate(new Date(view.paidThrough), undefined, {
@@ -165,6 +185,19 @@ export function PlanCard({
     readonly consentId: string;
     readonly expiresAt: number;
   } | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<{
+    readonly enabled: boolean;
+    readonly recoveryKeyBackupPending?: boolean;
+  } | null>(null);
+
+  const loadCloudSyncStatus = useCallback(() => {
+    const cs = cloudSyncBridge();
+    if (!cs?.status) return;
+    void cs
+      .status()
+      .then((next) => setCloudSyncStatus(next))
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!bridge?.getTopUpConsent) return;
@@ -179,7 +212,38 @@ export function PlanCard({
       ?.status()
       .then(setView)
       .catch(() => undefined);
-  }, [bridge]);
+    loadCloudSyncStatus();
+  }, [bridge, loadCloudSyncStatus]);
+
+  useEffect(() => {
+    const cs = cloudSyncBridge();
+    if (!cs?.onUpdated) return;
+    return cs.onUpdated(() => {
+      loadCloudSyncStatus();
+    });
+  }, [loadCloudSyncStatus]);
+
+  useEffect(() => {
+    if (!bridge || view?.state !== "waiting") return;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      if (Date.now() - startedAt > 10 * 60_000) {
+        window.clearInterval(timer);
+        return;
+      }
+      void bridge
+        .refresh()
+        .then((next) => {
+          if (next.state !== "waiting") {
+            setView(next);
+            onPlanChanged?.();
+            loadCloudSyncStatus();
+          }
+        })
+        .catch(() => undefined);
+    }, 4_000);
+    return () => window.clearInterval(timer);
+  }, [bridge, loadCloudSyncStatus, onPlanChanged, view?.state]);
 
   const shouldLoadCatalog =
     view !== null &&
@@ -301,17 +365,67 @@ export function PlanCard({
           <PlanUsageRow />
           {onOpenCloudSync && (
             <SettingRow
-              detail="Turn on end-to-end encrypted multi-computer sync, create or restore cloud backups, and manage synced computers."
+              detail={
+                cloudSyncStatus?.enabled
+                  ? "On — chats, projects, skills, safe memories and region settings sync end-to-end encrypted with automatic daily backups."
+                  : "Turn on end-to-end encrypted multi-device sync, create or restore cloud backups, and manage synced devices."
+              }
               title="Cloud Sync & Encrypted Backups"
             >
-              <button
-                className="secondary-button"
-                data-testid="plan-open-cloud-sync"
-                onClick={onOpenCloudSync}
-                type="button"
-              >
-                Manage Cloud Sync
-              </button>
+              <div className="action-row">
+                {cloudSyncStatus?.enabled &&
+                  cloudSyncStatus.recoveryKeyBackupPending && (
+                    <button
+                      className="primary-button"
+                      data-testid="plan-save-recovery-key"
+                      onClick={onOpenCloudSync}
+                      type="button"
+                    >
+                      Save recovery key
+                    </button>
+                  )}
+                {cloudSyncStatus && !cloudSyncStatus.enabled && (
+                  <button
+                    className="primary-button"
+                    data-testid="plan-turn-on-cloud-sync"
+                    disabled={busy}
+                    onClick={() => {
+                      const cs = cloudSyncBridge();
+                      if (!cs?.setupNew) {
+                        onOpenCloudSync();
+                        return;
+                      }
+                      setBusy(true);
+                      setNotice(null);
+                      void cs
+                        .setupNew()
+                        .then((result) => {
+                          setCloudSyncStatus(result.status);
+                          setNotice(
+                            "Cloud Sync is now on. Save your recovery key in Backup & Data.",
+                          );
+                        })
+                        .catch((err: unknown) => {
+                          setNotice(
+                            errorMessage(err, "Could not turn on Cloud Sync."),
+                          );
+                        })
+                        .finally(() => setBusy(false));
+                    }}
+                    type="button"
+                  >
+                    Turn on Cloud Sync
+                  </button>
+                )}
+                <button
+                  className="secondary-button"
+                  data-testid="plan-open-cloud-sync"
+                  onClick={onOpenCloudSync}
+                  type="button"
+                >
+                  Manage Cloud Sync
+                </button>
+              </div>
             </SettingRow>
           )}
           {catalog?.topUpAvailable &&
@@ -661,11 +775,11 @@ export function PlanCard({
                 When your monthly allowance is used, you can keep chatting on
                 the included daily free model (fair-use daily limit), connect
                 your own API keys or local models, or add an optional Extra AI
-                Credit pack. Encrypted sync covers ordinary chats, projects and
-                custom skills—not local files, memories, automations or
-                Local-only chats. If a plan ends, online synced data is deleted
-                automatically after 30 days (or immediately from Settings →
-                Backup &amp; Data).
+                Credit pack. Encrypted sync covers ordinary chats, projects,
+                custom skills, safe personal memories and region settings — not
+                local files, automations or Local-only chats. If a plan ends,
+                online synced data is deleted automatically after 30 days (or
+                immediately from Settings → Backup &amp; Data).
               </p>
             </>
           )}
