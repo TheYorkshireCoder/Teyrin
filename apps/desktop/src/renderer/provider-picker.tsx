@@ -1,4 +1,4 @@
-import { DATE_LOCALE } from "./types/app";
+import { formatRegionalDateTime } from "./utils/regional";
 import { useState } from "react";
 
 import { Menu } from "./components/Menu";
@@ -33,7 +33,7 @@ export interface ProviderPickerProfile {
 function formatModelsUpdatedAt(iso: string): string {
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) return iso;
-  return new Date(parsed).toLocaleString(DATE_LOCALE, {
+  return formatRegionalDateTime(new Date(parsed), undefined, {
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",

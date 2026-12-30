@@ -94,9 +94,28 @@ import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** The question to send again when [reply] is the latest message and ended early. */
+private val CONSEQUENTIAL_SIDE_EFFECT_REGEX = Regex(
+    "\\b(?:send|sent|post|posted|pay|paid|payment|purchase|purchased|delete|deleted|remove|removed|push|pushed|merge|merged|submit|submitted|create_order|transfer|charge|book|booked|reserve|reserved|write|update|publish|published|deploy|deployed|execute)\\b",
+    RegexOption.IGNORE_CASE,
+)
+
+/** True when an assistant reply already completed a consequential/mutating action. */
+internal fun replyHasCompletedSideEffect(reply: ChatMessageDto): Boolean =
+    reply.toolSteps.any { step ->
+        val done = step.status.equals("done", ignoreCase = true) ||
+            step.status.equals("completed", ignoreCase = true) ||
+            step.status.equals("success", ignoreCase = true) ||
+            step.status.equals("unknown_outcome", ignoreCase = true)
+        done && (
+            CONSEQUENTIAL_SIDE_EFFECT_REGEX.containsMatchIn(step.name) ||
+                CONSEQUENTIAL_SIDE_EFFECT_REGEX.containsMatchIn(step.label)
+            )
+    }
+
+/** The question to send again when [reply] is the latest message, ended early, and completed no side effect. */
 internal fun questionToTryAgain(messages: List<ChatMessageDto>, reply: ChatMessageDto): String? {
     if (reply.outcome == null || messages.lastOrNull()?.id != reply.id) return null
+    if (replyHasCompletedSideEffect(reply)) return null
     return messages.lastOrNull { it.role == "user" }?.content?.takeIf { it.isNotBlank() }
 }
 
@@ -106,6 +125,7 @@ fun ConversationScreen(
     initialDraft: String = "",
     onBack: () -> Unit,
     onSend: (String) -> Unit,
+    onTryAgain: (String) -> Unit = {},
     onStop: () -> Unit,
     onSelectModel: (String) -> Unit,
     onSelectChatMode: (String) -> Unit,
@@ -568,7 +588,7 @@ fun ConversationScreen(
                                     onRegenerate = onRegenerateLastAssistant,
                                     onTryAgain = questionToTryAgain(state.activeMessages, msg)
                                         ?.takeIf { state.activeRunId == null }
-                                        ?.let { question -> { onSend(question) } },
+                                        ?.let { { onTryAgain(msg.id) } },
                                     onOpenAsDocument = { artifact ->
                                         activeDocumentViewer = artifact to msg.citations
                                     },

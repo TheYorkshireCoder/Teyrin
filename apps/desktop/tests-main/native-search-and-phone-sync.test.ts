@@ -7,7 +7,10 @@ import type { JsonObject } from "@teyrin/contracts" with {
 
 import { documentTools } from "../src/main/chat-tools.js";
 import { waitForCompanionAnswer } from "../src/main/companion-answer-wait.js";
-import { toCompanionConversationDetail } from "../src/main/companion-bridge.js";
+import {
+  normalizeCompanionChatRoute,
+  toCompanionConversationDetail,
+} from "../src/main/companion-bridge.js";
 import {
   hasPrefetchedKeyFactsV1,
   planQuickEverydayPublicPrefetchV1,
@@ -36,6 +39,7 @@ test("an account searches for itself only when the turn holds nothing private", 
     { attachmentCount: 1 },
     { codingSessionActive: true },
     { hasProjectContext: true },
+    { hasSavedPersonalContext: true },
     { googleWorkspaceIsolated: true },
     { isPrivate: true },
     { earlierToolNames: ["web.search", "gmail.search"] },
@@ -72,6 +76,43 @@ test("private or secret text keeps the account's own search off", () => {
   }
   const secret = `my key is sk-${"a1B2".repeat(10)}`;
   assert.equal(requestTextAllowsNativeWebSearch(request(secret)), false);
+
+  // Fix 3: Injected saved personal profile, memory, or recall markers keep provider native search OFF.
+  const withMemoryId = {
+    messages: [
+      {
+        content: [{ text: "Lives in Consett. Dog Mylo.", type: "text" }],
+        id: "memory_profile_123456",
+        role: "user",
+      },
+      { content: [{ text: ordinary, type: "text" }], role: "user" },
+    ],
+    requirements: { effectiveDataClassification: "internal" },
+  } as unknown as Parameters<typeof requestTextAllowsNativeWebSearch>[0];
+  assert.equal(requestTextAllowsNativeWebSearch(withMemoryId), false);
+
+  const withMemoryText = {
+    messages: [
+      {
+        content: [
+          {
+            text: "A remembered fact about the person you are helping, not about you:\nDog Mylo.",
+            type: "text",
+          },
+        ],
+        id: "ctx_1",
+        role: "user",
+      },
+    ],
+    requirements: { effectiveDataClassification: "internal" },
+  } as unknown as Parameters<typeof requestTextAllowsNativeWebSearch>[0];
+  assert.equal(requestTextAllowsNativeWebSearch(withMemoryText), false);
+
+  const withSystemPromptMemory = {
+    ...request(ordinary),
+    systemPrompt: "Owner profile: Lives in Consett with Maeve and Etta.",
+  };
+  assert.equal(requestTextAllowsNativeWebSearch(withSystemPromptMemory), false);
 });
 
 test("everyday chat gets short document tools that still make every kind of file", () => {
@@ -332,4 +373,113 @@ test("weather finds a county by its main town and a place by its area", async ()
   }
   assert.ok(looked.includes("Maidstone"));
   assert.ok(looked.includes("Lewisham"));
+});
+
+test("Fix 4: rtRestoredCitations keeps saved public URL, title, and claim when receipts/loop sources are absent", async () => {
+  const { rtRestoredCitations } =
+    await import("../src/main/founder-runtime-executions.js");
+  const fakeCtx = {
+    state: {
+      ChatLoopRunStoreV1: class {
+        eventsForConversation() {
+          return [];
+        }
+      },
+      PublicEvidenceReceiptStoreV1: class {
+        verifiedSourcesForParent() {
+          return [];
+        }
+      },
+      localState: {},
+      session: {
+        scope: {
+          tenantId: "t1",
+          userId: "u1",
+          workspaceId: "w1",
+        },
+      },
+      verifiedPublicChatLoopSourcesForParentV1: () => [],
+      workspaceFileRuntime: { resolveCitation: () => undefined },
+    },
+  } as unknown as Parameters<typeof rtRestoredCitations>[0];
+  const run = {
+    conversationId: "conv_replay",
+    request: { inputClassification: "public" },
+    runId: "run_replay",
+    status: "completed",
+    userEventDigest: "dig",
+    userEventId: "evt_u1",
+  } as unknown as Parameters<typeof rtRestoredCitations>[1];
+  const attempt = {
+    attemptId: "att_1",
+    sourceLocators: [
+      {
+        checksum: "chk_1",
+        displayLocator: "https://www.alnwickcastle.com/visit/dogs",
+        kind: "public_web",
+        sourceId: "web_replay_1",
+        versionId: "v1",
+      },
+    ],
+    status: "completed",
+    taskId: "task_1",
+  } as unknown as Parameters<typeof rtRestoredCitations>[2];
+
+  const restored = rtRestoredCitations(
+    fakeCtx,
+    run,
+    attempt,
+    [],
+    [
+      {
+        claim: "Only assistance dogs are admitted inside Alnwick Castle.",
+        classification: "public",
+        locator: "https://www.alnwickcastle.com/visit/dogs",
+        sourceId: "web_replay_1",
+        title: "Alnwick Castle Dogs",
+      },
+    ],
+  );
+  assert.equal(restored.length, 1);
+  assert.equal(
+    restored[0]?.locator,
+    "https://www.alnwickcastle.com/visit/dogs",
+  );
+  assert.equal(restored[0]?.title, "Alnwick Castle Dogs");
+  assert.equal(
+    restored[0]?.claim,
+    "Only assistance dogs are admitted inside Alnwick Castle.",
+  );
+});
+
+test("normalizeCompanionChatRoute splits embedded direct: provider and model IDs safely", () => {
+  const teyrinFree = normalizeCompanionChatRoute({
+    prompt: "Compare MacBooks",
+    routeId: "direct:teyrin:nemotron-3.5-lightning-free",
+  });
+  assert.equal(teyrinFree.routeId, "teyrin");
+  assert.equal(teyrinFree.modelId, "nemotron-3.5-lightning-free");
+
+  const openRouterSlash = normalizeCompanionChatRoute({
+    prompt: "Draft note",
+    routeId: "direct:openrouter:mistralai/mistral-5-flash",
+  });
+  assert.equal(openRouterSlash.routeId, "openrouter");
+  assert.equal(openRouterSlash.modelId, "mistralai/mistral-5-flash");
+
+  const bogus = normalizeCompanionChatRoute({
+    modelId: "should-drop",
+    prompt: "Hello",
+    routeId: "direct:bogus:model-x",
+  });
+  assert.equal(bogus.routeId, "auto");
+  assert.equal(bogus.modelId, undefined);
+
+  const normal = normalizeCompanionChatRoute({
+    modelId: "gpt-5",
+    prompt: "Hello",
+    routeId: "openai",
+  });
+  assert.equal(normal.routeId, "openai");
+  assert.equal(normal.modelId, "gpt-5");
 });

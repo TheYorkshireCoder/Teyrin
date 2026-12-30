@@ -367,6 +367,10 @@ export function inferPreferredCountryCodeV1(opts?: {
 }
 
 interface ParsedWeatherLocationQueryV1 {
+  readonly alternateMatches?: readonly {
+    readonly adminHint: string;
+    readonly countryCode: string;
+  }[];
   readonly basePlace: string;
   readonly explicitAdminHint?: string;
   readonly explicitCountryCode?: string;
@@ -379,6 +383,10 @@ function parseExplicitQualifier(
 ):
   | {
       readonly adminHint?: string;
+      readonly alternateMatches?: readonly {
+        readonly adminHint: string;
+        readonly countryCode: string;
+      }[];
       readonly countryCode?: string;
     }
   | undefined {
@@ -393,6 +401,16 @@ function parseExplicitQualifier(
   }
   if (US_STATE_FULL_NAMES.has(norm)) {
     return { adminHint: norm, countryCode: "US" };
+  }
+  // "WA" collides between Washington (US) and Western Australia (AU) — allow
+  // either match so "Perth, WA" and "Seattle, WA" both resolve cleanly.
+  if (allowTwoLetterStateAbbrev && norm === "wa") {
+    return {
+      alternateMatches: [
+        { adminHint: "washington", countryCode: "US" },
+        { adminHint: "western australia", countryCode: "AU" },
+      ],
+    };
   }
   if (allowTwoLetterStateAbbrev && US_STATE_ABBREV_TO_NAME[norm]) {
     return { adminHint: US_STATE_ABBREV_TO_NAME[norm], countryCode: "US" };
@@ -425,13 +443,26 @@ function parseWeatherLocationQueryV1(
       const basePlace = parts[0]!;
       let explicitCountryCode: string | undefined;
       let explicitAdminHint: string | undefined;
+      let alternateMatches:
+        | readonly {
+            readonly adminHint: string;
+            readonly countryCode: string;
+          }[]
+        | undefined;
       for (const qual of parts.slice(1)) {
         const parsed = parseExplicitQualifier(qual, true);
-        if (parsed?.countryCode) explicitCountryCode = parsed.countryCode;
+        if (parsed?.countryCode) {
+          explicitCountryCode = parsed.countryCode;
+          alternateMatches = undefined;
+        }
         if (parsed?.adminHint) explicitAdminHint = parsed.adminHint;
+        if (parsed?.alternateMatches && !explicitCountryCode) {
+          alternateMatches = parsed.alternateMatches;
+        }
       }
-      if (explicitCountryCode || explicitAdminHint) {
+      if (explicitCountryCode || explicitAdminHint || alternateMatches) {
         return {
+          ...(alternateMatches ? { alternateMatches } : {}),
           basePlace,
           ...(explicitAdminHint ? { explicitAdminHint } : {}),
           ...(explicitCountryCode ? { explicitCountryCode } : {}),
@@ -734,6 +765,28 @@ export function selectOpenMeteoLocationCandidateV1(
       }
     }
     return pickBestEntry(explicitMatches)?.candidate;
+  }
+
+  if (parsed.alternateMatches && parsed.alternateMatches.length > 0) {
+    const altFiltered = matched.filter((entry) => {
+      const a1 = normalizePlaceTokenText(entry.candidate.admin1 ?? "");
+      const a2 = normalizePlaceTokenText(entry.candidate.admin2 ?? "");
+      return parsed.alternateMatches!.some(
+        (alt) =>
+          entry.countryCode === alt.countryCode &&
+          (a1 === alt.adminHint || a2 === alt.adminHint),
+      );
+    });
+    if (altFiltered.length === 0) return undefined;
+    if (preferred) {
+      const preferredAlt = altFiltered.filter(
+        (entry) => entry.countryCode === preferred,
+      );
+      if (preferredAlt.length > 0) {
+        return pickBestEntry(preferredAlt)?.candidate;
+      }
+    }
+    return pickBestEntry(altFiltered)?.candidate;
   }
 
   if (preferred) {
@@ -1390,16 +1443,53 @@ export function normalizeWeatherCardSummaryForRainPct(
   return trimmed.replace(LEADING_RAIN_SUMMARY_RE, "Mostly dry");
 }
 
-function formatDateLabel(isoDate: string | undefined): string {
+function formatDateLabel(
+  isoDate: string | undefined,
+  dateFormat: "auto" | "dmy" | "iso" | "mdy" = "auto",
+): string {
   if (!isoDate) return "Today";
+  if (dateFormat === "iso") return isoDate;
   const parsed = new Date(`${isoDate}T12:00:00Z`);
   if (Number.isNaN(parsed.getTime())) return isoDate;
-  return parsed.toLocaleDateString("en-GB", {
+  const locale =
+    dateFormat === "dmy" ? "en-GB" : dateFormat === "mdy" ? "en-US" : undefined;
+  return parsed.toLocaleDateString(locale, {
     day: "numeric",
     month: "short",
     timeZone: "UTC",
     weekday: "short",
   });
+}
+
+function resolveWeatherUnitSystem(
+  unitSystem: "auto" | "metric" | "uk" | "us" | undefined,
+  preferredCountry: string | undefined,
+): "metric" | "uk" | "us" {
+  if (unitSystem === "uk" || unitSystem === "metric" || unitSystem === "us") {
+    return unitSystem;
+  }
+  const country = preferredCountry?.toUpperCase();
+  if (country === "US" || country === "LR" || country === "MM") return "us";
+  if (country === "GB") return "uk";
+  return "metric";
+}
+
+function formatTempForUnits(
+  tempC: number,
+  units: "metric" | "uk" | "us",
+): string {
+  return units === "us"
+    ? `${Math.round((tempC * 9) / 5 + 32)}°F`
+    : `${Math.round(tempC)}°C`;
+}
+
+function formatSpeedForUnits(
+  kmh: number,
+  units: "metric" | "uk" | "us",
+): string {
+  return units === "uk" || units === "us"
+    ? `${Math.round(kmh * 0.621371)} mph`
+    : `${Math.round(kmh)} km/h`;
 }
 
 function formatHourShort(hhmm: string): string {
@@ -1516,10 +1606,23 @@ function selectHourlySlots(input: {
   return slots;
 }
 
+import {
+  containsPersonOrSpatialShopClauseV1,
+  isBareAmbiguousChainBrandV1,
+} from "./everyday-public-prefetch.js";
+
+export interface WeatherRegionalPreferencesInputV1 {
+  readonly dateFormat?: "auto" | "dmy" | "iso" | "mdy";
+  readonly regionCountry?: string;
+  readonly unitSystem?: "auto" | "metric" | "uk" | "us";
+}
+
 export function buildWeatherTools(options?: {
   readonly fetchImplementation?: typeof fetch;
+  readonly regionalPreferences?: WeatherRegionalPreferencesInputV1;
 }): readonly TrustedChatToolV1[] {
   const fetchImpl = options?.fetchImplementation ?? fetch;
+  const regionalPrefs = options?.regionalPreferences;
 
   const forecastTool: TrustedChatToolV1 = {
     applicableClassifications: NON_RESTRICTED_CLASSIFICATIONS,
@@ -1572,6 +1675,21 @@ export function buildWeatherTools(options?: {
           status: "error",
         };
       }
+      if (containsPersonOrSpatialShopClauseV1(rawLocation)) {
+        return {
+          classification: "public",
+          content:
+            "Cannot look up weather using a person's name or shop description. Please ask the user which town or branch they mean.",
+          status: "error",
+        };
+      }
+      if (isBareAmbiguousChainBrandV1(rawLocation)) {
+        return {
+          classification: "public",
+          content: `"${rawLocation}" has many branches. Please ask the user which town or branch they mean before checking the weather.`,
+          status: "error",
+        };
+      }
       const dayArg =
         typeof args["day"] === "string"
           ? args["day"].trim().toLowerCase()
@@ -1584,7 +1702,15 @@ export function buildWeatherTools(options?: {
         typeof args["preferredCountryCode"] === "string" &&
         args["preferredCountryCode"].trim()
           ? args["preferredCountryCode"].trim()
-          : inferPreferredCountryCodeV1();
+          : regionalPrefs?.regionCountry &&
+              regionalPrefs.regionCountry !== "AUTO" &&
+              /^[A-Z]{2}$/iu.test(regionalPrefs.regionCountry)
+            ? regionalPrefs.regionCountry.toUpperCase()
+            : inferPreferredCountryCodeV1();
+      const effectiveUnits = resolveWeatherUnitSystem(
+        regionalPrefs?.unitSystem,
+        preferredCountryCode,
+      );
       const requireExactNameMatch = args["requireExactNameMatch"] === true;
       const rejectForeignOnlyIfUnspecified =
         args["rejectForeignOnlyIfUnspecified"] === true;
@@ -1619,7 +1745,9 @@ export function buildWeatherTools(options?: {
 
         if (!directUkFallback) {
           const searchName =
-            parsedQuery.explicitCountryCode || parsedQuery.explicitAdminHint
+            parsedQuery.explicitCountryCode ||
+            parsedQuery.explicitAdminHint ||
+            parsedQuery.alternateMatches
               ? parsedQuery.basePlace
               : rawLocation;
           const geoUrl = new URL(
@@ -1854,10 +1982,13 @@ export function buildWeatherTools(options?: {
         const weatherDesc = describeWmoWeatherCode(dailyCode);
         const dateLabel =
           dayIndex === 0
-            ? `Today · ${formatDateLabel(data.daily?.time?.[0])}`
+            ? `Today · ${formatDateLabel(data.daily?.time?.[0], regionalPrefs?.dateFormat)}`
             : dayIndex === 1
-              ? `Tomorrow · ${formatDateLabel(data.daily?.time?.[1])}`
-              : formatDateLabel(data.daily?.time?.[dayIndex]);
+              ? `Tomorrow · ${formatDateLabel(data.daily?.time?.[1], regionalPrefs?.dateFormat)}`
+              : formatDateLabel(
+                  data.daily?.time?.[dayIndex],
+                  regionalPrefs?.dateFormat,
+                );
 
         const hourlyTimes = data.hourly?.time ?? [];
         const hourlyRain = data.hourly?.precipitation_probability ?? [];
@@ -1926,9 +2057,13 @@ export function buildWeatherTools(options?: {
                 ? `Wind ${minWind}–${maxWind} km/h`
                 : `Wind ~${maxWind} km/h`
               : "Light wind";
+          const feelsMin = dayFeels.length > 0 ? Math.min(...dayFeels) : 0;
+          const feelsMax = dayFeels.length > 0 ? Math.max(...dayFeels) : 0;
           const feelsPart =
             dayFeels.length > 0
-              ? ` · feels like ${Math.min(...dayFeels)}–${Math.max(...dayFeels)}°C`
+              ? feelsMin !== feelsMax
+                ? ` · feels like ${feelsMin}–${feelsMax}°C`
+                : ` · feels like ${feelsMin}°C`
               : "";
           windSummary = `${windPart}${feelsPart}`;
         }
@@ -1947,18 +2082,54 @@ export function buildWeatherTools(options?: {
         const hourlySummaryLine = hourly
           .map(
             (slot) =>
-              `${formatHourShort(slot.time)}: ${slot.tempC}°C (${slot.rainPct}% rain)`,
+              `${formatHourShort(slot.time)}: ${formatTempForUnits(slot.tempC, effectiveUnits)} (${slot.rainPct}% rain)`,
           )
           .join(", ");
+        const textWindSummary = (() => {
+          if (dayIndex === 0) {
+            return `Wind ${formatSpeedForUnits(currentWindKmh, effectiveUnits)} · feels like ${formatTempForUnits(currentFeelsLike, effectiveUnits)}`;
+          }
+          const maxWind =
+            dayWinds.length > 0
+              ? Math.max(...dayWinds)
+              : Math.round(
+                  Number(data.daily?.wind_speed_10m_max?.[dayIndex] ?? 0),
+                );
+          const minWind = dayWinds.length > 0 ? Math.min(...dayWinds) : maxWind;
+          const speedText =
+            effectiveUnits === "uk" || effectiveUnits === "us"
+              ? minWind !== maxWind
+                ? `Wind ${Math.round(minWind * 0.621371)}–${Math.round(maxWind * 0.621371)} mph`
+                : `Wind ~${Math.round(maxWind * 0.621371)} mph`
+              : minWind !== maxWind
+                ? `Wind ${minWind}–${maxWind} km/h`
+                : `Wind ~${maxWind} km/h`;
+          const feelsMinText =
+            dayFeels.length > 0
+              ? formatTempForUnits(Math.min(...dayFeels), effectiveUnits)
+              : "";
+          const feelsMaxText =
+            dayFeels.length > 0
+              ? formatTempForUnits(Math.max(...dayFeels), effectiveUnits)
+              : "";
+          const feelsText =
+            dayFeels.length > 0
+              ? feelsMinText !== feelsMaxText
+                ? ` · feels like ${feelsMinText}–${feelsMaxText}`
+                : ` · feels like ${feelsMinText}`
+              : "";
+          return `${maxWind > 0 ? speedText : "Light wind"}${feelsText}`;
+        })();
+        const textTempRange = `${formatTempForUnits(dailyMin, effectiveUnits)}–${formatTempForUnits(dailyMax, effectiveUnits)}`;
         const conditionsLine =
           dayIndex === 0
-            ? `Current: ${currentTemp}°C (feels like ${currentFeelsLike}°C), wind ${currentWindKmh} km/h.`
-            : `Daytime conditions: ${windSummary}.`;
+            ? `Current: ${formatTempForUnits(currentTemp, effectiveUnits)} (feels like ${formatTempForUnits(currentFeelsLike, effectiveUnits)}), wind ${formatSpeedForUnits(currentWindKmh, effectiveUnits)}.`
+            : `Daytime conditions: ${textWindSummary}.`;
 
         const content = [
           `Live weather for ${card.location} (${card.dateLabel}):`,
           conditionsLine,
-          `Day range: ${card.tempRangeC}, ${card.summary}.`,
+          `Day range: ${textTempRange}, ${card.summary}.`,
           ...(hourlySummaryLine ? [`Hourly: ${hourlySummaryLine}.`] : []),
           ...(bestWindow ? [bestWindow] : []),
           "",

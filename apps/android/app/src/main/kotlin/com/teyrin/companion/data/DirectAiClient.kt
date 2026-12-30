@@ -239,6 +239,14 @@ interface DirectAiGateway {
         tomorrow: Boolean,
     ): MobileWeatherForecast? = null
 
+    suspend fun fetchOpenMeteoWeatherWithRegion(
+        locationQuery: String?,
+        approxLat: Double?,
+        approxLon: Double?,
+        tomorrow: Boolean,
+        preferredCountryCode: String?,
+    ): MobileWeatherForecast? = fetchOpenMeteoWeather(locationQuery, approxLat, approxLon, tomorrow)
+
     suspend fun fetchWikimediaPlaceGallery(
         subject: String,
     ): WikimediaPlaceGalleryResult? = null
@@ -424,6 +432,20 @@ class OkHttpDirectAiClient(
         approxLat: Double?,
         approxLon: Double?,
         tomorrow: Boolean,
+    ): MobileWeatherForecast? = fetchOpenMeteoWeatherWithRegion(
+        locationQuery = locationQuery,
+        approxLat = approxLat,
+        approxLon = approxLon,
+        tomorrow = tomorrow,
+        preferredCountryCode = null,
+    )
+
+    override suspend fun fetchOpenMeteoWeatherWithRegion(
+        locationQuery: String?,
+        approxLat: Double?,
+        approxLon: Double?,
+        tomorrow: Boolean,
+        preferredCountryCode: String?,
     ): MobileWeatherForecast? = withContext(Dispatchers.IO) {
         runCatching {
             val explicitQuery = locationQuery?.trim()?.takeIf { it.isNotEmpty() }
@@ -432,28 +454,47 @@ class OkHttpDirectAiClient(
             var resolvedName: String? = explicitQuery
 
             if (explicitQuery != null) {
-                // Build progressive geocode candidates from the explicit destination so
-                // e.g. "Gibside, Consett, UK" resolves accurately even when the phone is elsewhere
-                // — NEVER silently falling back to the phone's GPS for a named destination!
-                val candidates = buildGeocodeCandidates(explicitQuery)
+                val preferredCountry = inferPreferredCountryCode(
+                    locationQuery = explicitQuery,
+                    approxLat = approxLat,
+                    approxLon = approxLon,
+                    explicitCountryOverride = preferredCountryCode,
+                )
+                val ukFallback = resolveUkWeatherFallback(explicitQuery, preferredCountry)
+                val candidates = buildList {
+                    if (ukFallback != null) add(ukFallback.first)
+                    addAll(buildGeocodeCandidates(explicitQuery))
+                }.distinct()
                 for (candidate in candidates) {
                     val encoded = java.net.URLEncoder.encode(candidate, "UTF-8")
                     val geoReq = Request.Builder()
-                        .url("https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=en&format=json")
+                        .url("https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=10&language=en&format=json")
                         .get()
                         .build()
                     val found = httpClient.newCall(geoReq).execute().use { res ->
                         if (!res.isSuccessful) return@use false
                         val root = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
-                        val first = root["results"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@use false
-                        val gLat = first["latitude"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
-                        val gLon = first["longitude"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                        val results = root["results"]?.jsonArray?.mapNotNull { it as? JsonObject }.orEmpty()
+                        val scopedResults = filterByAmbiguousStateQualifier(explicitQuery, results)
+                        val best = selectBestGeocodeResult(scopedResults, preferredCountry, approxLat, approxLon)
+                            ?: return@use false
+                        val gLat = best["latitude"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                        val gLon = best["longitude"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
                         if (gLat != null && gLon != null) {
                             lat = gLat
                             lon = gLon
-                            val name = first["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            val country = first["country"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            resolvedName = listOf(name, country).filter { it.isNotBlank() }.joinToString(", ")
+                            val name = best["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val country = best["country"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val countryCode = best["country_code"]?.jsonPrimitive?.contentOrNull
+                            resolvedName = if (
+                                ukFallback != null &&
+                                candidate == ukFallback.first &&
+                                countryCode.equals("GB", ignoreCase = true)
+                            ) {
+                                ukFallback.second
+                            } else {
+                                listOf(name, country).filter { it.isNotBlank() }.joinToString(", ")
+                            }
                             true
                         } else {
                             false
@@ -957,6 +998,9 @@ class OkHttpDirectAiClient(
                 if (!contentType.contains("text/event-stream")) {
                     val raw = body.string()
                     val parsed = parseNonStreamingStep(providerId, raw)
+                    if (parsed.text.isBlank() && parsed.toolCalls.isEmpty()) {
+                        throw IOException("The model returned an empty reply.")
+                    }
                     if (parsed.text.isNotEmpty() && parsed.toolCalls.isEmpty()) {
                         onDelta(parsed.text)
                     }
@@ -1265,18 +1309,151 @@ class OkHttpDirectAiClient(
             "openrouter" to "OpenRouter",
         )
 
+        internal fun inferPreferredCountryCode(
+            locationQuery: String,
+            approxLat: Double?,
+            approxLon: Double?,
+            localeCountry: String = java.util.Locale.getDefault().country,
+            timeZoneId: String = java.util.TimeZone.getDefault().id,
+            explicitCountryOverride: String? = null,
+        ): String? {
+            val lower = locationQuery.lowercase().trim()
+            if (Regex(",\\s*wa$").containsMatchIn(lower)) {
+                val cleanedOverride = explicitCountryOverride?.trim()?.uppercase()
+                if (cleanedOverride == "AU" || cleanedOverride == "US") return cleanedOverride
+                return null
+            }
+            val explicitPatterns = listOf(
+                Regex("(?:,\\s*|\\b)(?:uk|united kingdom|england|scotland|wales|northern ireland)$") to "GB",
+                Regex(",\\s*gb$") to "GB",
+                Regex("(?:,\\s*|\\b)(?:us|usa|united states)$") to "US",
+                Regex(",\\s*(?:pa|ma|nc|tx|ny|fl|va|oh|il|ga|nj|mi|az|mn|tn|md|ut|nv|wi|co|al|ms|ky|la|sc|ct|mo|ia|ks|ok|nm|id|mt|wy|nd|sd|ne|ar|vt|nh|ri|ak|hi|dc|or|me)$") to "US",
+                Regex("(?:,\\s*|\\b)france$") to "FR",
+                Regex(",\\s*fr$") to "FR",
+                Regex("(?:,\\s*|\\b)spain$") to "ES",
+                Regex(",\\s*es$") to "ES",
+                Regex("(?:,\\s*|\\b)germany$") to "DE",
+                Regex(",\\s*de$") to "DE",
+                Regex("(?:,\\s*|\\b)italy$") to "IT",
+                Regex(",\\s*it$") to "IT",
+                Regex("(?:,\\s*|\\b)ireland$") to "IE",
+                Regex(",\\s*ie$") to "IE",
+                Regex("(?:,\\s*|\\b)canada$") to "CA",
+                Regex(",\\s*(?:on|bc|qc|ab|mb|sk|ns|nb)$") to "CA",
+                Regex("(?:,\\s*|\\b)australia$") to "AU",
+                Regex(",\\s*(?:au|nsw|vic|qld|tas|act|nt)$") to "AU",
+                Regex("(?:,\\s*|\\b)new zealand$") to "NZ",
+                Regex(",\\s*nz$") to "NZ",
+            )
+            for ((pattern, code) in explicitPatterns) {
+                if (pattern.containsMatchIn(lower)) return code
+            }
+            val cleanedOverride = explicitCountryOverride?.trim()?.uppercase()
+            if (cleanedOverride != null && cleanedOverride.length == 2 && cleanedOverride.all { it in 'A'..'Z' }) {
+                return cleanedOverride
+            }
+            if (approxLat != null && approxLon != null &&
+                approxLat in 49.8..60.9 && approxLon in -8.7..1.8
+            ) {
+                return "GB"
+            }
+            if (localeCountry.equals("GB", ignoreCase = true) || timeZoneId == "Europe/London") {
+                return "GB"
+            }
+            return localeCountry.takeIf { it.length == 2 }?.uppercase()
+        }
+
+        private val UK_WEATHER_FALLBACKS = mapOf(
+            "northumberland" to ("Alnwick" to "Northumberland, United Kingdom"),
+            "county durham" to ("Durham" to "County Durham, United Kingdom"),
+            "lake district" to ("Keswick" to "Lake District, United Kingdom"),
+            "cornwall" to ("Truro" to "Cornwall, United Kingdom"),
+            "cotswolds" to ("Cirencester" to "Cotswolds, United Kingdom"),
+            "yorkshire dales" to ("Skipton" to "Yorkshire Dales, United Kingdom"),
+            "north york moors" to ("Pickering" to "North York Moors, United Kingdom"),
+            "peak district" to ("Bakewell" to "Peak District, United Kingdom"),
+            "snowdonia" to ("Betws-y-Coed" to "Snowdonia, United Kingdom"),
+            "gibside" to ("Rowlands Gill" to "Gibside, United Kingdom"),
+            "cragside" to ("Rothbury" to "Cragside, United Kingdom"),
+            "beamish" to ("Stanley" to "Beamish, United Kingdom"),
+        )
+
+        internal fun resolveUkWeatherFallback(
+            query: String,
+            preferredCountryCode: String?,
+        ): Pair<String, String>? {
+            if (preferredCountryCode != "GB") return null
+            val norm = query.lowercase()
+                .replace(Regex(",\\s*(?:uk|united kingdom|england|scotland|wales)$"), "")
+                .replace(Regex("[^a-z0-9\\s]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return UK_WEATHER_FALLBACKS[norm]
+        }
+
+        internal fun filterByAmbiguousStateQualifier(
+            locationQuery: String,
+            results: List<JsonObject>,
+        ): List<JsonObject> {
+            if (results.isEmpty()) return results
+            if (!Regex(",\\s*wa$", RegexOption.IGNORE_CASE).containsMatchIn(locationQuery.trim())) {
+                return results
+            }
+            val matched = results.filter { item ->
+                val cc = item["country_code"]?.jsonPrimitive?.contentOrNull?.uppercase()
+                val admin1 = item["admin1"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                (cc == "AU" && admin1.contains("western australia")) ||
+                    (cc == "US" && admin1.contains("washington"))
+            }
+            return matched.ifEmpty { results }
+        }
+
+        internal fun selectBestGeocodeResult(
+            results: List<JsonObject>,
+            preferredCountryCode: String?,
+            approxLat: Double?,
+            approxLon: Double?,
+        ): JsonObject? {
+            if (results.isEmpty()) return null
+            fun distSq(item: JsonObject): Double {
+                val lat = item["latitude"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: return Double.MAX_VALUE
+                val lon = item["longitude"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: return Double.MAX_VALUE
+                val refLat = approxLat ?: return Double.MAX_VALUE
+                val refLon = approxLon ?: return Double.MAX_VALUE
+                val dLat = lat - refLat
+                val dLon = lon - refLon
+                return dLat * dLat + dLon * dLon
+            }
+            fun population(item: JsonObject): Long =
+                item["population"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
+            return results.sortedWith(
+                compareByDescending<JsonObject> { item ->
+                    preferredCountryCode != null &&
+                        item["country_code"]?.jsonPrimitive?.contentOrNull
+                            .equals(preferredCountryCode, ignoreCase = true)
+                }.thenBy { item -> distSq(item) }
+                    .thenByDescending { item -> population(item) },
+            ).firstOrNull()
+        }
+
         internal fun buildGeocodeCandidates(rawLocation: String): List<String> {
             val clean = rawLocation.trim()
             if (clean.isEmpty()) return emptyList()
             val out = LinkedHashSet<String>()
             out.add(clean)
             val segments = clean.split(',').map { it.trim() }.filter { it.length >= 2 }
+            val ignoredRegionTokens = setOf(
+                "uk", "gb", "united kingdom", "england", "scotland", "wales", "northern ireland",
+                "usa", "us", "united states", "canada", "australia", "new zealand",
+                "france", "spain", "germany", "italy", "ireland",
+            )
             if (segments.size >= 2) {
-                // Try "Place, Town" without trailing country, then primary place, then town/region.
+                // Try "Place, Town" without trailing country, then primary place, then non-region town/county.
                 out.add(segments.take(2).joinToString(", "))
-                segments.forEach { seg ->
+                segments.forEachIndexed { idx, seg ->
                     val lower = seg.lowercase()
-                    if (lower !in setOf("uk", "united kingdom", "england", "scotland", "wales", "usa", "us")) {
+                    val isTrailingShortCode = idx > 0 && seg.length <= 3 && seg.all { it.isLetter() }
+                    if (lower !in ignoredRegionTokens && !isTrailingShortCode) {
                         out.add(seg)
                     }
                 }

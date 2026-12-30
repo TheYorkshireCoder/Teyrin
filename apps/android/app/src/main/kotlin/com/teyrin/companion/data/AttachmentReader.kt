@@ -208,12 +208,16 @@ suspend fun readAttachmentFromUri(
             val mb = maxAttachmentBytes / (1024 * 1024)
             "File is larger than the $mb MB upload limit."
         }
+        val persistableUri = uri.toString().takeIf {
+            uri.scheme == "content" && !uri.authority.orEmpty().endsWith(".fileprovider")
+        }
         PendingAttachment(
             localId = "att_${UUID.randomUUID()}",
             fileName = finalName,
             mimeType = finalMime,
             sizeBytes = finalBytes.size.toLong(),
             dataBase64 = Base64.encodeToString(finalBytes, Base64.NO_WRAP),
+            sourceUri = persistableUri,
         )
     }
 }

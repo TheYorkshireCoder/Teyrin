@@ -14,12 +14,12 @@ import type {
   SplitPaneDrawerState,
 } from "../store/chat-store";
 import {
-  DATE_LOCALE,
   citationTitleLabel,
   errorMessage,
   formatBytes,
   stripAnsi,
 } from "../types/app";
+import { formatRegionalDateTime } from "../utils/regional";
 import { formatArtifactDisplayFilename } from "../utils/artifact-filename";
 import { ArtifactPreviewPane } from "./ArtifactPreviewPane";
 import { CodeDiffViewer } from "./CodeDiffViewer";
@@ -1060,7 +1060,7 @@ function WorkspaceChecks({
           <h3>
             {index === 0
               ? "Latest checks"
-              : new Date(message.createdAt).toLocaleString(DATE_LOCALE)}
+              : formatRegionalDateTime(new Date(message.createdAt))}
           </h3>
           {message.verificationReason && (
             <p className="muted">{message.verificationReason}</p>

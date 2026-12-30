@@ -2987,7 +2987,7 @@ export function rtRestoredCitations(
     userEventDigest: run.userEventDigest,
     userEventId: run.userEventId,
   };
-  let receiptSources: readonly PublicEvidenceReceiptSourceV1[] = [];
+  let receiptSources: readonly PublicEvidenceReceiptSourceV1[];
   try {
     receiptSources = new ctx.state.PublicEvidenceReceiptStoreV1(
       ctx.state.localState,
@@ -3033,35 +3033,57 @@ export function rtRestoredCitations(
     }
     return locator;
   };
-  return attempt.sourceLocators.flatMap((locator) => {
+  const restored: FounderRestoredCitationV1[] = [];
+  const seenSourceIds = new Set<string>();
+  const seenLocators = new Set<string>();
+  const pushUnique = (entry: FounderRestoredCitationV1): void => {
+    const idKey = entry.sourceId?.trim() ?? "";
+    const locKey = entry.locator.trim();
+    if (idKey && seenSourceIds.has(idKey)) return;
+    if (locKey && seenLocators.has(locKey)) return;
+    if (idKey) seenSourceIds.add(idKey);
+    if (locKey) seenLocators.add(locKey);
+    restored.push(entry);
+  };
+  const isSafePublicHttpUrl = (value: string): boolean => {
+    try {
+      const parsed = new URL(value.trim());
+      return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch {
+      return false;
+    }
+  };
+  for (const locator of attempt.sourceLocators) {
     if (locator.kind === "workspace" || locator.kind === "local_file") {
       const citation = ctx.state.workspaceFileRuntime.resolveCitation(
         conversationId,
         locator,
       );
-      if (citation)
-        return [
-          {
-            classification: citation.classification,
-            locator: citation.locator,
-            sourceId: locator.sourceId,
-            title: citation.title,
-          },
-        ];
+      if (citation) {
+        pushUnique({
+          classification: citation.classification,
+          locator: citation.locator,
+          sourceId: locator.sourceId,
+          title: citation.title,
+        });
+        continue;
+      }
       // A connected service's record links to the service itself.
       const service = serviceForSourceId(locator.sourceId);
-      return service && locator.displayLocator.startsWith("https://")
-        ? [
-            {
-              classification: "confidential" as const,
-              locator: locator.displayLocator,
-              sourceId: locator.sourceId,
-              title: service,
-            },
-          ]
-        : [];
+      if (service && locator.displayLocator.startsWith("https://")) {
+        pushUnique({
+          classification: "confidential" as const,
+          locator: locator.displayLocator,
+          sourceId: locator.sourceId,
+          title: service,
+        });
+      }
+      continue;
     }
-    if (locator.kind !== "public_web") return [];
+    if (locator.kind !== "public_web") continue;
+    const metaMatch =
+      metadataBySourceId.get(locator.sourceId) ??
+      metadataByLocator.get(locator.displayLocator);
     const receiptSource = receiptSources.find(
       (source) =>
         source.locator.sourceId === locator.sourceId &&
@@ -3070,18 +3092,18 @@ export function rtRestoredCitations(
         source.locator.displayLocator === locator.displayLocator,
     );
     if (receiptSource) {
-      return [
-        {
-          classification: "public" as const,
-          locator: locator.displayLocator,
-          sourceId: locator.sourceId,
-          title: resolveWebTitle(
-            receiptSource.title,
-            locator.sourceId,
-            locator.displayLocator,
-          ),
-        },
-      ];
+      pushUnique({
+        ...(metaMatch?.claim ? { claim: metaMatch.claim } : {}),
+        classification: "public" as const,
+        locator: locator.displayLocator,
+        sourceId: locator.sourceId,
+        title: resolveWebTitle(
+          receiptSource.title,
+          locator.sourceId,
+          locator.displayLocator,
+        ),
+      });
+      continue;
     }
     const loopSource = loopSources.find(
       (source) =>
@@ -3090,24 +3112,59 @@ export function rtRestoredCitations(
         source.locator.checksum === locator.checksum &&
         source.locator.displayLocator === locator.displayLocator,
     );
-    if (loopSource)
-      return [
-        {
-          classification: loopSource.classification,
-          locator: locator.displayLocator,
-          sourceId: locator.sourceId,
-          title: resolveWebTitle(
-            undefined,
-            locator.sourceId,
-            locator.displayLocator,
-          ),
-        },
-      ];
-    return [];
-  });
+    if (loopSource) {
+      pushUnique({
+        ...(metaMatch?.claim ? { claim: metaMatch.claim } : {}),
+        classification: loopSource.classification,
+        locator: locator.displayLocator,
+        sourceId: locator.sourceId,
+        title: resolveWebTitle(
+          undefined,
+          locator.sourceId,
+          locator.displayLocator,
+        ),
+      });
+      continue;
+    }
+    // Fix 4: Marker-only or replayed public web runs still keep their saved URL, title, and claim.
+    if (
+      metaMatch &&
+      metaMatch.classification === "public" &&
+      isSafePublicHttpUrl(metaMatch.locator)
+    ) {
+      pushUnique({
+        ...(metaMatch.claim ? { claim: metaMatch.claim } : {}),
+        classification: "public" as const,
+        locator: metaMatch.locator,
+        sourceId: metaMatch.sourceId || locator.sourceId,
+        title: resolveWebTitle(
+          metaMatch.title,
+          metaMatch.sourceId || locator.sourceId,
+          metaMatch.locator,
+        ),
+      });
+    }
+  }
+  for (const meta of metadataCitations ?? []) {
+    if (
+      meta.classification !== "public" ||
+      !isSafePublicHttpUrl(meta.locator)
+    ) {
+      continue;
+    }
+    pushUnique({
+      ...(meta.claim ? { claim: meta.claim } : {}),
+      classification: "public" as const,
+      locator: meta.locator,
+      sourceId: meta.sourceId,
+      title: resolveWebTitle(meta.title, meta.sourceId, meta.locator),
+    });
+  }
+  return restored;
 }
 
 export interface CloudSyncCitationV1 {
+  readonly claim?: string;
   readonly id: string;
   readonly locator: string;
   readonly title: string;

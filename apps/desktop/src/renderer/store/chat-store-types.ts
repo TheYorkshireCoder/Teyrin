@@ -20,6 +20,7 @@ export interface RichToolStep {
 export interface RichCitation {
   readonly id?: string;
   readonly checksum?: string;
+  readonly claim?: string;
   readonly classification: string;
   readonly locator: string;
   readonly title: string;

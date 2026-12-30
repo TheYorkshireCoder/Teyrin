@@ -4,8 +4,12 @@ import type { ChangeEvent, FormEvent } from "react";
 import { CloudSyncCard } from "./CloudSyncCard";
 import { SettingRow } from "./SettingRow";
 import { Icon } from "../../components";
-import { DATE_LOCALE, errorMessage, formatBytes } from "../../types/app";
+import { errorMessage, formatBytes } from "../../types/app";
 import { SECURE_STORAGE } from "../../utils/platform-copy";
+import {
+  formatRegionalDate,
+  useRegionalPreferences,
+} from "../../utils/regional";
 
 export interface ChatHistoryPreviewResult {
   readonly conversationCount: number;
@@ -114,7 +118,7 @@ function formatDateRange(preview: ChatHistoryPreviewResult): string | null {
     if (!value) return "";
     const parsed = new Date(value);
     if (Number.isNaN(parsed.getTime())) return value;
-    return parsed.toLocaleDateString(DATE_LOCALE, {
+    return formatRegionalDate(parsed, undefined, {
       day: "numeric",
       month: "short",
       year: "numeric",
@@ -144,6 +148,7 @@ export function BackupSettingsTab({
 }: {
   readonly onOpenPlansTab?: () => void;
 } = {}) {
+  useRegionalPreferences();
   // Chat history import state
   const historyInputRef = useRef<HTMLInputElement>(null);
   const [historyFileName, setHistoryFileName] = useState<string | null>(null);
@@ -694,9 +699,7 @@ export function BackupSettingsTab({
                 <div className="backup-stat">
                   <span className="backup-stat__label">Created</span>
                   <strong className="backup-stat__value">
-                    {new Date(restoreInspect.createdAt).toLocaleDateString(
-                      DATE_LOCALE,
-                    )}
+                    {formatRegionalDate(new Date(restoreInspect.createdAt))}
                   </strong>
                 </div>
               )}

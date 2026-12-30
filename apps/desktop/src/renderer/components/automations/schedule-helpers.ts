@@ -1,4 +1,5 @@
-import { DATE_LOCALE, formatMoney } from "../../types/app";
+import { formatMoney } from "../../types/app";
+import { resolveRegionalDateLocale } from "../../utils/regional";
 
 export const DEFAULT_MAX_COST_CENTS = 25;
 export const DEFAULT_MAX_DURATION_MS = 300_000;
@@ -61,7 +62,7 @@ export function whenPhrase(
       ? "today"
       : key === dayKey(new Date(now.getTime() + 86_400_000))
         ? "tomorrow"
-        : new Intl.DateTimeFormat(DATE_LOCALE, {
+        : new Intl.DateTimeFormat(resolveRegionalDateLocale(), {
             day: "numeric",
             month: "short",
             timeZone,

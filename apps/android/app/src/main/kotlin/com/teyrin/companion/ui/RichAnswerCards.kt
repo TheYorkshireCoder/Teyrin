@@ -1,5 +1,7 @@
 package com.teyrin.companion.ui
 
+import com.teyrin.companion.data.LocalRegionalPreferences
+import com.teyrin.companion.data.RegionalFormatting
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -442,6 +444,11 @@ internal fun weatherIconFor(kind: String, rainPct: Int = 100): ImageVector =
 
 @Composable
 fun WeatherForecastCard(card: WeatherCardModel) {
+    val regionalPrefs = LocalRegionalPreferences.current
+    val effectiveUnits = RegionalFormatting.resolveEffectiveUnitSystem(
+        regionalPrefs.unitSystem,
+        regionalPrefs.regionCountry,
+    )
     val sem = LocalTeyrinColors.current
     val scheme = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
@@ -495,7 +502,7 @@ fun WeatherForecastCard(card: WeatherCardModel) {
                     modifier = Modifier.size(26.dp),
                 )
                 Text(
-                    text = card.tempRangeC,
+                    text = RegionalFormatting.formatTempRange(card.tempRangeC, effectiveUnits),
                     style = type.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = scheme.onSurface,
                 )
@@ -510,7 +517,7 @@ fun WeatherForecastCard(card: WeatherCardModel) {
             )
             card.windSummary?.let { wind ->
                 Text(
-                    text = wind,
+                    text = RegionalFormatting.formatWindSummary(wind, effectiveUnits),
                     style = type.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
@@ -547,7 +554,7 @@ fun WeatherForecastCard(card: WeatherCardModel) {
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = "${slot.tempC}°",
+                        text = RegionalFormatting.formatTempValue(slot.tempC, effectiveUnits),
                         style = type.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = scheme.onSurface,
                     )

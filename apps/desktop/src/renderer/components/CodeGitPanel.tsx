@@ -1,4 +1,8 @@
-import { DATE_LOCALE } from "../types/app";
+import {
+  formatRegionalDateTime,
+  formatRegionalTime,
+  useRegionalPreferences,
+} from "../utils/regional";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 
@@ -38,6 +42,7 @@ export function CodeGitPanel({
   onUndoCheckpoint,
   workspace,
 }: CodeGitPanelProps) {
+  useRegionalPreferences();
   const [newBranch, setNewBranch] = useState("");
   const [commitMessage, setCommitMessage] = useState("");
   const [commitBranch, setCommitBranch] = useState("");
@@ -257,7 +262,7 @@ export function CodeGitPanel({
                   </div>
                   <span className="muted code-meta-small">
                     {entry.author} ·{" "}
-                    {new Date(entry.date).toLocaleString(DATE_LOCALE)}
+                    {formatRegionalDateTime(new Date(entry.date))}
                   </span>
                 </div>
               </li>
@@ -293,7 +298,7 @@ export function CodeGitPanel({
                       )}
                     </div>
                     <time className="muted code-meta-small" dateTime={cp.at}>
-                      {new Date(cp.at).toLocaleTimeString(DATE_LOCALE)}
+                      {formatRegionalTime(new Date(cp.at))}
                     </time>
                   </div>
                   <button

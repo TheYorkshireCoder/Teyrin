@@ -37,7 +37,7 @@ export const PLANS: Readonly<Record<PlanIdV1, PlanV1>> = {
     maxSeats: 1,
     name: "Cloud Sync",
     summary:
-      "End-to-end encrypted multi-computer sync, 30-day automatic daily backups (30 daily + 5 manual) and multi-PC phone link on up to three computers, plus the included free model (up to 40 requests or $0.05/UTC day).",
+      "End-to-end encrypted multi-computer sync, 30-day automatic daily backups (30 daily + 5 manual) and multi-PC phone link on up to three computers, plus the included free model (fair-use daily limit).",
   },
   professional: {
     computersPerSeat: 3,
@@ -45,7 +45,7 @@ export const PLANS: Readonly<Record<PlanIdV1, PlanV1>> = {
     maxSeats: 1,
     name: "Plus",
     summary:
-      "AI models included each month plus encrypted Cloud Sync, 30-day automatic daily backups and the included free overflow model (up to 40 requests or $0.05/UTC day), for one person on up to three computers.",
+      "AI models included each month plus encrypted Cloud Sync, 30-day automatic daily backups and the included free overflow model (fair-use daily limit), for one person on up to three computers.",
   },
   pro: {
     computersPerSeat: 5,
@@ -53,7 +53,7 @@ export const PLANS: Readonly<Record<PlanIdV1, PlanV1>> = {
     maxSeats: 1,
     name: "Pro",
     summary:
-      "More than three times the monthly AI allowance on up to five computers, plus encrypted Cloud Sync, 365-day backups (30 daily + 12 monthly + 10 manual) and the included free overflow model (up to 40 requests or $0.05/UTC day).",
+      "More than three times the monthly AI allowance on up to five computers, plus encrypted Cloud Sync, 365-day backups (30 daily + 12 monthly + 10 manual) and the included free overflow model (fair-use daily limit).",
   },
   business: {
     computersPerSeat: 3,
@@ -61,7 +61,7 @@ export const PLANS: Readonly<Record<PlanIdV1, PlanV1>> = {
     maxSeats: 500,
     name: "Business",
     summary:
-      "AI models included each month plus encrypted Cloud Sync, 365-day backups (30 daily + 12 monthly + 10 manual) and the included free overflow model (up to 40 requests or $0.05/UTC day), billed per seat on one invoice.",
+      "AI models included each month plus encrypted Cloud Sync, 365-day backups (30 daily + 12 monthly + 10 manual) and the included free overflow model (fair-use daily limit), billed per seat on one invoice.",
   },
 };
 

@@ -37,6 +37,7 @@ import {
   formatUsd,
   needsModelSetup,
 } from "../types/app";
+import { formatMarkdownWithCitationsForExport } from "../markdown/parser";
 import { THIS_COMPUTER } from "../utils/platform-copy";
 import type { ChatMode } from "./Composer";
 import {
@@ -511,6 +512,7 @@ export function hasCodeReviewFindings(content: string): boolean {
 const FIX_ALL_FINDINGS_PROMPT =
   "Fix all findings listed above in priority order (P0 first, then P1 and P2), then run the relevant typecheck and tests to verify every fix.";
 
+import type { ResolvedCurrencyCode } from "../utils/regional";
 export interface MessageItemProps {
   readonly message: RichChatMessage;
   readonly showWorkingStatus?: boolean;
@@ -546,7 +548,7 @@ export interface MessageItemProps {
   readonly onOpenArtifact?: (artifact: InteractiveArtifactPayload) => void;
   readonly onApprovePlan?: (planSummary: string) => void;
   readonly onBranchFromMessage?: (messageId: string) => void;
-  readonly currencyDisplay?: "GBP" | "USD";
+  readonly currencyDisplay?: ResolvedCurrencyCode;
   readonly googleWorkspaceProtected?: boolean;
   readonly onNewChat?: () => void;
   readonly onOpenMissionControl?: () => void;
@@ -1181,10 +1183,14 @@ export const MessageItem = memo(function MessageItem({
   }, [message.citations]);
 
   function handleCopy() {
+    const exportedText = formatMarkdownWithCitationsForExport(
+      message.content,
+      message.citations,
+    );
     if (onCopyText) {
-      onCopyText(message.content);
+      onCopyText(exportedText);
     } else if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(message.content);
+      void navigator.clipboard.writeText(exportedText);
     }
     setCopied(true);
     globalThis.setTimeout(() => setCopied(false), 1500);

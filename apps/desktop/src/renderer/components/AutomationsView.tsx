@@ -4,6 +4,7 @@ import "../styles/pages.css";
 
 import { Icon } from "../components";
 import { errorMessage, formatMoney } from "../types/app";
+import { useRegionalPreferences } from "../utils/regional";
 import {
   classifyScheduleBlocker,
   weeklyDaysLabel,
@@ -50,6 +51,7 @@ export function AutomationsView({
   onOpenBriefingInChat,
   onOpenConversation,
 }: AutomationsViewProps) {
+  useRegionalPreferences();
   const [schedules, setSchedules] = useState<
     readonly ScheduledTaskView[] | null
   >(null);
@@ -432,6 +434,25 @@ export function AutomationsView({
                 const healthySources = briefing.coverage.filter(
                   (entry) => !warningSources.includes(entry),
                 );
+                const activeConnectedHealthySources = healthySources.filter(
+                  (entry) =>
+                    entry.source !== "specialists" &&
+                    (entry.status === "fresh" || entry.status === "ok"),
+                );
+                const isQuietCard =
+                  warningSources.length === 0 &&
+                  (!briefing.sections || briefing.sections.length === 0) &&
+                  briefing.priorities.length === 0 &&
+                  visibleBriefingProposals.length === 0;
+                const displayHealthySources = isQuietCard
+                  ? activeConnectedHealthySources
+                  : healthySources;
+                if (
+                  warningSources.length === 0 &&
+                  displayHealthySources.length === 0
+                ) {
+                  return null;
+                }
                 return (
                   <div
                     className="briefing__coverage"
@@ -476,11 +497,11 @@ export function AutomationsView({
                         </button>
                       </div>
                     )}
-                    {healthySources.length > 0 && (
+                    {displayHealthySources.length > 0 && (
                       <details className="muted">
                         <summary>Source status</summary>
                         <p>
-                          {healthySources
+                          {displayHealthySources
                             .map(
                               (entry) =>
                                 `${entry.source.charAt(0).toUpperCase()}${entry.source.slice(1)}: ${entry.status.replace(/_/g, " ")}${entry.detail ? ` (${entry.detail})` : ""}`,

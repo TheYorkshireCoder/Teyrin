@@ -100,6 +100,122 @@ export const DEFAULT_WORKFORCE_POLICY_V1: WorkforcePolicyV1 = {
   currencyDisplay: "USD",
 };
 
+export type UnitSystemV1 = "auto" | "metric" | "uk" | "us";
+export type RegionalCurrencyDisplayV1 =
+  "AUD" | "AUTO" | "CAD" | "EUR" | "GBP" | "USD";
+export type RegionalDateFormatV1 = "auto" | "dmy" | "iso" | "mdy";
+
+export interface RegionalPreferencesV1 {
+  readonly schemaVersion: 1;
+  readonly unitSystem: UnitSystemV1;
+  readonly regionCountry: string;
+  readonly currencyDisplay: RegionalCurrencyDisplayV1;
+  readonly dateFormat: RegionalDateFormatV1;
+  readonly updatedAt?: string;
+}
+
+export const DEFAULT_REGIONAL_PREFERENCES_V1: RegionalPreferencesV1 = {
+  schemaVersion: 1,
+  unitSystem: "auto",
+  regionCountry: "AUTO",
+  currencyDisplay: "AUTO",
+  dateFormat: "auto",
+};
+
+const REGIONAL_PREFERENCES_RESOURCE = "regional-preferences-v1";
+const ALLOWED_UNIT_SYSTEMS = new Set<UnitSystemV1>([
+  "auto",
+  "uk",
+  "metric",
+  "us",
+]);
+const ALLOWED_REGIONAL_CURRENCIES = new Set<RegionalCurrencyDisplayV1>([
+  "AUTO",
+  "GBP",
+  "USD",
+  "EUR",
+  "AUD",
+  "CAD",
+]);
+const ALLOWED_DATE_FORMATS = new Set<RegionalDateFormatV1>([
+  "auto",
+  "dmy",
+  "mdy",
+  "iso",
+]);
+
+export function normalizeRegionalPreferencesV1(
+  input: unknown,
+  base: RegionalPreferencesV1 = DEFAULT_REGIONAL_PREFERENCES_V1,
+): RegionalPreferencesV1 {
+  const rawUpdatedAt = base.updatedAt;
+  const baseUpdatedAt =
+    typeof rawUpdatedAt === "string" &&
+    rawUpdatedAt.trim().length > 0 &&
+    Number.isFinite(Date.parse(rawUpdatedAt))
+      ? rawUpdatedAt.trim()
+      : undefined;
+  const safeBase: RegionalPreferencesV1 = {
+    schemaVersion: 1,
+    unitSystem: ALLOWED_UNIT_SYSTEMS.has(base.unitSystem)
+      ? base.unitSystem
+      : "auto",
+    regionCountry:
+      base.regionCountry === "AUTO" || /^[A-Z]{2}$/u.test(base.regionCountry)
+        ? base.regionCountry
+        : "AUTO",
+    currencyDisplay: ALLOWED_REGIONAL_CURRENCIES.has(base.currencyDisplay)
+      ? base.currencyDisplay
+      : "AUTO",
+    dateFormat: ALLOWED_DATE_FORMATS.has(base.dateFormat)
+      ? base.dateFormat
+      : "auto",
+    ...(baseUpdatedAt ? { updatedAt: baseUpdatedAt } : {}),
+  };
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return safeBase;
+  }
+  const record = input as Record<string, unknown>;
+  const rawUnit = record["unitSystem"];
+  const rawCountry = record["regionCountry"];
+  const normalizedCountry =
+    typeof rawCountry === "string" ? rawCountry.trim().toUpperCase() : "";
+  const rawCurrency = record["currencyDisplay"];
+  const normalizedCurrency =
+    typeof rawCurrency === "string" ? rawCurrency.trim().toUpperCase() : "";
+  const rawDateFormat = record["dateFormat"];
+  const rawPatchUpdatedAt = record["updatedAt"];
+  const updatedAt =
+    typeof rawPatchUpdatedAt === "string" &&
+    rawPatchUpdatedAt.trim().length > 0 &&
+    Number.isFinite(Date.parse(rawPatchUpdatedAt))
+      ? rawPatchUpdatedAt.trim()
+      : safeBase.updatedAt;
+  return {
+    schemaVersion: 1,
+    unitSystem:
+      typeof rawUnit === "string" &&
+      ALLOWED_UNIT_SYSTEMS.has(rawUnit as UnitSystemV1)
+        ? (rawUnit as UnitSystemV1)
+        : safeBase.unitSystem,
+    regionCountry:
+      normalizedCountry === "AUTO" || /^[A-Z]{2}$/u.test(normalizedCountry)
+        ? normalizedCountry
+        : safeBase.regionCountry,
+    currencyDisplay: ALLOWED_REGIONAL_CURRENCIES.has(
+      normalizedCurrency as RegionalCurrencyDisplayV1,
+    )
+      ? (normalizedCurrency as RegionalCurrencyDisplayV1)
+      : safeBase.currencyDisplay,
+    dateFormat:
+      typeof rawDateFormat === "string" &&
+      ALLOWED_DATE_FORMATS.has(rawDateFormat as RegionalDateFormatV1)
+        ? (rawDateFormat as RegionalDateFormatV1)
+        : safeBase.dateFormat,
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
 const WORKFORCE_POLICY_RESOURCE = "workforce-policy-v1";
 const PERSISTENT_AGENTS_RESOURCE = "persistent-agents-v1";
 const PERSISTENT_AGENT_MEMORIES_RESOURCE = "persistent-agent-memories-v1";
@@ -495,6 +611,7 @@ export interface PersistedRunRouteV1 {
 }
 
 export interface PersistedCitationV1 {
+  readonly claim?: string;
   readonly classification: string;
   readonly locator: string;
   readonly sourceId: string;
@@ -3361,6 +3478,43 @@ export class FounderStateRepository {
     return next;
   }
 
+  public loadRegionalPreferences(): RegionalPreferencesV1 {
+    const value = this.#loadSetting<Record<string, unknown>>(
+      REGIONAL_PREFERENCES_RESOURCE,
+    );
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return DEFAULT_REGIONAL_PREFERENCES_V1;
+    }
+    return normalizeRegionalPreferencesV1(
+      value,
+      DEFAULT_REGIONAL_PREFERENCES_V1,
+    );
+  }
+
+  public saveRegionalPreferences(
+    patch:
+      | Partial<Omit<RegionalPreferencesV1, "schemaVersion">>
+      | RegionalPreferencesV1,
+  ): RegionalPreferencesV1 {
+    const current = this.loadRegionalPreferences();
+    const rawUpdatedAt = (patch as { readonly updatedAt?: unknown }).updatedAt;
+    const explicitUpdatedAt =
+      typeof rawUpdatedAt === "string" &&
+      rawUpdatedAt.trim().length > 0 &&
+      Number.isFinite(Date.parse(rawUpdatedAt))
+        ? rawUpdatedAt.trim()
+        : undefined;
+    const next = normalizeRegionalPreferencesV1(
+      {
+        ...patch,
+        updatedAt: explicitUpdatedAt ?? new Date().toISOString(),
+      },
+      current,
+    );
+    this.#saveSetting(REGIONAL_PREFERENCES_RESOURCE, next);
+    return next;
+  }
+
   public loadPersistentAgents(): readonly PersistentAgentProfileView[] {
     const value = this.#loadSetting<Record<string, unknown>>(
       PERSISTENT_AGENTS_RESOURCE,
@@ -5141,8 +5295,25 @@ function normalisePersistedCitation(
     typeof record["classification"] === "string"
       ? record["classification"].trim().slice(0, 32)
       : "public";
+  const claim =
+    typeof record["claim"] === "string"
+      ? Array.from(record["claim"], (ch) => {
+          const code = ch.codePointAt(0) ?? 0;
+          return code <= 31 || code === 127 ? " " : ch;
+        })
+          .join("")
+          .replace(/\s+/gu, " ")
+          .trim()
+          .slice(0, 240)
+      : "";
   if (!sourceId || !locator || !title) return undefined;
-  return { classification, locator, sourceId, title };
+  return {
+    ...(claim ? { claim } : {}),
+    classification,
+    locator,
+    sourceId,
+    title,
+  };
 }
 
 function normalisePersistedRunRoute(

@@ -128,16 +128,74 @@ object MobileDocumentExporter {
             .take(48)
             .ifBlank { "teyrin-document" }
 
-    fun exportMarkdownBytes(markdown: String): ByteArray =
-        stripRichCardFences(markdown).toByteArray(StandardCharsets.UTF_8)
+    private fun hasUsableLocator(citation: CitationDto): Boolean {
+        val loc = citation.locator.trim()
+        return loc.startsWith("https://", ignoreCase = true) ||
+            loc.startsWith("http://", ignoreCase = true) ||
+            loc.startsWith("workspace-file://", ignoreCase = true) ||
+            loc.startsWith("teyrin-service://", ignoreCase = true)
+    }
+
+    /**
+     * Resolves verified `[[cite:...]]` markers to `[1]`, `[2]`, ... linked to a
+     * `Sources` section carrying title, URL, and optional claim, while labelling
+     * markers with missing/unusable URLs clearly as `[unverified]`.
+     */
+    fun formatWithCitations(
+        markdown: String,
+        citations: List<CitationDto> = emptyList(),
+    ): String {
+        val stripped = stripRichCardFences(markdown)
+        val usable = citations.filter(::hasUsableLocator)
+            .distinctBy { it.locator.trim().ifEmpty { it.id } }
+        if (usable.isEmpty() && !CITE_MARKER_REGEX.containsMatchIn(stripped)) {
+            return stripped
+        }
+        val indexById = LinkedHashMap<String, Int>()
+        usable.forEachIndexed { idx, cite ->
+            val num = idx + 1
+            if (cite.id.isNotBlank()) indexById[cite.id.trim()] = num
+            indexById["cite-$num"] = num
+            indexById[num.toString()] = num
+        }
+        val replaced = CITE_MARKER_REGEX.replace(stripped) { match ->
+            val rawId = match.value.removePrefix("[[cite:").removeSuffix("]]").trim()
+            val num = indexById[rawId]
+            if (num != null) "[$num]" else "[unverified]"
+        }
+        if (usable.isEmpty()) return replaced
+        val sourcesSection = buildString {
+            append("\n\n### Sources\n")
+            usable.forEachIndexed { idx, cite ->
+                val num = idx + 1
+                val cleanTitle = cite.title.trim().ifBlank { cite.locator.trim() }
+                append("[$num] $cleanTitle — ${cite.locator.trim()}\n")
+                val claim = cite.claim?.trim().orEmpty()
+                if (claim.isNotEmpty()) {
+                    append("> $claim\n")
+                }
+            }
+        }.trimEnd()
+        return replaced.trimEnd() + sourcesSection
+    }
+
+    fun exportMarkdownBytes(
+        markdown: String,
+        citations: List<CitationDto> = emptyList(),
+    ): ByteArray =
+        formatWithCitations(markdown, citations).toByteArray(StandardCharsets.UTF_8)
 
     /**
      * Pure-Kotlin OOXML (.docx) ZIP builder creating a standards-compliant Word document
      * with `[Content_Types].xml`, `_rels/.rels`, `word/_rels/document.xml.rels`,
      * `word/styles.xml`, and `word/document.xml` (headings, paragraphs, bullets, tables, code).
      */
-    fun exportDocxBytes(markdown: String, title: String = "Teyrin Document"): ByteArray {
-        val cleaned = stripRichCardFences(markdown).replace(CITE_MARKER_REGEX, "")
+    fun exportDocxBytes(
+        markdown: String,
+        title: String = "Teyrin Document",
+        citations: List<CitationDto> = emptyList(),
+    ): ByteArray {
+        val cleaned = formatWithCitations(markdown, citations)
         val blocks = parseMarkdownBlocks(cleaned)
 
         val contentTypesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -401,8 +459,13 @@ $bodyXml
      * falling back cleanly to a standards-compliant pure-Kotlin `%PDF-1.4` byte generator
      * in stubbed JVM unit test environments where `PdfDocument` has no native backend.
      */
-    fun exportPdfBytes(markdown: String, title: String = "Teyrin Document"): ByteArray {
-        val pages = paginateDocumentForPdf(markdown, title)
+    fun exportPdfBytes(
+        markdown: String,
+        title: String = "Teyrin Document",
+        citations: List<CitationDto> = emptyList(),
+    ): ByteArray {
+        val withCitations = formatWithCitations(markdown, citations)
+        val pages = paginateDocumentForPdf(withCitations, title)
         val androidPdfBytes = runCatching { renderWithAndroidPdfDocument(pages) }.getOrNull()
         if (androidPdfBytes != null && androidPdfBytes.size > 16) {
             return androidPdfBytes

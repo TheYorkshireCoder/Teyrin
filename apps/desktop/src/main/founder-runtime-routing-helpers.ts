@@ -1587,7 +1587,9 @@ export function fitModelRequestToPromptTokenLimit(
     message.id.startsWith("project_instructions_") ||
     message.id.startsWith("project_rules") ||
     message.id.startsWith("project_decisions") ||
-    message.id.startsWith("workspace_review_");
+    message.id.startsWith("workspace_review_") ||
+    message.id.startsWith("prefetched_") ||
+    message.id.startsWith("clarify_venue_");
 
   // 1. Compact verbose tool descriptions & JSON schema descriptions first
   //    (lossless: preserves all tools, memories, and owner instructions).

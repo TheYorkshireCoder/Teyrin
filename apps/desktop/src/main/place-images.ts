@@ -196,6 +196,8 @@ const DIRECT_PROMPT_BOUNDARY_WORDS = new Set([
   "around",
   "at",
   "best",
+  "behind",
+  "beside",
   "by",
   "cheap",
   "clean",
@@ -239,6 +241,8 @@ const DIRECT_PROMPT_BOUNDARY_WORDS = new Set([
   "our",
   "out",
   "outdoor",
+  "outside",
+  "opposite",
   "pebble",
   "plan",
   "planning",
@@ -552,14 +556,14 @@ const GALLERY_SURNAME_LIKE_PLACE_NOUNS = new Set([
 function stripLeadingSocialPrepositionInGalleryPhrase(raw: string): string {
   let out = raw.trim();
   const socialMatch =
-    /^(?:(?:thinking\s+(?:of|about)\s+)?(?:visiting|meeting(?:\s+up\s+with)?|seeing|catching\s+up\s+with|staying\s+with|going\s+with|with)\s+)?[a-zA-Z][a-zA-Z'&-]{1,25}(?:\s+(?:and|&)?\s*[a-zA-Z][a-zA-Z'&-]{1,25}){0,2}\s+\b(?:at|near|by|to)\s+(?:the\s+|a\s+|an\s+)?(.+)$/iu.exec(
+    /^(?:(?:thinking\s+(?:of|about)\s+)?(?:visiting|meeting(?:\s+up\s+with)?|seeing|catching\s+up\s+with|staying\s+with|going\s+with|with)\s+)?[a-zA-Z][a-zA-Z'&-]{1,60}(?:\s+(?:and|&)?\s*[a-zA-Z][a-zA-Z'&-]{1,60}){0,5}\s+\b(?:outside|behind|opposite|beside|inside|past|next\s+to|in\s+front\s+of|across\s+from|from|at|near|by|to)\s+(?:the\s+|a\s+|an\s+)?(.+)$/iu.exec(
       out,
     );
   if (socialMatch?.[1] && !/^pets\s+at\s+home\b/iu.test(out)) {
     out = socialMatch[1].trim();
   }
   const socialInOnArticleMatch =
-    /^(?:(?:thinking\s+(?:of|about)\s+)?(?:visiting|meeting(?:\s+up\s+with)?|seeing|catching\s+up\s+with|staying\s+with|going\s+with|with)\s+)?[a-zA-Z][a-zA-Z'&-]{1,25}(?:\s+[a-zA-Z][a-zA-Z'&-]{1,25})?\s+\b(?:in|on)\s+(?:the\s+|a\s+|an\s+)(.+)$/iu.exec(
+    /^(?:(?:thinking\s+(?:of|about)\s+)?(?:visiting|meeting(?:\s+up\s+with)?|seeing|catching\s+up\s+with|staying\s+with|going\s+with|with)\s+)?[a-zA-Z][a-zA-Z'&-]{1,60}(?:\s+[a-zA-Z][a-zA-Z'&-]{1,60}){0,5}\s+\b(?:in|on)\s+(?:the\s+|a\s+|an\s+)(.+)$/iu.exec(
       out,
     );
   if (socialInOnArticleMatch?.[1]) {
@@ -567,6 +571,12 @@ function stripLeadingSocialPrepositionInGalleryPhrase(raw: string): string {
   }
   return out;
 }
+
+const GALLERY_SPATIAL_PERSON_PREP_RE =
+  /\b(?:outside|behind|opposite|beside|inside|next\s+to|in\s+front\s+of|across\s+from|from)\s+(?:the\s+|a\s+|an\s+)?(?:shops?|stores?|supermarkets?|coffee\s+shops?|caf[eé]s?|pubs?|inns?|baker(?:y|ies)|restaurants?|bars?|tescos?|sainsbury'?s|greggs|boots|costa|aldi|lidl|asda|morrison'?s|mcdonald'?s|waitrose|kfc|subway|pret|starbucks)\b/iu;
+
+const GALLERY_RETAIL_CHAIN_RE =
+  /(?:^|[^a-z0-9])(?:sainsbury'?s|mcdonald'?s|morrison'?s|waterstone'?s|nando'?s|domino'?s|wetherspoon'?s|tescos?|asda|aldi|lidl|waitrose|marks\s*(?:&|and)\s*spencer'?s?|m&s|co-?op|iceland|costco|b&q|screwfix|wickes|homebase|ikea|argos|currys|halfords|boots|superdrug|specsavers|wh\s*smith|primark|tk\s+maxx|john\s+lewis|dunelm|b&m|home\s+bargains|greggs|costa|starbucks|caff[eè]\s+nero|pret|kfc|burger\s+king|subway|five\s+guys|pizza\s+express|pizza\s+hut|wagamama|premier\s+inn|travelodge)(?=$|[^a-z0-9])/iu;
 
 function isLikelyPersonNamedGalleryPhrase(candidate: string): boolean {
   const normalized = candidate
@@ -609,6 +619,8 @@ function isSafeCandidatePhrase(candidate: string): boolean {
   if (PERSONAL_RELATION_SUBJECT_RE.test(trimmed)) return false;
   if (hasPrivateHouseMention(trimmed)) return false;
   if (SENSITIVE_PRIVATE_TOPIC_RE.test(trimmed)) return false;
+  if (GALLERY_SPATIAL_PERSON_PREP_RE.test(trimmed)) return false;
+  if (GALLERY_RETAIL_CHAIN_RE.test(trimmed)) return false;
   if (isLikelyPersonNamedGalleryPhrase(trimmed)) return false;
   return true;
 }
@@ -864,7 +876,8 @@ export function extractPlaceGallerySubjectV1(input: {
   if (trimmedPrompt.length < 3 || trimmedPrompt.length > 320) return undefined;
   if (
     SENSITIVE_PRIVATE_TOPIC_RE.test(trimmedPrompt) ||
-    PRIVATE_ADDRESS_OR_POSTCODE_RE.test(trimmedPrompt)
+    PRIVATE_ADDRESS_OR_POSTCODE_RE.test(trimmedPrompt) ||
+    GALLERY_SPATIAL_PERSON_PREP_RE.test(trimmedPrompt)
   ) {
     return undefined;
   }

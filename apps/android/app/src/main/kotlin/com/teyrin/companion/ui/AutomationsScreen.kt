@@ -1332,21 +1332,55 @@ internal fun humanizePluralTokens(text: String): String {
         }
 }
 
+private val PLACEHOLDER_BRIEFING_ITEM_REGEX = Regex(
+    """^(?:[-*•·]\s*)?(?:""" +
+        """no\s+(?:active|pending)\s+(?:projects?|specialists?|runs?|tasks?|items?|commitments?|proposals?|approvals?|actions?)(?:\s+(?:today|right\s+now|at\s+the\s+moment|due|scheduled|waiting|tracked|found|awaiting\s+(?:review|approval|your\s+approval)))?\.?$|""" +
+        """no\s+commitments?(?:\s+(?:today|right\s+now|at\s+the\s+moment|due|due\s+today|scheduled|pending|tracked|found|waiting))?\.?$|""" +
+        """0\s+(?:proposals?|active\s+(?:projects?|specialists?|runs?|tasks?|items?)|pending\s+(?:approvals?|proposals?|items?|tasks?)|commitments?)(?:\s+(?:awaiting\s+(?:review|approval|your\s+approval)|pending|waiting|due|due\s+today|tracked|today|right\s+now))?\.?$|""" +
+        """chief\s+of\s+staff\s+briefing\s+(?:generated|completed|ready)(?:\s*(?:—|–|-)\s*(?:nothing\s+(?:due|pending|waiting)|no\s+active\s+projects?))?\.?$|""" +
+        """briefing\s+(?:generated|completed)(?:\s*(?:—|–|-)\s*(?:nothing\s+(?:due|pending|waiting)|no\s+active\s+projects?))?\.?$|""" +
+        """none\s+(?:pending|waiting|active|today)\.?$|""" +
+        """nothing\s+(?:pending|waiting|active|urgent|due|new)(?:\s+(?:today|right\s+now))?\.?$|""" +
+        """all\s+clear\.?$""" +
+        """)$""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun isPlaceholderBriefingItem(item: String): Boolean {
+    val trimmed = item.trim()
+    if (trimmed.isEmpty()) return true
+    return PLACEHOLDER_BRIEFING_ITEM_REGEX.matches(trimmed)
+}
+
+internal fun meaningfulBriefingSections(
+    sections: List<com.teyrin.companion.data.ChiefOfStaffSectionDto>,
+): List<com.teyrin.companion.data.ChiefOfStaffSectionDto> =
+    sections.mapNotNull { section ->
+        val items = section.items.filterNot(::isPlaceholderBriefingItem)
+        if (items.isEmpty()) null else section.copy(items = items)
+    }
+
 internal fun isIdleChiefOfStaffBriefing(
     briefing: ChiefOfStaffBriefingDto,
     activeSpecialistCount: Int,
     hasScheduledAutomations: Boolean,
 ): Boolean {
     val visibleProposals = briefing.proposals.filterNot { it.id in briefing.dismissedProposalIds }
-    val hasSectionItems = briefing.sections.any { it.items.isNotEmpty() }
-    if (activeSpecialistCount > 0 || hasSectionItems || visibleProposals.isNotEmpty()) {
+    val hasMeaningfulSectionItems = meaningfulBriefingSections(briefing.sections).isNotEmpty()
+    if (activeSpecialistCount > 0 || hasMeaningfulSectionItems || visibleProposals.isNotEmpty()) {
         return false
     }
     val headline = briefing.headline.orEmpty().trim().lowercase()
     val summary = briefing.summary.orEmpty().trim().lowercase()
     val isLegacyEmptyWarning = headline.contains("checks have not run recently") ||
         headline.contains("brief may be incomplete")
-    if (isLegacyEmptyWarning) return true
+    val isLegacyQuietHeadline = (headline.contains("briefing completed") && headline.contains("no active")) ||
+        headline == "chief of staff briefing generated" ||
+        headline == "chief of staff briefing generated." ||
+        headline == "chief of staff briefing completed" ||
+        headline == "chief of staff briefing completed." ||
+        headline.contains("no active projects")
+    if (isLegacyEmptyWarning || isLegacyQuietHeadline) return true
     if (hasScheduledAutomations) return false
     return summary.startsWith("0 active specialist") || (headline.isEmpty() && summary.isEmpty())
 }
@@ -1365,7 +1399,16 @@ internal fun formatChiefOfStaffHeadlineAndSummary(
         }
     }
     if (isIdleChiefOfStaffBriefing(briefing, activeSpecialistCount, hasScheduledAutomations)) {
-        return "Ready when you are" to "Tap Brief me for an overview, or add a scheduled briefing with +."
+        val hasHealthyConnectedSource = briefing.coverage.any { item ->
+            item.source != "specialists" &&
+                !item.source.equals("commitments", ignoreCase = true) &&
+                item.status.lowercase() in setOf("fresh", "ok")
+        }
+        return if (hasHealthyConnectedSource) {
+            "All quiet today" to "Everything checked is up to date — nothing needs your attention right now."
+        } else {
+            "Ready when you are" to "Tap Brief me for an overview, or add a scheduled briefing with +."
+        }
     }
     val headline = humanizePluralTokens(briefing.headline.orEmpty()).ifBlank { "Daily brief" }
     val summary = humanizePluralTokens(briefing.summary.orEmpty()).ifBlank {
@@ -1383,7 +1426,7 @@ internal fun formatChiefOfStaffCoverage(
     val softOffStatuses = setOf("off", "paused", "never_checked", "not_connected")
     val nonHealthy = coverage.filter { item ->
         item.source != "specialists" &&
-            item.status !in setOf("fresh", "ok", "demo", "not_connected")
+            item.status.lowercase() !in setOf("fresh", "ok", "demo", "not_connected")
     }
     if (nonHealthy.isEmpty()) {
         if (isIdleCard) return null
@@ -1399,13 +1442,13 @@ internal fun formatChiefOfStaffCoverage(
         } else if (isIdleCard && st in softOffStatuses) {
             false
         } else {
-            st in realFailureStatuses || (!isIdleCard && st == "stale")
+            st in realFailureStatuses || st == "stale"
         }
     }
     if (realFailures.isNotEmpty()) {
         val text = realFailures.joinToString(" · ") { item ->
             if (item.source == "calendar") {
-                when (item.status) {
+                when (item.status.lowercase()) {
                     "stale" -> "Calendar check is out of date. Meeting preparation may be incomplete."
                     "partial" -> "Calendar check was partial (${item.detail ?: "one account failed"})."
                     else -> "Calendar unavailable. Meeting preparation may be incomplete."
@@ -1416,14 +1459,16 @@ internal fun formatChiefOfStaffCoverage(
         }
         return ChiefOfStaffCoverageDisplay(text = text, isError = true)
     }
-    // Soft/informational statuses (e.g. Commitments: off) are omitted on an idle card and styled muted otherwise.
+    // Never emit "Commitments: off" as a standalone noisy line when there are no real failures/warnings.
     val visibleSoft = nonHealthy.filterNot { item ->
-        isIdleCard && item.status.lowercase() in softOffStatuses
+        val st = item.status.lowercase()
+        (item.source.equals("commitments", ignoreCase = true) && st in softOffStatuses) ||
+            (isIdleCard && st in softOffStatuses)
     }
     if (visibleSoft.isEmpty()) return null
     val text = visibleSoft.joinToString(" · ") { item ->
         if (item.source == "calendar") {
-            when (item.status) {
+            when (item.status.lowercase()) {
                 "off" -> "Calendar check is off"
                 "paused" -> "Calendar check is paused"
                 "never_checked" -> "Calendar has not been checked yet"
@@ -1507,21 +1552,22 @@ private fun DailyBriefCard(
                     color = if (coverageDisplay.isError) MaterialTheme.colorScheme.error else muted,
                 )
             }
-            briefing.sections.take(3).forEach { section ->
-                if (section.items.isNotEmpty()) {
+            val visibleSections = remember(briefing) {
+                meaningfulBriefingSections(briefing.sections)
+            }
+            visibleSections.take(3).forEach { section ->
+                Text(
+                    text = section.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = muted,
+                )
+                section.items.take(2).forEach { item ->
                     Text(
-                        text = section.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = muted,
+                        text = "• $item",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    section.items.take(2).forEach { item ->
-                        Text(
-                            text = "• $item",
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
             visibleProposals.take(2).forEach { proposal ->

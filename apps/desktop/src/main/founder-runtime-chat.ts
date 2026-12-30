@@ -401,9 +401,13 @@ import {
   type QuickEverydayPublicPrefetchPlanV1,
   type QuickWeatherFastPathPlanV1,
   applyQuickEverydayOllamaReasoningEffortV1,
+  containsPersonOrSpatialShopClauseV1,
+  detectAmbiguousShopOrPersonVenueClarificationV1,
   extractConfirmedPublicPlacesFromRecentMessagesV1,
   formatPrefetchedPublicWebContextMessage,
   hasPrefetchedKeyFactsV1,
+  intersectOpeningHoursWithWeatherWindowV1,
+  isBareAmbiguousChainBrandV1,
   isConfirmedPublicDestinationV1,
   isPossessivePersonalNameWithoutPublicVenueV1,
   isWeatherThresholdFollowUpV1,
@@ -419,9 +423,13 @@ export {
   type QuickEverydayPublicPrefetchPlanV1,
   type QuickWeatherFastPathPlanV1,
   applyQuickEverydayOllamaReasoningEffortV1,
+  containsPersonOrSpatialShopClauseV1,
+  detectAmbiguousShopOrPersonVenueClarificationV1,
   extractConfirmedPublicPlacesFromRecentMessagesV1,
   formatPrefetchedPublicWebContextMessage,
   hasPrefetchedKeyFactsV1,
+  intersectOpeningHoursWithWeatherWindowV1,
+  isBareAmbiguousChainBrandV1,
   isConfirmedPublicDestinationV1,
   isPossessivePersonalNameWithoutPublicVenueV1,
   isWeatherThresholdFollowUpV1,
@@ -431,6 +439,45 @@ export {
   sanitizeAssistantSourceTagsV1,
   stripLeadingSocialOrPersonPrepositionClauseV1,
 };
+
+function extractCitationClaimFromReply(
+  replyText: string,
+  sourceId: string,
+  idx: number,
+): string | undefined {
+  if (!replyText) return undefined;
+  const candidateIds = [sourceId.trim(), `cite-${idx + 1}`, String(idx + 1)]
+    .filter(Boolean)
+    .map((id) => id.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+  if (candidateIds.length === 0) return undefined;
+  const markerRe = new RegExp(
+    `\\[\\[(?:cite|source):(?:${candidateIds.join("|")})\\]\\]`,
+    "iu",
+  );
+  const match = markerRe.exec(replyText);
+  if (!match || match.index === undefined) return undefined;
+  const before = replyText.slice(Math.max(0, match.index - 260), match.index);
+  const after = replyText.slice(
+    match.index + match[0].length,
+    Math.min(replyText.length, match.index + match[0].length + 60),
+  );
+  const lastBreak = Math.max(
+    before.lastIndexOf("\n"),
+    before.lastIndexOf(". "),
+    before.lastIndexOf("! "),
+    before.lastIndexOf("? "),
+  );
+  const start =
+    lastBreak >= 0 ? lastBreak + (before[lastBreak] === "\n" ? 1 : 2) : 0;
+  const rawClause = `${before.slice(start)}${after.split(/\n|[.!?]\s/u)[0] ?? ""}`;
+  const cleaned = rawClause
+    .replace(/\[\[(?:cite|source):[^\]]+\]\]/giu, "")
+    .replace(/^[#>*\s•-]+/u, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 240);
+  return cleaned.length >= 6 ? cleaned : undefined;
+}
 
 export async function* streamChat(
   rawCtx: FounderRuntimeContext,
@@ -1416,6 +1463,38 @@ async function* streamTimedChat(
         ctx.state.founderState.loadChatRunMetadata(run.runId)?.toolSteps ?? [],
     )
     .map((step) => step.name);
+  const hasSavedPersonalContext = (() => {
+    if (effectiveExcludeMemory) return false;
+    try {
+      const memory = ctx.state.founderState.loadMemory();
+      const access = {
+        ...(ctx.state.projectId ? { projectId: ctx.state.projectId } : {}),
+        sessionId: ctx.state.session.sessionId,
+        teamIds: [] as readonly string[],
+        ...ctx.state.session.scope,
+      };
+      const asOfIso = new Date(nowMs()).toISOString();
+      const profile = memory.synthesizeOwnerProfile(access, asOfIso);
+      if (profile && profile.records.length > 0) return true;
+      const pkg = memory.contextPackage({
+        access,
+        asOf: asOfIso,
+        contractVersion: "2026-08-11",
+        limit: 1,
+        maxSensitivity: "restricted",
+        purpose: "assistant_context",
+        query: chat.prompt,
+      });
+      return (
+        pkg.currentFacts.length > 0 ||
+        pkg.preferences.length > 0 ||
+        pkg.decisions.length > 0 ||
+        pkg.openItems.length > 0
+      );
+    } catch {
+      return true;
+    }
+  })();
   nativeWebSearchTurnAllowed = () =>
     turnAllowsNativeWebSearch({
       attachmentCount: conversationFiles.length + attachedImages.length,
@@ -1423,6 +1502,7 @@ async function* streamTimedChat(
       earlierToolNames,
       googleWorkspaceIsolated: turnState.googleWorkspaceIsolated === true,
       hasProjectContext: Boolean(ctx.state.projectId),
+      hasSavedPersonalContext,
       ...(chat.intent ? { intent: chat.intent } : {}),
       isPrivate,
       webAllowedWithoutAsking:
@@ -1731,9 +1811,26 @@ async function* streamTimedChat(
     webSession.hasRemainingSearches()
       ? planQuickEverydayPublicPrefetchV1(prefetchGuardInput)
       : undefined;
+  const ambiguousClarification =
+    !quickWeatherPlan &&
+    !quickPrefetchPlan &&
+    !isPrivate &&
+    !codingSessionActive &&
+    !activeCodeWorkspace &&
+    attachedImages.length === 0 &&
+    conversationFiles.length === 0 &&
+    precomputedChatMode !== "plan" &&
+    precomputedChatMode !== "build"
+      ? detectAmbiguousShopOrPersonVenueClarificationV1(chat.prompt, {
+          ...(confirmedConversationPlaces.length > 0
+            ? { confirmedConversationPlaces }
+            : {}),
+        })
+      : undefined;
   const weatherThresholdFollowUp =
     !quickWeatherPlan &&
     !quickPrefetchPlan &&
+    !ambiguousClarification &&
     quickPrefetchAutoQuickEligible &&
     !isPrivate &&
     !codingSessionActive &&
@@ -1745,7 +1842,33 @@ async function* streamTimedChat(
   let prefetchedPublicContextMessage:
     BoundedChatLoopContextMessageV1 | undefined;
   let useQuickEverydayFastPath = false;
-  if (weatherThresholdFollowUp) {
+  if (ambiguousClarification) {
+    // P0 Fix 1: Ask for branch/town clarification locally with ZERO outbound
+    // web search, geocoding, or gallery requests so personal names joined to
+    // shops or bare ambiguous chain brands never leave the device.
+    useQuickEverydayFastPath = true;
+    const clarificationText =
+      ambiguousClarification.kind === "person_with_venue"
+        ? "Do not run any web search, weather lookup, or location lookup for this question because it links a person or personal phrase to a shop or venue. Politely ask the user which specific town or branch they want you to check, without repeating any personal name as a place."
+        : `Do not run any web search, weather lookup, or location lookup for this question because "${ambiguousClarification.chainName ?? "this chain"}" has many branches. Politely ask the user which town or branch they mean before checking hours, weather, or visitor details.`;
+    prefetchedPublicContextMessage = {
+      classification: "public",
+      message: {
+        content: [
+          {
+            text: clarificationText,
+            type: "text",
+          },
+        ],
+        id: `clarify_venue_${createHash("sha256")
+          .update(requestId, "utf8")
+          .digest("hex")
+          .slice(0, 20)}`,
+        role: "user",
+        sourceTrust: "user",
+      },
+    };
+  } else if (weatherThresholdFollowUp) {
     useQuickEverydayFastPath = true;
     const dateLine = formatExplicitTodayTomorrowGroundingV1(nowMs())
       .replace(/^Today is /u, "Today: ")
@@ -1780,7 +1903,11 @@ async function* streamTimedChat(
       : AbortSignal.timeout(QUICK_PREFETCH_TIMEOUT_MS);
     const weatherStarted = nowMs();
     try {
-      const [weatherTool] = buildWeatherTools();
+      const regionalPreferences =
+        ctx.state.founderState.loadRegionalPreferences?.();
+      const [weatherTool] = buildWeatherTools(
+        regionalPreferences ? { regionalPreferences } : undefined,
+      );
       const weatherResult = weatherTool
         ? await weatherTool.execute(
             {
@@ -1863,7 +1990,11 @@ async function* streamTimedChat(
         ? (async () => {
             const weatherStarted = nowMs();
             try {
-              const [weatherTool] = buildWeatherTools();
+              const regionalPreferences =
+                ctx.state.founderState.loadRegionalPreferences?.();
+              const [weatherTool] = buildWeatherTools(
+                regionalPreferences ? { regionalPreferences } : undefined,
+              );
               const res = weatherTool
                 ? await weatherTool.execute(
                     {
@@ -1920,6 +2051,10 @@ async function* streamTimedChat(
     ]);
 
     let plainWeatherSummary: string | undefined;
+    let weatherHourlySlots: {
+      readonly hour: number;
+      readonly rainPct: number;
+    }[] = [];
     if (weatherOutcome?.status === "success") {
       const weatherCards = extractValidatedRichCardsFromToolOutput(
         weatherOutcome.content,
@@ -1931,6 +2066,20 @@ async function* streamTimedChat(
           )
         ) {
           capturedRichCards.push(card);
+        }
+        if (card.kind === "teyrin-weather" && weatherHourlySlots.length === 0) {
+          weatherHourlySlots = card.payload.hourly.flatMap((slot) => {
+            const m = /(?:T|^|\s)(\d{1,2})(?::\d{2})?\s*(am|pm)?$/iu.exec(
+              slot.time.trim(),
+            );
+            if (!m?.[1]) return [];
+            let hr = Number.parseInt(m[1], 10);
+            const mer = m[2]?.toLowerCase();
+            if (mer === "pm" && hr < 12) hr += 12;
+            if (mer === "am" && hr === 12) hr = 0;
+            if (hr < 0 || hr > 23) return [];
+            return [{ hour: hr, rainPct: slot.rainPct }];
+          });
         }
       }
       plainWeatherSummary = weatherOutcome.content
@@ -2064,6 +2213,9 @@ async function* streamTimedChat(
                   ? { officialWebsiteUrl: officialFallbackUrl }
                   : {}),
                 plan: quickPrefetchPlan,
+                ...(weatherHourlySlots.length > 0
+                  ? { weatherHourlySlots }
+                  : {}),
                 ...(plainWeatherSummary
                   ? { weatherSummary: plainWeatherSummary }
                   : {}),
@@ -2106,6 +2258,9 @@ async function* streamTimedChat(
                   ? { officialWebsiteUrl: officialFallbackUrl }
                   : {}),
                 plan: quickPrefetchPlan,
+                ...(weatherHourlySlots.length > 0
+                  ? { weatherHourlySlots }
+                  : {}),
                 ...(plainWeatherSummary
                   ? { weatherSummary: plainWeatherSummary }
                   : {}),
@@ -3006,6 +3161,16 @@ async function* streamTimedChat(
             quickPrefetchAutoQuickEligible ||
             isLeanLocalAsk ||
             chat.pace === "quick");
+        const explicitUnitSystem =
+          ctx.state.founderState.loadRegionalPreferences?.().unitSystem;
+        const preferredUnitsHint =
+          explicitUnitSystem === "us"
+            ? "Preferred units: US (°F, mph, miles)."
+            : explicitUnitSystem === "uk"
+              ? "Preferred units: UK (°C, mph, miles)."
+              : explicitUnitSystem === "metric"
+                ? "Preferred units: Metric (°C, km/h, km)."
+                : undefined;
         let preparedRequest = applyQuickEverydayOllamaReasoningEffortV1(
           sanitizeProviderToolResultMessages(
             applyHouseAnswerStyleAndLocalMemoryGuard(egressRequest, {
@@ -3013,6 +3178,7 @@ async function* streamTimedChat(
               isLocalProvider: isLocalRoute,
               localOnlyTexts: localOnlyMemoryTexts,
               nowMs: ctx.state.now(),
+              ...(preferredUnitsHint ? { preferredUnitsHint } : {}),
             }),
           ),
           {
@@ -5052,11 +5218,31 @@ async function* streamTimedChat(
       try {
         const assistantMessageId = runtime.lastAssistantEventId;
         const userMessageId = options?.execution?.userEventId;
+        const finalAssistantTextForClaims =
+          streamedResponseText ||
+          (assistantMessageId && !isPrivate
+            ? (ctx.state.founderState
+                .loadConversation(conversationId)
+                .project(ctx.state.session.scope, conversationId)
+                .find((entry) => entry.eventId === assistantMessageId)?.message
+                .content ?? "")
+            : "");
+        const persistedCitationsWithClaims = capturedCitations.map(
+          (cite, idx) => {
+            if (cite.claim) return cite;
+            const claim = extractCitationClaimFromReply(
+              finalAssistantTextForClaims,
+              cite.sourceId,
+              idx,
+            );
+            return claim ? { ...cite, claim } : cite;
+          },
+        );
         ctx.state.founderState.saveChatRunMetadata(startedRunIdForMetadata, {
           ...(assistantMessageId ? { assistantMessageId } : {}),
           author: capturedAuthor,
-          ...(capturedCitations.length > 0
-            ? { citations: capturedCitations }
+          ...(persistedCitationsWithClaims.length > 0
+            ? { citations: persistedCitationsWithClaims }
             : {}),
           ...(capturedMemorySaved.length > 0
             ? { memorySaved: [...capturedMemorySaved] }

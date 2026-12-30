@@ -4,6 +4,33 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.29 (30 December 2026)
+
+### Added
+
+- **Worldwide Region & Units with cross-device Cloud Sync (`packages/founder-state`, `packages/local-state`, `apps/desktop`, Android `1.5.15`):**
+  - Added **Region & Units** settings (**Appearance → Region & Units** on Desktop; **Settings → Region and units** on Android) covering unit system (`auto`, `uk`, `metric`, `us`), region country, display currency (`AUTO`, `GBP`, `USD`, `EUR`, `AUD`, `CAD`), and date format (`auto`, `dmy`, `mdy`, `iso`).
+  - Wired live Region & Units formatting across Desktop weather cards, Plan & Usage, Safety spending, Automations, Mission Control, orchestration budgets, Backup, Cloud Sync, App Updates, model catalogues, chats, memory timestamps, shared projects, and Git panel (keeping `"AUTO"` truthfully in USD for API billing until the owner picks another display currency).
+  - Synced Region & Units preferences end-to-end encrypted across Mac and Android via existing `favourite_models:prefs_regional_v1` records with last-write-wins timestamps (untouched defaults never overwrite saved choices, zero server schema changes).
+- **Simplified plan, checkout & billing copy (`packages/licensing`, `services/billing`, `apps/desktop`, `site/`):**
+  - Removed raw wholesale USD figures and fixed UTC block formulas from plan cards, usage rows, checkout pages, and website copy in favour of percentages and request counts; removed leftover `$0.05 per UTC day` text from `cloud_sync` refusal and updated image/speech/transcription refusal messages from retired plan names to Plus, Pro, and Business.
+
+### Fixed
+
+- **Trust, privacy, citation & opening-hours hardening (`packages/founder-state`, `apps/desktop`, Android `1.5.15`):**
+  - Blocked person+shop spatial lookups and bare chain brand lookups from outbound web prefetch, weather geocoding, and place galleries (asking locally for town/branch clarification with zero outbound calls), plus blocked weather idioms (`"under the weather"`) and vague local suffixes (`"Sarah's bakery in town"`).
+  - Excluded provider-native web search whenever saved personal memory context applies, with matching disclosures in `docs/PRIVACY.md` and `site/privacy.html`.
+  - Persisted verified citation URLs, titles, and claims across reopen, sync, and Markdown/DOCX/PDF export, labelling missing-URL markers honestly as `Unverified` and stripping stray `[[source:...]]` placeholders outside code blocks.
+  - Added opening-hours × weather window intersection, fixed inverted `"closed Mondays except bank holidays"`, split comma-separated seasonal hours, handled parenthetical/period/comma closures, scoped seasonal last-entry hours strictly to the matching clause, handled afternoon shorthand (`1-5pm`), and scoped evidence filtering to `requestedDay`.
+  - Fixed international city/state disambiguation across Mac and Android (`Perth, WA` vs `Seattle, WA`, `Berlin, DE` / `Munich, DE`, `Northumberland, PA` under UK overrides) and prevented duplicate feels-like ranges, `°F` double-conversion, decimal rounding bugs, and non-temperature range conversions (`20-30% rain`, `10 to 12 km/h`, `9–5`).
+- **Quiet-day Chief of Staff briefings & everyday chat tone (`apps/desktop`, Android `1.5.15`):**
+  - Stopped Chief of Staff from feeding its own prior `kind === "briefing"` log back into the next brief, skipped AI synthesis on quiet days (`"Ready when you are."` / `"All quiet today."` with source-accurate connected inbox/calendar wording), filtered empty placeholder bullets while preserving real actionable `"No ..."` items, and removed standalone `Commitments: off` clutter on quiet cards.
+  - Updated everyday chat prompts on Mac and Android to lead straight with the direct answer (no tool-narration preamble such as `"I've got the live weather..."`) and weave the 1–3 most relevant remembered facts naturally without announcing `"from your saved memories"`.
+- **Android-to-Mac direct routing & cloud follow-ups (`apps/desktop`, Android `1.5.15`):**
+  - Fixed `direct:<provider>:<model>` route parsing on both Android (including `mistral` and `deepseek` and outbox sanitization) and Desktop (`normalizeCompanionChatRoute`).
+  - Stripped echoed `teyrin-weather`/`teyrin-gallery` blocks from follow-ups, normalised cross-device weather keys, isolated `Try again` strictly to original message attachments with completed side-effect non-replay, and guaranteed blank non-streaming/tool-loop replies throw empty-reply errors so single retry and `outcome = "failed"` trigger reliably.
+  - Built and signed Android `1.5.15 (29)` Play bundle.
+
 ## 0.10.28 (30 December 2026)
 
 ### Added

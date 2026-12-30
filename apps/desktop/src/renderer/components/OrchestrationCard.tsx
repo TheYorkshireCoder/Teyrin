@@ -23,12 +23,18 @@ interface GoalControlOverride {
   readonly status?: OrchestrationStageViewV1;
 }
 
+import {
+  currencySymbolFor,
+  resolveActiveDisplayCurrency,
+  type ResolvedCurrencyCode,
+} from "../utils/regional";
+
 type NormalizedGoalStepStatus =
   "cancelled" | "completed" | "failed" | "paused" | "pending" | "running";
 
 export interface OrchestrationCardProps {
   readonly orchestration: OrchestrationSummaryViewV1;
-  readonly currencyDisplay?: "GBP" | "USD";
+  readonly currencyDisplay?: ResolvedCurrencyCode;
   readonly onChooseCodingFolder?: () => void;
   readonly onOpenMissionControl?: () => void;
   readonly onStopActiveRun?: () => void;
@@ -401,10 +407,12 @@ function computeRailStates(
 
 function formatBudgetCurrency(
   amount: number,
-  currencyDisplay: "GBP" | "USD" = "USD",
+  currencyDisplay?: ResolvedCurrencyCode,
 ): string {
   const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0;
-  const symbol = currencyDisplay === "GBP" ? "£" : "$";
+  const symbol = currencySymbolFor(
+    resolveActiveDisplayCurrency(currencyDisplay),
+  );
   return `${symbol}${safe.toFixed(2)}`;
 }
 

@@ -915,14 +915,14 @@ test("public billing info page, result pages and robots.txt answer over HTTPS wi
     "Stripe",
     "£12/month",
     "£30/month",
-    "$8",
+    "Extra AI Credit — £10 one-off",
     "https://teyrin.app/terms",
     "https://teyrin.app/refunds",
     "https://teyrin.app/privacy",
   ]) {
     assert.ok(html.includes(snippet), `missing ${snippet}`);
   }
-  assert.doesNotMatch(html, /<script|paddle/iu);
+  assert.doesNotMatch(html, /<script|paddle|wholesale|\$8|\$6\.50|\$20/iu);
 
   const rootHead = await closed.handle(
     new Request("https://billing.example/", { method: "HEAD" }),
@@ -3324,8 +3324,61 @@ test("cloud_sync plan activates on 3 computers, allows free model, blocks paid m
     }),
   );
   assert.equal(paidChat.status, 403);
-  const paidErr = (await paidChat.json()) as { error: { code: string } };
+  const paidErr = (await paidChat.json()) as {
+    error: { code: string; message: string };
+  };
   assert.equal(paidErr.error.code, "plan_required");
+  assert.equal(
+    paidErr.error.message,
+    "Cloud Sync includes encrypted multi-computer sync and the included daily free model. Upgrade to Plus or Pro in Settings to include paid hosted models.",
+  );
+  assert.doesNotMatch(paidErr.error.message, /\$0\.05/u);
+
+  for (const path of ["/v1/audio/speech", "/v1/audio/transcriptions"]) {
+    const mediaRes = await handle(
+      new Request(`https://billing.example${path}`, {
+        body: JSON.stringify({}),
+        headers: {
+          Authorization: `Bearer ${licence}`,
+          "Content-Type": "application/json",
+        },
+        method: "POST",
+      }),
+    );
+    assert.equal(mediaRes.status, 403);
+    const mediaErr = (await mediaRes.json()) as {
+      error: string;
+      message: string;
+    };
+    assert.equal(mediaErr.error, "neural_voice_requires_paid_plan");
+    assert.equal(
+      mediaErr.message,
+      "Enhanced neural voice is included on Teyrin Plus, Pro, and Business plans.",
+    );
+    assert.doesNotMatch(mediaErr.message, /Max, and Team/u);
+  }
+
+  const imageRes = await handle(
+    new Request("https://billing.example/v1/images", {
+      body: JSON.stringify({}),
+      headers: {
+        Authorization: `Bearer ${licence}`,
+        "Content-Type": "application/json",
+      },
+      method: "POST",
+    }),
+  );
+  assert.equal(imageRes.status, 403);
+  const imageErr = (await imageRes.json()) as {
+    error: string;
+    message: string;
+  };
+  assert.equal(imageErr.error, "image_generation_requires_paid_plan");
+  assert.equal(
+    imageErr.message,
+    "Image generation is included on Teyrin Plus, Pro, and Business plans.",
+  );
+  assert.doesNotMatch(imageErr.message, /Max, and Team/u);
 
   const topUpRes = await post("/v1/top-up-url", { licence });
   assert.equal(topUpRes.status, 403);

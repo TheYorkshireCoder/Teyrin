@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { DATE_LOCALE, errorMessage } from "../../types/app";
+import { errorMessage, formatUsd } from "../../types/app";
+import {
+  formatRegionalDate,
+  formatRegionalTime,
+  useRegionalPreferences,
+} from "../../utils/regional";
 import { Choice } from "../Choice";
 import { PlanUsageRow } from "./PlanUsageRow";
 import { SettingRow } from "./SettingRow";
@@ -80,7 +85,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Cloud Sync",
     summary:
-      "Encrypted multi-computer sync, 30-day automatic daily backups (plus 5 manual snapshots) and multi-computer phone link on up to three computers, plus the included free model (40 calls or $0.05/UTC day).",
+      "Encrypted sync across up to 3 computers, 30-day automatic backups (30 daily + 5 manual), phone link, and the included daily free model (fair-use daily limit).",
   },
   {
     computersPerSeat: 3,
@@ -90,7 +95,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Plus",
     summary:
-      "Monthly zero-retention AI allowance plus encrypted sync, 30-day automatic daily backups (plus 5 manual) and daily free overflow (40 calls or $0.05/UTC day). For one person, on up to three computers.",
+      "Everyday zero-retention AI included, encrypted sync across up to 3 computers, 30-day automatic backups (30 daily + 5 manual), plus daily free overflow (fair-use daily limit).",
   },
   {
     computersPerSeat: 5,
@@ -100,7 +105,7 @@ const FALLBACK_CATALOG_PLANS: readonly PlanCatalogEntry[] = [
     models: [],
     name: "Pro",
     summary:
-      "More than three times the monthly Plus AI allowance plus encrypted sync, 365-day backups (30 daily + 12 monthly + 10 manual) and daily free overflow (40 calls or $0.05/UTC day), on up to five computers.",
+      "More than 3× the monthly AI allowance, encrypted sync across up to 5 computers, 1-year backup history (30 daily + 12 monthly + 10 manual), plus daily free overflow (fair-use daily limit).",
   },
 ];
 
@@ -111,7 +116,7 @@ function planBridge(): PlanBridge | undefined {
 
 function describe(view: PlanView): string {
   const date = view.paidThrough
-    ? new Date(view.paidThrough).toLocaleDateString(DATE_LOCALE, {
+    ? formatRegionalDate(new Date(view.paidThrough), undefined, {
         dateStyle: "long",
       })
     : "";
@@ -139,6 +144,7 @@ export function PlanCard({
   readonly onOpenCloudSync?: () => void;
   readonly onPlanChanged?: () => void;
 }) {
+  useRegionalPreferences();
   const bridge = planBridge();
   const [view, setView] = useState<PlanView | null>(null);
   const [catalog, setCatalog] = useState<PlanCatalog | null>(null);
@@ -312,7 +318,7 @@ export function PlanCard({
             view.planId !== "cloud_sync" &&
             typeof bridge.topUp === "function" && (
               <SettingRow
-                detail="£10 adds $8 of wholesale zero-retention AI usage. Unused credit rolls over month to month while you have an active Plus or Pro plan, and waits if your plan pauses or ends. It is never spent automatically unless you authorise a capped amount below."
+                detail="Optional £10 top-up pack (inc. VAT) for extra zero-retention AI usage. Unused credit rolls over month to month while you have an active Plus or Pro plan, and waits if your plan pauses or ends. It is never spent automatically unless you authorise a temporary limit below."
                 title="Extra AI credit"
               >
                 <button
@@ -336,7 +342,7 @@ export function PlanCard({
               <SettingRow
                 detail={
                   activeConsent
-                    ? `Up to $${(activeConsent.capMicroUsd / 1_000_000).toFixed(2)} authorised until ${new Date(activeConsent.expiresAt).toLocaleTimeString(DATE_LOCALE, { hour: "2-digit", minute: "2-digit" })}.`
+                    ? `Up to ${formatUsd(activeConsent.capMicroUsd / 1_000_000)} authorised until ${formatRegionalTime(new Date(activeConsent.expiresAt), undefined, { hour: "2-digit", minute: "2-digit" })}.`
                     : "When a plan or pace limit is reached, Teyrin pauses instead of touching extra credit. Authorise a capped amount here if you want to continue."
                 }
                 title="Extra credit limit for this session"
@@ -512,11 +518,11 @@ export function PlanCard({
                         ? "More AI & 1-year history"
                         : "Team seats";
                   const allowanceDetail = isSync
-                    ? "Encrypted sync across computers, 30-day backups (30 daily + 5 manual), phone link, and the daily free model (up to 40 calls or $0.05/UTC day)."
+                    ? "Encrypted sync across up to 3 computers, 30-day automatic backups (30 daily + 5 manual), phone link, and the included daily free model."
                     : isPlus
-                      ? "$6.50 monthly wholesale AI ($1.625 / 5h · $3.90 / week fixed UTC), encrypted sync & 30-day backups (30 daily + 5 manual), plus daily free overflow."
+                      ? "Everyday zero-retention AI included, encrypted sync across up to 3 computers, 30-day automatic backups (30 daily + 5 manual), plus daily free overflow."
                       : isPro
-                        ? "$20 monthly wholesale AI ($5 / 5h · $12 / week fixed UTC), encrypted sync & 365-day backups (30 daily + 12 monthly + 10 manual), plus daily free overflow."
+                        ? "More than 3× the monthly AI allowance, encrypted sync across up to 5 computers, 1-year backup history (30 daily + 12 monthly + 10 manual), plus daily free overflow."
                         : entry.summary;
                   const ctaLabel = isSync
                     ? "Get Cloud Sync — £7/mo"
@@ -652,12 +658,14 @@ export function PlanCard({
                 className="muted"
                 style={{ fontSize: "0.8rem", margin: "0.15rem 0 0.35rem" }}
               >
-                After the main limit, the free model stops at 40 calls or $0.05
-                per UTC day, whichever comes first. Encrypted sync covers
-                ordinary chats, projects and custom skills—not local files,
-                memories, automations or Local-only chats. If a plan ends,
-                online synced data is deleted automatically after 30 days (or
-                immediately from Settings → Backup &amp; Data).
+                When your monthly allowance is used, you can keep chatting on
+                the included daily free model (fair-use daily limit), connect
+                your own API keys or local models, or add an optional Extra AI
+                Credit pack. Encrypted sync covers ordinary chats, projects and
+                custom skills—not local files, memories, automations or
+                Local-only chats. If a plan ends, online synced data is deleted
+                automatically after 30 days (or immediately from Settings →
+                Backup &amp; Data).
               </p>
             </>
           )}

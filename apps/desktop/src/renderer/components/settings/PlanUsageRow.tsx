@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 
-import { DATE_LOCALE } from "../../types/app";
+import {
+  currencySymbolFor,
+  formatRegionalDate,
+  formatRegionalDateTime,
+  formatRegionalTime,
+  resolveActiveDisplayCurrency,
+  useRegionalPreferences,
+} from "../../utils/regional";
 import { SettingRow } from "./SettingRow";
 
 interface PlanWindowUsage {
@@ -62,6 +69,16 @@ interface PlanUsage {
   readonly weeklyUsedPercent?: number;
 }
 
+function formatWindowPercentLeft(window: PlanWindowUsage): string {
+  if (window.remainingMicroUsd <= 0) return "0% left";
+  if (window.limitMicroUsd <= 0) return "0% left";
+  const pctLeft = Math.round(
+    (window.remainingMicroUsd / window.limitMicroUsd) * 100,
+  );
+  if (pctLeft < 1) return "<1% left";
+  return `${Math.min(100, pctLeft)}% left`;
+}
+
 function formatMicroUsdRemaining(microUsd: number): string {
   if (microUsd <= 0) return "$0.00 left";
   if (microUsd < 10_000) return "<$0.01 left";
@@ -69,12 +86,13 @@ function formatMicroUsdRemaining(microUsd: number): string {
 }
 
 function formatMicroUsdAmount(microUsd: number): string {
-  if (microUsd > 0 && microUsd < 10_000) return "<$0.01";
-  return `$${(microUsd / 1_000_000).toFixed(2)}`;
+  const symbol = currencySymbolFor(resolveActiveDisplayCurrency());
+  if (microUsd > 0 && microUsd < 10_000) return `<${symbol}0.01`;
+  return `${symbol}${(microUsd / 1_000_000).toFixed(2)}`;
 }
 
 function formatLocalDateTime(ms: number): string {
-  return new Date(ms).toLocaleString(DATE_LOCALE, {
+  return formatRegionalDateTime(new Date(ms), undefined, {
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
@@ -83,7 +101,7 @@ function formatLocalDateTime(ms: number): string {
 }
 
 function formatCheckedTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString(DATE_LOCALE, {
+  return formatRegionalTime(new Date(ms), undefined, {
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -91,6 +109,7 @@ function formatCheckedTime(ms: number): string {
 
 /** How much of the plan's included AI (or daily free starter limit) is used. */
 export function PlanUsageRow() {
+  useRegionalPreferences();
   const [usage, setUsage] = useState<PlanUsage | "unknown" | null>(null);
 
   useEffect(() => {
@@ -148,7 +167,7 @@ export function PlanUsageRow() {
         if (remaining <= 0 || reqLeft <= 0) {
           return `Today's free starter limit is used up. It resets ${resetText}, or upgrade to Plus for more.${checkedNote}`;
         }
-        return `${formatMicroUsdRemaining(remaining)} (${reqLeft} of ${usage.free.requestsLimit} requests left today). Resets ${resetText}.${checkedNote}`;
+        return `${reqLeft} of ${usage.free.requestsLimit} daily starter requests left (${formatWindowPercentLeft({ heldMicroUsd: 0, limitMicroUsd: usage.free.limitMicroUsd, remainingMicroUsd: usage.free.remainingMicroUsd, resetsAt: usage.free.resetsAt, settledMicroUsd: usage.free.usedMicroUsd })}). Resets ${resetText}.${checkedNote}`;
       }
       return usage.usedPercent >= 100
         ? `Today's free starter limit is used up. It resets ${resetText}, or upgrade to Plus for more.${checkedNote}`
@@ -168,8 +187,8 @@ export function PlanUsageRow() {
 
   if (usage.planId === "cloud_sync" || usage.monthly?.limitMicroUsd === 0) {
     const freeDetail = usage.free
-      ? `Included free model: ${formatMicroUsdRemaining(usage.free.remainingMicroUsd)} (${Math.max(0, usage.free.requestsLimit - usage.free.requestsUsed)} of ${usage.free.requestsLimit} requests left today).`
-      : "Encrypted multi-computer sync and included free model active (up to 40 requests or $0.05/UTC day).";
+      ? `Included free model: ${Math.max(0, usage.free.requestsLimit - usage.free.requestsUsed)} of ${usage.free.requestsLimit} requests left today.`
+      : "Encrypted multi-computer sync and included daily free model active (fair-use daily limit).";
     return (
       <SettingRow
         detail={`${freeDetail} Use your own API keys, subscriptions or local models, or upgrade to Plus for included hosted models.${checkedNote}`}
@@ -178,7 +197,7 @@ export function PlanUsageRow() {
     );
   }
 
-  const date = new Date(usage.resetsAt).toLocaleDateString(DATE_LOCALE, {
+  const date = formatRegionalDate(new Date(usage.resetsAt), undefined, {
     day: "numeric",
     month: "long",
   });
@@ -186,7 +205,7 @@ export function PlanUsageRow() {
   if (usage.fiveHour) {
     const fiveReset = formatLocalDateTime(usage.fiveHour.resetsAt);
     extras.push(
-      `5-hour: ${formatMicroUsdRemaining(usage.fiveHour.remainingMicroUsd)} (resets ${fiveReset})`,
+      `5-hour pace: ${formatWindowPercentLeft(usage.fiveHour)} (resets ${fiveReset})`,
     );
   } else if (usage.fiveHourUsedPercent !== undefined) {
     extras.push(`${usage.fiveHourUsedPercent}% of 5-hour pace`);
@@ -194,7 +213,7 @@ export function PlanUsageRow() {
   if (usage.weekly) {
     const weekReset = formatLocalDateTime(usage.weekly.resetsAt);
     extras.push(
-      `Week: ${formatMicroUsdRemaining(usage.weekly.remainingMicroUsd)} (resets ${weekReset})`,
+      `Weekly pace: ${formatWindowPercentLeft(usage.weekly)} (resets ${weekReset})`,
     );
   } else if (usage.weeklyUsedPercent !== undefined) {
     extras.push(`${usage.weeklyUsedPercent}% of week`);
@@ -218,7 +237,7 @@ export function PlanUsageRow() {
       usage.free.requestsLimit - usage.free.requestsUsed,
     );
     extras.push(
-      `Free overflow: ${formatMicroUsdRemaining(usage.free.remainingMicroUsd)}, ${reqLeft}/${usage.free.requestsLimit} requests today`,
+      `Free overflow: ${reqLeft}/${usage.free.requestsLimit} requests today`,
     );
   }
   const extraText = extras.length > 0 ? ` (${extras.join(" · ")})` : "";
@@ -228,12 +247,12 @@ export function PlanUsageRow() {
     : usage.usedPercent >= 100;
   const heldMonthly =
     usage.monthly && usage.monthly.heldMicroUsd > 0
-      ? ` ${formatMicroUsdAmount(usage.monthly.heldMicroUsd)} held for active replies.`
+      ? " Some usage is held for active replies."
       : "";
   const primaryText = usage.monthly
     ? monthlyExhausted
       ? `Used up. It starts again after your payment on ${date}. Included free model and your own keys still work.${extraText}${checkedNote}`
-      : `${formatMicroUsdRemaining(usage.monthly.remainingMicroUsd)} of ${formatMicroUsdAmount(usage.monthly.limitMicroUsd)} (${usage.usedPercent}% used).${heldMonthly} It starts again on ${date}.${extraText}${checkedNote}`
+      : `${formatWindowPercentLeft(usage.monthly)} of monthly allowance (${usage.usedPercent}% used).${heldMonthly} It starts again on ${date}.${extraText}${checkedNote}`
     : monthlyExhausted
       ? `Used up. It starts again after your payment on ${date}. Included free model and your own keys still work.${extraText}${checkedNote}`
       : `${usage.usedPercent}% used. It starts again on ${date}.${extraText}${checkedNote}`;

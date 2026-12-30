@@ -1471,7 +1471,7 @@ test("Chief of Staff idle copy is calm, uses proper singular/plural, and omits $
     assert.equal(idleBrief.headline, "Ready when you are.");
     assert.equal(
       idleBrief.summary,
-      "Tap Brief me for an overview, or add a scheduled briefing with +.",
+      "Nothing scheduled or waiting yet. Tap Brief me any time, or add a routine with +.",
     );
     assert.doesNotMatch(idleBrief.headline ?? "", /Checks have not run/iu);
     assert.doesNotMatch(idleBrief.summary, /\(s\)|\$0\.00/u);

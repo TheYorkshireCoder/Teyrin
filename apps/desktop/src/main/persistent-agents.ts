@@ -83,6 +83,9 @@ const PERMISSION_MUTATION_FIELDS = new Set<string>([
   "triggers",
 ]);
 
+const PLACEHOLDER_BRIEFING_ITEM_RE =
+  /^(?:no (?:active |pending |open |new )?(?:approval|commitment|proposal|project|specialist|item|update|task|alert)s?(?: requests?)?(?: (?:are )?(?:active|pending|open|waiting|awaiting(?: owner)? approval|needed|required|found|logged|recorded|to review|to report))?(?: (?:right now|currently|today|at this time|on file|yet))?\.?$|0 proposals? awaiting(?: owner)? approval(?: (?:right now|today))?\.?$|none(?: (?:pending|active|open|waiting))?(?: (?:today|right now))?\.?$|nothing (?:is )?(?:pending|waiting|active|open|needed|to review|to report)(?: (?:right now|today))?\.?$|chief of staff briefing generated\b)/iu;
+
 export const PERSISTENT_AGENT_TEMPLATES_V1: readonly PersistentAgentTemplateView[] =
   [
     {
@@ -1742,6 +1745,9 @@ export class PersistentAgentsServiceV1 {
     const pendingApprovalCount = this.#getPendingApprovalCount?.() ?? 0;
     const inboxItems = proactiveState?.activeItems ?? [];
     const recentActivity = this.listActivity().slice(0, 20);
+    const meaningfulRecentActivity = recentActivity.filter(
+      (entry) => entry.kind !== "briefing",
+    );
     const blockedCount = recentActivity.filter(
       (entry) => entry.status === "blocked" || entry.status === "failed",
     ).length;
@@ -1859,10 +1865,19 @@ export class PersistentAgentsServiceV1 {
       pendingInboxCount === 0 &&
       pendingApprovalCount === 0 &&
       inboxItems.length === 0 &&
-      recentActivity.length === 0 &&
+      meaningfulRecentActivity.length === 0 &&
       spentTodayUsdCents === 0 &&
       !hasConnectedMailbox &&
       !hasActiveMonitoringSource;
+    const isQuietBriefing =
+      specialists.length === 0 &&
+      pendingInboxCount === 0 &&
+      pendingApprovalCount === 0 &&
+      inboxItems.length === 0 &&
+      meaningfulRecentActivity.length === 0 &&
+      spentTodayUsdCents === 0 &&
+      !hasUnavailableCoverage &&
+      !hasIncompleteCoverage;
 
     const summaryParts: string[] = [
       `${plural(specialists.length, "active specialist")} across ${plural(projectIds.size, "assigned project")}`,
@@ -1876,8 +1891,22 @@ export class PersistentAgentsServiceV1 {
         `$${(spentTodayUsdCents / 100).toFixed(2)} spent today`,
       );
     }
-    const deterministicSummary = isFreshIdle
-      ? "Tap Brief me for an overview, or add a scheduled briefing with +."
+    const inboxFresh =
+      inboxCov?.status === "fresh" || inboxCov?.status === "ok";
+    const calendarFresh =
+      calendarCov?.status === "fresh" || calendarCov?.status === "ok";
+    const quietConnectedSummary =
+      inboxFresh && calendarFresh
+        ? "Nothing waiting in your connected inbox or calendar right now."
+        : inboxFresh
+          ? "Nothing waiting in your connected inbox right now."
+          : calendarFresh
+            ? "Nothing waiting in your connected calendar right now."
+            : "Nothing waiting right now.";
+    const deterministicSummary = isQuietBriefing
+      ? isFreshIdle
+        ? "Nothing scheduled or waiting yet. Tap Brief me any time, or add a routine with +."
+        : quietConnectedSummary
       : `${summaryParts.join("; ")}.`;
 
     // Structured Dots/Duet-style sections (deterministic fallback when offline).
@@ -1902,7 +1931,7 @@ export class PersistentAgentsServiceV1 {
         .map((item) => `${item.title}: ${item.summary}`),
     );
     const movedItems = dedupeStrings(
-      recentActivity
+      meaningfulRecentActivity
         .filter((entry) => entry.status === "completed")
         .slice(0, 4)
         .map((entry) => `${entry.agentName}: ${entry.summary}`),
@@ -1957,18 +1986,19 @@ export class PersistentAgentsServiceV1 {
       headline = "Some sources could not be checked.";
     } else if (hasIncompleteCoverage) {
       headline = "Checks have not run recently — brief may be incomplete.";
-    } else if (isFreshIdle) {
-      headline = "Ready when you are.";
+    } else if (isQuietBriefing) {
+      headline = isFreshIdle ? "Ready when you are." : "All quiet today.";
     } else {
       headline = "No waiting items in the checked window.";
     }
     let summary = deterministicSummary;
-    let finalPriorities: readonly string[] = priorities;
-    let sections: readonly ChiefOfStaffBriefingSectionView[] =
-      deterministicSections;
+    let finalPriorities: readonly string[] = isQuietBriefing ? [] : priorities;
+    let sections: readonly ChiefOfStaffBriefingSectionView[] = isQuietBriefing
+      ? []
+      : deterministicSections;
     let usedAiSynthesis = false;
 
-    if (this.#synthesizeBriefing) {
+    if (this.#synthesizeBriefing && !isQuietBriefing) {
       const contextLines = [
         `Active specialists: ${specialists.map((s) => `${s.name} (${s.roleTemplate})`).join(", ") || "none"}.`,
         `Assigned projects: ${projectIds.size}. Spend today: $${(spentTodayUsdCents / 100).toFixed(2)}.`,
@@ -1982,8 +2012,8 @@ export class PersistentAgentsServiceV1 {
               )
               .join("\n")}`
           : "Inbox items: none.",
-        recentActivity.length > 0
-          ? `Recent specialist runs:\n${recentActivity
+        meaningfulRecentActivity.length > 0
+          ? `Recent specialist runs:\n${meaningfulRecentActivity
               .slice(0, 8)
               .map((a) => `- ${a.agentName} (${a.status}): ${a.summary}`)
               .join("\n")}`
@@ -2014,7 +2044,18 @@ export class PersistentAgentsServiceV1 {
             finalPriorities = dedupeStrings(synthesised.priorities);
           }
           if (synthesised.sections && synthesised.sections.length > 0) {
-            sections = synthesised.sections;
+            sections = synthesised.sections
+              .map((section) => ({
+                ...section,
+                items: section.items.filter((item) => {
+                  const trimmed = item.trim();
+                  return (
+                    trimmed.length > 0 &&
+                    !PLACEHOLDER_BRIEFING_ITEM_RE.test(trimmed)
+                  );
+                }),
+              }))
+              .filter((section) => section.items.length > 0);
           }
           usedAiSynthesis = true;
         }

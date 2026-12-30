@@ -71,6 +71,20 @@ class TeyrinApplication : Application() {
                 }
             },
             locationSource = AndroidLocationContextProvider(this),
+            attachmentAccessChecker = { att ->
+                val rawUri = att.sourceUri
+                if (rawUri.isNullOrBlank()) {
+                    att.dataBase64.isNotBlank()
+                } else {
+                    try {
+                        contentResolver.openInputStream(android.net.Uri.parse(rawUri))?.use { true } ?: false
+                    } catch (_: SecurityException) {
+                        false
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            },
         )
         repository.start()
 

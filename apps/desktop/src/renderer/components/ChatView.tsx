@@ -107,6 +107,7 @@ function getBrowserControlBridge(): BrowserControlBridge | undefined {
   return teyrin?.browserControl;
 }
 
+import type { ResolvedCurrencyCode } from "../utils/regional";
 export interface ChatViewProps {
   readonly conversationId: string | null;
   readonly conversationTitle: string;
@@ -127,7 +128,7 @@ export interface ChatViewProps {
   readonly suggestedChatMode?: ChatMode;
   readonly activeOrchestration?: OrchestrationSummaryViewV1;
   readonly backgroundRunsCount?: number;
-  readonly currencyDisplay?: "GBP" | "USD";
+  readonly currencyDisplay?: ResolvedCurrencyCode;
   readonly agentsSidebarOpen?: boolean;
   readonly modelOptions: readonly ModelOption[];
   readonly selectedModelValue: string;

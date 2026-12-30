@@ -1183,6 +1183,36 @@ function registerWave2MainIpc(): void {
       return founderState.saveWorkforcePolicy(patch);
     },
   );
+  secureHandle(
+    "teyrin:preferences:regional:get",
+    "preferences.write",
+    async () => {
+      const founderState = await openFounderStateRepository();
+      return founderState.loadRegionalPreferences();
+    },
+  );
+  secureHandle(
+    "teyrin:preferences:regional:set",
+    "preferences.write",
+    async (input: unknown) => {
+      const patch = requireRecord(input);
+      const founderState = await openFounderStateRepository();
+      const saved = founderState.saveRegionalPreferences(patch);
+      const syncPromise = getCloudSyncRuntime();
+      if (syncPromise) {
+        void syncPromise
+          .then(async (runtime) => {
+            const syncStatus = await runtime.status();
+            if (syncStatus.enabled) {
+              return runtime.syncNow();
+            }
+            return undefined;
+          })
+          .catch(() => undefined);
+      }
+      return saved;
+    },
+  );
   secureHandle("teyrin:orchestrate:steer", "chat.stream", (input: unknown) => {
     const record = requireRecord(input);
     const workPackageId = requireIdentifier(

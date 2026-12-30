@@ -88,8 +88,10 @@ analytics, no advertising and no automatic crash reports.
   search the web itself, under its provider's own privacy terms; Teyrin tells
   it not to put private details, names or file contents in a search, but
   cannot check each query first, so this is switched off for coding, Project,
-  Google Workspace isolated, Incognito and Private Vault chats, whenever files
-  or pictures are attached, once private results such as email have been read,
+  Google Workspace isolated, Incognito and Private Vault chats, whenever saved
+  personal memory or recalled history is active on the turn (so public lookup
+  runs separately through Teyrin's inspected search), whenever files or
+  pictures are attached, once private results such as email have been read,
   and when your message contains sensitive data. On desktop, fast public venue
   and weather shortcuts filter out personal phrasing, private and sensitive
   topics (including crisis and support venues), two-word names ending in

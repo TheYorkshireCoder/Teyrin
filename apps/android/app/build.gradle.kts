@@ -22,8 +22,8 @@ android {
     applicationId = "com.teyrin.companion"
     minSdk = 28
     targetSdk = 36
-    versionCode = 27
-    versionName = "1.5.13"
+    versionCode = 29
+    versionName = "1.5.15"
     manifestPlaceholders["launcherLabel"] = "@string/app_name"
     buildConfigField("boolean", "CLOUD_PUSH_CONFIGURED", hasGoogleServices.toString())
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

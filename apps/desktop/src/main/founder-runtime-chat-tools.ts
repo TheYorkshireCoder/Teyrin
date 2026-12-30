@@ -2347,7 +2347,14 @@ export async function assembleChatTurnToolsAndContext(
         ...(runClassification !== "restricted" &&
         (!isActiveCodingWorkspaceTurn ||
           ACTIVE_CODING_WEATHER_RE.test(chat.prompt))
-          ? buildWeatherTools()
+          ? buildWeatherTools({
+              ...(ctx.state.founderState.loadRegionalPreferences
+                ? {
+                    regionalPreferences:
+                      ctx.state.founderState.loadRegionalPreferences(),
+                  }
+                : {}),
+            })
           : []),
         ...(!isPrivate &&
         !options?.scheduledReadOnly &&

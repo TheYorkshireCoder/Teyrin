@@ -14,6 +14,16 @@ import {
   type AppearancePreference,
   type SettingsTabId,
 } from "../types/app";
+import {
+  hydrateRegionalPreferencesFromMain,
+  saveRegionalPreferences,
+  SUPPORTED_CURRENCIES,
+  SUPPORTED_REGIONS,
+  useRegionalPreferences,
+  type RegionalCurrencyDisplay,
+  type RegionalDateFormat,
+  type UnitSystem,
+} from "../utils/regional";
 import { AppUpdateCard } from "./settings/AppUpdateCard";
 import { BackupSettingsTab } from "./settings/BackupSettingsTab";
 import { SettingRow } from "./settings/SettingRow";
@@ -250,7 +260,7 @@ const SETTINGS_TABS: readonly {
     label: "Appearance",
     icon: "theme",
     keywords:
-      "theme colours dark light density spacing font text size keyboard quick capture",
+      "theme colours dark light density spacing font text size keyboard quick capture region country units metric imperial celsius fahrenheit miles km currency date format worldwide",
   },
   {
     id: "about",
@@ -388,6 +398,7 @@ export function SettingsView({
   onChangeTheme,
 }: SettingsViewProps) {
   const [settingsQuery, setSettingsQuery] = useState("");
+  const regionalPrefs = useRegionalPreferences();
   const [textSize, setTextSize] =
     useState<AppearanceTextSize>(readStoredTextSize);
   const [density, setDensity] = useState<AppearanceDensity>(readStoredDensity);
@@ -399,6 +410,10 @@ export function SettingsView({
   const tabButtonRefs = useRef<
     Partial<Record<SettingsTabId, HTMLButtonElement | null>>
   >({});
+
+  useEffect(() => {
+    void hydrateRegionalPreferencesFromMain();
+  }, []);
 
   useEffect(() => {
     applyAppearanceDatasets(textSize, density);
@@ -656,6 +671,91 @@ export function SettingsView({
                         ["compact", "Tight"],
                       ]}
                       value={density}
+                    />
+                  </SettingRow>
+                </section>
+                <section
+                  aria-labelledby="region-heading"
+                  className="state-card"
+                >
+                  <SettingRow
+                    detail="Used for weather cards, locations, dates and currency display across Teyrin."
+                    heading
+                    id="region-heading"
+                    title="Region & Units"
+                  />
+                  <SettingRow
+                    detail="Auto matches your country (UK uses °C and mph; US uses °F and mph; Metric uses °C and km/h)."
+                    title="Units"
+                  >
+                    <Choice<UnitSystem>
+                      label="Units"
+                      onChange={(unitSystem) =>
+                        void saveRegionalPreferences({ unitSystem })
+                      }
+                      options={[
+                        ["auto", "Auto"],
+                        ["uk", "UK (°C, mph)"],
+                        ["metric", "Metric (°C, km/h)"],
+                        ["us", "US (°F, mph)"],
+                      ]}
+                      value={regionalPrefs.unitSystem}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    detail="Guides place and weather lookups so towns match the right country."
+                    title="Region"
+                  >
+                    <select
+                      aria-label="Region"
+                      onChange={(event) =>
+                        void saveRegionalPreferences({
+                          regionCountry: event.target.value,
+                        })
+                      }
+                      value={regionalPrefs.regionCountry}
+                    >
+                      {SUPPORTED_REGIONS.map((entry) => (
+                        <option key={entry.code} value={entry.code}>
+                          {entry.label}
+                        </option>
+                      ))}
+                    </select>
+                  </SettingRow>
+                  <SettingRow
+                    detail="Preferred currency symbol for cost summaries and limits."
+                    title="Currency"
+                  >
+                    <select
+                      aria-label="Currency"
+                      onChange={(event) =>
+                        void saveRegionalPreferences({
+                          currencyDisplay: event.target
+                            .value as RegionalCurrencyDisplay,
+                        })
+                      }
+                      value={regionalPrefs.currencyDisplay}
+                    >
+                      {SUPPORTED_CURRENCIES.map((entry) => (
+                        <option key={entry.code} value={entry.code}>
+                          {entry.label}
+                        </option>
+                      ))}
+                    </select>
+                  </SettingRow>
+                  <SettingRow title="Date format">
+                    <Choice<RegionalDateFormat>
+                      label="Date format"
+                      onChange={(dateFormat) =>
+                        void saveRegionalPreferences({ dateFormat })
+                      }
+                      options={[
+                        ["auto", "Auto"],
+                        ["dmy", "30 Dec"],
+                        ["mdy", "Dec 30"],
+                        ["iso", "2026-12-30"],
+                      ]}
+                      value={regionalPrefs.dateFormat}
                     />
                   </SettingRow>
                 </section>

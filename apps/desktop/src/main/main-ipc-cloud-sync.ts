@@ -238,6 +238,30 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
       return runtime.applyCloudSyncProviderKey(record, options);
     },
 
+    applyRegionalPreferences(record) {
+      const runtime = getFounderRuntime();
+      if (!runtime) return { changed: false };
+      const local = runtime.loadRegionalPreferences?.();
+      if (!local) return { changed: false };
+      const remoteMs = record.updatedAt ? Date.parse(record.updatedAt) : NaN;
+      const localMs = local.updatedAt ? Date.parse(local.updatedAt) : 0;
+      if (!Number.isFinite(remoteMs) || remoteMs <= localMs) {
+        return { changed: false, keptLocal: true };
+      }
+      const same =
+        local.unitSystem === record.unitSystem &&
+        local.regionCountry === record.regionCountry &&
+        local.currencyDisplay === record.currencyDisplay &&
+        local.dateFormat === record.dateFormat;
+      if (same) return { changed: false };
+      runtime.saveRegionalPreferences?.(record);
+      return { changed: true };
+    },
+
+    exportRegionalPreferences() {
+      return getFounderRuntime()?.loadRegionalPreferences?.();
+    },
+
     onDataChanged() {
       getCompanionServer()?.publishConversationsChanged();
       const win = getPrimaryWindow();

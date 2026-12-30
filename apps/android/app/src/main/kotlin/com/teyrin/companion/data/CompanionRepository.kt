@@ -62,7 +62,7 @@ private val VALID_MISSION_CONTROL_STEP_ACTIONS = setOf("pause", "resume", "cance
 private const val TOKEN_RENEW_LEAD_SECONDS = 24L * 60L * 60L
 private const val SYNC_PENDING_STATUS = "Sync pending — will retry when connected."
 private const val LEGACY_STANDALONE_CLOUD_CACHE_ID = "teyrin_standalone_cloud_v1"
-private val CITE_MARKER_REGEX = Regex("\\[\\[cite:[^\\]]*\\]\\]")
+private val CITE_MARKER_REGEX = Regex("\\[\\[cite:[^\\]]*\\]\\]|\\[\\[source:[^\\]]*\\]\\]|(?<!\\[)\\[source:[^\\s\\]]*\\](?!\\]|\\()|(?i)(?<!\\[)\\[source\\](?!\\]|\\()", RegexOption.IGNORE_CASE)
 
 class CompanionRepository(
     private val scope: CoroutineScope,
@@ -78,6 +78,7 @@ class CompanionRepository(
     private val cloudConnectorApi: CloudConnectorGateway = OkHttpCloudConnectorClient(OkHttpCompanionApi.defaultOkHttpClient()),
     private val googleCloudConnectorsEnabled: Boolean = false,
     private val cloudPushBriefingsApi: CloudPushAndBriefingsGateway = OkHttpCloudPushAndBriefingsClient(OkHttpCompanionApi.defaultOkHttpClient()),
+    private val attachmentAccessChecker: ((PendingAttachment) -> Boolean)? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val flushMutex = Mutex()
@@ -107,6 +108,8 @@ class CompanionRepository(
     private var cloudProjects: List<ProjectSummaryDto> = emptyList()
     /// Finding 6: Paused bounded tool-loop continuations awaiting inline external-tool approval.
     private val pendingExternalToolContinuations = LinkedHashMap<String, PendingExternalToolContinuation>()
+    /// P0 Fix 2: Original message -> attachments/permission/side-effect binding so Try again never steals draft files.
+    private val retryBindingsByUserMessageId = LinkedHashMap<String, RetryMessageBinding>()
     @Volatile
     private var started = false
     @Volatile
@@ -1338,7 +1341,7 @@ class CompanionRepository(
         val creds = credentialStore.loadCredentials() ?: return
         val targetProjectId = projectId ?: stateSnapshot.activeProjectId
         val targetWorkspaceId = codeWorkspaceId
-        val (routeId, modelId) = parseModelValue(modelValue)
+        val (routeId, modelId) = parseComputerModelValue(modelValue, stateSnapshot.models)
 
         val item = OutboxItem(
             id = "out_${UUID.randomUUID()}",
@@ -1806,6 +1809,9 @@ class CompanionRepository(
         if (incogId != null && creds != null) {
             scope.launch { runCatching { api.clearIncognito(creds, incogId) } }
         }
+        synchronized(retryBindingsByUserMessageId) {
+            retryBindingsByUserMessageId.entries.removeAll { it.value.isIncognito }
+        }
         val cloudNow = runCatching { credentialStore.loadCloudAccount() }.getOrDefault(CloudAccountVaultV1())
         _uiState.update { state ->
             state.copy(
@@ -1874,10 +1880,157 @@ class CompanionRepository(
         }
     }
 
-    fun sendMessage(rawPrompt: String) {
+    private fun recordRetryBinding(binding: RetryMessageBinding) {
+        synchronized(retryBindingsByUserMessageId) {
+            retryBindingsByUserMessageId.remove(binding.userMessageId)
+            retryBindingsByUserMessageId[binding.userMessageId] = binding
+            while (retryBindingsByUserMessageId.size > 30) {
+                val eldestKey = retryBindingsByUserMessageId.entries.firstOrNull()?.key ?: break
+                retryBindingsByUserMessageId.remove(eldestKey)
+            }
+        }
+    }
+
+    private fun updateRetryBindingConversation(userMessageId: String, conversationId: String) {
+        synchronized(retryBindingsByUserMessageId) {
+            val existing = retryBindingsByUserMessageId[userMessageId] ?: return
+            retryBindingsByUserMessageId[userMessageId] = existing.copy(conversationId = conversationId)
+        }
+    }
+
+    private fun markConversationSideEffectCompleted(conversationId: String?) {
+        if (conversationId == null) return
+        synchronized(retryBindingsByUserMessageId) {
+            val matchKey = retryBindingsByUserMessageId.entries
+                .lastOrNull { it.value.conversationId == conversationId }
+                ?.key
+                ?: return
+            val existing = retryBindingsByUserMessageId[matchKey] ?: return
+            retryBindingsByUserMessageId[matchKey] = existing.copy(hasCompletedSideEffect = true)
+        }
+    }
+
+    private fun findRetryBindingForUserMessage(
+        conversationId: String?,
+        userMessage: ChatMessageDto,
+    ): RetryMessageBinding? = synchronized(retryBindingsByUserMessageId) {
+        retryBindingsByUserMessageId[userMessage.id]
+            ?: retryBindingsByUserMessageId.values.lastOrNull { binding ->
+                binding.conversationId == conversationId &&
+                    binding.prompt == userMessage.content &&
+                    binding.expectedAttachmentNames == userMessage.attachedNames
+            }
+    }
+
+    private fun isAttachmentAccessible(attachment: PendingAttachment): Boolean {
+        val checker = attachmentAccessChecker
+        return if (checker != null) {
+            runCatching { checker(attachment) }.getOrDefault(false)
+        } else {
+            attachment.dataBase64.isNotBlank()
+        }
+    }
+
+    private fun extractCitationClaim(replyText: String, sourceId: String, idx: Int): String? {
+        if (replyText.isBlank()) return null
+        val escaped = listOf(sourceId.trim(), "cite-${idx + 1}", (idx + 1).toString())
+            .filter { it.isNotEmpty() }
+            .joinToString("|") { Regex.escape(it) }
+        val marker = Regex("\\[\\[(?:cite|source):(?:$escaped)\\]\\]", RegexOption.IGNORE_CASE)
+            .find(replyText) ?: return null
+        val before = replyText.substring(maxOf(0, marker.range.first - 240), marker.range.first)
+        val after = replyText.substring(
+            marker.range.last + 1,
+            minOf(replyText.length, marker.range.last + 60),
+        )
+        val lastBreak = maxOf(
+            before.lastIndexOf('\n'),
+            before.lastIndexOf(". "),
+            before.lastIndexOf("! "),
+            before.lastIndexOf("? "),
+        )
+        val start = if (lastBreak >= 0) lastBreak + if (before[lastBreak] == '\n') 1 else 2 else 0
+        val tail = after.split(Regex("\\n|[.!?]\\s")).firstOrNull().orEmpty()
+        val cleaned = (before.substring(start) + tail)
+            .replace(Regex("\\[\\[(?:cite|source):[^\\]]+\\]\\]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^[#>*\\s•-]+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(240)
+        return cleaned.takeIf { it.length >= 6 }
+    }
+
+    /**
+     * Retries a stopped, interrupted, or failed reply bound STRICTLY to its original
+     * message, original attachments, live file permissions, and completed side-effect
+     * guard — never stealing or clearing files attached to the current draft.
+     */
+    fun retryStoppedReply(replyMessageId: String) {
+        val stateSnapshot = _uiState.value
+        if (stateSnapshot.activeRunId != null) return
+        val replyIdx = stateSnapshot.activeMessages.indexOfLast { it.id == replyMessageId }
+        if (replyIdx < 0) return
+        val reply = stateSnapshot.activeMessages[replyIdx]
+        if (reply.outcome == null || replyIdx != stateSnapshot.activeMessages.lastIndex) return
+        val userMsg = stateSnapshot.activeMessages.subList(0, replyIdx)
+            .lastOrNull { it.role == "user" }
+            ?: return
+        val binding = findRetryBindingForUserMessage(stateSnapshot.activeConversationId, userMsg)
+        if (binding?.hasCompletedSideEffect == true ||
+            com.teyrin.companion.ui.replyHasCompletedSideEffect(reply)
+        ) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "A previous action in this reply may have already completed. Check the result before trying again.",
+                )
+            }
+            return
+        }
+        val expectedNames = userMsg.attachedNames
+        val boundAttachments = if (expectedNames.isEmpty()) {
+            emptyList()
+        } else {
+            val candidate = binding?.attachments.orEmpty()
+            if (binding == null || candidate.size != expectedNames.size) {
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Please reselect ${expectedNames.joinToString(", ")} before trying again — the original file is no longer accessible.",
+                    )
+                }
+                return
+            }
+            val missing = candidate.filterNot(::isAttachmentAccessible).map { it.fileName }
+            if (missing.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Please reselect ${missing.joinToString(", ")} before trying again — the original file is no longer accessible.",
+                    )
+                }
+                return
+            }
+            candidate
+        }
+        sendMessageInternal(
+            rawPrompt = userMsg.content,
+            explicitAttachments = boundAttachments,
+            preserveDraftAttachments = true,
+        )
+    }
+
+    fun sendMessage(rawPrompt: String) = sendMessageInternal(
+        rawPrompt = rawPrompt,
+        explicitAttachments = null,
+        preserveDraftAttachments = false,
+    )
+
+    private fun sendMessageInternal(
+        rawPrompt: String,
+        explicitAttachments: List<PendingAttachment>?,
+        preserveDraftAttachments: Boolean,
+    ) {
         val prompt = rawPrompt.trim()
         val stateSnapshot = _uiState.value
-        val attachments = if (stateSnapshot.isIncognito) {
+        val attachments = explicitAttachments ?: if (stateSnapshot.isIncognito) {
             stateSnapshot.ephemeralIncognitoAttachments
         } else {
             stateSnapshot.pendingAttachments
@@ -1908,12 +2061,19 @@ class CompanionRepository(
                             prompt = effectivePrompt,
                             computerName = stateSnapshot.hostName.ifBlank { "your computer" },
                             workspaceName = wsName,
+                            attachments = attachments,
                         ),
                     )
                 }
                 return
             }
-            sendDirectCloudChat(effectivePrompt, stateSnapshot, cloud, attachments)
+            sendDirectCloudChat(
+                effectivePrompt = effectivePrompt,
+                stateSnapshot = stateSnapshot,
+                account = cloud,
+                attachments = attachments,
+                preserveDraftAttachments = preserveDraftAttachments,
+            )
             return
         }
 
@@ -1935,7 +2095,7 @@ class CompanionRepository(
         }
 
         val currentConvId = stateSnapshot.activeConversationId
-        val (routeId, modelId) = parseModelValue(stateSnapshot.selectedModelValue)
+        val (routeId, modelId) = parseComputerModelValue(stateSnapshot.selectedModelValue, stateSnapshot.models)
 
         if (stateSnapshot.isIncognito) {
             if (attachments.isNotEmpty() && !stateSnapshot.supportsIncognitoAttachments) {
@@ -1952,14 +2112,24 @@ class CompanionRepository(
                 createdAt = Instant.now().toString(),
                 attachedNames = attachments.map { it.fileName },
             )
-            // S01: Wipe volatile in-memory incognito attachments immediately on send;
+            // S01: Wipe volatile in-memory incognito attachments immediately on send (unless retrying);
             // NEVER write them to OutboxItem or SQLite!
+            recordRetryBinding(
+                RetryMessageBinding(
+                    conversationId = currentConvId,
+                    userMessageId = msgId,
+                    prompt = effectivePrompt,
+                    attachments = attachments,
+                    expectedAttachmentNames = attachments.map { it.fileName },
+                    isIncognito = true,
+                ),
+            )
             _uiState.update { state ->
                 val nextMessages = state.activeMessages + optimisticMsg
                 state.copy(
                     activeMessages = nextMessages,
                     activeMessageOrigins = state.activeMessageOrigins + (optimisticMsg.id to TranscriptOrigin.Computer(creds.deviceId)),
-                    ephemeralIncognitoAttachments = emptyList(),
+                    ephemeralIncognitoAttachments = if (preserveDraftAttachments) state.ephemeralIncognitoAttachments else emptyList(),
                     errorMessage = null,
                 )
             }
@@ -2044,6 +2214,18 @@ class CompanionRepository(
             createdAt = Instant.now().toString(),
             waitForRun = currentConvId != null && stateSnapshot.activeRunId != null,
             computerId = creds.deviceId,
+            preserveDraftOnFailure = preserveDraftAttachments,
+        )
+
+        recordRetryBinding(
+            RetryMessageBinding(
+                conversationId = currentConvId,
+                userMessageId = item.id,
+                prompt = effectivePrompt,
+                attachments = attachments,
+                expectedAttachmentNames = attachments.map { it.fileName },
+                isIncognito = false,
+            ),
         )
 
         val optimisticMsg = ChatMessageDto(
@@ -2061,7 +2243,7 @@ class CompanionRepository(
             state.copy(
                 activeMessages = nextMessages,
                 activeMessageOrigins = state.activeMessageOrigins + (optimisticMsg.id to TranscriptOrigin.Computer(creds.deviceId)),
-                pendingAttachments = emptyList(),
+                pendingAttachments = if (preserveDraftAttachments) state.pendingAttachments else emptyList(),
                 errorMessage = null,
             )
         }
@@ -2235,15 +2417,23 @@ class CompanionRepository(
 
     private fun restoreFailedSubmission(item: OutboxItem, message: String) {
         _uiState.update { state ->
-            val mergedDraft = listOfNotNull(
-                state.restorableDraft?.takeIf { it.isNotBlank() },
-                item.prompt.takeIf { it.isNotBlank() },
-            ).joinToString("\n\n").ifBlank { null }
+            val mergedDraft = if (item.preserveDraftOnFailure) {
+                state.restorableDraft
+            } else {
+                listOfNotNull(
+                    state.restorableDraft?.takeIf { it.isNotBlank() },
+                    item.prompt.takeIf { it.isNotBlank() },
+                ).joinToString("\n\n").ifBlank { null }
+            }
             val cleaned = state.activeMessages.filterNot { it.id == item.id }
             state.copy(
                 activeMessages = cleaned,
                 activeMessageOrigins = pruneOrigins(cleaned, state.activeMessageOrigins),
-                pendingAttachments = state.pendingAttachments + item.attachments,
+                pendingAttachments = if (item.preserveDraftOnFailure) {
+                    state.pendingAttachments
+                } else {
+                    state.pendingAttachments + item.attachments
+                },
                 restorableDraft = mergedDraft,
                 errorMessage = message,
             )
@@ -2338,6 +2528,7 @@ class CompanionRepository(
     /** Acknowledgements may arrive after the owner has opened another chat. */
     private fun recordAcceptedSubmission(creds: CompanionCredentials, item: OutboxItem, started: ChatStartResponseDto) {
         if (credentialStore.loadCredentials() != creds) return
+        updateRetryBindingConversation(item.id, started.conversationId)
         summaryRevision.incrementAndGet()
         val alreadyFinished = started.runActive == false ||
             synchronized(finishedRunIds) { started.runId in finishedRunIds }
@@ -2433,6 +2624,11 @@ class CompanionRepository(
             }
         }
         if (credentialStore.loadCredentials() != creds) throw java.util.concurrent.CancellationException("Pairing changed.")
+        val (safeRouteId, safeModelId) = sanitizeOutboxModelRoute(
+            rawRoute = item.routeId,
+            rawModel = item.modelId,
+            availableComputerModels = _uiState.value.models,
+        )
         return api.startChat(
             creds,
             ChatStartRequestDto(
@@ -2440,8 +2636,8 @@ class CompanionRepository(
                 projectId = item.projectId,
                 codeWorkspaceId = item.codeWorkspaceId,
                 prompt = item.prompt,
-                routeId = item.routeId,
-                modelId = item.modelId,
+                routeId = safeRouteId,
+                modelId = safeModelId,
                 chatMode = item.chatMode,
                 budgetUsd = item.budgetUsd,
                 engineId = item.engineId,
@@ -2602,12 +2798,31 @@ class CompanionRepository(
             activeDirectJob = null
             activeDirectRunId = null
             _uiState.update { state ->
-                val cleaned = state.activeMessages.filterNot {
-                    it.id == "stream-$runId" && it.content.isBlank()
+                val targetId = "stream-$runId"
+                val hasStream = state.activeMessages.any { it.id == targetId }
+                val updated = if (hasStream) {
+                    state.activeMessages.map { msg ->
+                        if (msg.id == targetId) {
+                            msg.copy(
+                                content = msg.content.ifBlank { "You stopped this answer." },
+                                outcome = "stopped",
+                            )
+                        } else {
+                            msg
+                        }
+                    }
+                } else {
+                    state.activeMessages + ChatMessageDto(
+                        id = targetId,
+                        role = "assistant",
+                        content = "You stopped this answer.",
+                        createdAt = Instant.now().toString(),
+                        outcome = "stopped",
+                    )
                 }
                 state.copy(
-                    activeMessages = cleaned,
-                    activeMessageOrigins = pruneOrigins(cleaned, state.activeMessageOrigins),
+                    activeMessages = updated,
+                    activeMessageOrigins = pruneOrigins(updated, state.activeMessageOrigins),
                     activeRunId = null,
                     stopPendingRunId = null,
                     statusMessage = "Stopped.",
@@ -2725,6 +2940,12 @@ class CompanionRepository(
             val creds = credentialStore.loadCredentials() ?: return false
             return try {
                 api.decideApproval(creds, approvalId, decision, payloadDigest)
+                if (decision != "deny") {
+                    val approvalConvId = _uiState.value.pendingApprovals
+                        .find { it.approvalId == approvalId }?.conversationId
+                        ?: _uiState.value.activeConversationId
+                    markConversationSideEffectCompleted(approvalConvId)
+                }
                 _uiState.update { state ->
                     state.copy(
                         pendingApprovals = state.pendingApprovals.filterNot { it.approvalId == approvalId },
@@ -4247,6 +4468,39 @@ class CompanionRepository(
         _uiState.update { it.copy(preferences = nextPrefs) }
     }
 
+    private fun saveRegionalPreferences(transform: (CompanionPreferences) -> CompanionPreferences) {
+        val nextPrefs = transform(_uiState.value.preferences).copy(
+            regionalUpdatedAt = Instant.now().toString(),
+        )
+        credentialStore.savePreferences(nextPrefs)
+        _uiState.update { it.copy(preferences = nextPrefs) }
+        if (_uiState.value.cloudSyncEnabled) {
+            syncCloudVaultNow(silent = true)
+        }
+    }
+
+    fun setUnitSystem(unitSystem: String) {
+        val normalized = unitSystem.trim().lowercase().takeIf { it in setOf("auto", "uk", "metric", "us") } ?: "auto"
+        saveRegionalPreferences { it.copy(unitSystem = normalized) }
+    }
+
+    fun setRegionCountry(regionCountry: String) {
+        val cleaned = regionCountry.trim().uppercase()
+        val normalized = if (cleaned == "AUTO" || (cleaned.length == 2 && cleaned.all { it in 'A'..'Z' })) cleaned else "AUTO"
+        saveRegionalPreferences { it.copy(regionCountry = normalized) }
+    }
+
+    fun setCurrencyDisplay(currencyDisplay: String) {
+        val cleaned = currencyDisplay.trim().uppercase()
+        val normalized = cleaned.takeIf { it in setOf("AUTO", "GBP", "USD", "EUR", "AUD", "CAD") } ?: "AUTO"
+        saveRegionalPreferences { it.copy(currencyDisplay = normalized) }
+    }
+
+    fun setDateFormat(dateFormat: String) {
+        val normalized = dateFormat.trim().lowercase().takeIf { it in setOf("auto", "dmy", "mdy", "iso") } ?: "auto"
+        saveRegionalPreferences { it.copy(dateFormat = normalized) }
+    }
+
     fun setBiometricForApprovals(enabled: Boolean) {
         val nextPrefs = _uiState.value.preferences.copy(requireBiometricForApprovals = enabled)
         credentialStore.savePreferences(nextPrefs)
@@ -5193,7 +5447,10 @@ class CompanionRepository(
                     ),
                 )
                 val targetConvId = approval.conversationId
-                if (targetConvId != null && (status == "executed" || outcome.result != null)) {
+                if (targetConvId != null && (status == "executed" || status == "unknown_outcome" || outcome.result != null)) {
+                    if (status == "executed" || status == "unknown_outcome") {
+                        markConversationSideEffectCompleted(targetConvId)
+                    }
                     updateConversationSecurityState(targetConvId) { cur ->
                         cur.copy(
                             hasUntrustedExternalContent = true,
@@ -6065,13 +6322,20 @@ class CompanionRepository(
         _uiState.update { it.copy(pendingOfflineCodePrompt = null) }
         val stateSnapshot = _uiState.value
         val cloud = credentialStore.loadCloudAccount()
+        val promptAttachmentIds = pending.attachments.mapTo(mutableSetOf()) { it.localId }
         if (useCloudChat && cloud.hasAnyDirectAi()) {
-            sendDirectCloudChat(pending.prompt, stateSnapshot, cloud, stateSnapshot.pendingAttachments)
+            sendDirectCloudChat(
+                effectivePrompt = pending.prompt,
+                stateSnapshot = stateSnapshot,
+                account = cloud,
+                attachments = pending.attachments,
+                preserveDraftAttachments = false,
+            )
             return
         }
         // Queue for the paired computer once it wakes up.
         val creds = credentialStore.loadCredentials() ?: return
-        val (routeId, modelId) = parseModelValue(stateSnapshot.selectedModelValue)
+        val (routeId, modelId) = parseComputerModelValue(stateSnapshot.selectedModelValue, stateSnapshot.models)
         val item = OutboxItem(
             id = "out_${UUID.randomUUID()}",
             conversationId = stateSnapshot.activeConversationId,
@@ -6081,10 +6345,20 @@ class CompanionRepository(
             routeId = routeId,
             modelId = modelId,
             chatMode = stateSnapshot.preferences.selectedChatMode.takeUnless { it == "auto" },
-            attachments = stateSnapshot.pendingAttachments,
+            attachments = pending.attachments,
             createdAt = Instant.now().toString(),
             waitForRun = false,
             computerId = creds.deviceId,
+        )
+        recordRetryBinding(
+            RetryMessageBinding(
+                conversationId = stateSnapshot.activeConversationId,
+                userMessageId = item.id,
+                prompt = pending.prompt,
+                attachments = pending.attachments,
+                expectedAttachmentNames = pending.attachments.map { it.fileName },
+                isIncognito = false,
+            ),
         )
         cacheStore.enqueueOutbox(item)
         _uiState.update { state ->
@@ -6092,7 +6366,7 @@ class CompanionRepository(
             state.copy(
                 activeMessages = state.activeMessages + queuedMsg,
                 activeMessageOrigins = state.activeMessageOrigins + (queuedMsg.id to TranscriptOrigin.Computer(creds.deviceId)),
-                pendingAttachments = emptyList(),
+                pendingAttachments = state.pendingAttachments.filterNot { it.localId in promptAttachmentIds },
                 outbox = outboxForComputer(creds.deviceId),
                 statusMessage = "Queued for ${pending.computerName} — will run when it wakes up.",
             )
@@ -6867,7 +7141,12 @@ class CompanionRepository(
         setSelectedModel(pending.fallbackModelValue)
         val cloud = credentialStore.loadCloudAccount()
         val latest = _uiState.value
-        sendDirectCloudChat(pending.prompt, latest, cloud, latest.pendingAttachments)
+        sendDirectCloudChat(
+            effectivePrompt = pending.prompt,
+            stateSnapshot = latest,
+            account = cloud,
+            attachments = pending.attachments,
+        )
     }
 
     fun signOutCloudAccount() {
@@ -7238,6 +7517,7 @@ class CompanionRepository(
         account: CloudAccountVaultV1,
         attachments: List<PendingAttachment> = stateSnapshot.pendingAttachments,
         reuseUserMessage: ChatMessageDto? = null,
+        preserveDraftAttachments: Boolean = false,
     ) {
         val existingConvId = stateSnapshot.activeConversationId
         val isGoogleIsolated = existingConvId != null &&
@@ -7278,6 +7558,7 @@ class CompanionRepository(
                                 fallbackModelLabel = fbLabel,
                                 hasPriorHistory = stateSnapshot.activeMessages.isNotEmpty(),
                                 reason = "unavailable",
+                                attachments = attachments,
                             ),
                         )
                     }
@@ -7346,6 +7627,7 @@ class CompanionRepository(
                             fallbackModelLabel = "${visionModel.provider} · ${visionModel.label}",
                             hasPriorHistory = stateSnapshot.activeMessages.isNotEmpty(),
                             reason = "vision",
+                            attachments = attachments,
                         ),
                     )
                 }
@@ -7405,11 +7687,18 @@ class CompanionRepository(
             .filter { it.role == "user" || it.role == "assistant" }
             .filter { it.content.isNotBlank() }
             .map {
+                val stripped = if (it.role == "assistant") {
+                    MobileCloudResearch.stripRichCardsForModelHistory(
+                        MobileCloudResearch.sanitizeCitations(it.content, emptySet()),
+                    )
+                } else {
+                    MobileCloudResearch.sanitizeCitations(it.content, emptySet())
+                }
                 DirectChatTurn(
                     role = it.role,
                     content = MobileCloudResearch.stripLegacyDataImagesForRole(
                         role = it.role,
-                        text = stripCitationMarkers(it.content),
+                        text = stripped,
                     ),
                 )
             } +
@@ -7420,7 +7709,18 @@ class CompanionRepository(
             )
 
         val cloudOrigin = TranscriptOrigin.Cloud(startedDeviceId, startedVaultNs)
+        recordRetryBinding(
+            RetryMessageBinding(
+                conversationId = convId,
+                userMessageId = userMsg.id,
+                prompt = effectivePrompt,
+                attachments = attachments,
+                expectedAttachmentNames = userMsg.attachedNames,
+                isIncognito = false,
+            ),
+        )
         activeDirectRunId = runId
+        val sentAttachmentIds = attachments.mapTo(mutableSetOf()) { it.localId }
         _uiState.update { state ->
             val nextMessages = confirmedBaseMessages + userMsg + placeholderAssistant
             val nextOrigins = confirmedBaseOrigins + mapOf(
@@ -7435,7 +7735,11 @@ class CompanionRepository(
                 activeTranscriptReconnectPrompt = null,
                 activeRunId = runId,
                 cloudChatActive = true,
-                pendingAttachments = emptyList(),
+                pendingAttachments = if (preserveDraftAttachments) {
+                    state.pendingAttachments
+                } else {
+                    state.pendingAttachments.filterNot { it.localId in sentAttachmentIds }
+                },
                 errorMessage = null,
                 statusMessage = null,
             )
@@ -7491,6 +7795,8 @@ class CompanionRepository(
                 }
 
                 val systemParts = mutableListOf(
+                    MobileCloudResearch.buildLocalDateGroundingLine(),
+                    RegionalFormatting.buildUnitsPromptHint(_uiState.value.preferences),
                     MobileCloudResearch.buildEverydayChatSystemPrompt(
                         hasTools = toolSet.definitions.isNotEmpty(),
                         allowImageGeneration = allowImageGeneration,
@@ -7561,10 +7867,28 @@ class CompanionRepository(
                 activeDirectRunId = null
                 if (cloudAccountGeneration.get() == startedAccountGen) {
                     _uiState.update { state ->
-                        val cleaned = state.activeMessages.filterNot { it.id == assistantMsgId && it.content.isBlank() }
+                        val failedMsg = ChatMessageDto(
+                            id = assistantMsgId,
+                            role = "assistant",
+                            content = "The model didn't return a reply — tap Try again.",
+                            createdAt = Instant.now().toString(),
+                            modelLabel = modelId,
+                            outcome = "failed",
+                        )
+                        val updated = if (state.activeMessages.any { it.id == assistantMsgId }) {
+                            state.activeMessages.map { msg ->
+                                if (msg.id == assistantMsgId) {
+                                    if (msg.content.isBlank()) failedMsg else msg.copy(outcome = "failed")
+                                } else {
+                                    msg
+                                }
+                            }
+                        } else {
+                            state.activeMessages + failedMsg
+                        }
                         state.copy(
-                            activeMessages = cleaned,
-                            activeMessageOrigins = pruneOrigins(cleaned, state.activeMessageOrigins),
+                            activeMessages = updated,
+                            activeMessageOrigins = pruneOrigins(updated, state.activeMessageOrigins),
                             activeRunId = null,
                             errorMessage = err.message ?: "Cloud Chat request failed.",
                         )
@@ -7645,6 +7969,8 @@ class CompanionRepository(
 
         var rawFinalReply = ""
         val maxRound = maxOf(MobileCloudResearch.MAX_TOOL_ROUNDS, startRound)
+        val priorWeatherKeys = MobileCloudResearch.extractPriorWeatherKeys(confirmedBaseMessages)
+        val priorGallerySubjects = MobileCloudResearch.extractPriorGallerySubjects(confirmedBaseMessages)
 
         for (round in startRound..maxRound) {
             if (!synchronized(cloudStateLock) { isStillCurrentAccountLocked() }) return
@@ -7667,36 +7993,102 @@ class CompanionRepository(
                 }
             }
 
-            val step = directAi.streamTurnWithTools(
-                providerId = providerId,
-                modelId = modelId,
-                messages = loopMessages.toList(),
-                systemPrompt = systemPrompt,
-                tools = offeredTools,
-                billingUrl = account.billingUrl,
-                authToken = authToken,
-                onCallCreated = { call -> activeDirectCall = call },
-                onDelta = { delta ->
-                    if (cloudAccountGeneration.get() != startedAccountGen) return@streamTurnWithTools
-                    val streamDelta = if (citations.isEmpty()) {
-                        stripCitationMarkers(delta)
-                    } else {
-                        delta.replace(Regex("(?i)\\s*\\[source\\]"), "")
-                    }
-                    _uiState.update { state ->
-                        if (state.activeConversationId != convId) return@update state
-                        val updatedMessages = state.activeMessages.map { msg ->
-                            if (msg.id == assistantMsgId) {
-                                val base = if (msg.content.startsWith("Teyrin paused before sending an external request.")) "" else msg.content
-                                msg.copy(content = base + streamDelta)
-                            } else {
-                                msg
-                            }
+            var step = try {
+                directAi.streamTurnWithTools(
+                    providerId = providerId,
+                    modelId = modelId,
+                    messages = loopMessages.toList(),
+                    systemPrompt = systemPrompt,
+                    tools = offeredTools,
+                    billingUrl = account.billingUrl,
+                    authToken = authToken,
+                    onCallCreated = { call -> activeDirectCall = call },
+                    onDelta = { delta ->
+                        if (cloudAccountGeneration.get() != startedAccountGen) return@streamTurnWithTools
+                        val streamDelta = if (citations.isEmpty()) {
+                            stripCitationMarkers(delta)
+                        } else {
+                            delta.replace(Regex("(?i)\\s*\\[source\\]"), "")
                         }
-                        state.copy(activeMessages = updatedMessages)
-                    }
-                },
-            )
+                        _uiState.update { state ->
+                            if (state.activeConversationId != convId) return@update state
+                            val updatedMessages = state.activeMessages.map { msg ->
+                                if (msg.id == assistantMsgId) {
+                                    val base = if (msg.content.startsWith("Teyrin paused before sending an external request.")) "" else msg.content
+                                    msg.copy(content = base + streamDelta)
+                                } else {
+                                    msg
+                                }
+                            }
+                            state.copy(activeMessages = updatedMessages)
+                        }
+                    },
+                )
+            } catch (emptyErr: java.io.IOException) {
+                val isEmpty = emptyErr.message?.contains("empty reply", ignoreCase = true) == true
+                if (!isEmpty || (toolSteps.isEmpty() && round == startRound)) throw emptyErr
+                val nudgeMessages = loopMessages.toList() + DirectChatTurn(
+                    role = "user",
+                    content = "Summarise the results above clearly in plain English.",
+                )
+                directAi.streamTurnWithTools(
+                    providerId = providerId,
+                    modelId = modelId,
+                    messages = nudgeMessages,
+                    systemPrompt = systemPrompt,
+                    tools = emptyList(),
+                    billingUrl = account.billingUrl,
+                    authToken = authToken,
+                    onCallCreated = { call -> activeDirectCall = call },
+                    onDelta = { delta ->
+                        if (cloudAccountGeneration.get() != startedAccountGen) return@streamTurnWithTools
+                        val streamDelta = if (citations.isEmpty()) {
+                            stripCitationMarkers(delta)
+                        } else {
+                            delta.replace(Regex("(?i)\\s*\\[source\\]"), "")
+                        }
+                        _uiState.update { state ->
+                            if (state.activeConversationId != convId) return@update state
+                            val updatedMessages = state.activeMessages.map { msg ->
+                                if (msg.id == assistantMsgId) msg.copy(content = msg.content + streamDelta) else msg
+                            }
+                            state.copy(activeMessages = updatedMessages)
+                        }
+                    },
+                )
+            }
+
+            if (step.toolCalls.isEmpty() && step.text.isBlank() && (toolSteps.isNotEmpty() || round > startRound)) {
+                val nudgeMessages = loopMessages.toList() + DirectChatTurn(
+                    role = "user",
+                    content = "Summarise the results above clearly in plain English.",
+                )
+                step = directAi.streamTurnWithTools(
+                    providerId = providerId,
+                    modelId = modelId,
+                    messages = nudgeMessages,
+                    systemPrompt = systemPrompt,
+                    tools = emptyList(),
+                    billingUrl = account.billingUrl,
+                    authToken = authToken,
+                    onCallCreated = { call -> activeDirectCall = call },
+                    onDelta = { delta ->
+                        if (cloudAccountGeneration.get() != startedAccountGen) return@streamTurnWithTools
+                        val streamDelta = if (citations.isEmpty()) {
+                            stripCitationMarkers(delta)
+                        } else {
+                            delta.replace(Regex("(?i)\\s*\\[source\\]"), "")
+                        }
+                        _uiState.update { state ->
+                            if (state.activeConversationId != convId) return@update state
+                            val updatedMessages = state.activeMessages.map { msg ->
+                                if (msg.id == assistantMsgId) msg.copy(content = msg.content + streamDelta) else msg
+                            }
+                            state.copy(activeMessages = updatedMessages)
+                        }
+                    },
+                )
+            }
 
             if (step.toolCalls.isEmpty() || offeredTools.isEmpty()) {
                 rawFinalReply = step.text
@@ -7797,7 +8189,7 @@ class CompanionRepository(
                                 val age = item.publishedAt?.let { " ($it)" }.orEmpty()
                                 lines.add("[[cite:$cid]] ${item.title}$age — ${item.url}\n${item.snippet}")
                             }
-                            if (safeWantImages && searchRes.images.isNotEmpty()) {
+                            if (safeWantImages && searchRes.images.isNotEmpty() && priorGallerySubjects.isEmpty()) {
                                 MobileCloudResearch.buildWikimediaGalleryFence(null, searchRes.images)?.let {
                                     if (cardBlocks.none { b -> b.startsWith("```teyrin-gallery") }) {
                                         cardBlocks.add(it)
@@ -7922,11 +8314,14 @@ class CompanionRepository(
                                 ""
                             } else {
                                 val weather = runCatching {
-                                    directAi.fetchOpenMeteoWeather(
+                                    directAi.fetchOpenMeteoWeatherWithRegion(
                                         locationQuery = locationArg ?: approx?.placeLabel,
                                         approxLat = if (locationArg == null) approx?.roundedLat else null,
                                         approxLon = if (locationArg == null) approx?.roundedLon else null,
                                         tomorrow = tomorrow,
+                                        preferredCountryCode = RegionalFormatting.resolvePreferredCountryCode(
+                                            _uiState.value.preferences.regionCountry,
+                                        ),
                                     )
                                 }.getOrNull()
                                 if (weather == null) {
@@ -7942,7 +8337,8 @@ class CompanionRepository(
                                             argsPreview = "${weather.location} (${weather.dateLabel})",
                                         ),
                                     )
-                                    if (cardBlocks.none { b -> b.startsWith("```teyrin-weather") }) {
+                                    val weatherKey = MobileCloudResearch.normalizeWeatherKey(weather.location, weather.dateLabel)
+                                    if (weatherKey !in priorWeatherKeys && cardBlocks.none { b -> b.startsWith("```teyrin-weather") }) {
                                         cardBlocks.add(MobileCloudResearch.buildWeatherFence(weather))
                                     }
                                     publishProgress()
@@ -8368,23 +8764,27 @@ class CompanionRepository(
             cardBlocks.none { it.startsWith("```teyrin-gallery") } &&
             !rawFinalReply.contains("```teyrin-gallery")
         ) {
-            val placeSubject = MobileCloudResearch.extractSafePublicPlaceSubject(userPrompt, collectedSearchResults)
-            if (placeSubject != null) {
+            val placeSubject = MobileCloudResearch.extractSafePublicPlaceSubject(
+                userPrompt,
+                if (priorGallerySubjects.isEmpty()) collectedSearchResults else emptyList(),
+            )
+            val normSubject = placeSubject?.let(MobileCloudResearch::normalizeGallerySubjectKey)
+            if (placeSubject != null && (normSubject == null || normSubject !in priorGallerySubjects)) {
                 val gallery = runCatching { directAi.fetchWikimediaPlaceGallery(placeSubject) }.getOrNull()
                 if (gallery != null) {
-                    MobileCloudResearch.buildWikimediaGalleryFence(gallery.title, gallery.images)?.let {
-                        cardBlocks.add(it)
+                    val normGalleryTitle = MobileCloudResearch.normalizeGallerySubjectKey(gallery.title)
+                    if (normGalleryTitle !in priorGallerySubjects) {
+                        MobileCloudResearch.buildWikimediaGalleryFence(gallery.title, gallery.images)?.let {
+                            cardBlocks.add(it)
+                        }
                     }
                 }
             }
         }
 
         val allowedCiteIds = citations.map { it.id }.toSet()
-        val sanitizedReply = if (allowedCiteIds.isEmpty()) {
-            stripCitationMarkers(rawFinalReply)
-        } else {
-            MobileCloudResearch.sanitizeCitations(rawFinalReply, allowedCiteIds)
-        }
+        val sanitizedRaw = MobileCloudResearch.sanitizeCitations(rawFinalReply, allowedCiteIds)
+        val sanitizedReply = MobileCloudResearch.stripRichCardFencesForReply(sanitizedRaw)
         val missingCardBlocks = cardBlocks.filter { block ->
             when {
                 block.startsWith("```teyrin-weather") -> !sanitizedReply.contains("```teyrin-weather")
@@ -8399,11 +8799,18 @@ class CompanionRepository(
         } else {
             sanitizedReply
         }
+        if (finalReply.isBlank()) {
+            throw java.io.IOException("The model returned an empty reply.")
+        }
         activeDirectCall = null
         activeDirectJob = null
         activeDirectRunId = null
         if (!synchronized(cloudStateLock) { isStillCurrentAccountLocked() }) return
         val doneIso = Instant.now().toString()
+        val enrichedCitations = citations.mapIndexed { idx, cite ->
+            if (!cite.claim.isNullOrBlank()) cite
+            else cite.copy(claim = extractCitationClaim(finalReply, cite.id, idx))
+        }
         val finalAssistantMsg = ChatMessageDto(
             id = "a_${UUID.randomUUID()}",
             role = "assistant",
@@ -8411,7 +8818,7 @@ class CompanionRepository(
             createdAt = doneIso,
             modelLabel = modelId,
             toolSteps = toolSteps.toList(),
-            citations = citations.toList(),
+            citations = enrichedCitations,
         )
         val existingSummary = _uiState.value.conversations.find { it.id == convId }
         val preservedPinned = existingSummary?.pinned == true
@@ -8626,6 +9033,7 @@ class CompanionRepository(
                     "The user declined this external request. Answer the user's question using only the information already gathered."
                 fallbackContentText = "Denied external request: ${approval.title} (${approval.targetValue})."
             } else {
+                markConversationSideEffectCompleted(approval.conversationId)
                 var executedForModel = ""
                 var executedForFallback = ""
                 try {
@@ -8727,11 +9135,14 @@ class CompanionRepository(
                             } else {
                                 null
                             }
-                            val weather = directAi.fetchOpenMeteoWeather(
+                            val weather = directAi.fetchOpenMeteoWeatherWithRegion(
                                 locationQuery = locationArg ?: approx?.placeLabel,
                                 approxLat = if (locationArg == null) approx?.roundedLat else null,
                                 approxLon = if (locationArg == null) approx?.roundedLon else null,
                                 tomorrow = tomorrow,
+                                preferredCountryCode = RegionalFormatting.resolvePreferredCountryCode(
+                                    _uiState.value.preferences.regionCountry,
+                                ),
                             )
                             if (weather == null) {
                                 executedForModel = "Could not find a live forecast for ${locationArg ?: "that location"}."
@@ -9161,6 +9572,7 @@ class CompanionRepository(
                                                             put("id", cite.id)
                                                             put("title", cite.title)
                                                             put("locator", cite.locator)
+                                                            cite.claim?.takeIf { it.isNotBlank() }?.let { put("claim", it) }
                                                         },
                                                     )
                                                 }
@@ -9478,6 +9890,37 @@ class CompanionRepository(
                                 )
                             }
                         }
+                        "favourite_models" -> {
+                            val isDeleted = rec.deleted == true ||
+                                (rec.payload["deleted"] as? JsonPrimitive)?.booleanOrNull == true
+                            if (!isDeleted && rec.id == MobileCloudResearch.REGIONAL_PREFS_SYNC_RECORD_ID) {
+                                val parsed = MobileCloudResearch.parseSyncedRegionalPrefs(
+                                    payload = rec.payload,
+                                    fallbackUpdatedAt = rec.updatedAt,
+                                )
+                                if (parsed != null) {
+                                    val currentPrefs = credentialStore.loadPreferences()
+                                    val remoteInstant = runCatching { Instant.parse(parsed.regionalUpdatedAt) }.getOrNull()
+                                    val localInstant = runCatching { Instant.parse(currentPrefs.regionalUpdatedAt) }.getOrNull()
+                                    val remoteIsNewer = remoteInstant != null &&
+                                        (localInstant == null || remoteInstant.isAfter(localInstant))
+                                    if (remoteIsNewer) {
+                                        val nextPrefs = currentPrefs.copy(
+                                            unitSystem = parsed.unitSystem,
+                                            regionCountry = parsed.regionCountry,
+                                            currencyDisplay = parsed.currencyDisplay,
+                                            dateFormat = parsed.dateFormat,
+                                            regionalUpdatedAt = parsed.regionalUpdatedAt,
+                                        )
+                                        credentialStore.savePreferences(nextPrefs)
+                                        _uiState.update { it.copy(preferences = nextPrefs) }
+                                        pushedDigests[recKey] = CloudSyncCrypto.sha256Hex(
+                                            MobileCloudResearch.buildCanonicalRegionalPrefsPayload(nextPrefs).toString(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         "conversation_delta" -> {
                             val isDeleted = rec.deleted == true ||
                                 (rec.payload["deleted"] as? JsonPrimitive)?.booleanOrNull == true
@@ -9492,7 +9935,8 @@ class CompanionRepository(
                                     val cId = (cObj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                                     val cLoc = (cObj["locator"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                                     val cTitle = (cObj["title"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: cId
-                                    CitationDto(id = cId, title = cTitle, locator = cLoc)
+                                    val cClaim = (cObj["claim"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.take(240)
+                                    CitationDto(id = cId, title = cTitle, locator = cLoc, claim = cClaim)
                                 }
                                 ChatMessageDto(
                                     id = "sync_${rec.id}_$idx",
@@ -9593,6 +10037,25 @@ class CompanionRepository(
                                 payload = payload,
                                 revision = nextRev,
                                 updatedAt = proj.updatedAt,
+                            ),
+                        )
+                    }
+                }
+                val currentRegionalPrefs = credentialStore.loadPreferences()
+                if (currentRegionalPrefs.regionalUpdatedAt.isNotBlank()) {
+                    val recId = MobileCloudResearch.REGIONAL_PREFS_SYNC_RECORD_ID
+                    val recKey = "favourite_models:$recId"
+                    val payload = MobileCloudResearch.buildCanonicalRegionalPrefsPayload(currentRegionalPrefs)
+                    val digest = CloudSyncCrypto.sha256Hex(payload.toString())
+                    if (pushedDigests[recKey] != digest) {
+                        val nextRev = (revisions[recKey] ?: 0) + 1
+                        toPush.add(
+                            SyncPlaintextRecordDto(
+                                id = recId,
+                                kind = "favourite_models",
+                                payload = payload,
+                                revision = nextRev,
+                                updatedAt = currentRegionalPrefs.regionalUpdatedAt,
                             ),
                         )
                     }
@@ -10333,11 +10796,84 @@ class CompanionRepository(
             "Could not reach your computer yet. Showing what was saved and trying again."
     }
 
-    private fun parseModelValue(value: String): Pair<String?, String?> {
-        if (value.isBlank() || value == "auto") return "auto" to null
-        val idx = value.indexOf('|')
-        return if (idx < 0) value to null else value.substring(0, idx) to value.substring(idx + 1).ifBlank { null }
+    private fun parseModelValue(value: String): Pair<String?, String?> =
+        parseComputerModelValue(value, _uiState.value.models)
+}
+
+internal val ALLOWLISTED_COMPUTER_ROUTE_IDS: Set<String> = setOf(
+    "teyrin",
+    "openrouter",
+    "openai",
+    "anthropic",
+    "google",
+    "mistral",
+    "deepseek",
+    "ollama",
+    "claude-cli",
+    "codex-cli",
+    "antigravity-cli",
+    "opencode-cli",
+)
+
+internal fun sanitizeOutboxModelRoute(
+    rawRoute: String?,
+    rawModel: String?,
+    availableComputerModels: List<ModelOptionDto> = emptyList(),
+): Pair<String?, String?> {
+    if (rawRoute == null) return null to rawModel?.trim()?.ifBlank { null }
+    val trimmedRoute = rawRoute.trim()
+    val trimmedModel = rawModel?.trim()?.ifBlank { null }
+    if (trimmedRoute.isEmpty()) return "auto" to null
+    return if (
+        trimmedRoute.startsWith(OkHttpDirectAiClient.DIRECT_MODEL_PREFIX) ||
+        (!trimmedRoute.startsWith("auto:") && (trimmedRoute.contains(':') || trimmedRoute.contains('/')))
+    ) {
+        val combined = if (
+            trimmedRoute.startsWith(OkHttpDirectAiClient.DIRECT_MODEL_PREFIX) &&
+            trimmedRoute.indexOf(':', OkHttpDirectAiClient.DIRECT_MODEL_PREFIX.length) < 0 &&
+            trimmedModel != null
+        ) {
+            "$trimmedRoute:$trimmedModel"
+        } else {
+            trimmedRoute
+        }
+        parseComputerModelValue(combined, availableComputerModels)
+    } else {
+        trimmedRoute to trimmedModel
     }
+}
+
+internal fun parseComputerModelValue(
+    value: String,
+    availableComputerModels: List<ModelOptionDto> = emptyList(),
+): Pair<String?, String?> {
+    val trimmed = value.trim()
+    if (trimmed.isBlank() || trimmed == "auto") return "auto" to null
+    if (trimmed.startsWith(OkHttpDirectAiClient.DIRECT_MODEL_PREFIX)) {
+        val rest = trimmed.removePrefix(OkHttpDirectAiClient.DIRECT_MODEL_PREFIX)
+        val colonIdx = rest.indexOf(':')
+        val providerId = (if (colonIdx < 0) rest else rest.substring(0, colonIdx)).trim()
+        val modelId = if (colonIdx < 0) "" else rest.substring(colonIdx + 1).trim()
+        if (providerId !in ALLOWLISTED_COMPUTER_ROUTE_IDS) return "auto" to null
+        if (availableComputerModels.isNotEmpty()) {
+            val exactMatch = availableComputerModels.any {
+                it.routeId == providerId && (modelId.isBlank() || it.modelId == modelId)
+            }
+            if (exactMatch) return providerId to modelId.ifBlank { null }
+            val providerMatch = availableComputerModels.any { it.routeId == providerId }
+            return if (providerMatch) providerId to null else "auto" to null
+        }
+        return providerId to modelId.ifBlank { null }
+    }
+    val pipeIdx = trimmed.indexOf('|')
+    if (pipeIdx >= 0) {
+        val route = trimmed.substring(0, pipeIdx).trim()
+        val model = trimmed.substring(pipeIdx + 1).trim().ifBlank { null }
+        return if (route.isBlank()) "auto" to null else route to model
+    }
+    if (trimmed.startsWith("auto:")) return trimmed to null
+    if (trimmed.contains(':') || trimmed.contains('/')) return "auto" to null
+    return trimmed to null
 }
 
 private fun CompanionHttpException.isRetryableSubmissionFailure(): Boolean =

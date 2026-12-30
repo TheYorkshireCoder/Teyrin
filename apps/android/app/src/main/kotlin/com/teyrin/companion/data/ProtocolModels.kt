@@ -122,6 +122,11 @@ data class CompanionPreferences(
     val quietHoursEnabled: Boolean = false,
     val quietHoursStartHour: Int? = 22,
     val quietHoursEndHour: Int? = 7,
+    val unitSystem: String = "auto",
+    val regionCountry: String = "AUTO",
+    val currencyDisplay: String = "AUTO",
+    val dateFormat: String = "auto",
+    val regionalUpdatedAt: String = "",
 )
 
 @Serializable
@@ -140,6 +145,7 @@ data class PendingOfflineCodePrompt(
     val prompt: String,
     val computerName: String,
     val workspaceName: String,
+    val attachments: List<PendingAttachment> = emptyList(),
 )
 
 @Serializable
@@ -236,6 +242,7 @@ data class CitationDto(
     val id: String,
     val title: String,
     val locator: String,
+    val claim: String? = null,
 )
 
 @Serializable
@@ -796,6 +803,18 @@ data class PendingAttachment(
     val mimeType: String,
     val sizeBytes: Long,
     val dataBase64: String,
+    val sourceUri: String? = null,
+)
+
+@Serializable
+data class RetryMessageBinding(
+    val conversationId: String? = null,
+    val userMessageId: String,
+    val prompt: String,
+    val attachments: List<PendingAttachment> = emptyList(),
+    val expectedAttachmentNames: List<String> = emptyList(),
+    val isIncognito: Boolean = false,
+    val hasCompletedSideEffect: Boolean = false,
 )
 
 @Serializable
@@ -821,6 +840,8 @@ data class OutboxItem(
     val rejected: Boolean = false,
     /** Identifies which paired computer owns this queued message so switching PCs never cross-sends. */
     val computerId: String? = null,
+    /** Keeps draft attachments untouched on failure when this item originated from Retry. */
+    val preserveDraftOnFailure: Boolean = false,
 )
 
 enum class ConnectionState {
@@ -991,6 +1012,7 @@ data class PendingRouteSwitchPrompt(
     val fallbackModelLabel: String,
     val hasPriorHistory: Boolean,
     val reason: String = "unavailable",
+    val attachments: List<PendingAttachment> = emptyList(),
 )
 
 data class PendingStoreReclaim(

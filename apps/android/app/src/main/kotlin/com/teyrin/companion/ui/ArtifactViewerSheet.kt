@@ -90,17 +90,17 @@ fun ArtifactViewerSheet(
                 runCatching {
                     when (format) {
                         "pdf" -> {
-                            val bytes = MobileDocumentExporter.exportPdfBytes(markdownContent, title)
+                            val bytes = MobileDocumentExporter.exportPdfBytes(markdownContent, title, citations)
                             val file = MobileDocumentExporter.writeExportFile(context.cacheDir, title, "pdf", bytes)
                             file to "application/pdf"
                         }
                         "docx" -> {
-                            val bytes = MobileDocumentExporter.exportDocxBytes(markdownContent, title)
+                            val bytes = MobileDocumentExporter.exportDocxBytes(markdownContent, title, citations)
                             val file = MobileDocumentExporter.writeExportFile(context.cacheDir, title, "docx", bytes)
                             file to "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                         }
                         else -> {
-                            val bytes = MobileDocumentExporter.exportMarkdownBytes(markdownContent)
+                            val bytes = MobileDocumentExporter.exportMarkdownBytes(markdownContent, citations)
                             val file = MobileDocumentExporter.writeExportFile(context.cacheDir, title, "md", bytes)
                             file to "text/markdown"
                         }

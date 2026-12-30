@@ -655,3 +655,172 @@ test("Finding 5 & Photo Strip: CloudSyncRuntime exports private connector taint 
     rmSync(dir, { force: true, recursive: true });
   }
 });
+
+test("Region & Units preferences sync via favourite_models:prefs_regional_v1 with LWW and ignore pristine defaults", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-cloud-regional-sync-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const server = makeFakeSyncServer(publicKey);
+  const nowMs = Date.parse("2026-12-30T10:00:00.000Z");
+  const makePaid = (deviceId: string): CloudSyncPaidLicenceV1 => ({
+    deviceId,
+    planId: "pro",
+    planName: "Pro",
+    state: "active",
+    token: signLicence(
+      {
+        deviceId,
+        expiresAt: nowMs + 30 * 86_400_000,
+        issuedAt: nowMs,
+        paidThrough: nowMs + 30 * 86_400_000,
+        plan: "pro",
+        seats: 1,
+        subscriptionId: "sub_regional_test",
+        v: 1,
+      },
+      privateKey,
+    ),
+  });
+  try {
+    let macPrefs: {
+      currencyDisplay: "AUD" | "AUTO" | "CAD" | "EUR" | "GBP" | "USD";
+      dateFormat: "auto" | "dmy" | "iso" | "mdy";
+      regionCountry: string;
+      schemaVersion: 1;
+      unitSystem: "auto" | "metric" | "uk" | "us";
+      updatedAt?: string;
+    } = {
+      currencyDisplay: "AUTO",
+      dateFormat: "auto",
+      regionCountry: "AUTO",
+      schemaVersion: 1,
+      unitSystem: "auto",
+    };
+    const makeBridge = (
+      get: () => typeof macPrefs,
+      set: (p: typeof macPrefs) => void,
+    ): CloudSyncDataBridgeV1 => ({
+      ...makeFakeDataBridge().bridge,
+      applyRegionalPreferences(remote) {
+        const cur = get();
+        const remoteMs = remote.updatedAt ? Date.parse(remote.updatedAt) : NaN;
+        const localMs = cur.updatedAt ? Date.parse(cur.updatedAt) : 0;
+        if (!Number.isFinite(remoteMs) || remoteMs <= localMs) {
+          return { changed: false, keptLocal: true };
+        }
+        set({ ...remote });
+        return { changed: true };
+      },
+      exportRegionalPreferences: () => get(),
+    });
+
+    // 1. Pristine default (no updatedAt) emits zero regional sync records.
+    const mac = await CloudSyncRuntime.create({
+      channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+      dataBridge: makeBridge(
+        () => macPrefs,
+        (next) => {
+          macPrefs = next;
+        },
+      ),
+      deviceName: "Mac",
+      encryption: makeFakeEncryption(),
+      fetcher: server.fetcher,
+      file: join(dir, "mac.enc"),
+      getPaidLicence: async () =>
+        makePaid("11111111-1111-4111-8111-111111111111"),
+      now: () => nowMs,
+      platform: "macos",
+    });
+    const setup = await mac.setupNewVault();
+    const { decryptSyncRecord, deriveSyncKeys } =
+      await import("@teyrin/cloud-sync");
+    const syncKeys = deriveSyncKeys(setup.recoveryKey);
+    const decryptAll = () =>
+      server.envelopes.map((entry) =>
+        decryptSyncRecord(
+          syncKeys,
+          entry.envelope as unknown as Parameters<typeof decryptSyncRecord>[1],
+        ),
+      );
+    assert.equal(
+      decryptAll().some((rec) => rec.id === "prefs_regional_v1"),
+      false,
+    );
+
+    // 2. Saving preferences on Mac pushes favourite_models:prefs_regional_v1.
+    macPrefs = {
+      currencyDisplay: "GBP",
+      dateFormat: "dmy",
+      regionCountry: "GB",
+      schemaVersion: 1,
+      unitSystem: "uk",
+      updatedAt: "2026-12-30T10:05:00.000Z",
+    };
+    await mac.syncNow();
+    assert.equal(
+      decryptAll().some(
+        (rec) =>
+          rec.kind === "favourite_models" && rec.id === "prefs_regional_v1",
+      ),
+      true,
+    );
+
+    // 3. Second device (Android/PC) with untouched defaults pulls GB/UK/GBP/dmy cleanly.
+    let pcPrefs: typeof macPrefs = {
+      currencyDisplay: "AUTO",
+      dateFormat: "auto",
+      regionCountry: "AUTO",
+      schemaVersion: 1,
+      unitSystem: "auto",
+    };
+    const pc = await CloudSyncRuntime.create({
+      channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+      dataBridge: makeBridge(
+        () => pcPrefs,
+        (next) => {
+          pcPrefs = next;
+        },
+      ),
+      deviceName: "Phone",
+      encryption: makeFakeEncryption(),
+      fetcher: server.fetcher,
+      file: join(dir, "pc.enc"),
+      getPaidLicence: async () =>
+        makePaid("22222222-2222-4222-8222-222222222222"),
+      now: () => nowMs + 1_000,
+      platform: "windows",
+    });
+    await pc.connectExistingVault(setup.recoveryKey);
+    assert.equal(pcPrefs.currencyDisplay, "GBP");
+    assert.equal(pcPrefs.unitSystem, "uk");
+    assert.equal(pcPrefs.regionCountry, "GB");
+    assert.equal(pcPrefs.dateFormat, "dmy");
+    assert.equal(pcPrefs.updatedAt, "2026-12-30T10:05:00.000Z");
+
+    // 4. Newer update on second device wins on Mac; older Mac update does not overwrite.
+    const envelopesBefore = server.envelopes.length;
+    await pc.syncNow();
+    assert.equal(
+      server.envelopes.length,
+      envelopesBefore,
+      "Pulled preferences must not echo-push back",
+    );
+
+    pcPrefs = {
+      currencyDisplay: "EUR",
+      dateFormat: "iso",
+      regionCountry: "DE",
+      schemaVersion: 1,
+      unitSystem: "metric",
+      updatedAt: "2026-12-30T10:10:00.000Z",
+    };
+    await pc.syncNow();
+    await mac.syncNow();
+    assert.equal(macPrefs.currencyDisplay, "EUR");
+    assert.equal(macPrefs.unitSystem, "metric");
+    assert.equal(macPrefs.regionCountry, "DE");
+    assert.equal(macPrefs.dateFormat, "iso");
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});

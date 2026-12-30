@@ -113,6 +113,19 @@ function renderInlines(
         );
       }
       case "citation_group": {
+        if (node.unverified) {
+          return (
+            <span
+              key={key}
+              className="md-cite-chip md-cite-chip--unverified"
+              aria-label={node.accessibleLabel}
+              data-cite-unverified="true"
+              title={node.accessibleLabel}
+            >
+              <span className="md-cite-chip__label">{node.primaryLabel}</span>
+            </span>
+          );
+        }
         const primaryId = node.sources[0]?.citeId ?? "";
         return (
           <button

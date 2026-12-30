@@ -2962,4 +2962,223 @@ class CompanionRepositoryTest {
             cacheDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun retryStoppedReplySendsOnlyOriginalFileAAndKeepsDraftFileB() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val credStore = InMemoryCredStore().apply {
+            creds = CompanionCredentials("dev_retry", "tok_retry", "Test Mac", "https://mac.test")
+        }
+        val cache = InMemoryCacheStore()
+        val api = FakeApi()
+        val socket = FakeSocket()
+        val cacheDir = kotlin.io.path.createTempDirectory("teyrin-retry-a-").toFile()
+        try {
+            val repo = CompanionRepository(
+                scope = childScope,
+                credentialStore = credStore,
+                cacheStore = cache,
+                api = api,
+                socket = socket,
+                cacheDir = cacheDir,
+                attachmentAccessChecker = { true },
+            )
+            repo.start()
+            childScope.advanceUntilIdle()
+
+            val fileA = PendingAttachment("att_a", "quote-a.txt", "text/plain", 7, "cXVvdGVh", sourceUri = "content://docs/a")
+            val fileB = PendingAttachment("att_b", "quote-b.txt", "text/plain", 7, "cXVvdGVi", sourceUri = "content://docs/b")
+            repo.addPendingAttachment(fileA)
+            repo.sendMessage("Summarise quote A")
+            childScope.advanceUntilIdle()
+            assertEquals(listOf("quote-a.txt"), api.uploadRequests.map { it.fileName })
+            assertTrue(repo.uiState.value.pendingAttachments.isEmpty())
+
+            api.detailById["conv_1"] = ConversationDetailDto(
+                id = "conv_1",
+                title = "Quote A",
+                updatedAt = "2026-12-30T08:01:00Z",
+                messages = listOf(
+                    ChatMessageDto("srv_u1", "user", "Summarise quote A", "2026-12-30T08:00:00Z", attachedNames = listOf("quote-a.txt")),
+                    ChatMessageDto("srv_r1", "assistant", "You stopped this answer.", "2026-12-30T08:01:00Z", outcome = "stopped"),
+                ),
+            )
+            repo.openConversation("conv_1")
+            childScope.advanceUntilIdle()
+
+            repo.addPendingAttachment(fileB)
+            api.uploadRequests.clear()
+            api.startRequests.clear()
+
+            repo.retryStoppedReply("srv_r1")
+            childScope.advanceUntilIdle()
+
+            assertEquals(listOf("quote-a.txt"), api.uploadRequests.map { it.fileName })
+            assertEquals(1, api.startRequests.size)
+            assertEquals(listOf("quote-b.txt"), repo.uiState.value.pendingAttachments.map { it.fileName })
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun retryTextOnlyTurnDoesNotStealDraftFileB() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val credStore = InMemoryCredStore().apply {
+            creds = CompanionCredentials("dev_retry2", "tok_retry2", "Test Mac", "https://mac.test")
+        }
+        val api = FakeApi()
+        val cacheDir = kotlin.io.path.createTempDirectory("teyrin-retry-text-").toFile()
+        try {
+            val repo = CompanionRepository(
+                scope = childScope,
+                credentialStore = credStore,
+                cacheStore = InMemoryCacheStore(),
+                api = api,
+                socket = FakeSocket(),
+                cacheDir = cacheDir,
+                attachmentAccessChecker = { true },
+            )
+            repo.start()
+            childScope.advanceUntilIdle()
+
+            repo.sendMessage("Plain question")
+            childScope.advanceUntilIdle()
+
+            api.detailById["conv_1"] = ConversationDetailDto(
+                id = "conv_1",
+                title = "Plain",
+                updatedAt = "2026-12-30T08:01:00Z",
+                messages = listOf(
+                    ChatMessageDto("u_plain", "user", "Plain question", "2026-12-30T08:00:00Z"),
+                    ChatMessageDto("r_plain", "assistant", "Stopped.", "2026-12-30T08:01:00Z", outcome = "stopped"),
+                ),
+            )
+            repo.openConversation("conv_1")
+            childScope.advanceUntilIdle()
+
+            repo.addPendingAttachment(PendingAttachment("att_b", "secret-draft.pdf", "application/pdf", 10, "c2VjcmV0"))
+            api.uploadRequests.clear()
+            api.startRequests.clear()
+
+            repo.retryStoppedReply("r_plain")
+            childScope.advanceUntilIdle()
+
+            assertTrue(api.uploadRequests.isEmpty())
+            assertEquals(1, api.startRequests.size)
+            assertNull(api.startRequests.first().attachmentIds)
+            assertEquals(listOf("secret-draft.pdf"), repo.uiState.value.pendingAttachments.map { it.fileName })
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun retryRevokedFileAPermissionAsksToReselectAndKeepsFileB() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val credStore = InMemoryCredStore().apply {
+            creds = CompanionCredentials("dev_retry3", "tok_retry3", "Test Mac", "https://mac.test")
+        }
+        val api = FakeApi()
+        var allowA = true
+        val cacheDir = kotlin.io.path.createTempDirectory("teyrin-retry-perm-").toFile()
+        try {
+            val repo = CompanionRepository(
+                scope = childScope,
+                credentialStore = credStore,
+                cacheStore = InMemoryCacheStore(),
+                api = api,
+                socket = FakeSocket(),
+                cacheDir = cacheDir,
+                attachmentAccessChecker = { att -> if (att.fileName == "quote-a.txt") allowA else true },
+            )
+            repo.start()
+            childScope.advanceUntilIdle()
+
+            repo.addPendingAttachment(PendingAttachment("att_a", "quote-a.txt", "text/plain", 7, "cXVvdGVh", sourceUri = "content://docs/a"))
+            repo.sendMessage("Check A")
+            childScope.advanceUntilIdle()
+
+            api.detailById["conv_1"] = ConversationDetailDto(
+                id = "conv_1",
+                title = "Check A",
+                updatedAt = "2026-12-30T08:01:00Z",
+                messages = listOf(
+                    ChatMessageDto("srv_u1", "user", "Check A", "2026-12-30T08:00:00Z", attachedNames = listOf("quote-a.txt")),
+                    ChatMessageDto("srv_r1", "assistant", "Stopped.", "2026-12-30T08:01:00Z", outcome = "stopped"),
+                ),
+            )
+            repo.openConversation("conv_1")
+            childScope.advanceUntilIdle()
+
+            allowA = false
+            repo.addPendingAttachment(PendingAttachment("att_b", "quote-b.txt", "text/plain", 7, "cXVvdGVi"))
+            api.uploadRequests.clear()
+            api.startRequests.clear()
+
+            repo.retryStoppedReply("srv_r1")
+            childScope.advanceUntilIdle()
+
+            assertTrue(api.uploadRequests.isEmpty())
+            assertTrue(api.startRequests.isEmpty())
+            assertEquals(listOf("quote-b.txt"), repo.uiState.value.pendingAttachments.map { it.fileName })
+            assertTrue(repo.uiState.value.errorMessage.orEmpty().contains("reselect", ignoreCase = true))
+            assertTrue(repo.uiState.value.errorMessage.orEmpty().contains("quote-a.txt"))
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun retryAfterCompletedSideEffectRefusesReplayAndKeepsFileB() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val credStore = InMemoryCredStore().apply {
+            creds = CompanionCredentials("dev_retry4", "tok_retry4", "Test Mac", "https://mac.test")
+        }
+        val api = FakeApi()
+        val cacheDir = kotlin.io.path.createTempDirectory("teyrin-retry-fx-").toFile()
+        try {
+            val repo = CompanionRepository(
+                scope = childScope,
+                credentialStore = credStore,
+                cacheStore = InMemoryCacheStore(),
+                api = api,
+                socket = FakeSocket(),
+                cacheDir = cacheDir,
+                attachmentAccessChecker = { true },
+            )
+            repo.start()
+            childScope.advanceUntilIdle()
+
+            api.detailById["conv_1"] = ConversationDetailDto(
+                id = "conv_1",
+                title = "Send",
+                updatedAt = "2026-12-30T08:01:00Z",
+                messages = listOf(
+                    ChatMessageDto("u_pay", "user", "Send invoice", "2026-12-30T08:00:00Z"),
+                    ChatMessageDto(
+                        "r_pay",
+                        "assistant",
+                        "Interrupted after sending.",
+                        "2026-12-30T08:01:00Z",
+                        outcome = "interrupted",
+                        toolSteps = listOf(ToolStepDto("s1", "gmail.send", "Sent email", "done")),
+                    ),
+                ),
+            )
+            repo.openConversation("conv_1")
+            childScope.advanceUntilIdle()
+
+            repo.addPendingAttachment(PendingAttachment("att_b", "draft.txt", "text/plain", 5, "ZHJhZnQ="))
+            api.startRequests.clear()
+            repo.retryStoppedReply("r_pay")
+            childScope.advanceUntilIdle()
+
+            assertTrue(api.startRequests.isEmpty())
+            assertEquals(listOf("draft.txt"), repo.uiState.value.pendingAttachments.map { it.fileName })
+            assertTrue(repo.uiState.value.errorMessage.orEmpty().contains("already completed", ignoreCase = true))
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
 }

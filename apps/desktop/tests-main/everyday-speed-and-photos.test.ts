@@ -28,6 +28,10 @@ import {
 import {
   PLACE_GALLERY_COMPLETION_WAIT_MS,
   applyQuickEverydayOllamaReasoningEffortV1,
+  containsPersonOrSpatialShopClauseV1,
+  detectAmbiguousShopOrPersonVenueClarificationV1,
+  intersectOpeningHoursWithWeatherWindowV1,
+  isBareAmbiguousChainBrandV1,
   formatPrefetchedPublicWebContextMessage,
   hasPrefetchedKeyFactsV1,
   isConfirmedPublicDestinationV1,
@@ -4230,4 +4234,269 @@ test("Wave 9 Findings 2 & 4: surname-like place-word rule rejects ALL personal n
       `Expected decisive hours evidence=true on 30 Dec 2026 for: "${line}"`,
     );
   }
+});
+
+test("Fix 1 (P0): blocks person names joined to shops (outside/behind/from, short & long) and bare ambiguous chains across BOTH search and geocoding", async () => {
+  const baseInput = {
+    attachedImagesCount: 0,
+    classification: "public" as const,
+    codingSessionActive: false,
+    conversationFilesCount: 0,
+    effectiveChatMode: "ask",
+    googleWorkspaceIsolated: false,
+    hasActiveCodeWorkspace: false,
+    hasExtraTools: false,
+    hasSlashExpansion: false,
+    heavyWorkflow: false,
+    isPrivate: false,
+    pace: "quick" as const,
+    reviewOnly: false,
+    scheduledReadOnly: false,
+  };
+
+  const blockedPrompts = [
+    // Short names with outside / behind / from
+    "Is Sam outside Tesco open tomorrow?",
+    "What's the weather for Jo behind Greggs tomorrow?",
+    "Can I meet Tom from Boots in bad weather tomorrow?",
+    "Is Dave outside the coffee shop open?",
+    // Long hyphenated / multi-word names with outside / behind / from
+    "Is Bartholomew Featherstonehaugh-Smythe outside Sainsbury's open tomorrow?",
+    "What's the weather for Alexandra Kensington-Whitmore behind Greggs tomorrow?",
+    "Thinking of meeting Christopher Montgomery-Fitzwilliam from Boots tomorrow in bad weather",
+    "Can dogs go with Bartholomew Featherstonehaugh-Smythe outside Costa?",
+    // Bare ambiguous chain brands without branch/town
+    "Is Greggs open tomorrow?",
+    "What's the weather at Tesco tomorrow?",
+    "What time does Sainsbury's close?",
+    "Is Boots dog friendly?",
+    // Unknown venue
+    "Is Blorptown Emporium open tomorrow?",
+  ];
+
+  const [weatherTool] = await import("../src/main/weather-tools.js").then((m) =>
+    m.buildWeatherTools({
+      fetchImplementation: async (input) => {
+        throw new Error(
+          `Unexpected outgoing geocoding fetch: ${String(input)}`,
+        );
+      },
+    }),
+  );
+
+  for (const prompt of blockedPrompts) {
+    assert.equal(
+      planQuickEverydayPublicPrefetchV1({ ...baseInput, prompt }),
+      undefined,
+      `Expected no web prefetch for "${prompt}"`,
+    );
+    assert.equal(
+      planQuickWeatherFastPathV1({ ...baseInput, prompt }),
+      undefined,
+      `Expected no weather fast-path for "${prompt}"`,
+    );
+    assert.equal(
+      extractPlaceGallerySubjectV1({ prompt }),
+      undefined,
+      `Expected no gallery lookup for "${prompt}"`,
+    );
+  }
+
+  for (const personShopClause of [
+    "Sam outside Tesco",
+    "Jo behind Greggs",
+    "Tom from Boots",
+    "Bartholomew Featherstonehaugh-Smythe outside Sainsbury's",
+    "Alexandra Kensington-Whitmore behind Greggs",
+    "Christopher Montgomery-Fitzwilliam from Boots",
+    "Dave outside the coffee shop",
+    "Sarah's Tesco",
+  ]) {
+    assert.equal(
+      containsPersonOrSpatialShopClauseV1(personShopClause),
+      true,
+      `Expected spatial/person shop clause detected for "${personShopClause}"`,
+    );
+    const geoRes = await weatherTool!.execute(
+      { location: personShopClause, preferredCountryCode: "GB" },
+      undefined,
+    );
+    assert.equal(geoRes.status, "error");
+    assert.match(geoRes.content, /which town or branch/iu);
+  }
+
+  for (const bareChain of [
+    "Tesco",
+    "Greggs",
+    "Sainsbury's",
+    "Boots",
+    "Costa",
+  ]) {
+    assert.equal(isBareAmbiguousChainBrandV1(bareChain), true, bareChain);
+    assert.equal(isConfirmedPublicDestinationV1(bareChain), false, bareChain);
+    const geoRes = await weatherTool!.execute(
+      { location: bareChain, preferredCountryCode: "GB" },
+      undefined,
+    );
+    assert.equal(geoRes.status, "error");
+    assert.match(geoRes.content, /which town or branch/iu);
+  }
+
+  assert.equal(
+    detectAmbiguousShopOrPersonVenueClarificationV1("Is Greggs open tomorrow?")
+      ?.kind,
+    "ambiguous_chain",
+  );
+  assert.equal(
+    detectAmbiguousShopOrPersonVenueClarificationV1(
+      "Is Bartholomew Featherstonehaugh-Smythe outside Sainsbury's open tomorrow?",
+    )?.kind,
+    "person_with_venue",
+  );
+
+  // Confirmed attraction & confirmed chain branch still pass cleanly:
+  assert.equal(isConfirmedPublicDestinationV1("Tesco Alnwick"), true);
+  assert.equal(isConfirmedPublicDestinationV1("Sainsbury's Alnwick"), true);
+  assert.equal(isConfirmedPublicDestinationV1("McDonald's Alnwick"), true);
+  assert.ok(
+    planQuickEverydayPublicPrefetchV1({
+      ...baseInput,
+      prompt: "What time does Tesco Alnwick close",
+    }),
+  );
+  assert.ok(
+    planQuickEverydayPublicPrefetchV1({
+      ...baseInput,
+      prompt: "Can dogs go to Alnwick Castle?",
+    }),
+  );
+});
+
+test("Fix 5: frozen-clock opening-hours matrix rejects today/yesterday/irrelevant holidays, handles both date orders, and intersects hours with weather", () => {
+  const dec29NowMs = Date.parse("2026-12-29T15:00:00Z"); // Tomorrow = Wed 30 Dec 2026
+  const xmasEveNowMs = Date.parse("2026-12-24T15:00:00Z"); // Tomorrow = Christmas Day 25 Dec 2026
+  const baseInput = {
+    attachedImagesCount: 0,
+    classification: "public" as const,
+    codingSessionActive: false,
+    conversationFilesCount: 0,
+    effectiveChatMode: "ask",
+    googleWorkspaceIsolated: false,
+    hasActiveCodeWorkspace: false,
+    hasExtraTools: false,
+    hasSlashExpansion: false,
+    heavyWorkflow: false,
+    isPrivate: false,
+    pace: "quick" as const,
+    reviewOnly: false,
+    scheduledReadOnly: false,
+  };
+
+  const hoursPlan = planQuickEverydayPublicPrefetchV1({
+    ...baseInput,
+    prompt: "Is Cragside open tomorrow",
+  });
+  assert.ok(hoursPlan);
+
+  const rejectOnDec30 = [
+    "Cragside is open today 10am-4pm.",
+    "Cragside is closed right now.",
+    "Cragside was open yesterday 10am-4pm.",
+    "Cragside closed last week for repairs.",
+    "Cragside is closed on Christmas Day.",
+    "Cragside is closed Boxing Day.",
+    "Cragside is closed New Year's Day.",
+    "Cragside is closed over Christmas.",
+    "Cragside is closed Easter Sunday.",
+    "Cragside is closed Good Friday.",
+    "Cragside is open Bank Holiday Monday 10am-4pm.",
+    "Cragside is closed 5-20 January, reopens 21 January.",
+    "Cragside is closed January 5-20, reopens January 21.",
+    "Cragside is closed from January 5 until January 20.",
+    "Cragside is closed from 5 January until 20 January.",
+    "Cragside winter closure: Jan 5 to Feb 14.",
+    "Cragside closed Dec 31 to Jan 2.",
+  ];
+  for (const snippet of rejectOnDec30) {
+    assert.equal(
+      hasPrefetchedKeyFactsV1(hoursPlan, [snippet], {
+        nowMs: dec29NowMs,
+        timeZone: "Europe/London",
+      }),
+      false,
+      `Expected false on 30 Dec 2026 for: "${snippet}"`,
+    );
+  }
+
+  // Same holiday snippet IS decisive when tomorrow actually IS Christmas Day:
+  assert.equal(
+    hasPrefetchedKeyFactsV1(
+      hoursPlan,
+      ["Cragside is closed on Christmas Day."],
+      { nowMs: xmasEveNowMs, timeZone: "Europe/London" },
+    ),
+    true,
+  );
+  // Same cross-month range IS decisive on 1 Jan 2027 (frozen clock 31 Dec 2026):
+  const dec31NowMs = Date.parse("2026-12-31T15:00:00Z");
+  assert.equal(
+    hasPrefetchedKeyFactsV1(hoursPlan, ["Cragside closed Dec 31 to Jan 2."], {
+      nowMs: dec31NowMs,
+      timeZone: "Europe/London",
+    }),
+    true,
+  );
+  // General daily hours still match on 30 Dec:
+  assert.equal(
+    hasPrefetchedKeyFactsV1(
+      hoursPlan,
+      ["Cragside is open daily 10am-4pm, closed 24-26 December."],
+      { nowMs: dec29NowMs, timeZone: "Europe/London" },
+    ),
+    true,
+  );
+
+  // Entry-time × usable weather intersection:
+  const dryEarlySlots = [
+    { hour: 9, rainPct: 10 },
+    { hour: 10, rainPct: 15 },
+    { hour: 11, rainPct: 20 },
+    { hour: 12, rainPct: 70 },
+    { hour: 13, rainPct: 80 },
+  ];
+  const overlap = intersectOpeningHoursWithWeatherWindowV1({
+    hourlySlots: dryEarlySlots,
+    openingHoursText: "Gates open daily 11am-4pm.",
+    requestedDate: { day: 30, month: 12, year: 2026 },
+    requestedDay: "tomorrow",
+  });
+  assert.equal(overlap.status, "matched");
+  assert.deepEqual(overlap.dryVisitWindow, {
+    endHour: 12,
+    hours: 1,
+    startHour: 11,
+  });
+
+  const noOverlap = intersectOpeningHoursWithWeatherWindowV1({
+    hourlySlots: [
+      { hour: 9, rainPct: 10 },
+      { hour: 10, rainPct: 20 },
+      { hour: 11, rainPct: 75 },
+      { hour: 12, rainPct: 80 },
+    ],
+    openingHoursText: "Gates open daily 11am-4pm.",
+    requestedDate: { day: 30, month: 12, year: 2026 },
+    requestedDay: "tomorrow",
+  });
+  assert.equal(noOverlap.status, "matched");
+  assert.equal(noOverlap.dryVisitWindow, null);
+  assert.match(noOverlap.summary, /no dry overlap after opening at 11:00/iu);
+
+  const unconfirmed = intersectOpeningHoursWithWeatherWindowV1({
+    hourlySlots: dryEarlySlots,
+    openingHoursText: "Cragside was open yesterday 10am-4pm.",
+    requestedDate: { day: 30, month: 12, year: 2026 },
+    requestedDay: "tomorrow",
+  });
+  assert.equal(unconfirmed.status, "hours_unconfirmed");
 });

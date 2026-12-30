@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Icon } from "../components";
 import { errorMessage, formatUsd, relativeTime } from "../types/app";
+import { useRegionalPreferences } from "../utils/regional";
 import { BuildReleasePanel } from "./BuildReleasePanel";
 import "./MissionControlView.css";
 
@@ -295,6 +296,7 @@ export function MissionControlView({
   onOpenConversation,
   onOpenChats,
 }: MissionControlViewProps) {
+  useRegionalPreferences();
   const [snapshot, setSnapshot] = useState<MissionControlSnapshotView>({
     campaigns: [],
   });

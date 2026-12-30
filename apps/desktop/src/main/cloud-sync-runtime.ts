@@ -72,7 +72,93 @@ const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 const AUTO_BACKUP_LABEL_PREFIX = "Automatic daily backup";
 const VAULT_MANIFEST_RECORD_ID = "__vault_manifest__";
 const VAULT_MEMBER_RECORD_PREFIX = "member:";
+const REGIONAL_PREFS_SYNC_RECORD_ID = "prefs_regional_v1";
 const DAY_MS = 24 * 60 * 60 * 1_000;
+
+export interface CloudSyncRegionalPreferencesV1 {
+  readonly currencyDisplay: "AUD" | "AUTO" | "CAD" | "EUR" | "GBP" | "USD";
+  readonly dateFormat: "auto" | "dmy" | "iso" | "mdy";
+  readonly regionCountry: string;
+  readonly schemaVersion: 1;
+  readonly unitSystem: "auto" | "metric" | "uk" | "us";
+  readonly updatedAt?: string;
+}
+
+function normalizeSyncedRegionalPrefs(
+  raw: Record<string, unknown>,
+  fallbackUpdatedAt: string,
+): CloudSyncRegionalPreferencesV1 | undefined {
+  if (raw["preferenceKind"] !== "regional") return undefined;
+  const rawUnit =
+    typeof raw["unitSystem"] === "string"
+      ? raw["unitSystem"].trim().toLowerCase()
+      : "auto";
+  const rawCountry =
+    typeof raw["regionCountry"] === "string"
+      ? raw["regionCountry"].trim().toUpperCase()
+      : "AUTO";
+  const rawCurrency =
+    typeof raw["currencyDisplay"] === "string"
+      ? raw["currencyDisplay"].trim().toUpperCase()
+      : "AUTO";
+  const rawDate =
+    typeof raw["dateFormat"] === "string"
+      ? raw["dateFormat"].trim().toLowerCase()
+      : "auto";
+  const rawUpdatedAt =
+    typeof raw["updatedAt"] === "string" &&
+    raw["updatedAt"].trim().length > 0 &&
+    Number.isFinite(Date.parse(raw["updatedAt"]))
+      ? raw["updatedAt"].trim()
+      : Number.isFinite(Date.parse(fallbackUpdatedAt))
+        ? fallbackUpdatedAt
+        : undefined;
+  return {
+    currencyDisplay:
+      rawCurrency === "AUD" ||
+      rawCurrency === "AUTO" ||
+      rawCurrency === "CAD" ||
+      rawCurrency === "EUR" ||
+      rawCurrency === "GBP" ||
+      rawCurrency === "USD"
+        ? rawCurrency
+        : "AUTO",
+    dateFormat:
+      rawDate === "auto" ||
+      rawDate === "dmy" ||
+      rawDate === "iso" ||
+      rawDate === "mdy"
+        ? rawDate
+        : "auto",
+    regionCountry:
+      rawCountry === "AUTO" || /^[A-Z]{2}$/u.test(rawCountry)
+        ? rawCountry
+        : "AUTO",
+    schemaVersion: 1,
+    unitSystem:
+      rawUnit === "auto" ||
+      rawUnit === "metric" ||
+      rawUnit === "uk" ||
+      rawUnit === "us"
+        ? rawUnit
+        : "auto",
+    ...(rawUpdatedAt ? { updatedAt: rawUpdatedAt } : {}),
+  };
+}
+
+function buildCanonicalRegionalPrefsPayload(
+  prefs: CloudSyncRegionalPreferencesV1,
+): Record<string, unknown> {
+  return {
+    currencyDisplay: prefs.currencyDisplay,
+    dateFormat: prefs.dateFormat,
+    preferenceKind: "regional",
+    regionCountry: prefs.regionCountry,
+    schemaVersion: 1,
+    unitSystem: prefs.unitSystem,
+    updatedAt: prefs.updatedAt ?? "",
+  };
+}
 
 function vaultMemberRecordId(deviceId: string): string {
   return `${VAULT_MEMBER_RECORD_PREFIX}${deviceId.trim()}`;
@@ -325,6 +411,10 @@ export interface CloudSyncDataBridgeV1 {
     readonly changed: boolean;
     readonly keptLocal?: boolean;
   }>;
+  applyRegionalPreferences?(record: CloudSyncRegionalPreferencesV1): {
+    readonly changed: boolean;
+    readonly keptLocal?: boolean;
+  };
   applySkill(record: CloudSyncSkillRecordV1): Promise<{
     readonly changed: boolean;
   }>;
@@ -334,6 +424,7 @@ export interface CloudSyncDataBridgeV1 {
   exportMemories?(): readonly CloudSyncMemoryRecordV1[];
   exportProjects(): readonly CloudSyncProjectRecordV1[];
   exportProviderKeys?(): Promise<readonly CloudSyncProviderKeyRecordV1[]>;
+  exportRegionalPreferences?(): CloudSyncRegionalPreferencesV1 | undefined;
   exportSkills(): Promise<readonly CloudSyncSkillRecordV1[]>;
   onDataChanged?(): void;
   onProviderKeysChanged?(): void;
@@ -3152,6 +3243,7 @@ export class CloudSyncRuntime {
               ? entry["citations"]
               : [];
             const citations: {
+              readonly claim?: string;
               readonly id: string;
               readonly locator: string;
               readonly title: string;
@@ -3169,8 +3261,17 @@ export class CloudSyncRuntime {
                 typeof recC["title"] === "string" && recC["title"].trim()
                   ? recC["title"].trim()
                   : cid;
+              const claim =
+                typeof recC["claim"] === "string" && recC["claim"].trim()
+                  ? recC["claim"].trim().slice(0, 240)
+                  : undefined;
               if (cid && locator) {
-                citations.push({ id: cid, locator, title });
+                citations.push({
+                  ...(claim ? { claim } : {}),
+                  id: cid,
+                  locator,
+                  title,
+                });
               }
             }
             messages.push({
@@ -3351,6 +3452,36 @@ export class CloudSyncRuntime {
           }
         } catch {
           // Isolate per-memory failures so one bad record never stops sync.
+        }
+      }
+    }
+
+    // 3c. Region & Units preferences (`kind: "favourite_models"`, `id: "prefs_regional_v1"`).
+    if (this.#options.dataBridge.applyRegionalPreferences) {
+      for (const rec of records) {
+        if (
+          rec.kind !== "favourite_models" ||
+          rec.id !== REGIONAL_PREFS_SYNC_RECORD_ID ||
+          rec.deleted === true
+        ) {
+          continue;
+        }
+        try {
+          const normalized = normalizeSyncedRegionalPrefs(
+            rec.payload,
+            rec.updatedAt,
+          );
+          if (!normalized || !normalized.updatedAt) continue;
+          const result =
+            this.#options.dataBridge.applyRegionalPreferences(normalized);
+          if (result.keptLocal === true) {
+            keptLocalKeys.add(`${rec.kind}:${rec.id}`);
+          }
+          if (result.changed) {
+            dataChanged = true;
+          }
+        } catch {
+          // Isolate malformed regional preference records.
         }
       }
     }
@@ -3640,6 +3771,23 @@ export class CloudSyncRuntime {
         },
         revision: Math.max(1, revisions[`memory:${mem.id}`] ?? 1),
         updatedAt: mem.updatedAt,
+      });
+    }
+
+    // Region & Units preferences (only synced once the owner explicitly sets/saves them,
+    // so untouched defaults never overwrite another device's saved preferences).
+    const regionalPrefs =
+      this.#options.dataBridge.exportRegionalPreferences?.();
+    if (regionalPrefs?.updatedAt && regionalPrefs.updatedAt.trim().length > 0) {
+      out.push({
+        id: REGIONAL_PREFS_SYNC_RECORD_ID,
+        kind: "favourite_models",
+        payload: buildCanonicalRegionalPrefsPayload(regionalPrefs),
+        revision: Math.max(
+          1,
+          revisions[`favourite_models:${REGIONAL_PREFS_SYNC_RECORD_ID}`] ?? 1,
+        ),
+        updatedAt: regionalPrefs.updatedAt,
       });
     }
 

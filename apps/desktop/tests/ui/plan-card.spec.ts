@@ -183,8 +183,10 @@ test("Settings About links to Plans & Usage without duplicating the full plan ca
   await expect(card).toContainText("Up to 3 computers");
   await expect(card).not.toContainText("Most popular");
   await expect(card).toContainText(
-    "After the main limit, the free model stops at 40 calls or $0.05 per UTC day, whichever comes first.",
+    "When your monthly allowance is used, you can keep chatting on the included daily free model (fair-use daily limit)",
   );
+  await expect(card).not.toContainText("wholesale");
+  await expect(card).not.toContainText("fixed UTC");
 });
 
 test("choosing a plan opens payment, then waits for it", async ({ page }) => {
@@ -302,7 +304,8 @@ test("an active Plus plan shows Manage billing and Extra AI credit without a mis
   });
   const card = page.getByRole("region", { name: "Plan: Plus" });
   await expect(card).toContainText("Manage billing");
-  await expect(card).toContainText("£10 adds $8");
+  await expect(card).toContainText("Optional £10 top-up pack");
+  await expect(card).not.toContainText("wholesale");
   await expect(card).not.toContainText("Upgrade to Pro");
   await card.getByRole("button", { name: "Manage billing" }).click();
   expect(
@@ -493,8 +496,9 @@ test("B01 & B02: small positive balance never reads Used up, and extra credit co
   await page.getByRole("button", { exact: true, name: "Settings" }).click();
   await page.getByRole("tab", { name: "Plans & Usage" }).click();
   const card = page.getByRole("region", { name: "Plan: Plus" });
-  await expect(card).toContainText("<$0.01 left");
+  await expect(card).toContainText("<1% left");
   await expect(card).not.toContainText("Used up.");
+  await expect(card).not.toContainText("<$0.01 left");
   await expect(card).toContainText("Checked at");
   await expect(card).toContainText("Extra credit: $8.00 left");
 

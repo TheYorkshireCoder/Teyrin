@@ -22,17 +22,31 @@ import {
   type FounderRuntimeEncryption,
 } from "../src/main/founder-runtime.js";
 import {
+  formatPrefetchedPublicWebContextMessage,
   hasPrefetchedKeyFactsV1,
+  intersectOpeningHoursWithWeatherWindowV1,
   isWeatherThresholdFollowUpV1,
   planQuickEverydayPublicPrefetchV1,
+  planQuickWeatherFastPathV1,
 } from "../src/main/founder-runtime-chat.js";
+import { documentTools } from "../src/main/chat-tools.js";
 import {
   applyHouseAnswerStyleAndLocalMemoryGuard,
   isMemoryAllowedForToolSearchV1,
   isMemoryRelevantToPrompt,
   resolveConversationalComparisonCorrectionHintV1,
 } from "../src/main/founder-runtime-helpers.js";
+import { withLeanDocumentTools } from "../src/main/lean-document-tools.js";
+import { extractPlaceGallerySubjectV1 } from "../src/main/place-images.js";
 import { SubscriptionRuntime } from "../src/main/subscription.js";
+import { analyzeConversationTurnIntent } from "../src/main/tool-profiles.js";
+import {
+  buildWeatherTools,
+  inferPreferredCountryCodeV1,
+  resolveVerifiedPublicWeatherFallbackV1,
+  selectOpenMeteoLocationCandidateV1,
+  type OpenMeteoGeocodingResultV1,
+} from "../src/main/weather-tools.js";
 
 const testSession: AuthenticatedControlPlaneSessionV2 = {
   authenticatedAt: "2026-12-29T15:00:00.000Z",
@@ -458,10 +472,10 @@ test("Messy Human Multi-Turn 2: Outing multi-turn flow ('Gibside or Beamish tomo
     scheduledReadOnly: false,
   };
   for (const [shopPrompt, expectedTarget] of [
-    ["Is Sainsbury's open tomorrow", "Sainsbury's"],
-    ["What time does McDonald's open tomorrow", "McDonald's"],
-    ["Is Morrison's open today", "Morrison's"],
-    ["Is Waterstone's open tomorrow", "Waterstone's"],
+    ["Is Sainsbury's Alnwick open tomorrow", "Sainsbury's Alnwick"],
+    ["What time does McDonald's Alnwick open tomorrow", "McDonald's Alnwick"],
+    ["Is Morrison's Alnwick open today", "Morrison's Alnwick"],
+    ["Is Waterstone's Newcastle open tomorrow", "Waterstone's Newcastle"],
     ["Is St Mary's Lighthouse open tomorrow", "St Mary's Lighthouse"],
     ["Can dogs go to St James' Park", "St James' Park"],
   ] as const) {
@@ -472,6 +486,13 @@ test("Messy Human Multi-Turn 2: Outing multi-turn flow ('Gibside or Beamish tomo
     assert.ok(planned, `Expected plan for "${shopPrompt}"`);
     assert.equal(planned.targetSubject, expectedTarget);
   }
+  assert.equal(
+    planQuickEverydayPublicPrefetchV1({
+      ...basePlanInput,
+      prompt: "Is Sainsbury's open tomorrow",
+    }),
+    undefined,
+  );
 
   // 3. MacBook Air £1,000 "Any good?" -> "Actually it's for my friend":
   const macMiniMemory = {
@@ -1155,4 +1176,1093 @@ test("Messy Human Multi-Turn 3 & First-Class Brave Search on Mac: 'visiting Sara
     globalThis.fetch = originalFetch;
     rmSync(dir, { force: true, recursive: true });
   }
+});
+
+test("Adversarial QA Stress 1: International ambiguous places & Region/Units (GB/US/AU/CA/IE/DE/FR, Perth WA collision, weather unit formatting)", async () => {
+  // Timezone/locale inference across all requested countries
+  assert.equal(
+    inferPreferredCountryCodeV1({ timeZone: "Europe/London" }),
+    "GB",
+  );
+  assert.equal(
+    inferPreferredCountryCodeV1({ timeZone: "America/New_York" }),
+    "US",
+  );
+  assert.equal(
+    inferPreferredCountryCodeV1({ timeZone: "Australia/Perth" }),
+    "AU",
+  );
+  assert.equal(
+    inferPreferredCountryCodeV1({ timeZone: "America/Toronto" }),
+    "CA",
+  );
+  assert.equal(
+    inferPreferredCountryCodeV1({ timeZone: "Europe/Dublin" }),
+    "IE",
+  );
+  assert.equal(
+    inferPreferredCountryCodeV1({ timeZone: "Europe/Berlin" }),
+    "DE",
+  );
+  assert.equal(inferPreferredCountryCodeV1({ timeZone: "Europe/Paris" }), "FR");
+
+  // Northumberland fallback strictly scoped to GB (never forced to UK for US/AU/CA/IE/DE/FR/undefined)
+  assert.equal(
+    resolveVerifiedPublicWeatherFallbackV1("Northumberland", {
+      preferredCountryCode: "GB",
+    })?.cardLocation,
+    "Northumberland (Alnwick forecast)",
+  );
+  for (const nonUk of [
+    "US",
+    "AU",
+    "CA",
+    "IE",
+    "DE",
+    "FR",
+    undefined,
+  ] as const) {
+    assert.equal(
+      resolveVerifiedPublicWeatherFallbackV1("Northumberland", {
+        preferredCountryCode: nonUk,
+      }),
+      undefined,
+      `Northumberland must NOT be forced to UK fallback for ${String(nonUk)}`,
+    );
+  }
+
+  // 15 ambiguous international places across GB / US / AU / undefined
+  const fixtures: Readonly<
+    Record<string, readonly OpenMeteoGeocodingResultV1[]>
+  > = {
+    Birmingham: [
+      {
+        admin1: "England",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "PPLA2",
+        latitude: 52.48,
+        longitude: -1.89,
+        name: "Birmingham",
+        population: 1_144_919,
+      },
+      {
+        admin1: "Alabama",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPLA2",
+        latitude: 33.52,
+        longitude: -86.8,
+        name: "Birmingham",
+        population: 200_733,
+      },
+    ],
+    Boston: [
+      {
+        admin1: "Massachusetts",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPLA",
+        latitude: 42.35,
+        longitude: -71.05,
+        name: "Boston",
+        population: 675_647,
+      },
+      {
+        admin1: "England",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "PPL",
+        latitude: 52.97,
+        longitude: -0.02,
+        name: "Boston",
+        population: 35_124,
+      },
+    ],
+    Cambridge: [
+      {
+        admin1: "England",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "PPLA2",
+        latitude: 52.2,
+        longitude: 0.12,
+        name: "Cambridge",
+        population: 145_700,
+      },
+      {
+        admin1: "Massachusetts",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPL",
+        latitude: 42.37,
+        longitude: -71.1,
+        name: "Cambridge",
+        population: 118_403,
+      },
+    ],
+    Dublin: [
+      {
+        admin1: "Leinster",
+        country: "Ireland",
+        country_code: "IE",
+        feature_code: "PPLC",
+        latitude: 53.34,
+        longitude: -6.26,
+        name: "Dublin",
+        population: 592_713,
+      },
+      {
+        admin1: "Ohio",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPL",
+        latitude: 40.09,
+        longitude: -83.11,
+        name: "Dublin",
+        population: 49_328,
+      },
+    ],
+    Durham: [
+      {
+        admin1: "England",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "PPLA2",
+        latitude: 54.77,
+        longitude: -1.57,
+        name: "Durham",
+        population: 50_510,
+      },
+      {
+        admin1: "North Carolina",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPLA2",
+        latitude: 35.99,
+        longitude: -78.89,
+        name: "Durham",
+        population: 283_506,
+      },
+    ],
+    London: [
+      {
+        admin1: "England",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "PPLC",
+        latitude: 51.5,
+        longitude: -0.12,
+        name: "London",
+        population: 8_961_989,
+      },
+      {
+        admin1: "Ontario",
+        country: "Canada",
+        country_code: "CA",
+        feature_code: "PPL",
+        latitude: 42.98,
+        longitude: -81.24,
+        name: "London",
+        population: 422_324,
+      },
+    ],
+    Melbourne: [
+      {
+        admin1: "Victoria",
+        country: "Australia",
+        country_code: "AU",
+        feature_code: "PPLA",
+        latitude: -37.81,
+        longitude: 144.96,
+        name: "Melbourne",
+        population: 4_246_375,
+      },
+      {
+        admin1: "Florida",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPL",
+        latitude: 28.08,
+        longitude: -80.6,
+        name: "Melbourne",
+        population: 84_678,
+      },
+    ],
+    Newcastle: [
+      {
+        admin1: "England",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "PPLA2",
+        latitude: 54.97,
+        longitude: -1.61,
+        name: "Newcastle upon Tyne",
+        population: 300_196,
+      },
+      {
+        admin1: "New South Wales",
+        country: "Australia",
+        country_code: "AU",
+        feature_code: "PPL",
+        latitude: -32.92,
+        longitude: 151.77,
+        name: "Newcastle",
+        population: 308_308,
+      },
+    ],
+    Northumberland: [
+      {
+        admin1: "England",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "ADM2",
+        latitude: 55.25,
+        longitude: -2.0,
+        name: "Northumberland",
+        population: 320_274,
+      },
+      {
+        admin1: "Pennsylvania",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPL",
+        latitude: 40.89,
+        longitude: -76.8,
+        name: "Northumberland",
+        population: 3_804,
+      },
+    ],
+    Oxford: [
+      {
+        admin1: "England",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "PPLA2",
+        latitude: 51.75,
+        longitude: -1.25,
+        name: "Oxford",
+        population: 152_450,
+      },
+      {
+        admin1: "Mississippi",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPLA2",
+        latitude: 34.36,
+        longitude: -89.51,
+        name: "Oxford",
+        population: 25_416,
+      },
+    ],
+    Paris: [
+      {
+        admin1: "Île-de-France",
+        country: "France",
+        country_code: "FR",
+        feature_code: "PPLC",
+        latitude: 48.85,
+        longitude: 2.35,
+        name: "Paris",
+        population: 2_138_551,
+      },
+      {
+        admin1: "Texas",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPLA2",
+        latitude: 33.66,
+        longitude: -95.55,
+        name: "Paris",
+        population: 24_476,
+      },
+    ],
+    Perth: [
+      {
+        admin1: "Western Australia",
+        country: "Australia",
+        country_code: "AU",
+        feature_code: "PPLA",
+        latitude: -31.95,
+        longitude: 115.86,
+        name: "Perth",
+        population: 1_896_548,
+      },
+      {
+        admin1: "Scotland",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "PPL",
+        latitude: 56.39,
+        longitude: -3.43,
+        name: "Perth",
+        population: 47_180,
+      },
+    ],
+    Richmond: [
+      {
+        admin1: "Virginia",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPLA",
+        latitude: 37.54,
+        longitude: -77.43,
+        name: "Richmond",
+        population: 226_610,
+      },
+      {
+        admin1: "England",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "PPL",
+        latitude: 51.46,
+        longitude: -0.3,
+        name: "Richmond",
+        population: 21_469,
+      },
+      {
+        admin1: "Victoria",
+        country: "Australia",
+        country_code: "AU",
+        feature_code: "PPLX",
+        latitude: -37.82,
+        longitude: 145.0,
+        name: "Richmond",
+        population: 28_587,
+      },
+    ],
+    Sydney: [
+      {
+        admin1: "New South Wales",
+        country: "Australia",
+        country_code: "AU",
+        feature_code: "PPLA",
+        latitude: -33.86,
+        longitude: 151.2,
+        name: "Sydney",
+        population: 4_627_345,
+      },
+      {
+        admin1: "Nova Scotia",
+        country: "Canada",
+        country_code: "CA",
+        feature_code: "PPL",
+        latitude: 46.13,
+        longitude: -60.19,
+        name: "Sydney",
+        population: 30_960,
+      },
+    ],
+    York: [
+      {
+        admin1: "England",
+        country: "United Kingdom",
+        country_code: "GB",
+        feature_code: "PPLA2",
+        latitude: 53.96,
+        longitude: -1.08,
+        name: "York",
+        population: 153_717,
+      },
+      {
+        admin1: "Pennsylvania",
+        country: "United States",
+        country_code: "US",
+        feature_code: "PPLA2",
+        latitude: 39.96,
+        longitude: -76.72,
+        name: "York",
+        population: 44_800,
+      },
+      {
+        admin1: "Western Australia",
+        country: "Australia",
+        country_code: "AU",
+        feature_code: "PPL",
+        latitude: -31.88,
+        longitude: 116.76,
+        name: "York",
+        population: 2_548,
+      },
+    ],
+  };
+
+  const matrix: readonly [string, string, string][] = [
+    ["Northumberland", "GB", "GB"],
+    ["Northumberland", "US", "US"],
+    ["Cambridge", "GB", "GB"],
+    ["Cambridge", "US", "US"],
+    ["Richmond", "GB", "GB"],
+    ["Richmond", "US", "US"],
+    ["Richmond", "AU", "AU"],
+    ["York", "GB", "GB"],
+    ["York", "US", "US"],
+    ["York", "AU", "AU"],
+    ["Newcastle", "GB", "GB"],
+    ["Newcastle", "AU", "AU"],
+    ["Birmingham", "GB", "GB"],
+    ["Birmingham", "US", "US"],
+    ["Oxford", "GB", "GB"],
+    ["Oxford", "US", "US"],
+    ["Durham", "GB", "GB"],
+    ["Durham", "US", "US"],
+    ["Perth", "AU", "AU"],
+    ["Melbourne", "GB", "AU"],
+    ["London", "US", "GB"],
+    ["Paris", "US", "FR"],
+    ["Dublin", "US", "IE"],
+    ["Sydney", "GB", "AU"],
+    ["Boston", "US", "US"],
+  ];
+  for (const [place, preferred, expectedCc] of matrix) {
+    const picked = selectOpenMeteoLocationCandidateV1(place, fixtures[place]!, {
+      preferredCountryCode: preferred,
+    });
+    assert.equal(
+      picked?.country_code,
+      expectedCc,
+      `Expected ${place} (${preferred}) -> ${expectedCc}, got ${picked?.country_code}`,
+    );
+  }
+  assert.equal(
+    selectOpenMeteoLocationCandidateV1("Boston", fixtures["Boston"]!, {
+      preferredCountryCode: "GB",
+      rejectForeignOnlyIfUnspecified: true,
+      requireExactNameMatch: true,
+    }),
+    undefined,
+  );
+
+  // Regression fix: "WA" collides between Washington (US) and Western Australia (AU)
+  for (const cc of ["AU", "GB", "US", undefined] as const) {
+    assert.equal(
+      selectOpenMeteoLocationCandidateV1("Perth, WA", fixtures["Perth"]!, {
+        ...(cc ? { preferredCountryCode: cc } : {}),
+      })?.country_code,
+      "AU",
+      `Perth, WA must resolve to Western Australia for preferred=${String(cc)}`,
+    );
+  }
+  const seattleResults: readonly OpenMeteoGeocodingResultV1[] = [
+    {
+      admin1: "Washington",
+      country: "United States",
+      country_code: "US",
+      feature_code: "PPLA2",
+      latitude: 47.61,
+      longitude: -122.33,
+      name: "Seattle",
+      population: 737_015,
+    },
+  ];
+  for (const cc of ["AU", "GB", "US", undefined] as const) {
+    assert.equal(
+      selectOpenMeteoLocationCandidateV1("Seattle, WA", seattleResults, {
+        ...(cc ? { preferredCountryCode: cc } : {}),
+      })?.country_code,
+      "US",
+      `Seattle, WA must still resolve to Washington, US for preferred=${String(cc)}`,
+    );
+  }
+
+  // Unit system formatting check ("uk", "metric", "us") + no duplicate feels-like range (-1°C–-1°C)
+  const weatherFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("geocoding-api.open-meteo.com")) {
+      return Response.json({
+        results: [
+          {
+            admin1: "England",
+            country: "United Kingdom",
+            country_code: "GB",
+            feature_code: "PPL",
+            latitude: 55.41,
+            longitude: -1.7,
+            name: "Alnwick",
+            population: 8_116,
+          },
+        ],
+      });
+    }
+    const hours = Array.from({ length: 48 }, (_, idx) => {
+      const day = idx < 24 ? "2026-12-29" : "2026-12-30";
+      return `${day}T${String(idx % 24).padStart(2, "0")}:00`;
+    });
+    return Response.json({
+      current: {
+        apparent_temperature: -2.4,
+        temperature_2m: 0.2,
+        time: "2026-12-29T12:00",
+        weather_code: 3,
+        wind_speed_10m: 20,
+      },
+      daily: {
+        precipitation_probability_max: [10, 45],
+        temperature_2m_max: [3.4, 5.2],
+        temperature_2m_min: [-2.1, -0.4],
+        time: ["2026-12-29", "2026-12-30"],
+        weather_code: [3, 61],
+        wind_speed_10m_max: [20, 25],
+      },
+      hourly: {
+        apparent_temperature: hours.map(() => -1.5),
+        precipitation_probability: hours.map((_, i) => (i < 24 ? 10 : 40)),
+        temperature_2m: hours.map((_, i) => (i < 24 ? 1.5 : 3.2)),
+        time: hours,
+        weather_code: hours.map((_, i) => (i < 24 ? 3 : 61)),
+        wind_speed_10m: hours.map((_, i) =>
+          i < 24 ? 20 : i % 2 === 0 ? 15 : 25,
+        ),
+      },
+    });
+  };
+  for (const [unitSystem, expectTempRe, expectSpeedRe, forbidRe] of [
+    ["uk", /°C/u, /\bmph\b/u, /°F|km\/h/u],
+    ["metric", /°C/u, /\bkm\/h\b/u, /°F|\bmph\b/u],
+    ["us", /°F/u, /\bmph\b/u, /°C|km\/h/u],
+  ] as const) {
+    const [tool] = buildWeatherTools({
+      fetchImplementation: weatherFetch,
+      regionalPreferences: { regionCountry: "GB", unitSystem },
+    });
+    const res = await tool!.execute(
+      { day: "tomorrow", location: "Alnwick" },
+      undefined,
+    );
+    assert.equal(res.status, "success");
+    const proseOnly = res.content.split("```teyrin-weather")[0]!;
+    assert.match(proseOnly, expectTempRe, `${unitSystem} temp format`);
+    assert.match(proseOnly, expectSpeedRe, `${unitSystem} wind format`);
+    assert.doesNotMatch(
+      proseOnly,
+      forbidRe,
+      `${unitSystem} must not mix units`,
+    );
+    assert.equal(
+      /-?\d+°[CF]–-?\d+°[CF]\b/.exec(proseOnly)?.[0] !== "-1°C–-1°C" &&
+        !proseOnly.includes("feels like -1°C–-1°C"),
+      true,
+    );
+    assert.equal(proseOnly.includes("feels like 30°F–30°F"), false);
+    const cardJson = /```teyrin-weather\n([\s\S]+?)\n```/u.exec(
+      res.content,
+    )?.[1];
+    assert.ok(cardJson);
+    const card = JSON.parse(cardJson) as { windSummary: string };
+    assert.equal(card.windSummary.includes("feels like -1–-1°C"), false);
+    assert.match(card.windSummary, /feels like -1°C/u);
+  }
+});
+
+test("Adversarial QA Stress 2: Bank holidays, seasonal schedules, closure precedence, last entry, and weather-window intersection", () => {
+  const baseInput = {
+    attachedImagesCount: 0,
+    classification: "internal" as const,
+    codingSessionActive: false,
+    conversationFilesCount: 0,
+    effectiveChatMode: "ask",
+    googleWorkspaceIsolated: false,
+    hasActiveCodeWorkspace: false,
+    hasExtraTools: false,
+    hasSlashExpansion: false,
+    heavyWorkflow: false,
+    isPrivate: false,
+    reviewOnly: false,
+    scheduledReadOnly: false,
+  };
+
+  // Holiday & bare dog-friendly prompts plan cleanly
+  for (const [prompt, expectedTarget] of [
+    ["Is Alnwick Castle open Bank Holiday Monday?", "Alnwick Castle"],
+    ["Is Bamburgh Castle open Easter Sunday?", "Bamburgh Castle"],
+    ["Is Cragside open Boxing Day?", "Cragside"],
+    ["Gibside opening times Bank Holiday Monday", "Gibside"],
+    ["Bamburgh Castle dog friendly", "Bamburgh Castle"],
+    ["Bamburgh Castle dog friendly?", "Bamburgh Castle"],
+    ["Bamburgh Castle dog friendly!", "Bamburgh Castle"],
+    ["Bamburgh Castle dog friendly.", "Bamburgh Castle"],
+    ["Sainsbury's Alnwick opening times", "Sainsbury's Alnwick"],
+    ["Gibside opening times today", "Gibside"],
+  ] as const) {
+    const plan = planQuickEverydayPublicPrefetchV1({ ...baseInput, prompt });
+    assert.ok(plan, `Expected prefetch plan for "${prompt}"`);
+    assert.equal(plan.targetSubject, expectedTarget);
+  }
+
+  // Multi-place itinerary stays in full AI tool loop (not flattened to 1-venue shortcut)
+  for (const multiPlace of [
+    "staying near Alnwick, thinking of Bamburgh and Seahouses today",
+    "Corbridge and Hexham today with a dog",
+  ]) {
+    assert.equal(
+      planQuickEverydayPublicPrefetchV1({ ...baseInput, prompt: multiPlace }),
+      undefined,
+    );
+  }
+
+  const gibsidePlan = planQuickEverydayPublicPrefetchV1({
+    ...baseInput,
+    prompt: "Is Gibside open today?",
+  })!;
+  // "closed Mondays except bank holidays"
+  assert.equal(
+    hasPrefetchedKeyFactsV1(
+      gibsidePlan,
+      ["Gibside is closed Mondays except bank holidays."],
+      { nowMs: Date.parse("2026-12-28T10:00:00Z"), timeZone: "Europe/London" },
+    ),
+    true,
+  );
+  assert.equal(
+    hasPrefetchedKeyFactsV1(
+      gibsidePlan,
+      ["Gibside is closed Mondays except bank holidays."],
+      { nowMs: Date.parse("2027-05-03T10:00:00Z"), timeZone: "Europe/London" },
+    ),
+    false,
+  );
+  assert.equal(
+    intersectOpeningHoursWithWeatherWindowV1({
+      hourlySlots: [{ hour: 10, rainPct: 10 }],
+      openingHoursText: "Gibside is closed Mondays except bank holidays.",
+      requestedDate: { day: 3, month: 5, year: 2027 },
+    }).status,
+    "hours_unconfirmed",
+  );
+  assert.equal(
+    intersectOpeningHoursWithWeatherWindowV1({
+      hourlySlots: [{ hour: 10, rainPct: 10 }],
+      openingHoursText:
+        "Open daily 10am-5pm. Closed Mondays except bank holidays.",
+      requestedDate: { day: 3, month: 5, year: 2027 },
+    }).status,
+    "matched",
+  );
+  assert.equal(
+    intersectOpeningHoursWithWeatherWindowV1({
+      hourlySlots: [{ hour: 10, rainPct: 10 }],
+      openingHoursText:
+        "Open daily 10am-5pm. Closed Mondays except bank holidays.",
+      requestedDate: { day: 28, month: 12, year: 2026 },
+    }).status,
+    "closed",
+  );
+
+  // Closure precedence across period, comma, and parentheses
+  for (const closureText of [
+    "Open daily 10am-5pm. Closed 24 Dec - 2 Jan.",
+    "Open daily 10am-5pm, closed 24 Dec - 2 Jan.",
+    "Open daily 10am-5pm (closed 24 Dec - 2 Jan).",
+  ]) {
+    assert.equal(
+      intersectOpeningHoursWithWeatherWindowV1({
+        hourlySlots: [
+          { hour: 10, rainPct: 10 },
+          { hour: 11, rainPct: 10 },
+        ],
+        openingHoursText: closureText,
+        requestedDate: { day: 30, month: 12, year: 2026 },
+      }).status,
+      "closed",
+      `Must treat Dec 30 as closed for: ${closureText}`,
+    );
+    assert.equal(
+      intersectOpeningHoursWithWeatherWindowV1({
+        hourlySlots: [
+          { hour: 10, rainPct: 10 },
+          { hour: 11, rainPct: 10 },
+        ],
+        openingHoursText: closureText,
+        requestedDate: { day: 5, month: 1, year: 2027 },
+      }).status,
+      "matched",
+      `Must treat Jan 5 as open for: ${closureText}`,
+    );
+  }
+  assert.equal(
+    intersectOpeningHoursWithWeatherWindowV1({
+      hourlySlots: [{ hour: 10, rainPct: 10 }],
+      openingHoursText: "Open daily 10am-5pm (closed Boxing Day).",
+      requestedDate: { day: 26, month: 12, year: 2026 },
+    }).status,
+    "closed",
+  );
+
+  // Seasonal comma-separated schedules pick winter hours in December and summer hours in July
+  const seasonalText =
+    "Summer hours April-October 10am-5pm, winter hours November-March 10am-4pm.";
+  assert.equal(
+    intersectOpeningHoursWithWeatherWindowV1({
+      hourlySlots: [
+        { hour: 10, rainPct: 10 },
+        { hour: 15, rainPct: 10 },
+        { hour: 16, rainPct: 10 },
+      ],
+      openingHoursText: seasonalText,
+      requestedDate: { day: 30, month: 12, year: 2026 },
+    }).closeHour,
+    16,
+  );
+  assert.equal(
+    intersectOpeningHoursWithWeatherWindowV1({
+      hourlySlots: [
+        { hour: 10, rainPct: 10 },
+        { hour: 15, rainPct: 10 },
+        { hour: 16, rainPct: 10 },
+      ],
+      openingHoursText: seasonalText,
+      requestedDate: { day: 15, month: 7, year: 2027 },
+    }).closeHour,
+    17,
+  );
+
+  // Afternoon-only shorthand ("1-5pm" -> 13:00-17:00, NOT 01:00-17:00)
+  const pmRange = intersectOpeningHoursWithWeatherWindowV1({
+    hourlySlots: [
+      { hour: 9, rainPct: 5 },
+      { hour: 13, rainPct: 5 },
+      { hour: 14, rainPct: 5 },
+    ],
+    openingHoursText: "Open daily 1-5pm.",
+    requestedDate: { day: 15, month: 7, year: 2027 },
+  });
+  assert.equal(pmRange.openHour, 13);
+  assert.equal(pmRange.closeHour, 17);
+
+  // Opens at 10am when dry window is 9am-2pm -> starts at 10am + last entry respected
+  const lastEntry = intersectOpeningHoursWithWeatherWindowV1({
+    hourlySlots: [
+      { hour: 9, rainPct: 5 },
+      { hour: 10, rainPct: 10 },
+      { hour: 11, rainPct: 10 },
+      { hour: 12, rainPct: 10 },
+      { hour: 13, rainPct: 10 },
+      { hour: 14, rainPct: 85 },
+    ],
+    openingHoursText: "Open daily 10am-5pm (last entry 4pm).",
+    requestedDate: { day: 15, month: 7, year: 2027 },
+  });
+  assert.equal(lastEntry.dryVisitWindow?.startHour, 10);
+  assert.equal(lastEntry.dryVisitWindow?.endHour, 14);
+  assert.match(lastEntry.summary, /last entry 16:00/u);
+  const afterLastEntry = intersectOpeningHoursWithWeatherWindowV1({
+    hourlySlots: [
+      { hour: 10, rainPct: 90 },
+      { hour: 16, rainPct: 5 },
+    ],
+    openingHoursText: "Open daily 10am-5pm (last entry 4pm).",
+    requestedDate: { day: 15, month: 7, year: 2027 },
+  });
+  assert.equal(afterLastEntry.dryVisitWindow, null);
+
+  // Seasonal last-entry scoping: never cross-apply another season's last entry hour
+  const seasonalLastEntry =
+    "Summer hours April-October 10am-5pm (last entry 4pm), winter hours November-March 10am-5pm (last entry 3pm).";
+  assert.match(
+    intersectOpeningHoursWithWeatherWindowV1({
+      hourlySlots: [{ hour: 10, rainPct: 10 }],
+      openingHoursText: seasonalLastEntry,
+      requestedDate: { day: 15, month: 7, year: 2027 },
+    }).summary,
+    /last entry 16:00/u,
+  );
+  const winterLastEntry = intersectOpeningHoursWithWeatherWindowV1({
+    hourlySlots: [
+      { hour: 10, rainPct: 90 },
+      { hour: 15, rainPct: 5 },
+    ],
+    openingHoursText: seasonalLastEntry,
+    requestedDate: { day: 30, month: 12, year: 2026 },
+  });
+  assert.match(winterLastEntry.summary, /last entry 15:00/u);
+  assert.equal(winterLastEntry.dryVisitWindow, null);
+
+  const summerOnlyLastEntry =
+    "Summer hours April-October 10am-5pm (last entry 3pm), winter hours November-March 10am-5pm.";
+  const winterWithoutLastEntry = intersectOpeningHoursWithWeatherWindowV1({
+    hourlySlots: [
+      { hour: 10, rainPct: 90 },
+      { hour: 15, rainPct: 5 },
+    ],
+    openingHoursText: summerOnlyLastEntry,
+    requestedDate: { day: 30, month: 12, year: 2026 },
+  });
+  assert.equal(winterWithoutLastEntry.summary.includes("last entry"), false);
+  assert.equal(winterWithoutLastEntry.dryVisitWindow?.startHour, 15);
+
+  // formatPrefetchedPublicWebContextMessage forwards requestedDay so "open today" never appears as Key matching evidence for tomorrow
+  const tomorrowPlan = planQuickEverydayPublicPrefetchV1({
+    ...baseInput,
+    prompt: "Is Gibside open tomorrow?",
+  })!;
+  const formattedTomorrow = formatPrefetchedPublicWebContextMessage(
+    [
+      {
+        query: "Gibside opening times",
+        results: [
+          {
+            snippet: "Gibside is open today 10am-4pm.",
+            sourceId: "web_today_only",
+            title: "Gibside today notice",
+          },
+          {
+            snippet: "Gibside is open Wednesday 30 December 2026 10am-4pm.",
+            sourceId: "web_tomorrow_ok",
+            title: "Gibside winter hours",
+          },
+        ],
+      },
+    ],
+    {
+      nowMs: Date.parse("2026-12-29T12:00:00Z"),
+      plan: tomorrowPlan,
+      timeZone: "Europe/London",
+    },
+  );
+  const keySection = formattedTomorrow.split(
+    "Only say a venue is closed on the requested date",
+  )[0]!;
+  assert.equal(keySection.includes("web_today_only"), false);
+  assert.ok(keySection.includes("web_tomorrow_ok"));
+});
+
+test("Adversarial QA Stress 3: Private, medical, emotional, household & idiom false positives produce zero outbound requests; positive controls succeed", () => {
+  const baseInput = {
+    attachedImagesCount: 0,
+    classification: "internal" as const,
+    codingSessionActive: false,
+    conversationFilesCount: 0,
+    effectiveChatMode: "ask",
+    googleWorkspaceIsolated: false,
+    hasActiveCodeWorkspace: false,
+    hasExtraTools: false,
+    hasSlashExpansion: false,
+    heavyWorkflow: false,
+    isPrivate: false,
+    reviewOnly: false,
+    scheduledReadOnly: false,
+  };
+
+  for (const negative of [
+    "meeting Dr Patel at the surgery",
+    "taking my mum to Morrison's",
+    "visiting my uncle at the hospice",
+    "what temperature do I roast pork at?",
+    "will it rain on my parade?",
+    "weathering the storm at work",
+    "sunny disposition",
+    "cold shoulder",
+    "my neighbour Dave's garage",
+    "Sarah's bakery in town",
+    "Sarah's bakery in town opening times",
+    "under the weather today",
+    "under the weather in London",
+    "storm in a teacup",
+    "save for a rainy day",
+    "raining cats and dogs in Leeds",
+    "fair-weather friend",
+    "cold feet before interview",
+    "snowed under in Manchester",
+  ]) {
+    assert.equal(
+      planQuickWeatherFastPathV1({ ...baseInput, prompt: negative }),
+      undefined,
+      `Weather fast path leaked on "${negative}"`,
+    );
+    assert.equal(
+      planQuickEverydayPublicPrefetchV1({ ...baseInput, prompt: negative }),
+      undefined,
+      `Public prefetch leaked on "${negative}"`,
+    );
+    assert.equal(
+      extractPlaceGallerySubjectV1({ prompt: negative }),
+      undefined,
+      `Gallery lookup leaked on "${negative}"`,
+    );
+  }
+
+  // Positive controls that MUST still work
+  assert.equal(
+    planQuickEverydayPublicPrefetchV1({
+      ...baseInput,
+      prompt: "Sainsbury's Alnwick opening times",
+    })?.targetSubject,
+    "Sainsbury's Alnwick",
+  );
+  assert.equal(
+    planQuickEverydayPublicPrefetchV1({
+      ...baseInput,
+      prompt: "Bamburgh Castle dog friendly",
+    })?.factKind,
+    "dogs",
+  );
+  assert.equal(
+    planQuickWeatherFastPathV1({
+      ...baseInput,
+      prompt: "St Mary's Lighthouse weather",
+    })?.location,
+    "St Mary's Lighthouse",
+  );
+  assert.equal(
+    planQuickEverydayPublicPrefetchV1({
+      ...baseInput,
+      prompt: "Gibside opening times today",
+    })?.targetSubject,
+    "Gibside",
+  );
+});
+
+test("Adversarial QA Stress 4: Messy multi-turn follow-ups, entity corrections, coding & document non-regression", () => {
+  // "actually meant Hexham not Haltwhistle" (both new replacement and self-focus)
+  const swapHint = resolveConversationalComparisonCorrectionHintV1(
+    makeUserTurnMessages([
+      "Haltwhistle or Corbridge",
+      "actually meant Hexham not Haltwhistle",
+    ]),
+  );
+  assert.ok(swapHint);
+  assert.match(swapHint, /rejected "Haltwhistle" and meant "Hexham"/u);
+  assert.match(swapHint, /Compare ONLY "Corbridge" vs "Hexham"/u);
+
+  const focusHint = resolveConversationalComparisonCorrectionHintV1(
+    makeUserTurnMessages([
+      "Haltwhistle or Hexham",
+      "actually meant Hexham not Haltwhistle",
+    ]),
+  );
+  assert.ok(focusHint);
+  assert.match(focusHint, /Focus directly on "Hexham"/u);
+  assert.equal(focusHint.includes('"Hexham" vs "Hexham"'), false);
+
+  // "no I meant Python" after a comparison gives a neutral clarification without dropping options
+  const pythonHint = resolveConversationalComparisonCorrectionHintV1(
+    makeUserTurnMessages(["JavaScript or TypeScript", "no I meant Python"]),
+  );
+  assert.ok(pythonHint);
+  assert.equal(pythonHint.includes("Compare ONLY"), false);
+  assert.match(pythonHint, /keep both "JavaScript" and "TypeScript"/u);
+
+  // Short non-comparison follow-ups never falsely trigger comparison correction
+  for (const shortFollowUp of [
+    "what about tomorrow?",
+    "what about parking?",
+    "any dog-friendly cafes nearby?",
+    "make it shorter",
+    "switch to Fahrenheit",
+  ]) {
+    assert.equal(
+      resolveConversationalComparisonCorrectionHintV1(
+        makeUserTurnMessages(["Alnwick Castle opening times", shortFollowUp]),
+      ),
+      undefined,
+    );
+  }
+
+  // Document non-regression: lean schema on everyday text, FULL schema on doc prompts
+  const fullTools = documentTools(
+    {
+      create: async () => ({ artifactLocators: [], message: "" }),
+      edit: async () => ({ artifactLocators: [], message: "" }),
+      read: async () => undefined,
+    },
+    8_000,
+  );
+  const leanTools = withLeanDocumentTools(fullTools);
+  assert.ok(
+    JSON.stringify(leanTools.map((t) => t.definition)).length <
+      JSON.stringify(fullTools.map((t) => t.definition)).length * 0.5,
+  );
+  const birthdayIntent = analyzeConversationTurnIntent({
+    codingSessionActive: false,
+    prompt: "write a birthday text",
+    recentMessages: [],
+  });
+  assert.equal(birthdayIntent.hasDocumentIntent, false);
+  assert.equal(birthdayIntent.hasFileWriteIntent, false);
+  for (const docPrompt of [
+    "update my Construction Phase Plan DOCX",
+    "create a project report PDF with diagrams",
+    "build a spreadsheet comparing quotes",
+  ]) {
+    const docIntent = analyzeConversationTurnIntent({
+      codingSessionActive: false,
+      prompt: docPrompt,
+      recentMessages: [],
+    });
+    assert.equal(
+      docIntent.hasDocumentIntent,
+      true,
+      `Full document tools MUST stay active for "${docPrompt}"`,
+    );
+  }
+
+  // Coding prompts NEVER trigger everyday public prefetch or weather fast path
+  const baseInput = {
+    attachedImagesCount: 0,
+    classification: "internal" as const,
+    codingSessionActive: false,
+    conversationFilesCount: 0,
+    effectiveChatMode: "ask",
+    googleWorkspaceIsolated: false,
+    hasActiveCodeWorkspace: false,
+    hasExtraTools: false,
+    hasSlashExpansion: false,
+    heavyWorkflow: false,
+    isPrivate: false,
+    reviewOnly: false,
+    scheduledReadOnly: false,
+  };
+  for (const codingPrompt of [
+    "refactor weather-tools.ts",
+    "fix the failing unit test",
+    "run build",
+    "weather in src/main/weather-tools.ts",
+    "open time parser bug in everyday-public-prefetch.ts",
+  ]) {
+    assert.equal(
+      planQuickWeatherFastPathV1({ ...baseInput, prompt: codingPrompt }),
+      undefined,
+    );
+    assert.equal(
+      planQuickEverydayPublicPrefetchV1({ ...baseInput, prompt: codingPrompt }),
+      undefined,
+    );
+  }
+});
+
+test("everyday opening-tone guidance forbids tool-narration preamble and announces no memory meta-talk", async () => {
+  const {
+    EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1,
+    STRICT_HOUSE_ANSWER_STYLE_SYSTEM_GUIDANCE_V1,
+  } = await import("../src/main/founder-runtime-helpers.js");
+  const { formatPrefetchedPublicWebContextMessage } =
+    await import("../src/main/everyday-public-prefetch.js");
+
+  assert.match(
+    STRICT_HOUSE_ANSWER_STYLE_SYSTEM_GUIDANCE_V1,
+    /I've got the live weather/iu,
+  );
+  assert.match(
+    STRICT_HOUSE_ANSWER_STYLE_SYSTEM_GUIDANCE_V1,
+    /from your saved memories/iu,
+  );
+  assert.match(
+    EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1,
+    /1–3 most relevant facts/iu,
+  );
+  const prefetchMsg = formatPrefetchedPublicWebContextMessage([
+    {
+      query: "Gibside opening times",
+      results: [
+        {
+          snippet: "Open daily 10am to 4pm.",
+          sourceId: "web_abc123",
+          title: "Gibside | National Trust",
+          url: "https://www.nationaltrust.org.uk/visit/north-east/gibside",
+        },
+      ],
+    },
+  ]);
+  assert.match(prefetchMsg, /Start straight with the direct answer/iu);
+  assert.match(prefetchMsg, /I've got the live weather/iu);
 });

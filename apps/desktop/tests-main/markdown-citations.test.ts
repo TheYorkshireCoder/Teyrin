@@ -9,6 +9,7 @@ import {
 import {
   formatCitationDomain,
   formatCitationPillSourceLabel,
+  formatMarkdownWithCitationsForExport,
   groupInlineCitations,
   parseMarkdown,
 } from "../src/renderer/markdown/parser.js";
@@ -261,4 +262,41 @@ test("Wave 7 Smaller Point #7: renderer markdown sanitizer strips [[source:ID]] 
       "```ts\nconst marker = '[[source:ID]]';\n```",
     ].join("\n"),
   );
+});
+
+test("Fix 4: marker-only replay with missing URL displays Unverified and export preserves verified URLs/claims", () => {
+  const groupedMissing = groupInlineCitations(
+    parseInline("Opening time is 10am [[cite:web_missing]]."),
+    {
+      citationLabels: {},
+      citationLocators: {},
+      citationTitles: {},
+    },
+  );
+  const chip = groupedMissing.find((n) => n.kind === "citation_group");
+  assert.ok(chip && chip.kind === "citation_group");
+  assert.equal(chip.unverified, true);
+  assert.equal(chip.primaryLabel, "Unverified");
+  assert.equal(chip.displayText, "Unverified");
+  assert.equal(chip.accessibleLabel, "Unverified source — link unavailable");
+
+  const exported = formatMarkdownWithCitationsForExport(
+    "Dogs are welcome in the grounds [[cite:web_1]]. Closing is 4pm [[cite:web_missing]].",
+    [
+      {
+        claim: "Dogs are welcome in the grounds.",
+        id: "web_1",
+        locator: "https://www.nationaltrust.org.uk/visit/north-east/gibside",
+        title: "Gibside visitor guide",
+      },
+    ],
+  );
+  assert.match(exported, /Dogs are welcome in the grounds \[1\]\./u);
+  assert.match(exported, /Closing is 4pm \[unverified\]\./u);
+  assert.match(exported, /### Sources/u);
+  assert.match(
+    exported,
+    /\[1\] Gibside visitor guide — https:\/\/www\.nationaltrust\.org\.uk\/visit\/north-east\/gibside/u,
+  );
+  assert.match(exported, /> Dogs are welcome in the grounds\./u);
 });

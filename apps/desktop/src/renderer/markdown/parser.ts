@@ -326,6 +326,7 @@ export type GroupedInlineNode =
       readonly extraCount: number;
       readonly primaryLabel: string;
       readonly sources: readonly CitationGroupSource[];
+      readonly unverified?: boolean;
     };
 
 const ADJACENT_CITATION_SEPARATOR_RE = /^[\s,;/]*$/u;
@@ -604,18 +605,37 @@ export function groupInlineCitations(
       }
     }
 
-    const primaryLabel = sources[0]?.label ?? "Source";
-    const extraCount = Math.max(0, sources.length - 1);
-    const displayText =
-      extraCount > 0 ? `${primaryLabel} +${extraCount}` : primaryLabel;
+    const hasUsableLocator = (src: CitationGroupSource): boolean => {
+      const loc = src.locator?.trim() ?? "";
+      if (!loc) return false;
+      if (/^https?:\/\/\S+/iu.test(loc)) return true;
+      if (/^(?:workspace-file|teyrin-service):\/\//iu.test(loc)) return true;
+      return /[./]/u.test(loc) && !isOpaqueCitationId(loc);
+    };
+    const verifiedSources = sources.filter(hasUsableLocator);
+    const isUnverified = verifiedSources.length === 0;
+    const primaryLabel = isUnverified
+      ? "Unverified"
+      : (verifiedSources[0]?.label ?? sources[0]?.label ?? "Source");
+    const extraCount = isUnverified
+      ? 0
+      : Math.max(0, verifiedSources.length - 1);
+    const displayText = isUnverified
+      ? "Unverified"
+      : extraCount > 0
+        ? `${primaryLabel} +${extraCount}`
+        : primaryLabel;
 
     out.push({
       kind: "citation_group",
-      accessibleLabel: formatCitationGroupAccessibleLabel(sources),
+      accessibleLabel: isUnverified
+        ? "Unverified source — link unavailable"
+        : formatCitationGroupAccessibleLabel(verifiedSources),
       displayText,
       extraCount,
       primaryLabel,
-      sources,
+      sources: isUnverified ? sources : verifiedSources,
+      ...(isUnverified ? { unverified: true } : {}),
     });
 
     if (remainderAfterPunct) {
@@ -672,4 +692,59 @@ export function collapseRepeatedCitations(
   }
   out.push(...pendingWhitespace);
   return out;
+}
+
+export interface ExportableCitationInput {
+  readonly claim?: string;
+  readonly id?: string;
+  readonly locator: string;
+  readonly title: string;
+}
+
+function isExportableCitationLocator(locator: string): boolean {
+  const trimmed = locator.trim();
+  if (!trimmed) return false;
+  if (/^https?:\/\/\S+/iu.test(trimmed)) return true;
+  if (/^(?:workspace-file|teyrin-service):\/\//iu.test(trimmed)) return true;
+  return /[./]/u.test(trimmed) && !isOpaqueCitationId(trimmed);
+}
+
+/**
+ * Formats assistant Markdown for copy/export so verified `[[cite:...]]` markers
+ * keep numbered references linked to a `Sources` list (title, URL, and optional
+ * claim), while marker-only citations with missing URLs are clearly labelled
+ * `[unverified]` instead of broken links.
+ */
+export function formatMarkdownWithCitationsForExport(
+  markdown: string,
+  citations?: readonly ExportableCitationInput[],
+): string {
+  const list = (citations ?? []).filter((cite) =>
+    isExportableCitationLocator(cite.locator),
+  );
+  if (list.length === 0 && !/\[\[cite:[^\]]+\]\]/iu.test(markdown)) {
+    return markdown;
+  }
+  const indexById = new Map<string, number>();
+  list.forEach((cite, idx) => {
+    const num = idx + 1;
+    if (cite.id?.trim()) indexById.set(cite.id.trim(), num);
+    indexById.set(`cite-${num}`, num);
+    indexById.set(String(num), num);
+  });
+  const replaced = markdown.replace(
+    /\[\[cite:([^\]]+)\]\]/giu,
+    (_full, rawId: string) => {
+      const num = indexById.get(rawId.trim());
+      return num !== undefined ? `[${num}]` : "[unverified]";
+    },
+  );
+  if (list.length === 0) return replaced;
+  const sourcesLines = list.map((cite, idx) => {
+    const base = `[${idx + 1}] ${cleanSingleLineText(cite.title || cite.locator)} — ${cite.locator.trim()}`;
+    return cite.claim?.trim()
+      ? `${base}\n    > ${cleanSingleLineText(cite.claim)}`
+      : base;
+  });
+  return `${replaced.trimEnd()}\n\n### Sources\n${sourcesLines.join("\n")}`;
 }

@@ -96,6 +96,7 @@ export const LOCAL_STATE_POLICY_MATRIX: readonly LocalStatePolicyEntry[] = [
         "provider-cooldowns-v1",
         "rolling-spend-caps",
         "route-table",
+        "regional-preferences-v1",
         "routing-policy-v2",
         "routing-preset",
         "standing-tool-permissions",

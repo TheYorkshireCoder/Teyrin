@@ -2,15 +2,22 @@ import { useEffect, useState } from "react";
 
 import { SettingRow } from "./components/settings/SettingRow";
 import { Switch } from "./components/Switch";
+import {
+  currencySymbolFor,
+  resolveActiveDisplayCurrency,
+} from "./utils/regional";
 
 /* Money, as shown across Teyrin, and which cloud models may see private files. */
 
 /** "$0.0123", "<$0.0001", or "unknown" when a model's price is not known. */
 export function formatUsd(cost: number | undefined): string {
   if (cost === undefined) return "cost unknown";
-  if (cost === 0) return "$0";
-  if (cost < 0.0001) return "<$0.0001";
-  return cost < 0.1 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`;
+  const symbol = currencySymbolFor(resolveActiveDisplayCurrency());
+  if (cost === 0) return `${symbol}0`;
+  if (cost < 0.0001) return `<${symbol}0.0001`;
+  return cost < 0.1
+    ? `${symbol}${cost.toFixed(4)}`
+    : `${symbol}${cost.toFixed(2)}`;
 }
 
 export function ConfidentialCloudAccessSettings({

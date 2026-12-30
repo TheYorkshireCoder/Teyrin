@@ -33,6 +33,8 @@ export interface NativeWebSearchTurnV1 {
   readonly googleWorkspaceIsolated: boolean;
   /** Project chats may carry private project instructions or decisions. */
   readonly hasProjectContext?: boolean;
+  /** Saved personal profile, memory, or recalled history must stay out of provider-run searches. */
+  readonly hasSavedPersonalContext?: boolean;
   /** Incognito and Private Vault chats never search. */
   readonly isPrivate: boolean;
   /** "research" runs through Teyrin's own recorded evidence instead. */
@@ -50,6 +52,7 @@ export function turnAllowsNativeWebSearch(
     turn.attachmentCount === 0 &&
     !turn.codingSessionActive &&
     !turn.hasProjectContext &&
+    !turn.hasSavedPersonalContext &&
     !turn.googleWorkspaceIsolated &&
     !turn.isPrivate &&
     turn.earlierToolNames.every((name) => PUBLIC_TOOLS.has(name)) &&
@@ -62,9 +65,17 @@ const NATIVE_SEARCH_CLASSIFICATIONS: ReadonlySet<DataClassification> = new Set([
   "internal",
 ]);
 
+const PERSONAL_CONTEXT_MESSAGE_ID_RE =
+  /^(?:memory_profile_|memory_|recall_|conversation_memory_)/iu;
+
+const PERSONAL_CONTEXT_TEXT_MARKER_RE =
+  /(?:A remembered fact about the person you are helping|Owner profile|Saved personal memory|Personal memory|Recalled from earlier|\[Memory\]|Remembered about)/iu;
+
 /** Whether everything the person has written in this request is safe to search. */
 export function requestTextAllowsNativeWebSearch(
-  request: Pick<ModelRequest, "messages" | "requirements">,
+  request: Pick<ModelRequest, "messages" | "requirements"> & {
+    readonly systemPrompt?: string;
+  },
 ): boolean {
   if (
     !NATIVE_SEARCH_CLASSIFICATIONS.has(
@@ -73,13 +84,35 @@ export function requestTextAllowsNativeWebSearch(
   ) {
     return false;
   }
-  return request.messages.every(
-    (message) =>
+  if (
+    typeof request.systemPrompt === "string" &&
+    PERSONAL_CONTEXT_TEXT_MARKER_RE.test(request.systemPrompt)
+  ) {
+    return false;
+  }
+  return request.messages.every((message) => {
+    if (
+      typeof message.id === "string" &&
+      PERSONAL_CONTEXT_MESSAGE_ID_RE.test(message.id)
+    ) {
+      return false;
+    }
+    if (
+      message.content.some(
+        (block) =>
+          block.type === "text" &&
+          PERSONAL_CONTEXT_TEXT_MARKER_RE.test(block.text),
+      )
+    ) {
+      return false;
+    }
+    return (
       message.role !== "user" ||
       message.content.every(
         (block) =>
           block.type !== "text" ||
           outboundSensitivityBlock(block.text) === undefined,
-      ),
-  );
+      )
+    );
+  });
 }

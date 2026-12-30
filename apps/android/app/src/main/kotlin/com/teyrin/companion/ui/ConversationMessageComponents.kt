@@ -447,6 +447,23 @@ private fun SourcesSheet(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val claimText = cite.claim?.trim().orEmpty()
+                            if (claimText.isNotEmpty()) {
+                                Text(
+                                    text = claimText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (!opens) {
+                                Text(
+                                    text = "Unverified source — link unavailable",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         if (opens) {
                             Icon(

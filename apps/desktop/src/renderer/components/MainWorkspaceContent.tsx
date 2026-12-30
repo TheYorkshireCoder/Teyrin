@@ -1,6 +1,10 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
 import { Icon } from "../components";
+import {
+  resolveActiveDisplayCurrency,
+  useRegionalPreferences,
+} from "../utils/regional";
 import { AutomationsView } from "./AutomationsView";
 import { ChatView } from "./ChatView";
 import { CodeView } from "./CodeView";
@@ -364,6 +368,11 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
     workforcePolicy,
   } = props;
 
+  const regionalPrefs = useRegionalPreferences();
+  const effectiveCurrencyDisplay = resolveActiveDisplayCurrency(
+    workforcePolicy?.currencyDisplay,
+    regionalPrefs,
+  );
   return (
     <main className="app-main">
       {destination !== "chats" && statusMessage && (
@@ -387,7 +396,7 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
           attachedFiles={chatAttachedFiles}
           backgroundRunsCount={backgroundRunsCount}
           chatMode={chatMode}
-          currencyDisplay={workforcePolicy?.currencyDisplay ?? "USD"}
+          currencyDisplay={effectiveCurrencyDisplay}
           suggestedChatMode={suggestedChatMode}
           codePane={codePane}
           onCodingFolderSelected={(workspaceId) =>

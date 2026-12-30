@@ -446,7 +446,8 @@ test("Free-tier gating rejects FreePass, cloud_sync, and free rows with exact 40
   assert.equal(imgFreePass.status, 403);
   assert.deepEqual(await imgFreePass.json(), {
     error: "image_generation_requires_paid_plan",
-    message: "Image generation is included on Teyrin Pro, Max, and Team plans.",
+    message:
+      "Image generation is included on Teyrin Plus, Pro, and Business plans.",
   });
 
   const ttsFreePass = await h1.handle(

@@ -1,3 +1,4 @@
+import { hydrateRegionalPreferencesFromMain } from "../utils/regional";
 import {
   useCallback,
   useEffect,
@@ -562,6 +563,7 @@ export function useWorkspaceBootstrap(input: UseWorkspaceBootstrapInput) {
       void refreshProjects();
       void refreshConversations();
       void refreshSkills();
+      void hydrateRegionalPreferencesFromMain();
     });
   }, [refreshConversations, refreshProjects, refreshSkills]);
 

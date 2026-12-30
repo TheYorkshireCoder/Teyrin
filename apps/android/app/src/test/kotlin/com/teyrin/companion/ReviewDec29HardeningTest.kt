@@ -1170,11 +1170,9 @@ class ReviewDec29HardeningTest {
         assertFalse(summary.contains("specialist(s)"))
         assertFalse(summary.contains("$0.00"))
 
-        // 3. Commitments: off is NEVER styled as an error (omitted on idle card, muted when active)
+        // 3. Commitments: off is NEVER shown as a standalone noisy line or error when there are no real failures/warnings
         assertNull(formatChiefOfStaffCoverage(idleLegacyBrief.coverage, isIdleCard = true))
-        val activeOffCoverage = formatChiefOfStaffCoverage(idleLegacyBrief.coverage, isIdleCard = false)
-        assertNotNull(activeOffCoverage)
-        assertFalse("Commitments: off must NEVER use error red styling", activeOffCoverage!!.isError)
+        assertNull(formatChiefOfStaffCoverage(idleLegacyBrief.coverage, isIdleCard = false))
 
         // Real calendar failure STILL uses error styling
         val realFailure = formatChiefOfStaffCoverage(

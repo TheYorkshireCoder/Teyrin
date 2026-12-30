@@ -12,6 +12,14 @@ import type {
   TaskRouteDecisionViewV1,
 } from "../store/chat-store";
 import { formatPersistedRunError } from "./run-errors";
+import {
+  currencyLocaleFor,
+  currencySymbolFor,
+  formatRegionalDate,
+  readCachedRegionalPreferences,
+  resolveActiveDisplayCurrency,
+  type ResolvedCurrencyCode,
+} from "../utils/regional";
 
 export type NavDestination =
   | "chats"
@@ -122,19 +130,25 @@ export interface PastedImageItem {
   readonly file: File;
 }
 
-export function formatMoney(cents: number): string {
-  return new Intl.NumberFormat("en-US", {
-    currency: "USD",
+export function formatMoney(
+  cents: number,
+  currencyDisplay?: ResolvedCurrencyCode,
+): string {
+  const code = resolveActiveDisplayCurrency(currencyDisplay);
+  return new Intl.NumberFormat(currencyLocaleFor(code), {
+    currency: code,
     style: "currency",
   }).format(cents / 100);
 }
 
 export function formatUsd(
   cost: number | undefined,
-  currencyDisplay: "GBP" | "USD" = "USD",
+  currencyDisplay?: ResolvedCurrencyCode,
 ): string {
   if (cost === undefined) return "cost unknown";
-  const symbol = currencyDisplay === "GBP" ? "£" : "$";
+  const symbol = currencySymbolFor(
+    resolveActiveDisplayCurrency(currencyDisplay),
+  );
   if (cost === 0) return `${symbol}0`;
   if (cost < 0.0001) return `<${symbol}0.0001`;
   return cost < 0.1
@@ -168,7 +182,7 @@ export function relativeTime(value: string): string {
   if (hours < 24) return `${hours}h ago`;
   const days = Math.round(hours / 24);
   if (days < 7) return `${days}d ago`;
-  return date.toLocaleDateString(DATE_LOCALE, {
+  return formatRegionalDate(date, readCachedRegionalPreferences(), {
     day: "numeric",
     month: "short",
     ...(date.getFullYear() === new Date().getFullYear()

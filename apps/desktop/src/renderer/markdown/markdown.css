@@ -120,6 +120,16 @@
   outline: var(--teyrin-focus-width) solid var(--teyrin-focus);
   outline-offset: 2px;
 }
+.md-cite-chip--unverified {
+  border-style: dashed;
+  cursor: default;
+  opacity: 0.78;
+}
+.md-cite-chip--unverified:hover {
+  border-color: var(--teyrin-border-subtle);
+  background: var(--teyrin-badge-bg);
+  color: var(--teyrin-muted);
+}
 
 /* Blockquotes & lists */
 .md-blockquote {

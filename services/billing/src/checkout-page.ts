@@ -138,10 +138,10 @@ export function topUpCheckoutPage(input: {
   readonly sig: string;
   readonly subscriptionId: string;
 }): Response {
-  const formatted = `$${input.creditUsd.toFixed(2)}`;
+  void input.creditUsd;
   return renderStaticPage({
     body: `<h1>Add extra AI credit</h1>
-<p class="lead">One-off £10 top-up (including VAT) adding ${escapeHtml(formatted)} of wholesale zero-retention AI usage.</p>
+<p class="lead">One-off £10 top-up pack (including VAT) adding extra zero-retention AI usage.</p>
 <p>Unused credit rolls over month to month while you have an active Plus or Pro plan, and waits if your plan pauses or ends. It is never spent automatically: when a monthly or pacing limit is reached, Teyrin asks before drawing from extra credit.</p>
 <p>Sold through Onelink (Stripe Managed Payments) acting as Merchant of Record on behalf of FIELDRADAR LTD. The exact price and any applicable tax are shown before you pay.</p>
 <form method="POST" action="/top-up">
@@ -210,23 +210,23 @@ export function billingInfoPage(): Response {
 <ul class="plans">
   <li class="plan">
     <strong>Personal — Free</strong>
-    <p>Complete desktop and companion apps using your own API keys, supported subscriptions or local models, plus an optional zero-retention free starter model (up to 20 calls or $0.03 per UTC day, whichever comes first, subject to shared network and global limits).</p>
+    <p>Complete desktop and companion apps using your own API keys, supported subscriptions or local models, plus an optional zero-retention free starter model (fair-use daily limit, subject to shared network and global limits).</p>
   </li>
   <li class="plan">
     <strong>Cloud Sync — £7/month (including VAT)</strong>
-    <p>End-to-end encrypted multi-computer sync for chats, projects and custom skills, 30-day automatic daily backups (30 daily restore points + up to 5 separate manual snapshots) and multi-PC phone link on up to three computers, plus the included zero-retention free model (up to 40 calls or $0.05 per UTC day).</p>
+    <p>End-to-end encrypted multi-computer sync for chats, projects and custom skills, 30-day automatic daily backups (30 daily restore points + up to 5 separate manual snapshots) and multi-PC phone link on up to three computers, plus the included zero-retention free model (fair-use daily limit).</p>
   </li>
   <li class="plan">
     <strong>Plus — £12/month (including VAT)</strong>
-    <p>Monthly zero-retention AI allowance ($6.50 wholesale) across DeepSeek V4.1 Flash, GLM-5.3 and Kimi K3.1 Pro, plus encrypted Cloud Sync, 30-day automatic daily backups (30 daily + up to 5 manual snapshots) and free overflow (up to 40 calls or $0.05 per UTC day), on up to three computers.</p>
+    <p>Everyday zero-retention AI allowance across DeepSeek V4.1 Flash, GLM-5.3 and Kimi K3.1 Pro, plus encrypted Cloud Sync, 30-day automatic daily backups (30 daily + up to 5 manual snapshots) and free overflow (fair-use daily limit), on up to three computers.</p>
   </li>
   <li class="plan">
     <strong>Pro — £30/month (including VAT)</strong>
-    <p>More than three times the monthly Plus allowance ($20 wholesale) across the same zero-retention models, plus encrypted Cloud Sync, 365-day automatic backups (30 daily + 12 monthly restore points + up to 10 separate manual snapshots) and free overflow (up to 40 calls or $0.05 per UTC day), on up to five computers.</p>
+    <p>More than three times the monthly Plus allowance across the same zero-retention models, plus encrypted Cloud Sync, 365-day automatic backups (30 daily + 12 monthly restore points + up to 10 separate manual snapshots) and free overflow (fair-use daily limit), on up to five computers.</p>
   </li>
   <li class="plan">
     <strong>Extra AI Credit — £10 one-off (including VAT)</strong>
-    <p>Buys $8 of wholesale zero-retention AI usage for active Plus or Pro subscribers; unused credit rolls over month to month while your plan is active and waits if paused or ended.</p>
+    <p>One-off top-up pack adding extra zero-retention AI usage for active Plus or Pro subscribers; unused credit rolls over month to month while your plan is active and waits if paused or ended.</p>
   </li>
 </ul>
 

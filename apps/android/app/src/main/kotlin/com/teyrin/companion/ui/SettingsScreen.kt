@@ -9,8 +9,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -84,6 +86,7 @@ import com.teyrin.companion.data.MobileStoreCatalog
 import com.teyrin.companion.data.MobileStorePlanUi
 import com.teyrin.companion.data.OkHttpDirectAiClient
 import com.teyrin.companion.data.PlayPurchaseOutcome
+import com.teyrin.companion.data.RegionalFormatting
 import com.teyrin.companion.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
 
@@ -99,6 +102,10 @@ fun SettingsScreen(
     onAddComputer: () -> Unit = {},
     onRemoveComputer: (String) -> Unit = {},
     onThemeChange: (ThemeMode) -> Unit,
+    onUnitSystemChange: (String) -> Unit = {},
+    onRegionCountryChange: (String) -> Unit = {},
+    onCurrencyDisplayChange: (String) -> Unit = {},
+    onDateFormatChange: (String) -> Unit = {},
     onBiometricChange: (Boolean) -> Unit,
     onBackgroundAlertsChange: (Boolean) -> Unit,
     onLocationSharingChange: (Boolean) -> Unit = {},
@@ -161,6 +168,9 @@ fun SettingsScreen(
     var storeNotice by remember { mutableStateOf<String?>(null) }
     var storeBusy by remember { mutableStateOf(false) }
     var transferCodeInput by remember { mutableStateOf("") }
+    var showRegionDialog by remember { mutableStateOf(false) }
+    var showCurrencyDialog by remember { mutableStateOf(false) }
+    var showDateFormatDialog by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -1271,6 +1281,122 @@ fun SettingsScreen(
                 selected = state.preferences.themeMode,
                 onSelect = onThemeChange,
             )
+
+            SectionLabel("Region and units", modifier = Modifier.padding(start = 6.dp, top = 14.dp))
+            SegmentedChoice(
+                options = RegionalFormatting.SUPPORTED_UNIT_SYSTEMS,
+                selected = state.preferences.unitSystem,
+                onSelect = onUnitSystemChange,
+            )
+            Spacer(Modifier.height(8.dp))
+            GroupPanel {
+                GroupRow(
+                    title = "Region",
+                    subtitle = RegionalFormatting.countryLabel(state.preferences.regionCountry),
+                    icon = Icons.Outlined.Language,
+                    showChevron = true,
+                    onClick = { showRegionDialog = true },
+                )
+                GroupRow(
+                    title = "Currency",
+                    subtitle = RegionalFormatting.currencyLabel(state.preferences.currencyDisplay),
+                    icon = Icons.Outlined.ShoppingBag,
+                    showChevron = true,
+                    onClick = { showCurrencyDialog = true },
+                )
+                GroupRow(
+                    title = "Date format",
+                    subtitle = RegionalFormatting.dateFormatLabel(state.preferences.dateFormat),
+                    icon = Icons.Outlined.Schedule,
+                    showChevron = true,
+                    onClick = { showDateFormatDialog = true },
+                )
+            }
+
+            if (showRegionDialog) {
+                AlertDialog(
+                    onDismissRequest = { showRegionDialog = false },
+                    title = { Text("Region") },
+                    text = {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            for ((code, label) in RegionalFormatting.SUPPORTED_COUNTRIES) {
+                                TextButton(
+                                    onClick = {
+                                        onRegionCountryChange(code)
+                                        showRegionDialog = false
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = if (state.preferences.regionCountry == code) "✓ $label" else label,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textAlign = TextAlign.Start,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showRegionDialog = false }) { Text("Close") }
+                    },
+                )
+            }
+            if (showCurrencyDialog) {
+                AlertDialog(
+                    onDismissRequest = { showCurrencyDialog = false },
+                    title = { Text("Currency") },
+                    text = {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            for ((code, label) in RegionalFormatting.SUPPORTED_CURRENCIES) {
+                                TextButton(
+                                    onClick = {
+                                        onCurrencyDisplayChange(code)
+                                        showCurrencyDialog = false
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = if (state.preferences.currencyDisplay == code) "✓ $label" else label,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textAlign = TextAlign.Start,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showCurrencyDialog = false }) { Text("Close") }
+                    },
+                )
+            }
+            if (showDateFormatDialog) {
+                AlertDialog(
+                    onDismissRequest = { showDateFormatDialog = false },
+                    title = { Text("Date format") },
+                    text = {
+                        Column {
+                            for ((code, label) in RegionalFormatting.SUPPORTED_DATE_FORMATS) {
+                                TextButton(
+                                    onClick = {
+                                        onDateFormatChange(code)
+                                        showDateFormatDialog = false
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = if (state.preferences.dateFormat == code) "✓ $label" else label,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textAlign = TextAlign.Start,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showDateFormatDialog = false }) { Text("Close") }
+                    },
+                )
+            }
 
             SectionLabel("Safety and alerts", modifier = Modifier.padding(start = 6.dp, top = 14.dp))
             GroupPanel {

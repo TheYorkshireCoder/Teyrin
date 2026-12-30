@@ -4,8 +4,9 @@ import "../styles/collab-share.css";
 import "../styles/workspace-views-polish.css";
 
 import { Dialog, Icon } from "../components";
-import { DATE_LOCALE, errorMessage } from "../types/app";
+import { errorMessage } from "../types/app";
 import { THIS_COMPUTER } from "../utils/platform-copy";
+import { formatRegionalDateTime } from "../utils/regional";
 
 /**
  * Share Project modal (Phase 5.5, Stages C1/C3/C5).
@@ -86,7 +87,7 @@ const REPOSITORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 function formatWhen(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString(DATE_LOCALE, {
+  return formatRegionalDateTime(date, undefined, {
     month: "short",
     day: "numeric",
     hour: "2-digit",

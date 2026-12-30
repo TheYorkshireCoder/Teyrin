@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teyrin.companion.data.ApprovalItemDto
 import com.teyrin.companion.data.ConnectionState
+import com.teyrin.companion.data.LocalRegionalPreferences
 import com.teyrin.companion.security.requiresBiometricGate
 import com.teyrin.companion.ui.AutomationsScreen
 import com.teyrin.companion.ui.ChatsScreen
@@ -170,6 +172,7 @@ fun TeyrinApp(
         viewModel.consumeLaunchIntent()
     }
 
+    CompositionLocalProvider(LocalRegionalPreferences provides state.preferences) {
     TeyrinTheme(themeMode = state.preferences.themeMode) {
         if (addingComputer ||
             (!state.isDemoMode &&
@@ -273,6 +276,7 @@ fun TeyrinApp(
                             pendingDraft = ""
                             viewModel.sendMessage(prompt)
                         },
+                        onTryAgain = viewModel::retryStoppedReply,
                         onStop = viewModel::stopActiveRun,
                         onSelectModel = viewModel::setSelectedModel,
                         onSelectChatMode = viewModel::setSelectedChatMode,
@@ -542,6 +546,10 @@ fun TeyrinApp(
                                     onAddComputer = { addingComputer = true },
                                     onRemoveComputer = viewModel::removeComputer,
                                     onThemeChange = viewModel::setThemeMode,
+                                    onUnitSystemChange = viewModel::setUnitSystem,
+                                    onRegionCountryChange = viewModel::setRegionCountry,
+                                    onCurrencyDisplayChange = viewModel::setCurrencyDisplay,
+                                    onDateFormatChange = viewModel::setDateFormat,
                                     onBiometricChange = viewModel::setBiometricForApprovals,
                                     onBackgroundAlertsChange = viewModel::setBackgroundAlerts,
                                     onLocationSharingChange = viewModel::setLocationSharingEnabled,
@@ -590,5 +598,6 @@ fun TeyrinApp(
                 }
             }
         }
+    }
     }
 }

@@ -1,3 +1,4 @@
+import { hydrateRegionalPreferencesFromMain } from "./utils/regional";
 import {
   StrictMode,
   useCallback,
@@ -582,6 +583,11 @@ function App() {
     },
     [selectChatProject, setStatusMessage],
   );
+
+  // Hydrate persisted Region & Units preferences once at startup.
+  useEffect(() => {
+    void hydrateRegionalPreferencesFromMain();
+  }, []);
 
   // What a chat last said is not about the page opened after it.
   useEffect(() => {

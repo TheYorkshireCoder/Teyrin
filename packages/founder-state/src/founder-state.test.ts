@@ -13,8 +13,10 @@ import {
 import { LocalStateStore, resolveLocalStatePolicy } from "@teyrin/local-state";
 
 import {
+  DEFAULT_REGIONAL_PREFERENCES_V1,
   DEFAULT_WORKFORCE_POLICY_V1,
   FounderStateRepository,
+  normalizeRegionalPreferencesV1,
   normalizeWorkforcePolicy,
   type PersistentAgentActivityView,
   type PersistentAgentMemoryView,
@@ -2377,6 +2379,87 @@ test("WorkforcePolicyV1 defaults, persistence round-trip, partial patching, and 
       autoStartSmallPlanUsd: 0,
       currencyDisplay: "GBP",
     });
+  } finally {
+    reopened.close();
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("regional preferences persist encrypted across reopen and normalize safely", () => {
+  assert.deepEqual(
+    normalizeRegionalPreferencesV1({
+      currencyDisplay: "eur",
+      dateFormat: "iso",
+      regionCountry: "de",
+      unitSystem: "metric",
+    }),
+    {
+      currencyDisplay: "EUR",
+      dateFormat: "iso",
+      regionCountry: "DE",
+      schemaVersion: 1,
+      unitSystem: "metric",
+    },
+  );
+  assert.deepEqual(
+    normalizeRegionalPreferencesV1({
+      currencyDisplay: "INVALID",
+      dateFormat: "nope",
+      regionCountry: "123",
+      unitSystem: "mars",
+    }),
+    DEFAULT_REGIONAL_PREFERENCES_V1,
+  );
+  const directory = mkdtempSync(join(tmpdir(), "teyrin-founder-regional-"));
+  const databasePath = join(directory, "state.sqlite");
+  const key = randomBytes(32);
+  const keyProvider = { getProfileKey: () => ({ key, keyId: "test-key" }) };
+  const store = new LocalStateStore({
+    databasePath,
+    keyProvider,
+    profileId: "founder-alpha",
+  });
+  try {
+    const repo = new FounderStateRepository(store, scope);
+    assert.deepEqual(
+      repo.loadRegionalPreferences(),
+      DEFAULT_REGIONAL_PREFERENCES_V1,
+    );
+    repo.saveRegionalPreferences({
+      currencyDisplay: "USD",
+      dateFormat: "mdy",
+      regionCountry: "US",
+      unitSystem: "us",
+    });
+  } finally {
+    store.close();
+  }
+  const reopened = new LocalStateStore({
+    databasePath,
+    keyProvider,
+    profileId: "founder-alpha",
+  });
+  try {
+    const repo2 = new FounderStateRepository(reopened, scope);
+    const loaded = repo2.loadRegionalPreferences();
+    assert.equal(loaded.currencyDisplay, "USD");
+    assert.equal(loaded.dateFormat, "mdy");
+    assert.equal(loaded.regionCountry, "US");
+    assert.equal(loaded.schemaVersion, 1);
+    assert.equal(loaded.unitSystem, "us");
+    assert.equal(typeof loaded.updatedAt, "string");
+    assert.ok(Number.isFinite(Date.parse(loaded.updatedAt!)));
+
+    const explicitTs = "2027-01-15T12:30:00.000Z";
+    const savedExplicit = repo2.saveRegionalPreferences({
+      currencyDisplay: "GBP",
+      dateFormat: "dmy",
+      regionCountry: "GB",
+      unitSystem: "uk",
+      updatedAt: explicitTs,
+    });
+    assert.equal(savedExplicit.updatedAt, explicitTs);
+    assert.equal(repo2.loadRegionalPreferences().updatedAt, explicitTs);
   } finally {
     reopened.close();
     rmSync(directory, { force: true, recursive: true });

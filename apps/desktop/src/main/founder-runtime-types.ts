@@ -659,6 +659,7 @@ export interface FounderConversationView {
 }
 
 export interface FounderRestoredCitationV1 {
+  readonly claim?: string;
   readonly classification: DataClassification;
   readonly locator: string;
   readonly sourceId?: string;

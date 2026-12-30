@@ -458,8 +458,12 @@ class CloudChatAndSyncTest {
         repo.stopActiveRun()
         appScope.advanceUntilIdle()
         assertNull(repo.uiState.value.activeRunId)
-        assertEquals(1, repo.uiState.value.activeMessages.size)
+        assertEquals(2, repo.uiState.value.activeMessages.size)
         assertEquals("user", repo.uiState.value.activeMessages.first().role)
+        val stopped = repo.uiState.value.activeMessages.last()
+        assertEquals("assistant", stopped.role)
+        assertEquals("stopped", stopped.outcome)
+        assertEquals("You stopped this answer.", stopped.content)
     }
 
     @Test

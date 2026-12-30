@@ -1,4 +1,5 @@
-import { DATE_LOCALE, relativeTime } from "../../types/app";
+import { formatRegionalDateTime } from "../../utils/regional";
+import { relativeTime } from "../../types/app";
 
 export type MemoryScopeValue = "user_private" | "workspace_private";
 export type MemoryScopeFilter =
@@ -180,7 +181,7 @@ export function formatTimestamp(value: string): string {
   const rel = relativeTime(value);
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return rel || value;
-  const exact = date.toLocaleString(DATE_LOCALE, {
+  const exact = formatRegionalDateTime(date, undefined, {
     month: "short",
     day: "numeric",
     hour: "2-digit",

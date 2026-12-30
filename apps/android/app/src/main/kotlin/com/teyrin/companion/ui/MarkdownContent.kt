@@ -243,7 +243,7 @@ private fun AnnotatedString.Builder.appendInline(text: String, nesting: Int, sty
                             withStyle(chip) { append(paddedLabel) }
                         }
                     } else {
-                        withStyle(chip) { append(paddedLabel) }
+                        withStyle(chip) { append("\u00A0Unverified\u00A0") }
                     }
                     pop()
                 }

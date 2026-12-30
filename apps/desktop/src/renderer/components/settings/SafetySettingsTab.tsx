@@ -4,7 +4,11 @@ import type { FormEvent } from "react";
 import { ComputerControlSettingsCard } from "./ComputerControlSettingsCard";
 import { PrivateDetailsCard } from "./PrivateDetailsCard";
 import { StandingPermissionsSettingsCard } from "./StandingPermissionsSettingsCard";
-import { DATE_LOCALE, errorMessage, formatUsd } from "../../types/app";
+import { errorMessage, formatUsd } from "../../types/app";
+import {
+  formatRegionalDate,
+  useRegionalPreferences,
+} from "../../utils/regional";
 import { Switch } from "../Switch";
 import { SettingRow } from "./SettingRow";
 import { THIS_COMPUTER } from "../../utils/platform-copy";
@@ -137,6 +141,7 @@ function toolName(key: string): string {
 }
 
 export function SafetySettingsTab() {
+  useRegionalPreferences();
   const [limits, setLimits] = useState<ChatLimitsView | null>(null);
   const [limitsDraft, setLimitsDraft] = useState({
     costDollars: "0.50",
@@ -804,8 +809,9 @@ export function SafetySettingsTab() {
               {usage.week.map((day) => (
                 <li key={day.day}>
                   <span>
-                    {new Date(`${day.day}T12:00:00`).toLocaleDateString(
-                      DATE_LOCALE,
+                    {formatRegionalDate(
+                      new Date(`${day.day}T12:00:00`),
+                      undefined,
                       { day: "numeric", month: "short", weekday: "short" },
                     )}
                   </span>

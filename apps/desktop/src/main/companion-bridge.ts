@@ -49,6 +49,7 @@ import type { GoalRunStateV1 } from "@teyrin/task-runtime" with {
 };
 
 import type { BuildEnvironmentV1 } from "@teyrin/release-fabric";
+import { isFounderRouteProviderId } from "./local-cli-providers.js";
 import type { ApprovalBrokerV1 } from "./approval-broker.js";
 import { HIGH_RISK_ALWAYS_ALLOW_TOOLS_V1 } from "./autonomy-presets.js";
 import { resolveTaskRouteV1, type TaskRouteDepsV1 } from "./task-router.js";
@@ -497,6 +498,33 @@ function readCodeWorkspacesState(
   } catch {
     return { codeWorkspaces: [], activeCodeWorkspaceId: null };
   }
+}
+
+export function normalizeCompanionChatRoute(
+  request: CompanionChatStartRequestV1,
+): CompanionChatStartRequestV1 {
+  const rawRoute = request.routeId;
+  if (typeof rawRoute !== "string" || !rawRoute.startsWith("direct:")) {
+    return request;
+  }
+  const rest = rawRoute.slice("direct:".length);
+  const colonIdx = rest.indexOf(":");
+  const providerId = (colonIdx < 0 ? rest : rest.slice(0, colonIdx)).trim();
+  const embeddedModelId = (colonIdx < 0 ? "" : rest.slice(colonIdx + 1)).trim();
+  if (!isFounderRouteProviderId(providerId)) {
+    const { modelId: _droppedModelId, ...withoutModel } = request;
+    void _droppedModelId;
+    return { ...withoutModel, routeId: "auto" };
+  }
+  return {
+    ...request,
+    routeId: providerId,
+    ...(request.modelId
+      ? {}
+      : embeddedModelId
+        ? { modelId: embeddedModelId }
+        : {}),
+  };
 }
 
 export function createCompanionRuntimeBridge(
@@ -1019,7 +1047,8 @@ export function createCompanionRuntimeBridge(
           : undefined,
       );
     },
-    startChat: async (request, context) => {
+    startChat: async (rawRequest, context) => {
+      const request = normalizeCompanionChatRoute(rawRequest);
       const runtime = deps.getFounderRuntime();
       if (request.budgetUsd !== undefined) {
         if (

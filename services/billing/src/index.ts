@@ -1584,7 +1584,7 @@ export function createBillingHandler(
       throw new Refusal(
         403,
         "plan_required",
-        "Cloud Sync includes encrypted multi-computer sync and the included free model (up to 40 calls or $0.05 per UTC day). Upgrade to Plus or Pro in Settings to include paid hosted models.",
+        "Cloud Sync includes encrypted multi-computer sync and the included daily free model. Upgrade to Plus or Pro in Settings to include paid hosted models.",
       );
     }
     const fiveHourLimit = Math.ceil(limit * FIVE_HOUR_SHARE);
@@ -2970,7 +2970,7 @@ export function createBillingHandler(
       {
         errorCode: "image_generation_requires_paid_plan",
         message:
-          "Image generation is included on Teyrin Pro, Max, and Team plans.",
+          "Image generation is included on Teyrin Plus, Pro, and Business plans.",
       },
       nowMs,
     );
@@ -3029,7 +3029,7 @@ export function createBillingHandler(
       {
         errorCode: "neural_voice_requires_paid_plan",
         message:
-          "Enhanced neural voice is included on Teyrin Pro, Max, and Team plans.",
+          "Enhanced neural voice is included on Teyrin Plus, Pro, and Business plans.",
       },
       nowMs,
     );
@@ -3087,7 +3087,7 @@ export function createBillingHandler(
       {
         errorCode: "neural_voice_requires_paid_plan",
         message:
-          "Enhanced neural voice is included on Teyrin Pro, Max, and Team plans.",
+          "Enhanced neural voice is included on Teyrin Plus, Pro, and Business plans.",
       },
       nowMs,
     );

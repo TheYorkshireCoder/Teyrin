@@ -9,6 +9,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /**
@@ -38,8 +39,13 @@ object MobileCloudResearch {
     const val TOOL_GENERATE_IMAGE = "generate_image"
     const val CONNECTOR_TOOL_PREFIX = "cc__"
 
-    private val CITE_MARKER_REGEX = Regex("\\[\\[cite:([^\\]\\s]+)\\]\\]")
-    private val BARE_SOURCE_REGEX = Regex("(?i)\\s*\\[source\\]")
+    private val CITE_MARKER_REGEX = Regex("\\[\\[cite:([^\\]\\s]+)\\]\\]", RegexOption.IGNORE_CASE)
+    private val SOURCE_MARKER_REGEX = Regex("\\[\\[source:([^\\]\\s]*)\\]\\]|(?<!\\[)\\[source:([^\\]\\s]*)\\](?!\\]|\\()", RegexOption.IGNORE_CASE)
+    private val BARE_SOURCE_REGEX = Regex("(?i)(?<!\\[)\\[source\\](?!\\]|\\()")
+    private val FENCED_CODE_BLOCK_REGEX = Regex("(?m)^[ \\t]*(`{3,}|~{3,})[^\\r\\n]*\\r?\\n[\\s\\S]*?^[ \\t]*\\1[ \\t]*$")
+    private val INLINE_CODE_SPAN_REGEX = Regex("(`+)([^`]|[^`][\\s\\S]*?[^`])\\1")
+    private val STRAY_SPACE_BEFORE_PUNCT_REGEX = Regex(""" +([.,;:!?])""")
+    private val UK_COUNTRY_SUFFIX_REGEX = Regex("""\b(?:united kingdom|england|scotland|wales|northern ireland|gb|uk)$""")
     private val PLACE_IMAGE_INTENT_REGEX = Regex(
         "\\b(visit|museum|castle|park|garden|beach|lake|walk|trail|things\\s+to\\s+do|what'?s\\s+to\\s+do|day\\s+out|national\\s+trust|attraction|landmark|town|city|village|holiday|trip|gibside|beamish|abbey|cathedral|estate|forest|woods)\\b",
         RegexOption.IGNORE_CASE,
@@ -133,8 +139,20 @@ object MobileCloudResearch {
         ignoreUnknownKeys = true
         isLenient = true
     }
+    private val WEATHER_FENCE_REGEX = Regex(
+        """(?m)^[ \t]*```[ \t]*teyrin-weather[ \t]*\r?\n([\s\S]*?)```""",
+        RegexOption.IGNORE_CASE,
+    )
     private val GALLERY_FENCE_REGEX = Regex(
-        """(?m)^```[ \t]*teyrin-gallery[ \t]*\r?\n([\s\S]*?)```""",
+        """(?m)^[ \t]*```[ \t]*teyrin-gallery[ \t]*\r?\n([\s\S]*?)```""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ECHOED_WEATHER_FENCE_REGEX = Regex(
+        """(?<!`)```[ \t]*teyrin-weather[ \t]*\r?\n([\s\S]*?)```""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ECHOED_GALLERY_FENCE_REGEX = Regex(
+        """(?<!`)```[ \t]*teyrin-gallery[ \t]*\r?\n([\s\S]*?)```""",
         RegexOption.IGNORE_CASE,
     )
     private val GALLERY_DATA_URL_FIELD_REGEX = Regex(
@@ -433,12 +451,105 @@ object MobileCloudResearch {
      * 3–5 sentence answers for simple factual/outing questions without heavy tables unless asked,
      * while strictly enforcing all tool, privacy, citation, and untrusted-data boundaries.
      */
+    fun buildLocalDateGroundingLine(
+        now: java.time.ZonedDateTime = java.time.ZonedDateTime.now(java.time.ZoneId.systemDefault()),
+    ): String {
+        val tomorrow = now.plusDays(1)
+        val dateFmt = java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", java.util.Locale.UK)
+        val timeFmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.UK)
+        val monthName = now.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.UK)
+        val season = when (now.monthValue) {
+            12, 1, 2 -> "winter"
+            3, 4, 5 -> "spring"
+            6, 7, 8 -> "summer"
+            else -> "autumn"
+        }
+        return "Current local date and time: ${now.format(dateFmt)} (${now.format(timeFmt)} ${now.zone.id}). " +
+            "Today is ${now.format(dateFmt)}. Tomorrow is ${tomorrow.format(dateFmt)}. " +
+            "Current season: $season ($monthName)."
+    }
+
+    fun normalizeWeatherKey(location: String, dateLabel: String): String {
+        val rawLoc = location.trim().lowercase()
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+        val normLoc = UK_COUNTRY_SUFFIX_REGEX.replace(rawLoc, "uk").trim()
+        val rawDate = dateLabel.trim().lowercase()
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+        val normDate = when {
+            rawDate == "today" || rawDate.startsWith("today ") -> "today"
+            rawDate == "tomorrow" || rawDate.startsWith("tomorrow ") -> "tomorrow"
+            else -> rawDate
+        }
+        return "$normLoc|$normDate"
+    }
+
+    fun normalizeGallerySubjectKey(title: String): String =
+        title.trim().lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+
+    /** Replaces old weather/gallery JSON blocks in prior assistant turns so models never re-emit them. */
+    fun stripRichCardsForModelHistory(text: String): String {
+        var out = ECHOED_WEATHER_FENCE_REGEX.replace(
+            text,
+            "[Weather forecast card already shown above — do not repeat it unless asked for a different place or day]",
+        )
+        out = ECHOED_GALLERY_FENCE_REGEX.replace(
+            out,
+            "[Place photos already shown above — do not repeat them]",
+        )
+        return out
+    }
+
+    /** Strips any model-copied weather or gallery fences before attaching cards generated on THIS turn. */
+    fun stripRichCardFencesForReply(text: String): String =
+        ECHOED_GALLERY_FENCE_REGEX.replace(ECHOED_WEATHER_FENCE_REGEX.replace(text, ""), "")
+            .replace(Regex(" {2,}"), " ")
+            .replace(Regex("(?m)[ \t]+$"), "")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+
+    fun extractPriorWeatherKeys(messages: List<ChatMessageDto>): Set<String> {
+        val keys = LinkedHashSet<String>()
+        for (msg in messages) {
+            if (msg.role != "assistant" || !msg.content.contains("teyrin-weather", ignoreCase = true)) continue
+            for (match in WEATHER_FENCE_REGEX.findAll(msg.content)) {
+                runCatching {
+                    val obj = galleryJson.parseToJsonElement(match.groupValues[1].trim()).jsonObject
+                    val loc = (obj["location"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val dateLabel = (obj["dateLabel"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (loc.isNotBlank()) keys.add(normalizeWeatherKey(loc, dateLabel))
+                }
+            }
+        }
+        return keys
+    }
+
+    fun extractPriorGallerySubjects(messages: List<ChatMessageDto>): Set<String> {
+        val keys = LinkedHashSet<String>()
+        for (msg in messages) {
+            if (msg.role != "assistant" || !msg.content.contains("teyrin-gallery", ignoreCase = true)) continue
+            for (match in GALLERY_FENCE_REGEX.findAll(msg.content)) {
+                runCatching {
+                    val obj = galleryJson.parseToJsonElement(match.groupValues[1].trim()).jsonObject
+                    val title = (obj["title"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val norm = normalizeGallerySubjectKey(title)
+                    if (norm.isNotBlank()) keys.add(norm)
+                }
+            }
+        }
+        return keys
+    }
+
     fun buildEverydayChatSystemPrompt(
         hasTools: Boolean,
         allowImageGeneration: Boolean,
     ): String = buildString {
         append("You are Teyrin running in direct mobile Cloud Chat. Answer warmly, clearly, and naturally with practical judgement. ")
-        append("Match depth to the question: for simple factual, yes/no, or quick outing questions, lead with the direct answer in a warm, concise, personalised 3–5 sentence reply (weaving in relevant saved family, pet, or location context naturally when permitted); avoid heavy Markdown tables or multi-section headings unless the user asks for a comparison, itinerary, or plan. ")
+        append("Always use the stated current local date, weekday, and season: never state a different weekday for today or tomorrow, never apply summer-only opening hours in winter, and never schedule arriving at a venue before its confirmed opening time. ")
+        append("Never hand-type teyrin-weather or teyrin-gallery JSON blocks, and never call weather_check again for a place and day already answered earlier in the chat unless the user asks for a new place, a different day, or an updated forecast. ")
+        append("Match depth to the question: for simple factual, yes/no, or quick outing questions, lead with the direct answer in a warm, concise, personalised 3–5 sentence reply; avoid heavy Markdown tables or multi-section headings unless the user asks for a comparison, itinerary, or plan. ")
+        append("Start straight with the answer — never open with preamble like \"I've got the live weather\", \"I've looked up\", or \"I checked\", and weave the 1–3 most relevant saved facts in naturally when permitted without announcing \"from your saved memories\". ")
         if (hasTools) {
             append("Call tools ONLY when genuinely needed (1–2 focused searches for everyday questions): ")
             append("use web_search with a short, sanitised public query (NEVER verbatim private prompts, personal names, or text being rewritten); ")
@@ -1036,17 +1147,62 @@ object MobileCloudResearch {
     }
 
     /**
-     * Keeps ONLY `[[cite:id]]` markers whose ID exists in `allowedIds`, and
-     * strips hallucinated citation markers or bare `[source]` strings so users
-     * never see broken or unclickable citation badges.
+     * Keeps ONLY `[[cite:id]]` markers whose ID exists in `allowedIds`, converts
+     * verified `[[source:id]]` / `[source:id]` markers to `[[cite:id]]`, and strips
+     * hallucinated/placeholder citation markers or bare `[source]` strings outside
+     * fenced code blocks and inline code spans.
      */
     fun sanitizeCitations(text: String, allowedIds: Set<String>): String {
-        val keptValid = CITE_MARKER_REGEX.replace(text) { m ->
-            val id = m.groupValues[1]
-            if (id in allowedIds) m.value else ""
+        if (text.isEmpty() || (
+                !text.contains("[[cite:", ignoreCase = true) &&
+                    !text.contains("[[source:", ignoreCase = true) &&
+                    !text.contains("[source:", ignoreCase = true) &&
+                    !text.contains("[source]", ignoreCase = true)
+                )
+        ) {
+            return text
         }
-        return BARE_SOURCE_REGEX.replace(keptValid, "")
-            .replace(Regex(" {2,}"), " ")
+        fun sanitizeProseSegment(segment: String): String {
+            var out = CITE_MARKER_REGEX.replace(segment) { m ->
+                val id = m.groupValues[1]
+                if (id in allowedIds) m.value else ""
+            }
+            out = SOURCE_MARKER_REGEX.replace(out) { m ->
+                val id = (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim()
+                if (id.isNotEmpty() && id in allowedIds) "[[cite:$id]]" else ""
+            }
+            out = BARE_SOURCE_REGEX.replace(out, "")
+            out = STRAY_SPACE_BEFORE_PUNCT_REGEX.replace(out, "$1")
+            return out.replace(Regex(" {2,}"), " ")
+        }
+        fun sanitizeOutsideInlineCode(block: String): String {
+            val sb = StringBuilder(block.length)
+            var cursor = 0
+            for (match in INLINE_CODE_SPAN_REGEX.findAll(block)) {
+                if (match.range.first > cursor) {
+                    sb.append(sanitizeProseSegment(block.substring(cursor, match.range.first)))
+                }
+                sb.append(match.value)
+                cursor = match.range.last + 1
+            }
+            if (cursor < block.length) {
+                sb.append(sanitizeProseSegment(block.substring(cursor)))
+            }
+            return sb.toString()
+        }
+        val sb = StringBuilder(text.length)
+        var cursor = 0
+        for (match in FENCED_CODE_BLOCK_REGEX.findAll(text)) {
+            if (match.range.first > cursor) {
+                sb.append(sanitizeOutsideInlineCode(text.substring(cursor, match.range.first)))
+            }
+            sb.append(match.value)
+            cursor = match.range.last + 1
+        }
+        if (cursor < text.length) {
+            sb.append(sanitizeOutsideInlineCode(text.substring(cursor)))
+        }
+        return sb.toString()
     }
 
     fun buildWeatherFence(weather: MobileWeatherForecast): String {
@@ -1113,5 +1269,39 @@ object MobileCloudResearch {
             )
         }.toString()
         return "```teyrin-gallery\n$json\n```"
+    }
+
+    const val REGIONAL_PREFS_SYNC_RECORD_ID = "prefs_regional_v1"
+
+    fun buildCanonicalRegionalPrefsPayload(prefs: CompanionPreferences): JsonObject = buildJsonObject {
+        put("currencyDisplay", prefs.currencyDisplay.trim().uppercase().takeIf { it in setOf("AUTO", "GBP", "USD", "EUR", "AUD", "CAD") } ?: "AUTO")
+        put("dateFormat", prefs.dateFormat.trim().lowercase().takeIf { it in setOf("auto", "dmy", "mdy", "iso") } ?: "auto")
+        put("preferenceKind", "regional")
+        put("regionCountry", prefs.regionCountry.trim().uppercase().let { if (it == "AUTO" || (it.length == 2 && it.all { ch -> ch in 'A'..'Z' })) it else "AUTO" })
+        put("schemaVersion", 1)
+        put("unitSystem", prefs.unitSystem.trim().lowercase().takeIf { it in setOf("auto", "uk", "metric", "us") } ?: "auto")
+        put("updatedAt", prefs.regionalUpdatedAt.trim())
+    }
+
+    fun parseSyncedRegionalPrefs(
+        payload: JsonObject,
+        fallbackUpdatedAt: String,
+    ): CompanionPreferences? {
+        if ((payload["preferenceKind"] as? JsonPrimitive)?.contentOrNull != "regional") return null
+        val updatedAt = (payload["updatedAt"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() && runCatching { java.time.Instant.parse(it) }.isSuccess }
+            ?: fallbackUpdatedAt.trim().takeIf { it.isNotEmpty() && runCatching { java.time.Instant.parse(it) }.isSuccess }
+            ?: return null
+        val rawUnit = (payload["unitSystem"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+        val rawCountry = (payload["regionCountry"] as? JsonPrimitive)?.contentOrNull?.trim()?.uppercase().orEmpty()
+        val rawCurrency = (payload["currencyDisplay"] as? JsonPrimitive)?.contentOrNull?.trim()?.uppercase()
+        val rawDate = (payload["dateFormat"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+        return CompanionPreferences(
+            unitSystem = rawUnit?.takeIf { it in setOf("auto", "uk", "metric", "us") } ?: "auto",
+            regionCountry = if (rawCountry == "AUTO" || (rawCountry.length == 2 && rawCountry.all { it in 'A'..'Z' })) rawCountry else "AUTO",
+            currencyDisplay = rawCurrency?.takeIf { it in setOf("AUTO", "GBP", "USD", "EUR", "AUD", "CAD") } ?: "AUTO",
+            dateFormat = rawDate?.takeIf { it in setOf("auto", "dmy", "mdy", "iso") } ?: "auto",
+            regionalUpdatedAt = updatedAt,
+        )
     }
 }

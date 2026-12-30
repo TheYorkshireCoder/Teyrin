@@ -49,6 +49,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setIncognitoLocalOnly(enabled: Boolean) = repository.setIncognitoLocalOnly(enabled)
     fun clearAndExitIncognito() = repository.clearAndExitIncognito()
     fun sendMessage(prompt: String) = repository.sendMessage(prompt)
+    fun retryStoppedReply(replyMessageId: String) = repository.retryStoppedReply(replyMessageId)
     fun editQueuedMessage(messageId: String) = repository.editQueuedMessage(messageId)
     fun retryRejectedDraft(itemId: String) = repository.retryRejectedDraft(itemId)
     fun restoreRejectedDraft(itemId: String) = repository.restoreRejectedDraft(itemId)
@@ -146,6 +147,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSelectedModel(value: String) = repository.setSelectedModel(value)
     fun setSelectedChatMode(value: String) = repository.setSelectedChatMode(value)
     fun setThemeMode(mode: ThemeMode) = repository.setThemeMode(mode)
+    fun setUnitSystem(unitSystem: String) = repository.setUnitSystem(unitSystem)
+    fun setRegionCountry(regionCountry: String) = repository.setRegionCountry(regionCountry)
+    fun setCurrencyDisplay(currencyDisplay: String) = repository.setCurrencyDisplay(currencyDisplay)
+    fun setDateFormat(dateFormat: String) = repository.setDateFormat(dateFormat)
     fun setBiometricForApprovals(enabled: Boolean) =
         repository.setBiometricForApprovals(enabled)
     fun setBackgroundAlerts(enabled: Boolean) = repository.setBackgroundAlerts(enabled)

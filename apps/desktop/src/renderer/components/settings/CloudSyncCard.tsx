@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { DATE_LOCALE, errorMessage } from "../../types/app";
+import { errorMessage } from "../../types/app";
+import {
+  formatRegionalDate,
+  formatRegionalDateTime,
+  useRegionalPreferences,
+} from "../../utils/regional";
 import { SettingRow } from "./SettingRow";
 
 interface CloudSyncSkippedItem {
@@ -161,7 +166,7 @@ function formatDateTime(iso?: string, fallback = "Not synced yet"): string {
   if (!iso) return fallback;
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
-  return parsed.toLocaleString(DATE_LOCALE, {
+  return formatRegionalDateTime(parsed, undefined, {
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -204,6 +209,7 @@ export function CloudSyncCard({
 }: {
   readonly onOpenPlansTab?: () => void;
 }) {
+  useRegionalPreferences();
   const bridge = getCloudSyncBridge();
   const [status, setStatus] = useState<CloudSyncStatus | null>(null);
   const [backups, setBackups] = useState<readonly CloudSyncSnapshot[]>([]);
@@ -1239,7 +1245,7 @@ export function CloudSyncCard({
                           )[0]?.createdAt
                         : status.oldestRestorePointAt;
                     return liveOldest
-                      ? new Date(liveOldest).toLocaleDateString(DATE_LOCALE)
+                      ? formatRegionalDate(new Date(liveOldest))
                       : "None yet";
                   })()}
                 </strong>
@@ -1625,9 +1631,7 @@ export function CloudSyncCard({
                         <span className="muted" style={{ fontSize: "0.82rem" }}>
                           {formatDateTime(snap.createdAt)} · {snap.recordCount}{" "}
                           {snap.recordCount === 1 ? "item" : "items"} · expires{" "}
-                          {new Date(snap.expiresAt).toLocaleDateString(
-                            DATE_LOCALE,
-                          )}
+                          {formatRegionalDate(new Date(snap.expiresAt))}
                         </span>
                       </div>
                       <div style={{ display: "flex", gap: "0.45rem" }}>

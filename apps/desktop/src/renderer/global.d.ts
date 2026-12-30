@@ -2014,6 +2014,14 @@ declare global {
     readonly walletHint?: "local" | "subscription" | "api";
   }
 
+  interface RegionalPreferencesView {
+    readonly schemaVersion: 1;
+    readonly unitSystem: "auto" | "metric" | "uk" | "us";
+    readonly regionCountry: string;
+    readonly currencyDisplay: "AUD" | "AUTO" | "CAD" | "EUR" | "GBP" | "USD";
+    readonly dateFormat: "auto" | "dmy" | "iso" | "mdy";
+  }
+
   interface WorkforcePolicyView {
     readonly version: 1;
     readonly taskBudgetEnabled?: boolean;
@@ -2731,6 +2739,12 @@ declare global {
         readonly setWorkforcePolicy?: (
           patch: Partial<Omit<WorkforcePolicyView, "version">>,
         ) => Promise<WorkforcePolicyView>;
+      };
+      readonly preferences?: {
+        readonly getRegional?: () => Promise<RegionalPreferencesView>;
+        readonly setRegional?: (
+          patch: Partial<Omit<RegionalPreferencesView, "schemaVersion">>,
+        ) => Promise<RegionalPreferencesView>;
       };
       readonly onboarding?: {
         readonly getState: () => Promise<OnboardingStateView>;

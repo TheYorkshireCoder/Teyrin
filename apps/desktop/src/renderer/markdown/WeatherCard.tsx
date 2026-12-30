@@ -1,6 +1,16 @@
 import { memo } from "react";
 import type { ReactNode } from "react";
 
+import {
+  celsiusToFahrenheit,
+  formatWeatherSlotWind,
+  formatWeatherTempRange,
+  formatWeatherWindSummary,
+  resolveEffectiveUnitSystem,
+  useRegionalPreferences,
+  type ResolvedUnitSystem,
+} from "../utils/regional";
+
 type WeatherIconKind =
   "sun" | "partly_cloudy" | "cloud" | "rain" | "storm" | "snow" | "fog";
 
@@ -11,23 +21,6 @@ interface WeatherHourlySlot {
   readonly time: string;
   readonly windKmh?: number;
   readonly windMph?: number;
-}
-
-function formatTemperatureRange(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return trimmed;
-  if (/°\s*[CF]\b/iu.test(trimmed)) return trimmed;
-  if (/°$/u.test(trimmed)) return `${trimmed}C`;
-  if (/\d$/u.test(trimmed)) return `${trimmed}°C`;
-  return trimmed;
-}
-
-function formatWindSummary(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return trimmed;
-  if (/\b(?:mph|km\/h|kph|m\/s|kt|knots)\b/iu.test(trimmed)) return trimmed;
-  if (/\d/u.test(trimmed)) return `${trimmed} km/h`;
-  return trimmed;
 }
 
 function formatHourShort(raw: string): string {
@@ -101,7 +94,10 @@ function normalizeSummaryText(
   return trimmed.replace(LEADING_RAIN_SUMMARY_RE, "Mostly dry");
 }
 
-function parseWeatherCardData(raw: string): WeatherCardData | null {
+function parseWeatherCardData(
+  raw: string,
+  unitSystem: ResolvedUnitSystem,
+): WeatherCardData | null {
   try {
     const parsed = JSON.parse(raw.trim()) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -164,9 +160,14 @@ function parseWeatherCardData(raw: string): WeatherCardData | null {
       hourly,
       location: obj["location"],
       summary: normalizeSummaryText(obj["summary"], maxHourlyRainPct),
-      tempRangeC: formatTemperatureRange(obj["tempRangeC"]),
+      tempRangeC: formatWeatherTempRange(obj["tempRangeC"], unitSystem),
       ...(typeof obj["windSummary"] === "string" && obj["windSummary"].trim()
-        ? { windSummary: formatWindSummary(obj["windSummary"]) }
+        ? {
+            windSummary: formatWeatherWindSummary(
+              obj["windSummary"],
+              unitSystem,
+            ),
+          }
         : {}),
     };
   } catch {
@@ -315,6 +316,8 @@ export const WeatherCard = memo(function WeatherCard({
   readonly code: string;
   readonly fallback: ReactNode;
 }) {
+  const regionalPrefs = useRegionalPreferences();
+  const unitSystem = resolveEffectiveUnitSystem(regionalPrefs);
   if (!closed) {
     return (
       <div className="rich-card-loading" role="status">
@@ -322,7 +325,7 @@ export const WeatherCard = memo(function WeatherCard({
       </div>
     );
   }
-  const data = parseWeatherCardData(code);
+  const data = parseWeatherCardData(code, unitSystem);
   if (!data) return <>{fallback}</>;
   const primaryIcon = data.hourly[0]?.icon ?? "partly_cloudy";
 
@@ -350,35 +353,36 @@ export const WeatherCard = memo(function WeatherCard({
       </div>
 
       <div className="weather-card__hourly" role="list">
-        {data.hourly.map((slot) => (
-          <div className="weather-card__slot" key={slot.time} role="listitem">
-            <span className="weather-card__slot-time">
-              {formatHourShort(slot.time)}
-            </span>
-            <WeatherSvgIcon kind={slot.icon} size={20} />
-            <span
-              aria-label={`${slot.tempC} degrees Celsius`}
-              className="weather-card__slot-temp"
-            >
-              {slot.tempC}°C
-            </span>
-            <span
-              aria-label={`${slot.rainPct}% chance of rain`}
-              className="weather-card__slot-rain"
-            >
-              {slot.rainPct}% rain
-            </span>
-            {slot.windMph !== undefined ? (
-              <span className="weather-card__slot-wind">
-                {slot.windMph} mph
+        {data.hourly.map((slot) => {
+          const displayTemp =
+            unitSystem === "us" ? celsiusToFahrenheit(slot.tempC) : slot.tempC;
+          const unitLetter = unitSystem === "us" ? "F" : "C";
+          const unitName = unitSystem === "us" ? "Fahrenheit" : "Celsius";
+          const slotWind = formatWeatherSlotWind(slot, unitSystem);
+          return (
+            <div className="weather-card__slot" key={slot.time} role="listitem">
+              <span className="weather-card__slot-time">
+                {formatHourShort(slot.time)}
               </span>
-            ) : slot.windKmh !== undefined ? (
-              <span className="weather-card__slot-wind">
-                {slot.windKmh} km/h
+              <WeatherSvgIcon kind={slot.icon} size={20} />
+              <span
+                aria-label={`${displayTemp} degrees ${unitName}`}
+                className="weather-card__slot-temp"
+              >
+                {displayTemp}°{unitLetter}
               </span>
-            ) : null}
-          </div>
-        ))}
+              <span
+                aria-label={`${slot.rainPct}% chance of rain`}
+                className="weather-card__slot-rain"
+              >
+                {slot.rainPct}% rain
+              </span>
+              {slotWind ? (
+                <span className="weather-card__slot-wind">{slotWind}</span>
+              ) : null}
+            </div>
+          );
+        })}
       </div>
 
       {data.bestWindow && (

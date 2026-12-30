@@ -909,3 +909,262 @@ test("main-ipc-agents registers all 16 channels with secureHandle, enforces capa
     harness.cleanup();
   }
 });
+
+test("repeated quiet-day Chief of Staff briefings ignore prior briefing logs and skip AI synthesis", async () => {
+  const harness = createTestHarness();
+  let synthCalls = 0;
+  try {
+    const service = new PersistentAgentsServiceV1({
+      founderState: harness.founderState,
+      usageLog: harness.usageLog,
+      now: () => new Date(Date.parse("2026-12-30T09:00:00.000Z")),
+      hasGoogleWorkspaceConnected: () => false,
+      hasMicrosoftWorkspaceConnected: () => false,
+      synthesizeBriefing: async () => {
+        synthCalls += 1;
+        return {
+          headline: "Inbox and calendar are fresh.",
+          priorities: ["No active approvals"],
+          sections: [
+            {
+              kind: "moved",
+              title: "What moved",
+              items: [
+                "Chief of Staff briefing generated (0 proposals awaiting owner approval).",
+              ],
+            },
+          ],
+          summary: "Inbox and calendar are fresh with nothing waiting.",
+        };
+      },
+    });
+
+    const first = await service.chiefOfStaffReview();
+    assert.equal(synthCalls, 0);
+    assert.equal(first.usedAiSynthesis, false);
+    assert.equal(first.headline, "Ready when you are.");
+    assert.equal(
+      first.summary,
+      "Nothing scheduled or waiting yet. Tap Brief me any time, or add a routine with +.",
+    );
+    assert.deepEqual(first.priorities, []);
+    assert.equal(first.sections, undefined);
+    assert.doesNotMatch(first.summary, /inbox|calendar|fresh/iu);
+    assert.ok(
+      service.listActivity().some((entry) => entry.kind === "briefing"),
+    );
+
+    // Second run still sees the prior kind==="briefing" entry and must ignore it.
+    const second = await service.chiefOfStaffReview();
+    assert.equal(synthCalls, 0);
+    assert.equal(second.usedAiSynthesis, false);
+    assert.equal(second.headline, "Ready when you are.");
+    assert.equal(
+      second.summary,
+      "Nothing scheduled or waiting yet. Tap Brief me any time, or add a routine with +.",
+    );
+    assert.deepEqual(second.priorities, []);
+    assert.equal(second.sections, undefined);
+    assert.doesNotMatch(second.summary, /inbox|calendar|fresh/iu);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("connected quiet mailbox and calendar emit All quiet today with no padded sections", async () => {
+  const harness = createTestHarness();
+  let synthCalls = 0;
+  try {
+    const service = new PersistentAgentsServiceV1({
+      founderState: harness.founderState,
+      usageLog: harness.usageLog,
+      now: () => new Date(Date.parse("2026-12-30T09:00:00.000Z")),
+      hasGoogleWorkspaceConnected: () => true,
+      hasMicrosoftWorkspaceConnected: () => false,
+      getSourceCoverage: () => [
+        {
+          checkedAt: "2026-12-30T08:55:00.000Z",
+          detail: "0 items checked",
+          source: "inbox",
+          status: "fresh",
+        },
+        {
+          checkedAt: "2026-12-30T08:55:00.000Z",
+          detail: "0 items checked",
+          source: "calendar",
+          status: "fresh",
+        },
+        {
+          detail: "Turned off.",
+          source: "commitments",
+          status: "off",
+        },
+        {
+          detail: "0 active",
+          source: "specialists",
+          status: "ok",
+        },
+      ],
+      synthesizeBriefing: async () => {
+        synthCalls += 1;
+        return {
+          headline: "Should not run",
+          priorities: ["Should not run"],
+          summary: "Should not run",
+        };
+      },
+    });
+
+    const first = await service.chiefOfStaffReview();
+    const second = await service.chiefOfStaffReview();
+    for (const briefing of [first, second]) {
+      assert.equal(briefing.usedAiSynthesis, false);
+      assert.equal(briefing.headline, "All quiet today.");
+      assert.equal(
+        briefing.summary,
+        "Nothing waiting in your connected inbox or calendar right now.",
+      );
+      assert.deepEqual(briefing.priorities, []);
+      assert.equal(briefing.sections, undefined);
+    }
+    assert.equal(synthCalls, 0);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("non-quiet AI briefing synthesis strips negative placeholder bullets and drops empty sections", async () => {
+  const harness = createTestHarness();
+  try {
+    let returnAllPlaceholders = false;
+    const service = new PersistentAgentsServiceV1({
+      founderState: harness.founderState,
+      usageLog: harness.usageLog,
+      now: () => new Date(Date.parse("2026-12-30T09:00:00.000Z")),
+      synthesizeBriefing: async () =>
+        returnAllPlaceholders
+          ? {
+              headline: "Specialist standing by.",
+              priorities: ["Ready for your next task."],
+              sections: [
+                {
+                  kind: "decisions",
+                  title: "Decisions",
+                  items: ["No open alerts", "No pending updates"],
+                },
+                {
+                  kind: "moved",
+                  title: "What moved",
+                  items: ["Nothing active.", "None."],
+                },
+              ],
+              summary: "One specialist is standing by.",
+            }
+          : {
+              headline: "One specialist standing by.",
+              priorities: ["Review PR #42 when convenient."],
+              sections: [
+                {
+                  kind: "decisions",
+                  title: "Decisions",
+                  items: [
+                    "No active approval requests",
+                    "0 proposals awaiting owner approval",
+                  ],
+                },
+                {
+                  kind: "commitments",
+                  title: "Commitments",
+                  items: [
+                    "No commitments active",
+                    "None pending.",
+                    "Nothing waiting.",
+                  ],
+                },
+                {
+                  kind: "moved",
+                  title: "What moved",
+                  items: [
+                    "Chief of Staff briefing generated (0 proposals awaiting owner approval).",
+                    "Eng Lead reviewed PR #42",
+                  ],
+                },
+                {
+                  kind: "waiting",
+                  title: "Waiting on you",
+                  items: [
+                    "No approval yet from legal for £50k contract",
+                    "No update from landlord on lease renewal",
+                    "No alert fired after overnight backup failed",
+                  ],
+                },
+              ],
+              summary: "One specialist completed a review.",
+            },
+    });
+    service.create({
+      name: "Eng Lead",
+      roleTemplate: "engineering_lead",
+    });
+
+    const filtered = await service.chiefOfStaffReview();
+    assert.equal(filtered.usedAiSynthesis, true);
+    assert.deepEqual(filtered.sections, [
+      {
+        kind: "moved",
+        title: "What moved",
+        items: ["Eng Lead reviewed PR #42"],
+      },
+      {
+        kind: "waiting",
+        title: "Waiting on you",
+        items: [
+          "No approval yet from legal for £50k contract",
+          "No update from landlord on lease renewal",
+          "No alert fired after overnight backup failed",
+        ],
+      },
+    ]);
+
+    returnAllPlaceholders = true;
+    const allDropped = await service.chiefOfStaffReview();
+    assert.equal(allDropped.usedAiSynthesis, true);
+    assert.equal(allDropped.sections, undefined);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("connected quiet inbox-only coverage does not claim calendar is checked", async () => {
+  const harness = createTestHarness();
+  try {
+    const service = new PersistentAgentsServiceV1({
+      founderState: harness.founderState,
+      usageLog: harness.usageLog,
+      now: () => new Date(Date.parse("2026-12-30T09:00:00.000Z")),
+      hasGoogleWorkspaceConnected: () => true,
+      getSourceCoverage: () => [
+        {
+          checkedAt: "2026-12-30T08:55:00.000Z",
+          detail: "0 items checked",
+          source: "inbox",
+          status: "fresh",
+        },
+        {
+          detail: "No calendar connected.",
+          source: "calendar",
+          status: "not_connected",
+        },
+      ],
+    });
+    const briefing = await service.chiefOfStaffReview();
+    assert.equal(briefing.headline, "All quiet today.");
+    assert.equal(
+      briefing.summary,
+      "Nothing waiting in your connected inbox right now.",
+    );
+    assert.doesNotMatch(briefing.summary, /calendar/iu);
+  } finally {
+    harness.cleanup();
+  }
+});

@@ -1685,6 +1685,15 @@ contextBridge.exposeInMainWorld("teyrin", {
       readonly parallelExecution?: boolean;
     }) => ipcRenderer.invoke("teyrin:models:workforce-policy:set", patch),
   },
+  preferences: {
+    getRegional: () => ipcRenderer.invoke("teyrin:preferences:regional:get"),
+    setRegional: (patch: {
+      readonly currencyDisplay?: "AUD" | "AUTO" | "CAD" | "EUR" | "GBP" | "USD";
+      readonly dateFormat?: "auto" | "dmy" | "iso" | "mdy";
+      readonly regionCountry?: string;
+      readonly unitSystem?: "auto" | "metric" | "uk" | "us";
+    }) => ipcRenderer.invoke("teyrin:preferences:regional:set", patch),
+  },
   onboarding: {
     getState: () => ipcRenderer.invoke("teyrin:onboarding:get-state"),
     refresh: () => ipcRenderer.invoke("teyrin:onboarding:refresh"),

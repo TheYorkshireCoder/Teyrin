@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Icon } from "../../components";
-import { DATE_LOCALE, errorMessage } from "../../types/app";
+import { errorMessage } from "../../types/app";
+import { formatRegionalDateTime } from "../../utils/regional";
 import { Switch } from "../Switch";
 import { SettingRow } from "./SettingRow";
 
@@ -19,7 +20,7 @@ function formatUpdatedAt(iso?: string): string {
   if (!iso) return "Not fetched yet";
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) return iso;
-  return new Date(parsed).toLocaleString(DATE_LOCALE, {
+  return formatRegionalDateTime(new Date(parsed), undefined, {
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",

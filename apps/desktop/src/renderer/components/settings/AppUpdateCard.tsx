@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { DATE_LOCALE, errorMessage } from "../../types/app";
+import { errorMessage } from "../../types/app";
+import {
+  formatRegionalDate,
+  formatRegionalDateTime,
+  useRegionalPreferences,
+} from "../../utils/regional";
 import { Icon } from "../../components";
 import { isMacPlatform } from "../../utils/platform-shortcuts";
 
@@ -166,14 +171,14 @@ export function describeBuild(build: AppUpdateBuildView | undefined): string {
   if (!build?.commit) return "Not recorded (installed before update support)";
   if (build.version) {
     const date = build.builtAt
-      ? new Date(build.builtAt).toLocaleDateString(DATE_LOCALE, {
+      ? formatRegionalDate(new Date(build.builtAt), undefined, {
           dateStyle: "medium",
         })
       : "";
     return `${build.version}${date ? ` · ${date}` : ""}`;
   }
   const when = build.builtAt
-    ? new Date(build.builtAt).toLocaleString(DATE_LOCALE, {
+    ? formatRegionalDateTime(new Date(build.builtAt), undefined, {
         dateStyle: "medium",
         timeStyle: "short",
       })
@@ -182,6 +187,7 @@ export function describeBuild(build: AppUpdateBuildView | undefined): string {
 }
 
 export function AppUpdateCard() {
+  useRegionalPreferences();
   const bridge = getAppUpdateBridge();
   const [status, setStatus] = useState<AppUpdateStatusView | null>(null);
   const [busy, setBusy] = useState<"check" | "folder" | "install" | null>(null);
