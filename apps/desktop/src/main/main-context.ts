@@ -1,5 +1,6 @@
 import type { ChromeBridge } from "./browser-chrome-bridge.js";
 import type { BrowserPane } from "./browser-pane.js";
+import type { CodePagePreview } from "./code-page-preview.js";
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from "electron";
 
 import type {
@@ -130,6 +131,7 @@ export interface MainIpcContext {
   ) => void;
 
   readonly getBrowserPane: () => BrowserPane;
+  readonly getCodePagePreview: () => CodePagePreview;
   readonly getChromeBridge: () => ChromeBridge;
   readonly getPrimaryWindow: () => BrowserWindow | undefined;
   readonly getFounderRuntime: () => FounderDesktopRuntime | undefined;

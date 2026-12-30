@@ -1906,6 +1906,11 @@ export function classifyExecutionFailureV1(
   };
 }
 
+/** "auto" and its variants ("auto:economy", "auto:local", ...): no fixed model. */
+export function isAutoModelRoute(modelRoute: string | undefined): boolean {
+  return modelRoute === "auto" || modelRoute?.startsWith("auto:") === true;
+}
+
 /** A provider failure worth trying another route for, or undefined. */
 export function fallbackFailureCode(
   error: unknown,
@@ -2006,7 +2011,7 @@ export function fallbackFailureCode(
 }
 
 const RECOVERABLE_TOOL_PROTOCOL_ERROR_RE =
-  /^(?:Provider requested an unavailable tool\.|Provider emitted an incomplete tool-call start\.|Provider emitted a tool call outside the selected tool\.|Provider emitted a tool call when tool choice is none\.|Provider changed a streamed tool-call identity\.|Provider tool calls do not match the finish reason\.|Provider declared tool calls without a call\.|Provider tool-call arguments exceed approved limits\.)$/u;
+  /^(?:Provider requested an unavailable tool\.|Provider emitted an incomplete tool-call start\.|Provider emitted a tool call outside the selected tool\.|Provider emitted a tool call when tool choice is none\.|Provider emitted a tool call without an offered manifest\.|Provider emitted parallel tool calls when disabled\.|Provider did not satisfy the required tool choice\.|Provider emitted an invalid tool-call index\.|Provider emitted a duplicate tool-call ID\.|Provider changed a streamed tool-call identity\.|Provider tool calls do not match the finish reason\.|Provider declared tool calls without a call\.|Provider tool-call arguments exceed approved limits\.)$/u;
 
 const TRUNCATED_TOOL_CALL_ERROR_RE =
   /^(?:Provider tool calls do not match the finish reason\.|Provider tool-call arguments exceed approved limits\.)$/u;
@@ -2050,6 +2055,36 @@ export function isContextLengthError(error: unknown): boolean {
   }
   return /prompt exceeded provider context limit|provider prompt exceeds approved token limit|context_length_exceeded|maximum context length/iu.test(
     message,
+  );
+}
+
+const MISSING_TOOLS_RE =
+  /\btools?\b[^.\n]{0,90}?\b(?:(?:are|is|were|was)(?:n['’]t|\s+not)\s+(?:\w+\s+)?(?:connected|available|exposed|accessible|provided|enabled|attached|present|callable)|(?:are|is)\s+(?:unavailable|missing|disconnected))\b|\b(?:don['’]t|do\s+not|didn['’]t)\s+(?:\w+\s+)?have\s+(?:access\s+to\s+)?(?:\w+\s+){0,4}tools?\b/iu;
+
+/** A short reply that gives up because it thinks its tools are not there. */
+export function saysToolsAreMissing(text: string): boolean {
+  return text.length <= 1_500 && MISSING_TOOLS_RE.test(text);
+}
+
+const WILL_ACT_RE =
+  /^(?:(?:ok(?:ay)?|right|sure|great|good|got it|perfect|thanks?|now|next|first|then)\b[^\p{L}\n]{0,4}){0,2}(?:i['’]ll|i will|let me|i['’]m going to|i am going to|i need to)\s+(?:(?:now|just|first|quickly|also|then|go ahead and)\s+){0,2}(?:add|build|change|check|click|create|download|edit|fetch|fill|find|fix|gather|get|go|grab|have a look|inspect|load|look|make|open|pull|read|review|run|save|search|start|submit|take a look|test|try|update|use|view|write)\b/iu;
+
+/**
+ * A reply that only says what it is about to do ("I'll download the price
+ * list."), and then stops without doing it.
+ */
+export function onlySaysWhatItWillDo(text: string): boolean {
+  const said = text.trim();
+  // Small models sometimes send "_placeholder_do_not_use" where a step goes.
+  if (/^(?:_*placeholder(?:_\w+)*\s*)+$/iu.test(said)) return true;
+  return (
+    said.length <= 240 &&
+    !said.includes("\n") &&
+    !said.includes("?") &&
+    WILL_ACT_RE.test(said) &&
+    !/\b(?:if|once|when|whenever|after|unless|until|next time|from now on|tomorrow|later)\b/iu.test(
+      said,
+    )
   );
 }
 

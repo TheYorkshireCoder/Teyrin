@@ -29,7 +29,7 @@ import type * as TaskRuntimeModule from "@teyrin/task-runtime" with {
 import { serviceForSourceId } from "./connector-tools.js";
 import { repairConversationClassifications } from "./conversation-classification-repair.js";
 import type { DesktopArtifactViewV1 } from "./document-runtime.js";
-import { classifyTask } from "./model-routes.js";
+import { classifyTask, isAutoRoute } from "./model-routes.js";
 import type { OrchestrationSummaryViewV1 } from "./orchestrator-runtime.js";
 import {
   type IncognitoConversationRecordV1,
@@ -206,7 +206,7 @@ export function prepareChatExecution(
     if (
       !activeProjectSettings?.preferredModelId ||
       rawChat.modelId ||
-      (rawChat.routeId && rawChat.routeId !== "auto")
+      !isAutoRoute(rawChat.routeId)
     ) {
       return rawChat;
     }
@@ -355,6 +355,7 @@ export function prepareChatExecution(
       sensitivity: classified.classification,
       sourcePointers: [],
       sourceTrust: "user",
+      ...(chat.turnsBack ? { turnsBack: chat.turnsBack } : {}),
     },
   );
   const taskEvents = new targetCtx.state.TransactionalTaskEventStoreV2(
@@ -469,6 +470,7 @@ export function prepareChatExecution(
       targetCtx,
       chat.prompt,
       classified.classification,
+      { conversationId: execution.conversationId },
     )
       .then((saved) => {
         if (saved.length > 0) {
@@ -1999,7 +2001,14 @@ export function assertConversationContinuation(
   projectId?: string | null,
 ): void {
   if (conversationId.startsWith("incog_")) {
-    if (!ctx.state.incognitoSessions.has(conversationId)) {
+    // A first message that failed or was stopped has no saved turn yet, but
+    // the person can still carry on in the same private chat.
+    const startedHere = [...ctx.state.ephemeralExecutions.values()].some(
+      (entry) =>
+        entry.privacyMode === "incognito" &&
+        entry.conversationId === conversationId,
+    );
+    if (!startedHere && !ctx.state.incognitoSessions.has(conversationId)) {
       throw new TypeError("Incognito conversation is unavailable.");
     }
     return;
@@ -2008,7 +2017,15 @@ export function assertConversationContinuation(
     if (!ctx.state.privateVault || !ctx.state.privateVault.isUnlocked()) {
       throw new PrivateVaultLockedError();
     }
-    if (!ctx.state.privateVault.getConversation(conversationId)) {
+    const startedHere = [...ctx.state.ephemeralExecutions.values()].some(
+      (entry) =>
+        entry.privacyMode === "vault" &&
+        entry.conversationId === conversationId,
+    );
+    if (
+      !startedHere &&
+      !ctx.state.privateVault.getConversation(conversationId)
+    ) {
       throw new TypeError("Private vault conversation is unavailable.");
     }
     return;
@@ -2253,7 +2270,11 @@ export function branchConversation(
     targetIndex = projected.length - 1;
   }
 
-  const slice = projected.slice(0, targetIndex + 1);
+  // A branch carries the version it was made from, not the ones it replaced.
+  const slice = ctx.state.contextEngine.conversationPath(
+    projected,
+    projected[targetIndex]!.eventId,
+  );
   const branchedId = `conv_${randomUUID().replace(/-/gu, "")}`;
   ctx.state.founderState.bindConversationOrigin(branchedId);
   const branchedConversation =
@@ -2550,9 +2571,13 @@ export function moveConversationToPrivateVault(
     throw new TypeError("Conversation is unavailable.");
   }
 
-  const projected = ctx.state.founderState
-    .loadConversation(conversationId)
-    .project(ctx.state.session.scope, conversationId)
+  // The private copy cannot show older versions, so it keeps the current one.
+  const projected = ctx.state.contextEngine
+    .conversationPath(
+      ctx.state.founderState
+        .loadConversation(conversationId)
+        .project(ctx.state.session.scope, conversationId),
+    )
     .filter(
       (entry) =>
         entry.message.role === "user" || entry.message.role === "assistant",
@@ -2807,13 +2832,22 @@ export function rtConversationView(
   const activeMessages = ctx.state.founderState
     .loadConversation(conversationId)
     .project(ctx.state.session.scope, conversationId);
+  const current = new Set(
+    ctx.state.contextEngine
+      .conversationPath(activeMessages)
+      .map((entry) => entry.eventId),
+  );
   const messages = activeMessages.flatMap((entry) =>
     entry.message.role === "assistant" || entry.message.role === "user"
       ? [
           {
             content: entry.message.content,
             id: entry.eventId,
+            ...(current.has(entry.eventId) ? {} : { replaced: true as const }),
             role: entry.message.role,
+            ...(entry.message.turnsBack
+              ? { turnsBack: entry.message.turnsBack }
+              : {}),
           },
         ]
       : [],

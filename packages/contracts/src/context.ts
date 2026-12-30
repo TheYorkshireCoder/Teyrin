@@ -22,6 +22,13 @@ export interface ConversationMessage {
   readonly sensitivity: DataClassification;
   readonly sourcePointers: readonly ContextSourcePointer[];
   readonly sourceTrust: SourceTrust;
+  /**
+   * For a question asked again (Regenerate, Edit) or asked while looking at an
+   * earlier version: how many questions back the one it follows is. Left out
+   * for an ordinary question, which follows the one before it. It is a count,
+   * not an id, because ids differ between a person's devices.
+   */
+  readonly turnsBack?: number;
 }
 
 interface ConversationEventBase {

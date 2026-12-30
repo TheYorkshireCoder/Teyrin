@@ -645,16 +645,16 @@ test("FounderDesktopRuntime supports explicit subscription model selection, cust
     const convExplicit = runtime.reserveAttachmentConversation();
     const explicit = await collectChat(runtime, {
       conversationId: convExplicit,
-      modelId: "gpt-5.6-sol",
+      modelId: "gpt-6-luna",
       prompt: "Hello Codex Sol",
       routeId: "codex-cli",
     });
     assert.equal(explicit.routedProvider, "codex-cli");
-    assert.equal(explicit.text, "Codex (gpt-5.6-sol) ok");
+    assert.equal(explicit.text, "Codex (gpt-6-luna) ok");
     const lastCodex = spawnedCalls.at(-1)!;
     assert.equal(lastCodex.providerId, "codex-cli");
     assert.ok(lastCodex.args.includes("--model"));
-    assert.ok(lastCodex.args.includes("gpt-5.6-sol"));
+    assert.ok(lastCodex.args.includes("gpt-6-luna"));
 
     // 2. Setting a custom CLI default model persists and is accepted on subsequent turns
     const updatedClis = await runtime.setLocalCliDefaultModel({

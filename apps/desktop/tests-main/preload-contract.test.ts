@@ -164,6 +164,7 @@ test("sandboxed preload is self-contained and exposes the fixed Microsoft bridge
     assert.match(source, new RegExp(collabChannel));
   }
   assert.match(source, /teyrin:shell:open-external/);
+  assert.match(source, /teyrin:map:tile/);
   assert.match(source, /teyrin:files:import-pasted-image/);
   assert.match(source, /teyrin:files:import-pasted-text/);
   assert.match(source, /teyrin:usage:monthly-alert:get/);

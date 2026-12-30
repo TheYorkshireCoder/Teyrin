@@ -2964,6 +2964,73 @@ class CompanionRepositoryTest {
     }
 
     @Test
+    fun `one switch shares the computer's connections and says what to do next`() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val credStore = InMemoryCredStore().apply {
+            creds = CompanionCredentials("dev_share", "tok_share", "Study Mac", "https://mac.test")
+        }
+        val asked = mutableListOf<Pair<Boolean, String?>>()
+        var failure: Exception? = null
+        val github = ConnectionItemDto("github", "GitHub", connected = true, whenOff = "off", cloudConnectorId = "github")
+        val api = object : FakeApi() {
+            override suspend fun bootstrap(creds: CompanionCredentials) = super.bootstrap(creds).copy(hostName = "Study Mac")
+
+            override suspend fun listConnections(creds: CompanionCredentials) =
+                ConnectionsResponseDto(listOf(github), ConnectionSharingDto("off"))
+
+            override suspend fun shareConnections(
+                creds: CompanionCredentials,
+                enabled: Boolean,
+                connectionId: String?,
+            ): ConnectionsResponseDto {
+                asked += enabled to connectionId
+                failure?.let { throw it }
+                return ConnectionsResponseDto(
+                    listOf(github.copy(whenOff = if (enabled) "on" else "off")),
+                    ConnectionSharingDto(if (enabled || connectionId != null) "on" else "off"),
+                )
+            }
+        }
+        val cacheDir = kotlin.io.path.createTempDirectory("teyrin-share-").toFile()
+        try {
+            val repo = CompanionRepository(childScope, credStore, InMemoryCacheStore(), api, FakeSocket(), cacheDir)
+            repo.start()
+            childScope.advanceUntilIdle()
+            repo.refreshConnections()
+            childScope.advanceUntilIdle()
+            assertEquals("off", repo.uiState.value.connectionSharing?.state)
+
+            failure = java.net.SocketTimeoutException("timeout")
+            repo.shareConnections(true)
+            assertEquals("Now click Allow on Study Mac.", repo.uiState.value.statusMessage)
+            assertTrue(repo.uiState.value.connectionSharingBusy)
+            childScope.advanceUntilIdle()
+            assertEquals("Still waiting for a yes on Study Mac. Pull down to check again.", repo.uiState.value.statusMessage)
+            assertFalse(repo.uiState.value.connectionSharingBusy)
+            assertEquals("off", repo.uiState.value.connectionSharing?.state)
+
+            failure = IOException("unexpected end of stream")
+            repo.shareConnections(true)
+            childScope.advanceUntilIdle()
+            assertEquals("Study Mac can't be reached right now. Try again when it's on.", repo.uiState.value.statusMessage)
+
+            failure = null
+            repo.shareConnections(true)
+            childScope.advanceUntilIdle()
+            assertEquals("on", repo.uiState.value.connectionSharing?.state)
+            assertEquals("on", repo.uiState.value.connections.single().whenOff)
+
+            repo.shareConnections(false, "github")
+            assertNull(repo.uiState.value.statusMessage)
+            childScope.advanceUntilIdle()
+            assertEquals("GitHub now needs Study Mac to be on.", repo.uiState.value.statusMessage)
+            assertEquals(listOf(true to null, true to null, true to null, false to "github"), asked)
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun retryStoppedReplySendsOnlyOriginalFileAAndKeepsDraftFileB() = runTest {
         val childScope = TestScope(StandardTestDispatcher(testScheduler))
         val credStore = InMemoryCredStore().apply {

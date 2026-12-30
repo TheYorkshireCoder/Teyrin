@@ -15,6 +15,7 @@ import {
   listCloudBriefings,
   saveCloudBriefing,
 } from "./cloud-briefings-client.js";
+import { phoneReadableAnswerV1 } from "./rich-answer-cards.js";
 import {
   CloudOwnerMigrateError,
   deriveCloudOwnerId,
@@ -29,6 +30,11 @@ import {
   type CloudConnectorTokenAuthorityV1,
   type PromotedCloudConnectorBindingV1,
 } from "./cloud-connector-token-vault.js";
+import {
+  NOT_SHARING,
+  readSharingChoiceV1,
+  type ConnectionSharingChoiceV1,
+} from "./connection-sharing.js";
 import {
   CloudPushWakeDeduplicator,
   sendZeroContentMobilePush,
@@ -500,6 +506,10 @@ export interface CloudSyncStatusViewV1 {
     readonly projects: number;
     readonly skills: number;
   };
+  /** On a plan, with chats already synced by a device this one has no key from. */
+  readonly chatsOnAnotherDevice?: boolean;
+  /** Subscribed, or accepted, with the plan's cloud features described. */
+  readonly planAgreed: boolean;
   /** True when the owner turned Cloud Sync off or deleted cloud data on this computer. */
   readonly manuallyDisabled?: boolean;
   readonly oldestRestorePointAt?: string;
@@ -517,7 +527,7 @@ export interface CloudSyncStatusViewV1 {
   readonly serviceUrl?: string;
   readonly skippedItems: readonly CloudSyncSkippedItemV1[];
   readonly syncDeletions: boolean;
-  /** Opt-in zero-knowledge sync of approved AI model provider API keys (off by default). */
+  /** Zero-knowledge sync of approved AI model provider API keys. Part of the plan. */
   readonly syncProviderKeys: boolean;
   /** Provider IDs currently synced (IDs only — raw keys never cross IPC). */
   readonly syncedProviderKeyIds: readonly string[];
@@ -583,10 +593,15 @@ interface CloudSyncSavedV1 {
   readonly ownerScopeSharedUnverified?: boolean;
   readonly ownerSecret?: string;
   readonly pendingSetupRecoveryKey?: string;
+  /** Phones that have been given the plan and the key to the synced chats. */
+  readonly phonesLinked?: readonly string[];
   readonly phoneWakeAlerts?: boolean;
+  /** Subscribed, or accepted, with the plan's cloud features described. */
+  readonly planAgreed?: boolean;
   readonly previousSharedOwnerId?: string;
   readonly projectIdMap: Record<string, string>;
   readonly promotedConnectors?: Record<string, PromotedCloudConnectorBindingV1>;
+  readonly connectionSharing?: ConnectionSharingChoiceV1;
   readonly pushedDigests: Record<string, string>;
   readonly recordRevisions: Record<string, number>;
   readonly recoveryKey?: string;
@@ -596,6 +611,19 @@ interface CloudSyncSavedV1 {
   readonly syncDeletions?: boolean;
   readonly syncedProjects?: Record<string, CloudSyncSyncedProjectMetadataV1>;
   readonly syncProviderKeys?: boolean;
+}
+
+const MAX_LINKED_PHONES = 50;
+
+/** What the owner has said yes or no to, which outlives turning sync off. */
+function planChoices(
+  saved: CloudSyncSavedV1,
+): Pick<CloudSyncSavedV1, "phonesLinked" | "planAgreed" | "syncProviderKeys"> {
+  return {
+    ...(saved.phonesLinked ? { phonesLinked: saved.phonesLinked } : {}),
+    ...(saved.planAgreed ? { planAgreed: true } : {}),
+    syncProviderKeys: saved.syncProviderKeys === true,
+  };
 }
 
 function defaultPlatform(): "linux" | "macos" | "windows" {
@@ -769,6 +797,9 @@ function sanitizeLoadedPromotedConnectors(
     out[connectorId] = {
       connectorId,
       ...(mcpServerId ? { mcpServerId } : {}),
+      ...(typeof entry["ownerId"] === "string"
+        ? { ownerId: entry["ownerId"] }
+        : {}),
       providerKind,
       updatedAt,
       usesCloudTokenVault: entry["usesCloudTokenVault"] === true,
@@ -896,6 +927,7 @@ export class CloudSyncRuntime {
   readonly #tokenVault: CloudConnectorTokenVaultClient;
   #queue: Promise<unknown> = Promise.resolve();
   #syncing = false;
+  #chatsOnAnotherDevice = false;
 
   private constructor(
     options: CloudSyncRuntimeOptionsV1,
@@ -1556,6 +1588,21 @@ export class CloudSyncRuntime {
     });
   }
 
+  /** What the owner chose to share with their phone while this is off. */
+  public readConnectionSharing(): Promise<ConnectionSharingChoiceV1> {
+    return this.#inTurn(
+      async () => (await this.#load()).connectionSharing ?? NOT_SHARING,
+    );
+  }
+
+  public saveConnectionSharing(
+    connectionSharing: ConnectionSharingChoiceV1,
+  ): Promise<void> {
+    return this.#inTurn(async () => {
+      await this.#save({ ...(await this.#load()), connectionSharing });
+    });
+  }
+
   /** Removes a promoted cloud connector binding and clears its cached access token. */
   public removePromotedCloudConnector(connectorId: string): Promise<void> {
     return this.#inTurn(async () => {
@@ -1595,11 +1642,13 @@ export class CloudSyncRuntime {
   /**
    * Reconciles locally persisted promoted connector bindings against an
    * authoritative server listing from `GET /v1/cloud-connectors` while
-   * preserving local `mcpServerId` mappings.
+   * preserving local `mcpServerId` mappings. Returns those that this owner
+   * shared from here and has since removed somewhere else.
    */
   public reconcilePromotedCloudConnectors(
     remote: readonly PromotedCloudConnectorViewV1[],
-  ): Promise<void> {
+    ownerId?: string,
+  ): Promise<readonly string[]> {
     return this.#inTurn(async () => {
       const saved = await this.#load();
       const prev = saved.promotedConnectors ?? {};
@@ -1620,21 +1669,21 @@ export class CloudSyncRuntime {
           ...(existing?.mcpServerId
             ? { mcpServerId: existing.mcpServerId }
             : {}),
+          ...(existing?.ownerId ? { ownerId: existing.ownerId } : {}),
           providerKind: item.providerKind,
           updatedAt: item.updatedAt,
           usesCloudTokenVault:
             existing?.usesCloudTokenVault ?? item.hasRefreshToken === true,
         };
       }
-      for (const oldId of Object.keys(prev)) {
-        if (!remoteActiveIds.has(oldId)) {
-          this.#tokenVault.invalidate(oldId);
-        }
-      }
+      const gone = Object.keys(prev).filter((id) => !remoteActiveIds.has(id));
+      for (const oldId of gone) this.#tokenVault.invalidate(oldId);
       await this.#save({
         ...saved,
         promotedConnectors: next,
       });
+      // Under another owner they are still there, just not in this list.
+      return gone.filter((id) => ownerId && prev[id]?.ownerId === ownerId);
     });
   }
 
@@ -1685,9 +1734,10 @@ export class CloudSyncRuntime {
   }
 
   /**
-   * Automatically creates a new encrypted sync vault on first paid activation
-   * when this computer has never opted out and no other active device exists
-   * for the subscription on the sync server. Fail-soft: never throws to callers.
+   * Creates the encrypted sync vault once someone has subscribed, so there is
+   * nothing to set up. Leaves it alone when they turned sync off here, or when
+   * another device on the plan already has one: a second vault would split
+   * their chats. Finishes a setup that was cut short. Never throws.
    */
   public autoSetupOnFirstSubscription(): Promise<{
     readonly autoEnabled: boolean;
@@ -1705,10 +1755,7 @@ export class CloudSyncRuntime {
       if (loaded.enabled && loaded.recoveryKey) {
         return { autoEnabled: false, status: await this.#buildStatus(loaded) };
       }
-      if (
-        loaded.manuallyDisabled === true ||
-        Boolean(loaded.pendingSetupRecoveryKey?.trim())
-      ) {
+      if (loaded.manuallyDisabled === true || loaded.planAgreed !== true) {
         return { autoEnabled: false, status: await this.#buildStatus(loaded) };
       }
       const verified = await this.#verifyVaultMembershipBeforeSwitch(loaded);
@@ -1722,11 +1769,13 @@ export class CloudSyncRuntime {
           status: await this.#buildStatus(verified.saved),
         };
       }
-      const hasOtherActiveDevice = await this.#hasOtherActiveRemoteDevice(
-        this.#options.channel,
-        paid,
-      );
-      if (hasOtherActiveDevice) {
+      // On a team plan the other devices are other people's.
+      const hasOtherActiveDevice =
+        paid.planId === "business"
+          ? "no"
+          : await this.#hasOtherActiveRemoteDevice(this.#options.channel, paid);
+      this.#chatsOnAnotherDevice = hasOtherActiveDevice === "yes";
+      if (hasOtherActiveDevice !== "no") {
         return {
           autoEnabled: false,
           status: await this.#buildStatus(verified.saved),
@@ -1741,6 +1790,84 @@ export class CloudSyncRuntime {
         const latest = await this.#load();
         return { autoEnabled: false, status: await this.#buildStatus(latest) };
       }
+    });
+  }
+
+  /**
+   * Subscribing is the yes: from here sync, AI model keys and connections look
+   * after themselves. Asked once, so anything turned off later stays off.
+   * `everything` is for people who subscribed before the plan said this and
+   * have now said yes, whatever was switched off before.
+   */
+  public agreeToPlan(options?: {
+    readonly everything?: boolean;
+  }): Promise<CloudSyncStatusViewV1> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      const everything = options?.everything === true;
+      if (saved.planAgreed && !everything) return this.#buildStatus(saved);
+      const next: CloudSyncSavedV1 = {
+        ...saved,
+        connectionSharing:
+          saved.connectionSharing && !everything
+            ? saved.connectionSharing
+            : { ...(saved.connectionSharing ?? NOT_SHARING), all: true },
+        // Keys other devices saved earlier were skipped, so read from the start.
+        ...(saved.enabled && saved.syncProviderKeys !== true
+          ? { cursor: 0 }
+          : {}),
+        ...(everything ? { manuallyDisabled: false } : {}),
+        planAgreed: true,
+        syncProviderKeys: true,
+      };
+      await this.#save(next);
+      return this.#buildStatus(next);
+    });
+  }
+
+  /** "Not now", from someone who subscribed before the plan said this. */
+  public declinePlanExtras(): Promise<CloudSyncStatusViewV1> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      const next: CloudSyncSavedV1 = {
+        ...saved,
+        connectionSharing: saved.connectionSharing ?? NOT_SHARING,
+        planAgreed: true,
+      };
+      await this.#save(next);
+      return this.#buildStatus(next);
+    });
+  }
+
+  /** Whether this computer already opens the chats that this key opens. */
+  public hasRecoveryKey(recoveryKey: string): Promise<boolean> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      return (
+        saved.enabled &&
+        saved.recoveryKey === normalizeRecoveryKeyInput(recoveryKey)
+      );
+    });
+  }
+
+  public hasAgreedToPlan(): Promise<boolean> {
+    return this.#inTurn(async () => (await this.#load()).planAgreed === true);
+  }
+
+  /**
+   * True the first time for each paired phone once the owner has subscribed.
+   * A phone that asks again is one the owner is asked about.
+   */
+  public linkPhoneOnce(deviceId: string): Promise<boolean> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      const linked = saved.phonesLinked ?? [];
+      if (saved.planAgreed !== true || linked.includes(deviceId)) return false;
+      await this.#save({
+        ...saved,
+        phonesLinked: [...linked, deviceId].slice(-MAX_LINKED_PHONES),
+      });
+      return true;
     });
   }
 
@@ -1762,7 +1889,7 @@ export class CloudSyncRuntime {
   async #hasOtherActiveRemoteDevice(
     channel: SyncChannelV1,
     paid: CloudSyncPaidLicenceV1,
-  ): Promise<boolean> {
+  ): Promise<"no" | "unknown" | "yes"> {
     const controller = new AbortController();
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeoutSentinel = Symbol("auto_setup_devices_timeout");
@@ -1803,16 +1930,18 @@ export class CloudSyncRuntime {
         !Array.isArray(result.devices)
       ) {
         // Fail closed when the server cannot confirm no other device exists.
-        return true;
+        return "unknown";
       }
       return result.devices.some(
         (device) =>
           device.revoked !== true &&
           typeof device.deviceId === "string" &&
           device.deviceId !== paid.deviceId,
-      );
+      )
+        ? "yes"
+        : "no";
     } catch {
-      return true;
+      return "unknown";
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle);
     }
@@ -1954,6 +2083,10 @@ export class CloudSyncRuntime {
       ...(keepPromotedConnectors && existing.promotedConnectors
         ? { promotedConnectors: existing.promotedConnectors }
         : {}),
+      ...(keepPromotedConnectors && existing.connectionSharing
+        ? { connectionSharing: existing.connectionSharing }
+        : {}),
+      ...planChoices(existing),
       pushedDigests: {
         [`vault_manifest:${VAULT_MANIFEST_RECORD_ID}`]:
           digestPayload(manifestPayload),
@@ -2105,6 +2238,10 @@ export class CloudSyncRuntime {
         ...(keepPromotedConnectors && existing.promotedConnectors
           ? { promotedConnectors: existing.promotedConnectors }
           : {}),
+        ...(keepPromotedConnectors && existing.connectionSharing
+          ? { connectionSharing: existing.connectionSharing }
+          : {}),
+        ...planChoices(existing),
         pushedDigests: {
           [`vault_manifest:${memberId}`]: digestPayload(memberPayload),
         },
@@ -2232,8 +2369,8 @@ export class CloudSyncRuntime {
   }
 
   /**
-   * Explicitly enables or disables opt-in zero-knowledge syncing of approved AI
-   * model provider API keys across devices. When enabled, triggers a full pull
+   * Turns zero-knowledge syncing of approved AI model provider API keys on or
+   * off for this computer. When enabled, triggers a full pull
    * from cursor 0 so keys already uploaded by another device are retrieved
    * immediately while pushing this computer's keys.
    */
@@ -2609,6 +2746,10 @@ export class CloudSyncRuntime {
         ...(existing.promotedConnectors
           ? { promotedConnectors: existing.promotedConnectors }
           : {}),
+        ...(existing.connectionSharing
+          ? { connectionSharing: existing.connectionSharing }
+          : {}),
+        ...planChoices(existing),
       };
       await this.#save(cleared);
       this.#tokenVault.invalidateAll();
@@ -2742,6 +2883,7 @@ export class CloudSyncRuntime {
         ...(ownerId ? { activeOwnerId: ownerId } : {}),
         manuallyDisabled: true,
         ...(existing.ownerSecret ? { ownerSecret: existing.ownerSecret } : {}),
+        ...planChoices({ ...existing, syncProviderKeys: false }),
       };
       await this.#save(cleared);
       this.#tokenVault.invalidateAll();
@@ -3115,6 +3257,10 @@ export class CloudSyncRuntime {
         ...(saved.promotedConnectors
           ? { promotedConnectors: saved.promotedConnectors }
           : {}),
+        ...(saved.connectionSharing
+          ? { connectionSharing: saved.connectionSharing }
+          : {}),
+        ...planChoices(saved),
         pushedDigests,
         recordRevisions,
         ...(saved.recoveryKey ? { recoveryKey: saved.recoveryKey } : {}),
@@ -3797,7 +3943,9 @@ export class CloudSyncRuntime {
         msg.role === "assistant"
           ? {
               ...msg,
-              content: stripLegacyDataImagesForCloudSync(msg.content),
+              content: phoneReadableAnswerV1(
+                stripLegacyDataImagesForCloudSync(msg.content),
+              ),
             }
           : msg,
       );
@@ -4129,6 +4277,10 @@ export class CloudSyncRuntime {
         ? { ownerScopeSharedUnverified: true }
         : {}),
       phoneWakeAlerts: saved.phoneWakeAlerts !== false,
+      ...(!saved.enabled && this.#chatsOnAnotherDevice
+        ? { chatsOnAnotherDevice: true }
+        : {}),
+      planAgreed: saved.planAgreed === true,
       ...(paid ? { planId: paid.planId, planName: paid.planName } : {}),
       ...(saved.recoveryKeyBackupPending === true
         ? { recoveryKeyBackupPending: true }
@@ -4153,6 +4305,7 @@ export class CloudSyncRuntime {
       cursor: 0,
       enabled: false,
       knownSyncedProviderKeys: {},
+      manuallyDisabled: false,
       ownerScopeShared: false,
       phoneWakeAlerts: true,
       projectIdMap: {},
@@ -4275,7 +4428,8 @@ export class CloudSyncRuntime {
         ...(parsed["manuallyDisabled"] === true ||
         (parsed["enabled"] !== true && parsed["manuallyDisabled"] === undefined)
           ? { manuallyDisabled: true }
-          : {}),
+          : // Kept, or a computer that never had sync would read as opted out.
+            { manuallyDisabled: false }),
         ...(typeof parsed["oldestRestorePointAt"] === "string"
           ? { oldestRestorePointAt: parsed["oldestRestorePointAt"] }
           : {}),
@@ -4312,6 +4466,21 @@ export class CloudSyncRuntime {
         promotedConnectors: sanitizeLoadedPromotedConnectors(
           parsed["promotedConnectors"],
         ),
+        ...(parsed["connectionSharing"]
+          ? {
+              connectionSharing: readSharingChoiceV1(
+                parsed["connectionSharing"],
+              ),
+            }
+          : {}),
+        ...(Array.isArray(parsed["phonesLinked"])
+          ? {
+              phonesLinked: parsed["phonesLinked"]
+                .filter((id): id is string => typeof id === "string")
+                .slice(-MAX_LINKED_PHONES),
+            }
+          : {}),
+        ...(parsed["planAgreed"] === true ? { planAgreed: true } : {}),
         pushedDigests:
           parsed["pushedDigests"] &&
           typeof parsed["pushedDigests"] === "object" &&

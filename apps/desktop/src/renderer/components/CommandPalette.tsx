@@ -81,14 +81,37 @@ function dispatchPrimaryShortcut(key: string): void {
   );
 }
 
-function fuzzyScore(query: string, text: string): number {
+/** From this score up, the words typed are really there. */
+const REAL_MATCH = 1_000;
+
+export function paletteScore(
+  query: string,
+  label: string,
+  rest: string,
+): number {
   const q = query.trim().toLowerCase();
   if (!q) return 1;
-  const target = text.toLowerCase();
-  const exactIdx = target.indexOf(q);
-  if (exactIdx === 0) return 100;
-  if (exactIdx > 0) return 60 - Math.min(exactIdx, 40);
+  const name = label.toLowerCase();
+  const target = `${name} ${rest.toLowerCase()}`;
+  const wordStart = (text: string, word: string) =>
+    text.startsWith(word) ||
+    new RegExp(
+      `[^\\p{L}\\p{N}]${word.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`,
+      "u",
+    ).test(text);
+  if (name.startsWith(q)) return REAL_MATCH + 500;
+  if (wordStart(name, q)) return REAL_MATCH + 400;
+  if (name.includes(q)) return REAL_MATCH + 300;
+  if (target.includes(q)) return REAL_MATCH + 200;
+  // "scarborough trip" finds "Trip to Scarborough".
+  const words = q.split(/\s+/u);
+  if (words.length > 1 && words.every((word) => target.includes(word))) {
+    return (
+      REAL_MATCH + words.filter((word) => wordStart(name, word)).length * 10
+    );
+  }
 
+  // Scattered letters ("nwch"), for when nothing else is found.
   let qi = 0;
   let score = 0;
   let consecutive = 0;
@@ -284,15 +307,22 @@ export function CommandPalette({
     const scored = scopedEntries
       .map((entry) => ({
         entry,
-        score: fuzzyScore(
+        score: paletteScore(
           query,
-          `${entry.label} ${entry.group} ${entry.meta ?? ""} ${entry.keywords ?? ""}`,
+          entry.label,
+          `${entry.group} ${entry.meta ?? ""} ${entry.keywords ?? ""}`,
         ),
       }))
       .filter((item) => item.score > 0);
 
     if (query.trim()) {
       scored.sort((a, b) => b.score - a.score);
+      if ((scored[0]?.score ?? 0) >= REAL_MATCH) {
+        return scored
+          .filter((item) => item.score >= REAL_MATCH)
+          .map((item) => item.entry)
+          .slice(0, 40);
+      }
     } else if (scope === "all") {
       // Before anything is typed, recent chats leave room for the rest.
       let chats = 0;

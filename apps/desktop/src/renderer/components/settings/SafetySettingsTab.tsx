@@ -1398,6 +1398,12 @@ function OwnChromeSetup() {
           </button>
         </li>
       </ol>
+      <p className="muted">
+        Edge and Brave can use the same extension: open{" "}
+        <code>edge://extensions</code> or <code>brave://extensions</code>{" "}
+        instead. For Safari and Firefox, Teyrin works on the screen itself: turn
+        on Computer control below.
+      </p>
     </div>
   );
 }

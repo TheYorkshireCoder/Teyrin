@@ -2010,10 +2010,12 @@ test("FounderDesktopRuntime applies reasoningEffort 'low' automatically on every
           return {
             ...base,
             async *stream(request, credentials, options) {
-              seenEfforts.push({
-                effort: request.reasoningEffort,
-                prompt: currentPrompt,
-              });
+              // Saving memories from the last chat is a call of its own.
+              if (!request.id.startsWith("background_"))
+                seenEfforts.push({
+                  effort: request.reasoningEffort,
+                  prompt: currentPrompt,
+                });
               yield* base.stream(request, credentials, options);
             },
           };
@@ -2748,4 +2750,53 @@ test("Round 4 P1: all 15 everyday finance/procurement prompts pass strict tool c
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }
+});
+
+test("searching never uses up the budget needed to open the pages it found", async () => {
+  const fixture = makeSession({ initialConsentGranted: true });
+  let searches = 0;
+  for (let i = 1; i <= 8; i += 1) {
+    if (!fixture.session.hasRemainingSearches()) break;
+    await fixture.session.search(
+      asArguments({ query: `things to do in Hexham idea ${i}` }),
+      undefined,
+      { toolCallId: `keep_back_search_${i}` },
+    );
+    searches += 1;
+  }
+  assert.equal(searches, 4);
+  for (let i = 1; i <= 3; i += 1) {
+    assert.equal(fixture.session.hasRemainingFetches(), true);
+    const page = await fixture.session.fetch(
+      asArguments({ url: `https://example.com/page-${i}` }),
+      undefined,
+      { toolCallId: `keep_back_fetch_${i}` },
+    );
+    assert.equal(page.status, "success");
+  }
+  assert.ok(fixture.session.spentCostMilliUsd <= 25);
+  fixture.session.seal();
+});
+
+test("running out of page reads tells the model to answer instead of failing over and over", async () => {
+  const fixture = makeSession({ initialConsentGranted: true });
+  const guarded = attachWebSearchSessionGuardV1(fixture.session);
+  const results = [];
+  for (let i = 1; i <= 17; i += 1) {
+    results.push(
+      await guarded.fetch(
+        asArguments({ url: `https://example.com/page-${i}` }),
+        undefined,
+        { toolCallId: `page_limit_${i}` },
+      ),
+    );
+  }
+  assert.equal(
+    results.every((result) => result.status === "success"),
+    true,
+  );
+  assert.equal(fixture.fetchInputs.length, 6);
+  assert.match(results[16]!.content, /Answer now/u);
+  assert.equal(guarded.hasRemainingFetches(), false);
+  fixture.session.seal();
 });

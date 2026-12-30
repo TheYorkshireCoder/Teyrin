@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   BoundedChatLoopContextMessageV1,
   ChatLoopVerificationStatusV1,
@@ -122,6 +123,13 @@ import {
   fetchPublicPlaceGalleryV1,
   type PlaceGalleryWebEvidenceV1,
 } from "./place-images.js";
+import {
+  fetchNearbyPlacesV1,
+  findSettlementsV1,
+  mapForAnswerV1,
+  type NearbyPlacesV1,
+} from "./place-map.js";
+import { extractTownSubjectV1, type TownSubjectV1 } from "./town-subject.js";
 import { computeVerifiedQuoteComparisonGuidanceV1 } from "./quote-comparison.js";
 import {
   extractValidatedRichCardsFromToolOutput,
@@ -215,7 +223,10 @@ import {
   type SpendProvenanceV1,
 } from "./usage-log.js";
 import { classifyNaturalLanguageTaskV1 } from "./task-classifier.js";
-import type { AutoPresetTierV1 } from "./auto-role-router.js";
+import {
+  routingPresetFromAutoTier,
+  type AutoPresetTierV1,
+} from "./auto-role-router.js";
 import {
   type ChatTurnMutableState,
   type FounderChatEvidenceSource,
@@ -403,6 +414,7 @@ import {
   type QuickEverydayPrefetchFactKindV1,
   type QuickEverydayPublicPrefetchPlanV1,
   type QuickWeatherFastPathPlanV1,
+  applyQuickEverydayFreePlanReasoningEffortV1,
   applyQuickEverydayOllamaReasoningEffortV1,
   containsPersonOrSpatialShopClauseV1,
   detectAmbiguousShopOrPersonVenueClarificationV1,
@@ -425,6 +437,7 @@ export {
   type QuickEverydayPrefetchFactKindV1,
   type QuickEverydayPublicPrefetchPlanV1,
   type QuickWeatherFastPathPlanV1,
+  applyQuickEverydayFreePlanReasoningEffortV1,
   applyQuickEverydayOllamaReasoningEffortV1,
   containsPersonOrSpatialShopClauseV1,
   detectAmbiguousShopOrPersonVenueClarificationV1,
@@ -481,6 +494,8 @@ function extractCitationClaimFromReply(
     .slice(0, 240);
   return cleaned.length >= 6 ? cleaned : undefined;
 }
+
+const PLACE_MAP_COMPLETION_WAIT_MS = 3_000;
 
 export async function* streamChat(
   rawCtx: FounderRuntimeContext,
@@ -1129,9 +1144,11 @@ async function* streamTimedChat(
       }));
     }
     try {
-      const projected = ctx.state.founderState
-        .loadConversation(resolvedConversationId)
-        .project(ctx.state.session.scope, resolvedConversationId);
+      const projected = ctx.state.contextEngine.conversationPath(
+        ctx.state.founderState
+          .loadConversation(resolvedConversationId)
+          .project(ctx.state.session.scope, resolvedConversationId),
+      );
       const currentUserEventId = options?.execution?.userEventId;
       return projected
         .filter(
@@ -1591,11 +1608,48 @@ async function* streamTimedChat(
   const capturedRichCards: ValidatedRichCardV1[] = [];
   const capturedWebSearchEvidence: PlaceGalleryWebEvidenceV1[] = [];
   let placeGalleryPromise: Promise<ValidatedRichCardV1 | undefined> | undefined;
-  const startPlaceGalleryForSubject = (subject: string) => {
+  let townPlacesPromise:
+    | Promise<{
+        readonly first: NearbyPlacesV1 | undefined;
+        readonly settlements: readonly string[];
+        readonly subject: TownSubjectV1;
+      }>
+    | undefined;
+  // Photos and weather go on screen the moment they are ready, not once the
+  // whole answer has been written.
+  const pendingEarlyCards: string[] = [];
+  let showEarlyCard: (blockText: string) => void = (blockText) => {
+    pendingEarlyCards.push(blockText);
+  };
+  const captureRichCard = (card: ValidatedRichCardV1) => {
+    if (
+      capturedRichCards.some(
+        (existing) =>
+          existing.dedupeKey === card.dedupeKey ||
+          (card.kind === "teyrin-gallery" && existing.kind === card.kind),
+      )
+    ) {
+      return;
+    }
+    capturedRichCards.push(card);
+    if (card.kind !== "teyrin-map") showEarlyCard(card.blockText);
+  };
+  const lookupOptions = options?.signal ? { signal: options.signal } : {};
+  const startPlaceGalleryForSubject = (
+    subject: string | Promise<string | undefined>,
+    language = "en",
+  ) => {
     if (placeGalleryPromise) return;
-    placeGalleryPromise = fetchPublicPlaceGalleryV1(subject, {
-      ...(options?.signal ? { signal: options.signal } : {}),
-    }).catch(() => undefined);
+    placeGalleryPromise = Promise.resolve(subject)
+      .then((name) =>
+        name
+          ? fetchPublicPlaceGalleryV1(name, { ...lookupOptions, language })
+          : undefined,
+      )
+      .catch(() => undefined);
+    void placeGalleryPromise.then((card) => {
+      if (card) captureRichCard(card);
+    });
   };
   const maybeStartPlaceGalleryLookup = () => {
     if (placeGalleryPromise) return;
@@ -1616,11 +1670,15 @@ async function* streamTimedChat(
         hasAttachedImages: attachedImages.length > 0,
       },
     );
-    if (personalKind !== "everyday_life") return;
-    const subject = extractPlaceGallerySubjectV1({
-      prompt: chat.prompt,
-      webSearchEvidence: capturedWebSearchEvidence,
-    });
+    const town = extractTownSubjectV1(chat.prompt);
+    // The checks above only read English.
+    const inAnotherLanguage = town !== undefined && town.language !== "en";
+    if (personalKind !== "everyday_life" && !inAnotherLanguage) return;
+    const subject =
+      extractPlaceGallerySubjectV1({
+        prompt: chat.prompt,
+        webSearchEvidence: capturedWebSearchEvidence,
+      }) ?? (town?.region ? `${town.town}, ${town.region}` : town?.town);
     if (
       !subject ||
       QUICK_CANDIDATE_HARD_REJECT_RE.test(subject) ||
@@ -1628,7 +1686,41 @@ async function* streamTimedChat(
     ) {
       return;
     }
+    if (town && inAnotherLanguage) {
+      // Make sure it is a town before showing pictures of it.
+      const settlements = findSettlementsV1(town, lookupOptions);
+      startPlaceGalleryForSubject(
+        settlements.then(([first]) => first),
+        town.language,
+      );
+      townPlacesPromise ??= lookUpTown(town, settlements);
+      return;
+    }
     startPlaceGalleryForSubject(subject);
+    if (town) {
+      // Photos first: the map is only needed once the answer is written.
+      townPlacesPromise ??= Promise.resolve(placeGalleryPromise).then(() =>
+        lookUpTown(town, findSettlementsV1(town, lookupOptions)),
+      );
+    }
+  };
+  const lookUpTown = async (
+    subject: TownSubjectV1,
+    looking: Promise<readonly string[]>,
+  ) => {
+    const settlements = await looking;
+    return {
+      first: settlements[0]
+        ? await fetchNearbyPlacesV1(
+            settlements[0],
+            subject.language,
+            subject.town,
+            lookupOptions,
+          )
+        : undefined,
+      settlements,
+      subject,
+    };
   };
   turnState.hasSeenUntrustedToolOutput =
     conversationFiles.length > 0 || attachedImages.length > 0;
@@ -1908,13 +2000,7 @@ async function* streamTimedChat(
           weatherResult.content,
         );
         for (const card of weatherCards) {
-          if (
-            !capturedRichCards.some(
-              (existing) => existing.dedupeKey === card.dedupeKey,
-            )
-          ) {
-            capturedRichCards.push(card);
-          }
+          captureRichCard(card);
         }
         const plainWeatherSummary = weatherResult.content
           .replace(/```teyrin-weather[\s\S]*?```/gu, "")
@@ -2036,13 +2122,7 @@ async function* streamTimedChat(
         weatherOutcome.content,
       );
       for (const card of weatherCards) {
-        if (
-          !capturedRichCards.some(
-            (existing) => existing.dedupeKey === card.dedupeKey,
-          )
-        ) {
-          capturedRichCards.push(card);
-        }
+        captureRichCard(card);
         if (card.kind === "teyrin-weather" && weatherHourlySlots.length === 0) {
           weatherHourlySlots = card.payload.hourly.flatMap((slot) => {
             const m = /(?:T|^|\s)(\d{1,2})(?::\d{2})?\s*(am|pm)?$/iu.exec(
@@ -2469,13 +2549,7 @@ async function* streamTimedChat(
           for (const card of extractValidatedRichCardsFromToolOutput(
             context.result.content,
           )) {
-            if (
-              !capturedRichCards.some(
-                (existing) => existing.dedupeKey === card.dedupeKey,
-              )
-            ) {
-              capturedRichCards.push(card);
-            }
+            captureRichCard(card);
           }
           if (
             context.toolName === "web.search" &&
@@ -3232,6 +3306,8 @@ async function* streamTimedChat(
               localOnlyTexts: localOnlyMemoryTexts,
               nowMs: ctx.state.now(),
               ...(preferredUnitsHint ? { preferredUnitsHint } : {}),
+              visualAnswers:
+                !codingSessionActive && !activeCodeWorkspace && !reviewOnly,
             }),
           ),
           {
@@ -3239,6 +3315,13 @@ async function* streamTimedChat(
             isDeepOrCodingTurn,
             isOllamaProvider,
             isQuickEverydayTurn,
+          },
+        );
+        preparedRequest = applyQuickEverydayFreePlanReasoningEffortV1(
+          preparedRequest,
+          {
+            isQuickEverydayTurn,
+            providerId: effectiveStreamProvider.id,
           },
         );
         // Finding 3 (caller side): Disable the 20s Ollama thinking-stall abort
@@ -4062,7 +4145,11 @@ async function* streamTimedChat(
                 ordered.pinned?.providerId === candidate.providerId &&
                 ordered.pinned?.model === candidate.model,
               ...(ordered.locked === true ? { lockedByOwner: true } : {}),
-              preset: ordered.preset,
+              // Name the level chosen for this chat, not the app-wide setting.
+              preset:
+                autoPresetOverride && ordered.preset !== "local_only"
+                  ? routingPresetFromAutoTier(autoPresetOverride)
+                  : ordered.preset,
               ...(previousFailedLabel ? { previousFailedLabel } : {}),
               skippedCooledDown:
                 skippedCooledDown &&
@@ -4530,6 +4617,20 @@ async function* streamTimedChat(
   for (const queuedMemory of pendingMemoryEvents.splice(0)) {
     memoryEventSink.push(queuedMemory);
   }
+  showEarlyCard = (blockText) => {
+    if (consumerClosed) return;
+    queue.push({
+      card: blockText,
+      contractVersion: "2026-08-30",
+      conversationId,
+      occurredAt: new Date(ctx.state.now()).toISOString(),
+      requestId: eventRequestId(),
+      sequence: nextSequence(),
+      taskId,
+      type: "chat.early_card",
+    });
+  };
+  for (const blockText of pendingEarlyCards.splice(0)) showEarlyCard(blockText);
   let streamedResponseText = "";
   let completedNormally = false;
   const producer = (async () => {
@@ -4552,7 +4653,7 @@ async function* streamTimedChat(
           streamedResponseText += event.content;
           const proseOnly = streamedResponseText
             .replace(
-              /```(?:teyrin-weather|teyrin-gallery|teyrin-bars)[\s\S]*?(?:```|$)/gu,
+              /```(?:teyrin-weather|teyrin-gallery|teyrin-map|teyrin-bars|teyrin-chart)[\s\S]*?(?:```|$)/gu,
               "",
             )
             .trim();
@@ -4978,14 +5079,27 @@ async function* streamTimedChat(
                 options?.signal?.removeEventListener("abort", abortListener);
               }
             });
-            if (
-              galleryCard &&
-              !capturedRichCards.some(
-                (existing) => existing.kind === "teyrin-gallery",
-              )
-            ) {
-              capturedRichCards.push(galleryCard);
-            }
+            if (galleryCard) captureRichCard(galleryCard);
+          }
+          if (townPlacesPromise && !options?.signal?.aborted) {
+            const answerText =
+              typeof event.content === "string" && event.content.trim()
+                ? event.content
+                : streamedResponseText;
+            // A quick answer never waits long for its map.
+            const mapCard = await Promise.race([
+              townPlacesPromise.then(({ first, settlements, subject }) =>
+                mapForAnswerV1(
+                  answerText,
+                  subject,
+                  settlements,
+                  first,
+                  lookupOptions,
+                ),
+              ),
+              delay(PLACE_MAP_COMPLETION_WAIT_MS, undefined, { ref: false }),
+            ]);
+            if (mapCard) captureRichCard(mapCard);
           }
           completedNormally = true;
           timing.mark("completed");
@@ -5032,7 +5146,7 @@ async function* streamTimedChat(
             hasUnverifiedSourceTagCandidate ||
             degradedSearchWithoutOfficialFetch ||
             (candidateStreamContent !== undefined &&
-              /```(?:teyrin-weather|teyrin-gallery)\b/u.test(
+              /```(?:teyrin-weather|teyrin-gallery|teyrin-map)\b/u.test(
                 candidateStreamContent,
               ));
           const cleanedBaseContent =
@@ -5059,7 +5173,7 @@ async function* streamTimedChat(
           const finalizeCompletedReplyText = (rawText: string): string => {
             let nextText =
               capturedRichCards.length > 0 ||
-              /```(?:teyrin-weather|teyrin-gallery)\b/u.test(rawText)
+              /```(?:teyrin-weather|teyrin-gallery|teyrin-map)\b/u.test(rawText)
                 ? mergeValidatedRichCardsIntoReply(rawText, capturedRichCards)
                 : rawText;
             nextText = sanitizeAssistantSourceTagsV1(

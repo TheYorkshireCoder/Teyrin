@@ -8,6 +8,7 @@ export {
   GOOGLE_CLOUD_CONNECTORS_FLAG_ENV,
   deriveCloudOwnerId,
   fetchCloudConnectorAccessToken,
+  CloudConnectorNotFoundError,
   isGoogleCloudConnectorsEnabled,
   isValidCloudConnectorProviderKind,
   listPromotedCloudConnectors,

@@ -254,6 +254,20 @@ export class BrowserPane {
     return this.getState();
   }
 
+  /** Opens a page for the owner, beside whatever they already had open. */
+  public async show(url: string): Promise<void> {
+    this.#problem = undefined;
+    const current = this.#current?.view.webContents.getURL();
+    const { origin } = new URL(url);
+    const reuse = this.#tabs.find((tab) =>
+      tab.view.webContents.getURL().startsWith(`${origin}/`),
+    );
+    if (reuse) this.#select(reuse);
+    else if (current && current !== "about:blank") this.#open();
+    await this.#go(url);
+    this.#announce();
+  }
+
   /** The owner clicks an element to talk about it. */
   public async pickElement(): Promise<string | null> {
     const contents = this.#current?.view.webContents;

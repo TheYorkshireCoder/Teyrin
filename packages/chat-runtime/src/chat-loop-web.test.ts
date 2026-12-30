@@ -304,6 +304,33 @@ test("retries an empty explicit-model reply once with earlier web evidence", asy
   assert.match(conversation.at(-1)?.message.content ?? "", /Website review/u);
 });
 
+test("a model that spent its whole reply thinking is retried with lighter thinking", async () => {
+  for (const streamed of ["", " \n"]) {
+    const { conversation, requests } = await run((request, number) => {
+      if (number === 1) return searchCall(request);
+      // Like a small hosted model: heavy thinking uses up the output limit.
+      if (request.reasoningEffort !== "low") {
+        return text(request, streamed, "length")
+          .filter(({ type }) => streamed || type !== "response.delta")
+          .map((event) =>
+            event.type === "response.completed"
+              ? {
+                  ...event,
+                  content: streamed ? [{ text: streamed, type: "text" }] : [],
+                }
+              : event,
+          );
+      }
+      return text(request, "Website review [[cite:web_source_a]].");
+    });
+    assert.deepEqual(
+      requests.map((request) => request.reasoningEffort),
+      [undefined, undefined, "low"],
+    );
+    assert.match(conversation.at(-1)?.message.content ?? "", /Website review/u);
+  }
+});
+
 test("web search is an ordinary tool and a web-backed answer is repaired to cite its sources", async () => {
   const { conversation, events, ledger, requests } = await run(
     (request, number) => {

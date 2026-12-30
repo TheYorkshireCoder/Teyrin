@@ -88,6 +88,7 @@ class CompanionRepository(
     private val flushMutex = Mutex()
     private val cloudStateLock = Any()
     private val cloudAccountGeneration = AtomicLong(0L)
+    private val triedLinkingTo = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val keySyncConsentGeneration = AtomicLong(0L)
     private val pairingGeneration = AtomicLong(0L)
     private val summaryRevision = AtomicLong()
@@ -1602,6 +1603,7 @@ class CompanionRepository(
                         computerCloudPlanId = bootstrap.computerCloudStatus?.planId,
                         computerCloudPlanName = bootstrap.computerCloudStatus?.planName,
                         computerCloudSyncEnabled = bootstrap.computerCloudStatus?.syncEnabled == true,
+                        computerPlanCoversPhone = bootstrap.computerCloudStatus?.phonesLinkThemselves == true,
                         activeSendDestinationLabel = computeSendDestinationLabel(
                             isIncognito = state.isIncognito,
                             hostName = bootstrap.hostName,
@@ -1634,6 +1636,7 @@ class CompanionRepository(
                         lastUpdatedAt = syncedAt,
                     )
                 }
+                linkToComputerPlan()
                 if (freshSummary) notifications?.onApprovalsUpdated(bootstrap.pendingApprovals)
                 fetchAndApplyProactiveInbox(activeCreds)
                 if (bootstrap.capabilities.missionControlV1) {
@@ -3552,6 +3555,7 @@ class CompanionRepository(
                     _uiState.update { state ->
                         state.copy(
                             connections = res.connections,
+                            connectionSharing = res.sharing,
                             isConnectionsLoading = false,
                             statusMessage = if (state.statusMessage == SYNC_PENDING_STATUS) null else state.statusMessage,
                         )
@@ -3620,6 +3624,7 @@ class CompanionRepository(
                     _uiState.update {
                         it.copy(
                             connections = res.connections,
+                            connectionSharing = res.sharing,
                             busyConnectionId = null,
                             statusMessage = if (enabled) "Connection enabled." else "Connection paused.",
                         )
@@ -3632,6 +3637,64 @@ class CompanionRepository(
         }
     }
 
+    /** One yes on the computer covers every connection, now and later. */
+    fun shareConnections(enabled: Boolean, connectionId: String? = null) {
+        val creds = credentialStore.loadCredentials() ?: return
+        val host = _uiState.value.hostName.ifBlank { "your computer" }
+        val name = connectionId?.let { id -> _uiState.value.connections.firstOrNull { it.id == id }?.name }
+        val asksOnComputer = enabled &&
+            _uiState.value.connectionSharing?.state != "on" &&
+            !_uiState.value.computerPlanCoversPhone
+        _uiState.update {
+            it.copy(
+                connectionSharingBusy = true,
+                busyConnectionId = connectionId ?: it.busyConnectionId,
+                statusMessage = if (asksOnComputer) "Now click Allow on $host." else null,
+            )
+        }
+        scope.launch {
+            runCatching { api.shareConnections(creds, enabled, connectionId) }
+                .onSuccess { res ->
+                    if (credentialStore.loadCredentials() != creds) return@onSuccess
+                    val failed = res.sharing?.failed.orEmpty().joinToString(", ")
+                    _uiState.update {
+                        it.copy(
+                            connections = res.connections,
+                            connectionSharing = res.sharing,
+                            connectionSharingBusy = false,
+                            busyConnectionId = null,
+                            statusMessage = when {
+                                failed.isNotEmpty() && enabled -> "Could not add $failed just now. Teyrin will try again."
+                                failed.isNotEmpty() -> "Could not turn off $failed just now. Try it on its own."
+                                name != null && enabled -> "This phone can now use $name on its own."
+                                name != null -> "$name now needs $host to be on."
+                                enabled -> "This phone can now use your connections on its own."
+                                else -> "Your connections now need $host to be on."
+                            },
+                        )
+                    }
+                    refreshCloudConnectors(silent = true)
+                }
+                .onFailure { err ->
+                    if (err is CompanionUnauthorizedException) handleRevoked(creds, err.isExpired)
+                    _uiState.update {
+                        it.copy(
+                            connectionSharingBusy = false,
+                            busyConnectionId = null,
+                            statusMessage = when (err) {
+                                is java.net.SocketTimeoutException ->
+                                    "Still waiting for a yes on $host. Pull down to check again."
+                                is CompanionHttpException, is UnsupportedOperationException ->
+                                    err.message ?: "Could not change this just now."
+                                is java.io.IOException -> "$host can't be reached right now. Try again when it's on."
+                                else -> err.message ?: "Could not change this just now."
+                            },
+                        )
+                    }
+                }
+        }
+    }
+
     fun testConnection(connectionId: String) {
         val creds = credentialStore.loadCredentials() ?: return
         _uiState.update { it.copy(busyConnectionId = connectionId) }
@@ -3639,7 +3702,7 @@ class CompanionRepository(
             runCatching { api.testConnection(creds, connectionId) }
                 .onSuccess { res ->
                     if (credentialStore.loadCredentials() != creds) return@onSuccess
-                    _uiState.update { it.copy(connections = res.connections, busyConnectionId = null, statusMessage = "Connection tested.") }
+                    _uiState.update { it.copy(connections = res.connections, connectionSharing = res.sharing, busyConnectionId = null, statusMessage = "Connection tested.") }
                 }
                 .onFailure { err ->
                     if (err is CompanionUnauthorizedException) handleRevoked(creds, err.isExpired)
@@ -3655,7 +3718,7 @@ class CompanionRepository(
             runCatching { api.removeConnection(creds, connectionId) }
                 .onSuccess { res ->
                     if (credentialStore.loadCredentials() != creds) return@onSuccess
-                    _uiState.update { it.copy(connections = res.connections, busyConnectionId = null, statusMessage = "Connection removed.") }
+                    _uiState.update { it.copy(connections = res.connections, connectionSharing = res.sharing, busyConnectionId = null, statusMessage = "Connection removed.") }
                 }
                 .onFailure { err ->
                     if (err is CompanionUnauthorizedException) handleRevoked(creds, err.isExpired)
@@ -5287,8 +5350,13 @@ class CompanionRepository(
         }
     }
 
-    fun dismissGeneratedRecoveryKey() {
-        _uiState.update { it.copy(generatedRecoveryKeyToBackup = null) }
+    /** Only wanted if every device is lost, so it is there to find, not pushed at people. */
+    fun showRecoveryKey() {
+        _uiState.update { it.copy(shownRecoveryKey = credentialStore.loadCloudAccount().recoveryKey) }
+    }
+
+    fun hideRecoveryKey() {
+        _uiState.update { it.copy(shownRecoveryKey = null) }
     }
 
     fun refreshCloudConnectors(silent: Boolean = false) {
@@ -5317,6 +5385,7 @@ class CompanionRepository(
                 _uiState.update {
                     it.copy(
                         cloudConnectors = list,
+                        cloudConnectorsLoaded = true,
                         pendingCloudApprovals = pending,
                         cloudConnectorBusy = false,
                     )
@@ -5325,7 +5394,7 @@ class CompanionRepository(
                 _uiState.update {
                     it.copy(
                         cloudConnectorBusy = false,
-                        statusMessage = if (silent) it.statusMessage else (err.message ?: "Could not refresh cloud connectors."),
+                        statusMessage = if (silent) it.statusMessage else (err.message ?: "Could not check your connections just now."),
                     )
                 }
             }
@@ -5347,7 +5416,7 @@ class CompanionRepository(
         val account = ensureCloudAccountSecrets()
         val licence = account.licenceToken?.takeIf { it.isNotBlank() }
         if (licence == null) {
-            _uiState.update { it.copy(errorMessage = "Activate a Teyrin plan before adding opt-in cloud connectors.") }
+            _uiState.update { it.copy(errorMessage = "Connections on this phone come with a Teyrin plan.") }
             return
         }
         val ownerId = resolveOwnerId(account)
@@ -5376,14 +5445,14 @@ class CompanionRepository(
                         cloudConnectors = next.sortedBy { it.displayName },
                         pendingCloudApprovals = prunedApprovals,
                         cloudConnectorBusy = false,
-                        statusMessage = "${saved.displayName} saved (Via Teyrin Cloud).",
+                        statusMessage = if (saved.enabled) "This phone can now use ${saved.displayName} on its own." else "${saved.displayName} is paused.",
                     )
                 }
             } catch (err: Exception) {
                 _uiState.update {
                     it.copy(
                         cloudConnectorBusy = false,
-                        errorMessage = err.message ?: "Could not save cloud connector.",
+                        errorMessage = err.message ?: "Could not save this connection.",
                     )
                 }
             }
@@ -5414,7 +5483,7 @@ class CompanionRepository(
                 _uiState.update {
                     it.copy(
                         cloudConnectorBusy = false,
-                        statusMessage = err.message ?: "Cloud connector test failed.",
+                        statusMessage = err.message ?: "The test did not work.",
                     )
                 }
             }
@@ -5435,7 +5504,7 @@ class CompanionRepository(
                     cloudConnectors = if (ok) state.cloudConnectors.filterNot { it.connectorId == connectorId } else state.cloudConnectors,
                     pendingCloudApprovals = if (ok) state.pendingCloudApprovals.filterNot { it.connectorId == connectorId } else state.pendingCloudApprovals,
                     cloudConnectorBusy = false,
-                    statusMessage = if (ok) "Cloud connector removed." else "Could not remove cloud connector.",
+                    statusMessage = if (ok) "Removed." else "Could not remove it just now.",
                 )
             }
         }
@@ -7236,17 +7305,18 @@ class CompanionRepository(
                     live.recoveryKeySharedWithOtherDevices
                 },
                 syncEnabled = true,
+                syncProviderKeys = live.syncProviderKeys || live.isNewToPlan(),
+                planAgreed = live.planAgreed || live.isNewToPlan(),
             )
             credentialStore.saveCloudAccount(updated)
-            Triple(updated, generatedKey, generatedPostVerify != null)
+            updated to (generatedPostVerify != null)
         }
-        val (updated, generatedKey, createdKeyPostVerify) = resultTriple
+        val (updated, createdKeyPostVerify) = resultTriple
         applyCloudAccountToState(updated, statusMessage = statusPrefix)
         _uiState.update {
             it.copy(
                 cloudSyncBusy = false,
                 pendingStoreReclaim = null,
-                generatedRecoveryKeyToBackup = generatedKey ?: it.generatedRecoveryKeyToBackup,
             )
         }
         // Finding 1: If a Recovery Key was freshly created AFTER a transfer-code restore,
@@ -7297,7 +7367,11 @@ class CompanionRepository(
                 _uiState.update {
                     it.copy(
                         cloudSyncBusy = false,
-                        issuedDesktopActivationCode = issued.code,
+                        // A colleague's code must not open the owner's own chats.
+                        issuedDesktopActivationCode = PlanCode(
+                            activationCode = issued.code,
+                            recoveryKey = account.recoveryKey.takeIf { account.syncEnabled && account.planId != "business" },
+                        ).text,
                         issuedDesktopActivationExpiresAt = issued.expiresAt,
                     )
                 }
@@ -7437,9 +7511,17 @@ class CompanionRepository(
     }
 
     fun activateCloudPlan(rawCode: String) {
-        val clean = rawCode.trim()
-        if (clean.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "Enter your Teyrin activation code.") }
+        val code = runCatching { PlanCode.read(rawCode) }.getOrElse { err ->
+            _uiState.update { it.copy(errorMessage = err.message) }
+            return
+        }
+        val clean = code.activationCode
+        if (clean == null) {
+            if (code.recoveryKey != null) {
+                connectCloudSyncVault(code.recoveryKey)
+            } else {
+                _uiState.update { it.copy(errorMessage = "Paste the code from your other device.") }
+            }
             return
         }
         scope.launch {
@@ -7459,6 +7541,8 @@ class CompanionRepository(
                         planId = claims?.plan,
                         planName = OkHttpDirectAiClient.planDisplayName(claims?.plan),
                         paidThroughMs = claims?.paidThrough,
+                        syncProviderKeys = live.syncProviderKeys || live.isNewToPlan(),
+                        planAgreed = live.planAgreed || live.isNewToPlan(),
                     )
                     credentialStore.saveCloudAccount(next)
                     next
@@ -7470,8 +7554,13 @@ class CompanionRepository(
                 refreshCloudConnectors(silent = true)
                 refreshCloudBriefings(silent = true)
                 syncPushRegistrationIfReady(updated, _uiState.value.preferences)
-                if (updated.syncEnabled && !updated.recoveryKey.isNullOrBlank()) {
+                if (code.recoveryKey != null) {
+                    connectCloudSyncVault(code.recoveryKey)
+                } else if (updated.syncEnabled && !updated.recoveryKey.isNullOrBlank()) {
                     runCatching { syncCloudVaultInternal(silent = true) }
+                } else if (updated.planId == "business") {
+                    // A colleague's code, so there are no chats of theirs to find elsewhere.
+                    setCloudSyncEnabled(true)
                 }
             } catch (err: Exception) {
                 if (cloudAccountGeneration.get() != startedGen) return@launch
@@ -7843,7 +7932,6 @@ class CompanionRepository(
                 }
                 applyCloudAccountToState(updated)
                 if (generatedKey != null) {
-                    _uiState.update { it.copy(generatedRecoveryKeyToBackup = generatedKey) }
                     syncStoreAccountSecretToBillingBestEffort(updated)
                 }
                 if (!updated.licenceToken.isNullOrBlank()) {
@@ -7927,6 +8015,7 @@ class CompanionRepository(
                         conversations = computerConversations,
                         projects = computerProjects,
                         cloudConnectors = emptyList(),
+                        cloudConnectorsLoaded = false,
                         pendingCloudApprovals = emptyList(),
                         pendingExternalToolApprovals = emptyList(),
                         cloudBriefings = emptyList(),
@@ -8008,7 +8097,18 @@ class CompanionRepository(
         _uiState.update { it.copy(dismissedComputerCloudBannerKey = it.computerCloudBannerKey) }
     }
 
-    fun importCloudFromPairedComputer(autoFromPairing: Boolean = false) {
+    /**
+     * Subscribing on the computer covers this phone, so it links by itself. Tried
+     * once: if it does not work, the "Turn on" banner is still there to press.
+     */
+    private fun linkToComputerPlan() {
+        val state = _uiState.value
+        if (!state.computerPlanCoversPhone || !state.canLinkToComputerPlan) return
+        if (!triedLinkingTo.add(state.computerCloudBannerKey)) return
+        importCloudFromPairedComputer(automatic = true)
+    }
+
+    fun importCloudFromPairedComputer(autoFromPairing: Boolean = false, automatic: Boolean = false) {
         val creds = credentialStore.loadCredentials()
         if (creds == null) {
             _uiState.update { it.copy(errorMessage = "Pair and connect to a computer first.") }
@@ -8022,7 +8122,9 @@ class CompanionRepository(
                 it.copy(
                     cloudSyncBusy = true,
                     errorMessage = null,
-                    statusMessage = if (autoFromPairing) {
+                    statusMessage = if (automatic) {
+                        null
+                    } else if (autoFromPairing || it.computerPlanCoversPhone) {
                         "Linking your plan and Cloud Sync from ${creds.hostName.ifBlank { "your computer" }}…"
                     } else {
                         "Confirm on ${creds.hostName.ifBlank { "your computer" }} to import your plan and Cloud Sync…"
@@ -8030,7 +8132,7 @@ class CompanionRepository(
                 )
             }
             try {
-                val handoff = api.requestCloudSyncHandoff(creds)
+                val handoff = api.requestCloudSyncHandoff(creds, automatic)
                 val billingTarget = synchronized(cloudStateLock) {
                     if (cloudAccountGeneration.get() != startedGen) return@launch
                     val cur = credentialStore.loadCloudAccount()
@@ -8064,7 +8166,6 @@ class CompanionRepository(
                         }
                     }
                 }
-                var computerHadKeySyncEnabled = false
                 val updated = synchronized(cloudStateLock) {
                     if (cloudAccountGeneration.get() != startedGen) return@launch
                     var account = credentialStore.loadCloudAccount()
@@ -8085,20 +8186,18 @@ class CompanionRepository(
                         )
                     }
                     if (handoff.syncEnabled && !handoff.recoveryKey.isNullOrBlank()) {
-                        computerHadKeySyncEnabled = handoff.syncProviderKeys
-                        // P0: Never inherit the desktop's key-sync choice automatically and
-                        // apply the exact same vault-transition isolation rules as manual entry.
+                        // The same vault isolation rules as entering the key by hand. Model keys
+                        // follow the computer, where the owner has already said yes or no.
                         account = transitionCloudVaultLocked(
                             current = account,
                             rawRecoveryKey = handoff.recoveryKey,
                             resetKeySyncConsent = true,
                             markRecoveryKeyShared = true,
-                        )
+                        ).copy(planAgreed = true, syncProviderKeys = handoff.syncProviderKeys)
                     }
                     credentialStore.saveCloudAccount(account)
                     account
                 }
-                val afterGen = cloudAccountGeneration.get()
                 applyCloudAccountToState(updated)
                 if (oldStoreSecret != null && oldStoreSecret != updated.resolvedStoreAccountSecret()) {
                     syncStoreAccountSecretToBillingBestEffort(updated)
@@ -8124,36 +8223,19 @@ class CompanionRepository(
                         )
                     }
                 }
-                if (computerHadKeySyncEnabled && cloudAccountGeneration.get() == afterGen) {
-                    _uiState.update { it.copy(pendingKeySyncConsentFromImport = true) }
-                }
             } catch (err: Exception) {
                 if (cloudAccountGeneration.get() == startedGen) {
                     _uiState.update {
                         it.copy(
                             cloudSyncBusy = false,
-                            errorMessage = err.message ?: "Could not import Cloud Chat & Sync from your computer.",
+                            errorMessage = if (automatic) {
+                                it.errorMessage
+                            } else {
+                                err.message ?: "Could not import Cloud Chat & Sync from your computer."
+                            },
                         )
                     }
                 }
-            }
-        }
-    }
-
-    fun resolveImportedKeySyncConsent(accept: Boolean) {
-        _uiState.update { it.copy(pendingKeySyncConsentFromImport = false) }
-        if (accept) {
-            setCloudSyncProviderKeys(true)
-        } else {
-            val current = credentialStore.loadCloudAccount()
-            if (current.syncProviderKeys) {
-                credentialStore.saveCloudAccount(current.copy(syncProviderKeys = false))
-            }
-            _uiState.update {
-                it.copy(
-                    cloudSyncProviderKeys = false,
-                    statusMessage = "Keeping chats only on this phone — AI model API keys were not imported.",
-                )
             }
         }
     }
@@ -8263,6 +8345,7 @@ class CompanionRepository(
                     cloudSyncBusy = false,
                     cloudConnectorBusy = false,
                     cloudConnectors = emptyList(),
+                    cloudConnectorsLoaded = false,
                     pendingCloudApprovals = emptyList(),
                     pendingExternalToolApprovals = emptyList(),
                     externalToolApprovalBusy = false,
@@ -8280,8 +8363,7 @@ class CompanionRepository(
                     issuedDesktopActivationExpiresAt = null,
                     issuedDeviceTransferCode = null,
                     issuedDeviceTransferCodeExpiresAt = null,
-                    generatedRecoveryKeyToBackup = null,
-                    pendingKeySyncConsentFromImport = false,
+                    shownRecoveryKey = null,
                 )
             }
             applyCloudAccountToState(fresh, statusMessage = "Cleared Cloud Chat & Sync on this phone.")
@@ -11784,8 +11866,11 @@ class CompanionRepository(
                         computerCloudPlanId = planId,
                         computerCloudPlanName = planName,
                         computerCloudSyncEnabled = syncEnabled,
+                        computerPlanCoversPhone =
+                            envelope.payload["phonesLinkThemselves"]?.jsonPrimitive?.booleanOrNull == true,
                     )
                 }
+                linkToComputerPlan()
             }
             "conversations.changed", "replay.gap" -> refreshSummaryOnly()
         }
@@ -11823,6 +11908,7 @@ class CompanionRepository(
                         computerCloudPlanId = bootstrap.computerCloudStatus?.planId,
                         computerCloudPlanName = bootstrap.computerCloudStatus?.planName,
                         computerCloudSyncEnabled = bootstrap.computerCloudStatus?.syncEnabled == true,
+                        computerPlanCoversPhone = bootstrap.computerCloudStatus?.phonesLinkThemselves == true,
                         models = if (bootstrap.models.isNotEmpty()) bootstrap.models else state.models,
                         conversations = visibleConvs,
                         projects = visibleProjs,
@@ -11846,6 +11932,7 @@ class CompanionRepository(
                         lastUpdatedAt = syncedAt,
                     )
                 }
+                linkToComputerPlan()
                 notifications?.onApprovalsUpdated(bootstrap.pendingApprovals)
                 if (summaryRevision.get() == revision) {
                     val base = loadActiveSnapshot() ?: CachedSnapshot()

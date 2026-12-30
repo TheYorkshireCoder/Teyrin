@@ -146,6 +146,11 @@ export class CloudOwnerMigrateError extends Error {
   }
 }
 
+/** There is no copy in Teyrin Cloud, or not one that belongs to this owner. */
+export class CloudConnectorNotFoundError extends Error {
+  public override readonly name = "CloudConnectorNotFoundError";
+}
+
 export interface ListPromotedCloudConnectorsInputV1 {
   readonly deviceName?: string;
   readonly fetcher?: typeof fetch;
@@ -658,7 +663,7 @@ export async function revokeCloudConnector(
         },
       );
       if (confirmResponse.status === 404) {
-        throw new Error(
+        throw new CloudConnectorNotFoundError(
           "This connector was not found in Teyrin Cloud — nothing was removed. Check your Cloud Sync recovery key or refresh your connections.",
         );
       }
@@ -718,7 +723,7 @@ export async function revokeCloudConnector(
     demoteResponse.status === 404 &&
     (demoteErr.code === "connector_not_found" || demoteErr.deleted === false)
   ) {
-    throw new Error(
+    throw new CloudConnectorNotFoundError(
       "This connector was not found in Teyrin Cloud — nothing was removed. Check your Cloud Sync recovery key or refresh your connections.",
     );
   }
@@ -740,7 +745,7 @@ export async function revokeCloudConnector(
     },
   );
   if (response.status === 404) {
-    throw new Error(
+    throw new CloudConnectorNotFoundError(
       "This connector was not found in Teyrin Cloud — nothing was removed. Check your Cloud Sync recovery key or refresh your connections.",
     );
   }
@@ -755,7 +760,7 @@ export async function revokeCloudConnector(
     readonly deleted?: unknown;
   };
   if (deleteParsed.deleted === false) {
-    throw new Error(
+    throw new CloudConnectorNotFoundError(
       "This connector was not found in Teyrin Cloud — nothing was removed.",
     );
   }

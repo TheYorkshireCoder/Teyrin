@@ -405,8 +405,8 @@ export class ConversationMemoryService {
         conversationId,
       );
       // The turns may have been edited while the summary was written.
-      const now = current
-        .project(this.#scope, conversationId)
+      const now = this.#engine
+        .conversationPath(current.project(this.#scope, conversationId))
         .filter(
           (message) =>
             message.sequence <= plan.endSequence &&

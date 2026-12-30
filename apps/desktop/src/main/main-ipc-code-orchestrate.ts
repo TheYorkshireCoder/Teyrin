@@ -116,6 +116,7 @@ export function registerCodeAndOrchestrateIpc(ctx: MainIpcContext): void {
     getDeveloperRuntime,
     getBrowserPane,
     getChromeBridge,
+    getCodePagePreview,
     getPrimaryWindow,
     highRiskAlwaysAllowSet,
     isEmergencyStopShortcutRegistered,
@@ -825,6 +826,20 @@ export function registerCodeAndOrchestrateIpc(ctx: MainIpcContext): void {
   );
   secureHandle("teyrin:code:parsed-diff", "preferences.write", (id) =>
     requireFounderRuntime().codeParsedDiff(id),
+  );
+  // The owner pressed "See the page": it opens in Teyrin's own browser.
+  secureHandle(
+    "teyrin:code:see-page",
+    "workspace.configure",
+    async (id, page) => {
+      if (typeof page !== "string" || !page.trim() || page.length > 500) {
+        throw new TypeError("That page is invalid.");
+      }
+      const folder = requireFounderRuntime().codeFolderOnThisComputer(id);
+      await getBrowserPane().show(
+        await getCodePagePreview().addressFor(folder, page.trim()),
+      );
+    },
   );
   secureHandle("teyrin:code:revert-file", "preferences.write", (id, filePath) =>
     requireFounderRuntime().codeRevertFile(id, filePath),

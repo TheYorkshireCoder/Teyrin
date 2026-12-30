@@ -51,6 +51,7 @@ import {
   isCandidateCooledDown,
   isDirectStrongCloudCodingModel,
   isFreeAggregatorVariant,
+  isPlanOverflowModel,
   isSmallLocalModel,
   isWebsiteReviewRequest,
   orderCandidates,
@@ -329,6 +330,16 @@ export function orderBackgroundRouteCandidates(
       !Number.isFinite(effectivePrice(right))
     ) {
       return -1;
+    }
+    // Background jobs leave the plan's paid allowance for the person's chats.
+    const overflowFirst =
+      Number(isPlanOverflowModel(right)) - Number(isPlanOverflowModel(left));
+    if (
+      overflowFirst !== 0 &&
+      left.providerId === "teyrin" &&
+      right.providerId === "teyrin"
+    ) {
+      return overflowFirst;
     }
     return (
       (quickRank.get(`${left.providerId}:${left.model}`) ?? 0) -

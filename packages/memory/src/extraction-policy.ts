@@ -54,6 +54,8 @@ export interface MemorySavePolicyOptionsV1 {
 export interface MemorySavePolicyResultV1 {
   readonly policy: MemorySavePolicyV1;
   readonly reason: string;
+  /** Asking only because the rules could not tell, not because it is private. */
+  readonly unsure?: true;
 }
 
 export interface MemoryTemporalResolutionV1 {
@@ -646,6 +648,7 @@ export function classifyMemorySavePolicyV1(
     policy: "ask_first",
     reason:
       "When unsure whether a detail is sensitive or durable, Teyrin asks first.",
+    unsure: true,
   };
 }
 

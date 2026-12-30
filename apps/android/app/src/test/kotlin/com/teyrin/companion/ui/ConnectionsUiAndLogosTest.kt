@@ -1,6 +1,10 @@
 package com.teyrin.companion.ui
 
+import com.teyrin.companion.data.CloudConnectorDto
+import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ConnectionItemDto
+import com.teyrin.companion.data.ConnectionSharingDto
+import com.teyrin.companion.data.ConnectionState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -152,5 +156,72 @@ class ConnectionsUiAndLogosTest {
                 cloudChatActive = false,
             ),
         )
+    }
+
+    private val connected = CompanionUiState(
+        connectionState = ConnectionState.CONNECTED,
+        hostName = "Study Mac",
+        cloudPlanName = "Plus",
+        connections = listOf(
+            ConnectionItemDto("github", "GitHub", connected = true, whenOff = "on", cloudConnectorId = "github"),
+            ConnectionItemDto("google", "Google Workspace", connected = true, whenOff = "never"),
+            ConnectionItemDto("slack", "Slack"),
+        ),
+        connectionSharing = ConnectionSharingDto("on"),
+    )
+
+    @Test
+    fun withAComputerThereIsOneSwitchAndNothingToPaste() {
+        val on = whenComputerIsOff(connected)!!
+        assertTrue(on.isOn && on.showsSwitch)
+        assertFalse(on.canAdd)
+        assertFalse(on.canLink)
+        assertEquals("When Study Mac is off", on.title)
+        assertTrue(on.text, on.text.contains("GitHub") && !on.text.contains("Google"))
+
+        val off = whenComputerIsOff(connected.copy(connectionSharing = ConnectionSharingDto("off")))!!
+        assertTrue(off.showsSwitch && !off.isOn)
+        assertTrue(off.text, off.text.contains("say yes once on Study Mac"))
+    }
+
+    @Test
+    fun itSaysPlainlyWhatIsStillNeeded() {
+        fun text(state: CompanionUiState) = whenComputerIsOff(state)!!.also { assertFalse(it.showsSwitch) }.text
+        assertTrue(text(connected.copy(connectionSharing = ConnectionSharingDto("needs_plan"))).contains("comes with a Teyrin plan"))
+        assertTrue(text(connected.copy(connectionSharing = ConnectionSharingDto("needs_sync"))).contains("Cloud Sync on Study Mac"))
+        assertTrue(text(connected.copy(connectionSharing = null)).contains("Update Teyrin on Study Mac"))
+        assertTrue(text(connected.copy(connectionSharing = null, connections = emptyList())).contains("can't be reached"))
+        assertNull(whenComputerIsOff(connected.copy(connectionSharing = ConnectionSharingDto("unavailable"))))
+        assertNull(whenComputerIsOff(connected.copy(isDemoMode = true)))
+    }
+
+    @Test
+    fun aPhoneThatIsNotLinkedIsOfferedTheLink() {
+        assertTrue(whenComputerIsOff(connected.copy(cloudPlanName = null))!!.canLink)
+        // Its own plan and vault, so the computer's connections never arrive.
+        assertTrue(whenComputerIsOff(connected.copy(cloudConnectorsLoaded = true))!!.canLink)
+        val github = CloudConnectorDto(connectorId = "github", providerKind = "github", displayName = "GitHub (me)")
+        val linked = whenComputerIsOff(connected.copy(cloudConnectorsLoaded = true, cloudConnectors = listOf(github)))!!
+        assertFalse(linked.canLink)
+        assertTrue(linked.ownConnectors.isEmpty())
+    }
+
+    @Test
+    fun oneAddedOnThePhoneIsListedSeparately() {
+        val own = CloudConnectorDto(connectorId = "my_tool", providerKind = "remote_mcp", displayName = "My tool")
+        assertEquals(listOf(own), whenComputerIsOff(connected.copy(cloudConnectors = listOf(own)))!!.ownConnectors)
+        val alone = CompanionUiState(connectionState = ConnectionState.UNPAIRED, cloudPlanName = "Plus", cloudConnectors = listOf(own))
+        assertTrue(whenComputerIsOff(alone)!!.canAdd)
+        assertFalse(whenComputerIsOff(alone.copy(cloudPlanName = null))!!.canAdd)
+        val away = whenComputerIsOff(connected.copy(connectionSharing = null, connections = emptyList(), cloudConnectors = listOf(own)))!!
+        assertTrue(away.text, away.text.contains("Working on this phone now: My tool."))
+    }
+
+    @Test
+    fun theNoteTellsTheTruthAboutWhereTheSignInIs() {
+        val (github, google, slack) = connected.connections
+        assertTrue(connectionInfoNote(github, "Study Mac").contains("encrypted copy"))
+        assertTrue(connectionInfoNote(google, "Study Mac").contains("only works while Study Mac is on"))
+        assertTrue(connectionInfoNote(slack, "Study Mac").contains("Sign in on Study Mac"))
     }
 }

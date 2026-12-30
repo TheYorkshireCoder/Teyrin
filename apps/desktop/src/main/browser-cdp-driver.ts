@@ -9,6 +9,7 @@ import {
 } from "./browser-control.js";
 import {
   clickPointScript,
+  pressElementScript,
   elementExistsScript,
   focusScript,
   inspectElementScript,
@@ -100,7 +101,7 @@ const STALE =
 
 const POINT_PROBLEMS: Readonly<Record<string, string>> = {
   covered:
-    "Something on the page is covering that element, such as a banner or menu. Close it first.",
+    "Something on the page is covering that element, such as a banner or menu. To fill in a box, use browser.type or browser.fill_form on it without clicking it first. For anything else, close the banner or press Escape, then try again.",
   disabled: "That element is switched off at the moment.",
   hidden: "That element is not visible at the moment.",
   missing: "That element is not on the page.",
@@ -489,13 +490,15 @@ export function createCdpBrowserDriver(
         }
       };
 
-      const pointAt = async (selector: string) => {
+      const findPoint = async (selector: string) => {
         await checkRef(selector);
-        const found = await evaluate<{
-          reason?: string;
-          x?: number;
-          y?: number;
-        }>(clickPointScript(selector));
+        return evaluate<{ reason?: string; x?: number; y?: number }>(
+          clickPointScript(selector),
+        );
+      };
+
+      const pointAt = async (selector: string) => {
+        const found = await findPoint(selector);
         if (found.x === undefined || found.y === undefined) {
           throw new Error(
             POINT_PROBLEMS[found.reason ?? "missing"] ??
@@ -515,7 +518,22 @@ export function createCdpBrowserDriver(
         });
 
       const clickAt = async (selector: string): Promise<void> => {
-        const at = await pointAt(selector);
+        const found = await findPoint(selector);
+        // Behind a cookie or donation banner: press the control itself, so the
+        // click still reaches it and never the banner.
+        if (
+          found.reason === "covered" &&
+          (await evaluate<string>(pressElementScript(selector))) === "pressed"
+        ) {
+          return;
+        }
+        if (found.x === undefined || found.y === undefined) {
+          throw new Error(
+            POINT_PROBLEMS[found.reason ?? "missing"] ??
+              POINT_PROBLEMS["missing"],
+          );
+        }
+        const at = { x: found.x, y: found.y };
         await mouse("mouseMoved", at);
         await mouse("mousePressed", at);
         await mouse("mouseReleased", at);

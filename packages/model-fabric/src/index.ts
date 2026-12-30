@@ -155,6 +155,12 @@ export {
   type LinuxContainmentV1,
 } from "./linux-containment.js";
 export {
+  codexPictureArgs,
+  createPictureWithCodex,
+  type CodexPictureRequestV1,
+  type CodexPictureSourceV1,
+} from "./codex-picture.js";
+export {
   LOCAL_CLI_MODELS,
   LOCAL_CLI_PROVIDER_IDS,
   NATIVE_CLI_SESSION_PROTOCOLS,

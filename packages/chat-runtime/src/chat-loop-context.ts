@@ -40,6 +40,7 @@ import {
   normaliseRoute,
   pruneLargeToolResultMessage,
   redactToolContent,
+  isAutoModelRoute,
   sha256,
   taskLedgerKey,
   uniqueClassifications,
@@ -897,9 +898,11 @@ export async function prepareModelDispatch(
     ...(conversationId && cacheDecision.allowed
       ? { promptCache: { enabled: true, key: conversationId } }
       : {}),
-    ...(dependencies.policy.pace === "thorough"
+    // A model that spent its whole reply thinking would only do it again.
+    ...(dependencies.policy.pace === "thorough" && !context.retryEmptyReply
       ? { reasoningEffort: "high" as const }
-      : dependencies.policy.pace === "quick" ||
+      : context.retryEmptyReply ||
+          dependencies.policy.pace === "quick" ||
           wantsLighterReasoning(
             context.input.request,
             messages.map((entry) => entry.message),
@@ -1761,13 +1764,13 @@ export function buildModelMessages(
     const after = transcripts.get(entry.eventId);
     if (after) messages.push(...after);
   }
-  if (context.retryEmptyExplicitReply) {
+  if (context.retryEmptyReply) {
     messages.push({
       classification: context.classification,
       message: {
         content: [
           {
-            text: "The previous attempt returned no visible answer. Use an available tool immediately if evidence is still needed. Otherwise give the user a concise visible answer based on the available evidence.",
+            text: "The previous attempt returned no visible answer. Use an available tool immediately if evidence is still needed. Otherwise do not deliberate further: write the user a concise visible answer now, based on the available evidence.",
             type: "text",
           },
         ],
@@ -2501,7 +2504,7 @@ export function wantsLighterReasoning(
   const highByDefault = route?.profileId === "deepseek";
   const effort = resolveAdaptiveReasoningEffortV1({
     hasFailedVerification: latestCheckFailed(messages),
-    manualModelLocked: request.modelRoute !== "auto" && !highByDefault,
+    manualModelLocked: !isAutoModelRoute(request.modelRoute) && !highByDefault,
     prompt: request.prompt,
   });
   return effort === "low" || (highByDefault && effort === "medium");

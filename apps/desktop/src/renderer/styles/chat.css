@@ -759,6 +759,36 @@
   mask-image: var(--teyrin-peek-fade-mask);
 }
 
+.artifact-card__picture {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--teyrin-radius-md);
+  background: var(--teyrin-surface-sunken);
+  cursor: zoom-in;
+}
+
+.artifact-card__picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 560px;
+}
+
+.artifact-card__peek--picture {
+  max-height: 420px;
+  mask-image: none;
+}
+
+.artifact-card__peek--picture img {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+}
+
 .artifact-card__peek table {
   width: 100%;
   border-collapse: collapse;
@@ -855,6 +885,12 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 2px;
+}
+
+.msg__stopped {
+  margin: 4px 0 0;
+  color: var(--teyrin-subtle);
+  font-size: var(--teyrin-text-xs);
 }
 
 /* Older replies keep their footer out of the way until hovered; the latest
@@ -987,6 +1023,48 @@
   word-break: break-word;
 }
 
+.approval-card__payload--rows {
+  display: grid;
+  gap: 8px;
+  font-family: inherit;
+  font-size: var(--teyrin-text-sm);
+  line-height: var(--teyrin-leading-normal);
+}
+
+.approval-card__payload--rows > div {
+  display: grid;
+  grid-template-columns: minmax(84px, max-content) minmax(0, 1fr);
+  gap: 2px 14px;
+}
+
+.approval-card__payload--rows dt {
+  max-width: 190px;
+  color: var(--teyrin-muted);
+}
+
+.approval-card__payload--rows dd {
+  margin: 0;
+}
+
+.approval-card__code {
+  font-family: var(--teyrin-font-mono);
+  font-size: var(--teyrin-text-xs);
+}
+
+.approval-card__technical {
+  color: var(--teyrin-subtle);
+  font-size: var(--teyrin-text-xs);
+}
+
+.approval-card__technical summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.approval-card__technical .pill {
+  margin: 6px 6px 0 0;
+}
+
 .approval-card__actions {
   display: flex;
   flex-wrap: wrap;
@@ -994,11 +1072,22 @@
   gap: 8px;
 }
 
-/* Jump to latest pill */
+.msg__open-connections {
+  align-self: flex-start;
+  width: fit-content;
+}
+
+/* Jump to latest pill, always just above the message box however tall it is */
+.jump-latest-anchor {
+  position: relative;
+  flex: none;
+  height: 0;
+}
+
 .jump-latest {
   position: absolute;
   left: 50%;
-  bottom: 138px;
+  bottom: 10px;
   transform: translateX(-50%);
   z-index: 15;
   display: inline-flex;
@@ -2917,9 +3006,10 @@
   transform: rotate(45deg);
 }
 
-.tool-steps-group__body .tool-step-card__name,
-.tool-steps-group__body .tool-step-card__duration {
-  opacity: 0.7;
+/* Tool names and timings are for the curious: open a step to see them. */
+.tool-steps-group__body .tool-step-card:not([open]) .tool-step-card__name,
+.tool-steps-group__body .tool-step-card:not([open]) .tool-step-card__duration {
+  display: none;
 }
 
 /* Your own messages keep Copy / Edit / Branch out of the way until you hover
@@ -2930,8 +3020,34 @@
 }
 
 .msg--user:hover .msg__footer,
-.msg--user:focus-within .msg__footer {
+.msg--user:focus-within .msg__footer,
+.msg--user .msg__footer--pinned {
   opacity: 1;
+}
+
+/* ‹ 2 / 3 › between the versions left by Regenerate and Edit. */
+.msg__versions {
+  display: inline-flex;
+  align-items: center;
+  color: var(--teyrin-subtle);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--teyrin-text-xs);
+}
+
+.msg__versions .text-button {
+  padding: 4px;
+}
+
+.msg__versions .text-button:disabled {
+  opacity: 0.35;
+}
+
+.msg__versions-back {
+  transform: rotate(90deg);
+}
+
+.msg__versions-on {
+  transform: rotate(-90deg);
 }
 
 .composer-route-preview {

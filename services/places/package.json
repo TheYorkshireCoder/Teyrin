@@ -1,0 +1,22 @@
+{
+  "name": "@teyrin/places",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "wrangler dev",
+    "deploy": "corepack pnpm run build && wrangler deploy",
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "test": "tsc -p tsconfig.json && node --test --test-timeout=60000 test/*.test.mjs",
+    "test:run": "node --test --test-timeout=60000 test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261216.1",
+    "typescript": "6.0.3",
+    "wrangler": "4.176.1"
+  }
+}

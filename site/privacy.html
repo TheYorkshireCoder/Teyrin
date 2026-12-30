@@ -148,11 +148,14 @@
           <p>
             Teyrin runs on your computer. By default there is no Teyrin account
             and no Teyrin server holding your data. If you choose an optional
-            paid plan and turn on Cloud Sync &amp; Encrypted Backups, only your
-            end-to-end encrypted chats, projects, portable personal memories and
-            custom skills are stored on our sync service — encrypted with a
-            recovery key we never see. The desktop and phone apps have no
-            analytics, no advertising and no automatic crash reports.
+            paid plan, Cloud Sync &amp; Encrypted Backups start with it: your
+            chats, projects, portable personal memories, custom skills and AI
+            model API keys are stored on our sync service, end-to-end encrypted
+            with a recovery key we never see. If you have connected apps such as
+            GitHub or Notion, our service also keeps an encrypted copy of those
+            sign-ins, which it can use for you while your computer is off. You
+            can turn any of this off in Settings. The desktop and phone apps
+            have no analytics, no advertising and no automatic crash reports.
           </p>
         </div>
 
@@ -321,8 +324,8 @@
             Firecrawl or OpenRouter — any optional API key you add on Desktop
             stays encrypted in your computer's own protected
             <code>safeStorage</code> via <code>secret-broker</code> and is never
-            exposed to pages, models or sync unless you explicitly opt in to
-            Encrypted API Key Sync), built-in web search works as follows: on
+            exposed to pages or models, and syncs only as part of Encrypted API
+            Key Sync, described below), built-in web search works as follows: on
             both desktop and standalone mobile Cloud Chat, the AI model decides
             when public web facts are needed and constructs short, public search
             queries — Teyrin never puts your saved memories or private history
@@ -380,11 +383,19 @@
             strictly to Teyrin's own earlier assistant
             <code>teyrin-gallery</code> cards, so user messages, pasted code,
             CSS/HTML/TypeScript/SVG data URIs and tool results are never
-            modified). Pages you or Teyrin open load from their own sites as
-            they would in any browser (on standalone mobile Cloud Chat, clean
-            public HTTPS page reads go through <code>/v1/fetch</code> on
-            <code>billing.teyrin.app</code>, which strips common tracking
-            parameters and blocks local or private network addresses).
+            modified). When you ask about visiting a town, Teyrin looks up that
+            town and the places around it, and may show them on a map. Only the
+            town's name, the places' names and the map squares on screen are
+            sent, never your message or account. They go to Teyrin's own places
+            server (places.teyrin.app, hosted on Cloudflare Workers), which
+            keeps public answers so it can share them, keeps no request logs and
+            stores nothing about who asked. If that server is not available,
+            they go to Wikipedia and OpenStreetMap directly. Pages you or Teyrin
+            open load from their own sites as they would in any browser (on
+            standalone mobile Cloud Chat, clean public HTTPS page reads go
+            through <code>/v1/fetch</code> on <code>billing.teyrin.app</code>,
+            which strips common tracking parameters and blocks local or private
+            network addresses).
           </li>
           <li>
             <strong>Weather.</strong> Asking about the weather sends the
@@ -444,56 +455,56 @@
           </li>
           <li>
             <strong>Optional Cloud Sync and encrypted cloud backups.</strong>
-            Only if you subscribe to Cloud Sync, Plus or Pro and turn on Cloud
-            Sync in Settings → Backups &amp; Cloud Sync. Teyrin then uploads
-            only your ordinary chats, end-to-end encrypted projects (<code
-              >kind: "project"</code
-            >
-            — project name, instructions and linked ordinary conversation IDs,
-            strictly excluding Incognito, Local-only and Google Workspace
-            isolated chats), portable personal memories (<code
-              >kind: "memory"</code
-            >
-            — profile, preferences, family, projects and general slots) and
-            custom skills (plus automatic daily and manual backup snapshots of
-            those same items) to our sync service (sync.teyrin.app), hosted on
-            Cloudflare Workers and Cloudflare D1. Everything is encrypted on
-            your device (AES-256-GCM) before upload using a key derived from
-            your Cloud Sync recovery key. We never receive or store your
-            recovery key and cannot read the contents of your chats, projects,
-            memories, skills or backups. “Local only” chats and local-only
-            memories, Incognito and Private Vault chats, Google Workspace
-            isolated conversations and memories, restricted or secret items,
-            repo-specific coding diagnostics, local files, automations,
-            passwords, desktop-only OAuth tokens, local CLI logins and local
-            folder permissions are never uploaded. AI model API keys stay
-            strictly on each device by default; only if you explicitly opt in to
-            <strong>Encrypted API Key Sync</strong> in Settings → Backups &amp;
-            Cloud Sync does Teyrin upload your approved model provider API keys
-            encrypted under a separate vault key derived from your Sync Recovery
-            Key (never included in cloud backups, and never readable by Teyrin).
-            If you lose a device while Encrypted API Key Sync is enabled, revoke
-            that device in Settings and rotate synced keys with your model
-            providers. When using <strong>Cloud Chat</strong> on the phone app
-            without a computer online, prompts — together with any images
-            resized on-device (max 1,568 px, EXIF stripped) or
-            PDF/Office/plain-text document text extracted locally on-device that
-            you attach to a message — go either to Teyrin's zero-retention
-            hosted model service (for Teyrin plan or free starter models) or
-            directly over HTTPS from your phone to your chosen model provider
-            using your own API key. Standalone mobile Cloud Chat can also use
-            Teyrin's zero-logging Cloud Web Search (<code>/v1/search</code>,
-            sending only AI-constructed short public queries and never verbatim
-            private prompts) and clean public HTTPS page reader
-            (<code>/v1/fetch</code>, which strips common tracking parameters and
-            blocks local/private addresses) to provide verified clickable
-            citations and live weather or public attraction photos — strictly
-            disabled in Incognito and Local-only chats, and switchable in
-            Settings. <strong>Paid-plan FLUX image generation:</strong> on
-            eligible paid plans (Plus or Pro; strictly disabled on Free, Cloud
-            Sync and Incognito chats), in-chat image generation sends your image
-            prompt through
-            <code>billing.teyrin.app</code> (<code>/v1/images</code>) to
+            Only if you subscribe to Cloud Sync, Plus, Pro or a Business plan.
+            Subscribing starts it, as the plan screen says beside the Subscribe
+            button, and you can turn it off in Settings → Backups &amp; Cloud
+            Sync. If you subscribed before a plan included all of this, Teyrin
+            asks you once and adds nothing until you say yes. Teyrin then
+            uploads only your ordinary chats, end-to-end encrypted projects
+            (<code>kind: "project"</code> — project name, instructions and
+            linked ordinary conversation IDs, strictly excluding Incognito,
+            Local-only and Google Workspace isolated chats), portable personal
+            memories (<code>kind: "memory"</code> — profile, preferences,
+            family, projects and general slots) and custom skills (plus
+            automatic daily and manual backup snapshots of those same items) to
+            our sync service (sync.teyrin.app), hosted on Cloudflare Workers and
+            Cloudflare D1. Everything is encrypted on your device (AES-256-GCM)
+            before upload using a key derived from your Cloud Sync recovery key.
+            We never receive or store your recovery key and cannot read the
+            contents of your chats, projects, memories, skills or backups.
+            “Local only” chats and local-only memories, Incognito and Private
+            Vault chats, Google Workspace isolated conversations and memories,
+            restricted or secret items, repo-specific coding diagnostics, local
+            files, automations, passwords, desktop-only OAuth tokens, local CLI
+            logins and local folder permissions are never uploaded. Without a
+            plan, AI model API keys stay strictly on each device. With one,
+            <strong>Encrypted API Key Sync</strong> lets your other devices use
+            them: Teyrin uploads your model provider API keys encrypted under a
+            separate vault key derived from your Sync Recovery Key (never
+            included in cloud backups, and never readable by Teyrin). You can
+            turn it off, or remove the synced keys, in Settings → Backups &amp;
+            Cloud Sync. The iPhone app asks you before it uses this. If you lose
+            a device while Encrypted API Key Sync is enabled, revoke that device
+            in Settings and rotate synced keys with your model providers. When
+            using <strong>Cloud Chat</strong> on the phone app without a
+            computer online, prompts — together with any images resized
+            on-device (max 1,568 px, EXIF stripped) or PDF/Office/plain-text
+            document text extracted locally on-device that you attach to a
+            message — go either to Teyrin's zero-retention hosted model service
+            (for Teyrin plan or free starter models) or directly over HTTPS from
+            your phone to your chosen model provider using your own API key.
+            Standalone mobile Cloud Chat can also use Teyrin's zero-logging
+            Cloud Web Search (<code>/v1/search</code>, sending only
+            AI-constructed short public queries and never verbatim private
+            prompts) and clean public HTTPS page reader (<code>/v1/fetch</code>,
+            which strips common tracking parameters and blocks local/private
+            addresses) to provide verified clickable citations and live weather
+            or public attraction photos — strictly disabled in Incognito and
+            Local-only chats, and switchable in Settings.
+            <strong>Paid-plan FLUX image generation:</strong> on eligible paid
+            plans (Plus or Pro; strictly disabled on Free, Cloud Sync and
+            Incognito chats), in-chat image generation sends your image prompt
+            through <code>billing.teyrin.app</code> (<code>/v1/images</code>) to
             DeepInfra's FLUX models (<code>FLUX-1-schnell</code> or
             <code>FLUX-1-dev</code>) requesting inline <code>b64_json</code>
             data only. Prompts containing detected secrets (private keys, API
@@ -501,14 +512,16 @@
             and zero generated images are stored on Cloudflare or upstream
             servers.
             <strong
-              >Optional Opt-In Cloud Connectors &amp; Single-Authority Cloud
-              Token Vault:</strong
+              >Cloud Connectors &amp; Single-Authority Cloud Token
+              Vault:</strong
             >
-            desktop-only sign-in tokens are never uploaded automatically, and
-            Cloud Sync (with a shared Recovery Key) is required before enabling
-            phone access so desktop and phone share the same owner scope. During
-            Cloud Sync setup on Desktop, Teyrin persists an encrypted pending
-            recovery key locally before calling
+            without a plan, sign-ins stay on your computer. With one, your
+            connections also work while your computers are off, and Cloud Sync
+            (with a shared Recovery Key) is required for this so desktop and
+            phone share the same owner scope. A phone you have already paired
+            with your computer joins your plan by itself, once; after that, your
+            computer asks you first. During Cloud Sync setup on Desktop, Teyrin
+            persists an encrypted pending recovery key locally before calling
             <code>POST /v1/cloud-owner/migrate</code> (re-encrypting owner-bound
             blobs on the server) so an interrupted setup resumes with the exact
             same key and clears the pending key only after setup and sync
@@ -530,10 +543,11 @@
             without your explicit choice, and showing a notice with a quick
             option to pause briefings left behind on the old vault (which pauses
             those briefings for all devices still connected to that old vault).
-            Only if you explicitly opt in per connector in Settings (for
-            supported connectors: GitHub, Notion, Linear, Stripe, Microsoft 365,
-            or a public HTTPS remote MCP server) so it works while your
-            computers are off does Teyrin store that connector's OAuth token
+            This covers all your connections, including any you connect later,
+            unless you turn it off for all of them or for one at a time in
+            Settings → Connections (supported connectors: GitHub, Notion,
+            Linear, Stripe, Microsoft 365, or a public HTTPS remote MCP server).
+            For each one it covers, Teyrin stores the connector's OAuth token
             bundle or API credential in the Single-Authority Cloud Token Vault
             on <code>sync.teyrin.app</code>, envelope-encrypted at rest
             (AES-256-GCM under a dedicated master key, stored separately from
@@ -548,15 +562,18 @@
             <code>/demote-confirm</code>) so cloud credentials are revoked and
             wiped only after your computer confirms saving its live rotated
             sign-in (and missing connectors return <code>404</code> rather than
-            reporting false success). Fixed API keys (such as Stripe or Linear
-            API keys) are never exported from the cloud token route — they are
-            used only inside <code>sync.teyrin.app</code> to run approved
-            connector actions. <strong>Per-owner Team isolation:</strong> on
-            multi-seat / Business Team plans, opt-in Cloud Connectors, pending
-            approvals, push device registrations and 24/7 Cloud Briefings are
-            scoped strictly to the individual member who added them and cannot
-            be listed, invoked, briefed from or downloaded by colleagues on the
-            same Team subscription.
+            reporting false success). Disconnecting something on your computer
+            deletes its copy too, or as soon as the computer is next online, and
+            pausing it while everything is shared removes the copy until you
+            resume it. Fixed API keys (such as Stripe or Linear API keys) are
+            never exported from the cloud token route — they are used only
+            inside <code>sync.teyrin.app</code> to run approved connector
+            actions. <strong>Per-owner Team isolation:</strong> on multi-seat /
+            Business Team plans, Cloud Connectors, pending approvals, push
+            device registrations and 24/7 Cloud Briefings are scoped strictly to
+            the individual member who added them and cannot be listed, invoked,
+            briefed from or downloaded by colleagues on the same Team
+            subscription.
             <strong
               >Google Workspace is strictly excluded from Cloud Connectors, the
               Cloud Token Vault and 24/7 Cloud Briefings</strong

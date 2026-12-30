@@ -74,6 +74,7 @@ import {
   inferModelTier,
   isAutoRoutingMode,
   isRoutingPreset,
+  isAutoRoute,
 } from "./model-routes.js";
 import {
   BUILT_IN_FOUNDER_PROVIDERS,
@@ -172,7 +173,7 @@ export function prepareChatEvidence(
     if (
       !activeProjectSettings?.preferredModelId ||
       rawChat.modelId ||
-      (rawChat.routeId && rawChat.routeId !== "auto")
+      !isAutoRoute(rawChat.routeId)
     ) {
       return rawChat;
     }
@@ -224,7 +225,7 @@ export function rtPrepareConfidentialCodingEvidence(
     if (
       !activeProjectSettings?.preferredModelId ||
       rawChat.modelId ||
-      (rawChat.routeId && rawChat.routeId !== "auto")
+      !isAutoRoute(rawChat.routeId)
     ) {
       return rawChat;
     }
@@ -1462,6 +1463,38 @@ export function attachWebSearchSessionGuardV1(
       };
     } finally {
       governor.activeBurstCalls = Math.max(0, governor.activeBurstCalls - 1);
+    }
+  };
+
+  // Reaching the page limit is a stopping point, not a fault. Reported as a
+  // failure, models try page after page and the person waits for nothing.
+  const rawFetch = session.fetch.bind(session);
+  session.fetch = async (
+    value: JsonObject,
+    signal: AbortSignal | undefined,
+    metadata?: ChatToolExecutionMetadataV1,
+  ): Promise<TrustedChatToolResultV1> => {
+    try {
+      return await rawFetch(value, signal, metadata);
+    } catch (error) {
+      if (
+        signal?.aborted ||
+        !(error instanceof WebResearchSessionError) ||
+        (error.code !== "limit_exceeded" && error.code !== "replay_denied")
+      ) {
+        throw error;
+      }
+      return {
+        classification: "public",
+        content: JSON.stringify({
+          note:
+            error.code === "replay_denied"
+              ? "This page was already opened in this turn. Use the copy above."
+              : "No more pages can be opened in this turn. Do not open another. Answer now using the search results and pages above, and briefly note any detail the person should check directly.",
+          status: error.code === "replay_denied" ? "already_opened" : "capped",
+        }),
+        status: "success",
+      };
     }
   };
 

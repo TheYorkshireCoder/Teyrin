@@ -49,6 +49,8 @@ import {
   isRecoverableToolProtocolError,
   isTerminalRun,
   isTruncatedToolCallError,
+  onlySaysWhatItWillDo,
+  saysToolsAreMissing,
   loopLedgerKey,
   maxClassification,
   metricsForContext,
@@ -61,6 +63,7 @@ import {
   taskLedgerKey,
   textChunks,
   textFromAssistant,
+  isAutoModelRoute,
   totalToolDuration,
   transitionParentAttempt,
   uniqueCitations,
@@ -699,7 +702,9 @@ export class BoundedDesktopChatLoopV1 {
     context: LoopRunContext,
     options?: BoundedChatLoopStreamOptionsV1,
   ): AsyncGenerator<DesktopChatStreamEventV2> {
-    let retriedEmptyExplicitReply = false;
+    let retriedEmptyReply = false;
+    /** Set while looking for another model after one answered with nothing. */
+    let emptyReplyError: unknown;
     while (true) {
       checkCancelled(options?.signal);
       if (context.round > 0 && context.dispatchAttempt === 0) {
@@ -752,10 +757,33 @@ export class BoundedDesktopChatLoopV1 {
             (ctx) => this.#assertActiveAnchor(ctx),
             (ctx) => this.#remainingWallClockMs(ctx),
           );
+        } else if (
+          emptyReplyError !== undefined &&
+          options?.signal?.aborted !== true
+        ) {
+          // Auto had no other model to turn to, so the same one is asked once
+          // more, to answer instead of thinking.
+          if (retriedEmptyReply) throw emptyReplyError;
+          retriedEmptyReply = true;
+          context.failedRoutes.pop();
+          context.route = prevRoute;
+          context.routeIdentity = prevRouteIdentity;
+          context.round = prevRound;
+          context.announceRoute = false;
+          context.handoverMessage = undefined;
+          context.retryEmptyReply = true;
+          dispatch = await prepareModelDispatch(
+            this.dependencies,
+            context,
+            options?.signal,
+            (ctx) => this.#assertActiveAnchor(ctx),
+            (ctx) => this.#remainingWallClockMs(ctx),
+          );
         } else {
           throw error;
         }
       }
+      emptyReplyError = undefined;
       context.freshEyesRouteChangePending = false;
       if (!context.started || context.announceRoute) {
         const first = !context.started;
@@ -842,7 +870,7 @@ export class BoundedDesktopChatLoopV1 {
         if (
           providerCompletion &&
           !context.repairDraft &&
-          context.input.request.modelRoute === "auto" &&
+          isAutoModelRoute(context.input.request.modelRoute) &&
           !providerCompletion.content.some(
             (block) =>
               block.type === "tool_call" ||
@@ -988,11 +1016,17 @@ export class BoundedDesktopChatLoopV1 {
               /\bstatus\s+5\d\d\b|timed out|timeout|overloaded|provider emitted an in-stream error|provider returned an empty streaming response|provider stream ended without a terminal event|provider request failed: (?:unavailable|provider)/iu.test(
                 errorMessage,
               )));
+        const isEmptyReply =
+          error instanceof ChatLoopFailureError &&
+          error.code === "provider_empty_final";
         const transientBackoffSchedule = isTransientRateLimit
           ? ([3_000, 6_000, 12_000, 20_000, 30_000] as const)
-          : isTransientNetwork || isTransientUnavailable
-            ? ([1_000, 3_000, 6_000] as const)
-            : undefined;
+          : isEmptyReply && isTransientUnavailable
+            ? // Asking the same model again and again only wastes time.
+              ([1_000] as const)
+            : isTransientNetwork || isTransientUnavailable
+              ? ([1_000, 3_000, 6_000] as const)
+              : undefined;
         const retryIndex = context.rateLimitRetriesInRound ?? 0;
         const rawRetryAfterMs =
           error && typeof error === "object" && "retryAfterMs" in error
@@ -1085,6 +1119,7 @@ export class BoundedDesktopChatLoopV1 {
             });
           }
           context.rateLimitRetriesInRound = retryNumber;
+          context.retryEmptyReply = isEmptyReply;
           context.dispatchAttempt += 1;
           context.round = dispatch.round - 1;
           continue;
@@ -1157,6 +1192,8 @@ export class BoundedDesktopChatLoopV1 {
           );
         }
         context.rateLimitRetriesInRound = 0;
+        context.retryEmptyReply = false;
+        emptyReplyError = isEmptyReply ? error : undefined;
         context.dispatchAttempt += 1;
         context.round = dispatch.round - 1;
         context.announceRoute = true;
@@ -1340,7 +1377,7 @@ export class BoundedDesktopChatLoopV1 {
         calls.length === 0
       ) {
         const rawFinalText = textFromAssistant(effectiveAssistant);
-        if (rawFinalText) {
+        if (rawFinalText.trim()) {
           const groundingCitations = context.citations;
           let completionText = normalizeKnownCitationUrls(
             rawFinalText,
@@ -1465,7 +1502,7 @@ export class BoundedDesktopChatLoopV1 {
         dispatch.classification,
       );
       context.stopHookFeedback = undefined;
-      context.retryEmptyExplicitReply = false;
+      context.retryEmptyReply = false;
       if (
         ignoredWrapUpToolCalls ||
         providerCompletion.finishReason === "stop" ||
@@ -1480,13 +1517,26 @@ export class BoundedDesktopChatLoopV1 {
         const finalText = textFromAssistant(effectiveAssistant);
         if (!finalText || !precomputedFinal) {
           if (
-            context.input.request.modelRoute !== "auto" &&
-            !streamedToUser &&
-            !retriedEmptyExplicitReply &&
+            !isAutoModelRoute(context.input.request.modelRoute) &&
+            !streamedVisibleTextToUser &&
+            !retriedEmptyReply &&
             dispatch.round < this.dependencies.policy.limits.maxModelRounds
           ) {
-            retriedEmptyExplicitReply = true;
-            context.retryEmptyExplicitReply = true;
+            retriedEmptyReply = true;
+            if (streamedToUser) {
+              context.partialText = partialTextBeforeRound;
+              if (partialTextBeforeRound.length === 0) {
+                yield this.#event({
+                  conversationId: context.input.request.conversationId,
+                  occurredAt: this.dependencies.now().toISOString(),
+                  requestId: context.requestId,
+                  sequence: context.sequence++,
+                  taskId: context.input.taskId,
+                  type: "chat.response_reset",
+                });
+              }
+            }
+            context.retryEmptyReply = true;
             this.dependencies.policy.runStore.append({
               budget: context.budget,
               conversationId: context.input.request.conversationId,
@@ -1510,6 +1560,53 @@ export class BoundedDesktopChatLoopV1 {
             "provider_empty_final",
             "Provider completed without a final response.",
           );
+        }
+        const mayCarryOn =
+          !context.budgetWrapUp &&
+          (dispatch.request.tools?.length ?? 0) > 0 &&
+          dispatch.round < this.dependencies.policy.limits.maxModelRounds;
+        const thinksToolsAreMissing =
+          mayCarryOn &&
+          !context.correctedMissingTools &&
+          context.budget.toolCalls === 0 &&
+          saysToolsAreMissing(finalText);
+        const stoppedBeforeActing =
+          mayCarryOn && !context.toldToAct && onlySaysWhatItWillDo(finalText);
+        if (thinksToolsAreMissing || stoppedBeforeActing) {
+          if (thinksToolsAreMissing) context.correctedMissingTools = true;
+          else context.toldToAct = true;
+          context.toolProtocolCorrection = thinksToolsAreMissing
+            ? "That reply was wrong and has been discarded: every tool in your list is connected and ready now. Carry on with the user's request by calling the tool you need, in the exact tool-call format you were given. If the request needs no tool, answer it without mentioning tools."
+            : "You said what you were about to do and then stopped, so nothing has happened yet. Do it now: call the tool you need, in the exact tool-call format you were given, with no words before it. If it is already done or cannot be done, give the user the finished answer instead.";
+          this.dependencies.policy.runStore.append({
+            budget: context.budget,
+            conversationId: context.input.request.conversationId,
+            idempotencyKey: loopLedgerKey(
+              context.runId,
+              dispatch.round,
+              thinksToolsAreMissing ? "correct-missing-tools" : "told-to-act",
+            ),
+            occurredAt: this.dependencies.now().toISOString(),
+            payload: { kind: "round.continuation_ready" },
+            round: dispatch.round,
+            runId: context.runId,
+            scope: context.input.session.scope,
+            state: "model_continuation",
+            taskId: context.input.taskId,
+            type: "round.continuation_ready",
+          });
+          if (streamedToUser || context.partialText.length > 0) {
+            context.partialText = "";
+            yield this.#event({
+              conversationId: context.input.request.conversationId,
+              occurredAt: this.dependencies.now().toISOString(),
+              requestId: context.requestId,
+              sequence: context.sequence++,
+              taskId: context.input.taskId,
+              type: "chat.response_reset",
+            });
+          }
+          continue;
         }
         const { citationCheck, completionText, needsRepair } = precomputedFinal;
         if (needsRepair) {
@@ -2157,7 +2254,7 @@ export class BoundedDesktopChatLoopV1 {
     if (failingChecks === 5 || sameFileEdits === 6) {
       const canRotate =
         failingChecks === 5 &&
-        context.input.request.modelRoute === "auto" &&
+        isAutoModelRoute(context.input.request.modelRoute) &&
         (context.freshEyesRotations ?? 0) < 1;
       if (canRotate) {
         context.failedRoutes.push({

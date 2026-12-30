@@ -117,11 +117,25 @@ export function pageSnapshotScript(nonce: string, keepFrom?: number): string {
         const selectedLabel = isSelect && el.selectedIndex >= 0 && el.options[el.selectedIndex]
           ? (el.options[el.selectedIndex].label || el.options[el.selectedIndex].text || "").trim().slice(0, 60)
           : "";
+        // A dropdown inside its own label would add every choice to the name.
+        const labelText = (labelEl) => {
+          const copy = labelEl.cloneNode(true);
+          for (const inner of Array.from(copy.querySelectorAll("select, textarea, script, style"))) inner.remove();
+          return copy.textContent || "";
+        };
         const fieldLabel = el.labels && el.labels.length > 0
-          ? (el.labels[0].innerText || "").replace(/\\s+/g, " ").trim().slice(0, 80)
+          ? labelText(el.labels[0]).replace(/\\s+/g, " ").trim().slice(0, 80)
           : "";
+        const ticked = type === "checkbox" || type === "radio";
+        const isField = tag === "textarea" || (tag === "input" && !ticked && !/^(button|submit|reset|image|file|range|color)$/i.test(type || ""));
+        const typed = isField ? String(el.value || "") : "";
+        const secret = isField && (/^password$/i.test(type || "") || /^(cc-|one-time-code|current-password|new-password)/i.test(el.getAttribute("autocomplete") || ""));
         const textVal = isSelect
           ? selectedLabel
+          : isField
+          ? (el.getAttribute("placeholder") || ariaLabel || "").trim().slice(0, 120)
+          : ticked
+          ? (ariaLabel || (fieldLabel ? "" : el.getAttribute("value")) || "").trim().slice(0, 120)
           : (el.innerText || el.getAttribute("value") || el.getAttribute("placeholder") || ariaLabel || "").trim().slice(0, 120);
         const priorRef = keepRefs ? el.getAttribute("data-teyrin-ref") : null;
                       const ref = priorRef && priorRef.startsWith(snapNonce + "-") && !seenRefs.has(priorRef)
@@ -150,6 +164,8 @@ export function pageSnapshotScript(nonce: string, keepFrom?: number): string {
           ...(formAction ? { formAction } : {}),
           ...(fieldLabel && fieldLabel !== textVal ? { label: fieldLabel } : {}),
           ...(isSelect ? { options: optionLabels, selected: selectedLabel } : {}),
+          ...((isField || isSelect || ticked) && form ? { form: Array.from(el.ownerDocument.forms).indexOf(form) + 1 } : {}),
+          ...(isField ? { filled: typed !== "", ...(typed && !secret ? { value: typed.slice(0, 200) } : {}) } : {}),
                         ...((type === "checkbox" || type === "radio") && el.checked ? { checked: true } : {}),
                         ...(el.disabled ? { disabled: true } : {}),
         });
@@ -209,8 +225,17 @@ export function inspectElementScript(selector: string, frames = false): string {
   const searchForm = Boolean(form) && method === "get" &&
     !form.querySelector('textarea,input[type="password"],input[type="email"],input[type="tel"],input[type="file"]') &&
     (form.getAttribute("role") === "search" || Boolean(form.querySelector('input[type="search"],input[role="searchbox"],input[name="q" i],input[name="query" i],input[name="search" i]')));
+  const type = (el.getAttribute("type") || "").toLowerCase();
+  let label = "";
+  if (el.labels && el.labels.length > 0) {
+    const copy = el.labels[0].cloneNode(true);
+    for (const inner of Array.from(copy.querySelectorAll("select, textarea, script, style"))) inner.remove();
+    label = (copy.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 80);
+  }
   return {
     paymentContext,
+    ...(label ? { label } : {}),
+    ...(tag === "input" && (type === "checkbox" || type === "radio") ? { checked: el.checked } : {}),
     ...(form ? { inForm: true } : {}),
     ...(searchForm ? { searchForm: true } : {}),
     tag,
@@ -322,6 +347,7 @@ export function clickPointScript(selector: string, waitMs = 5_000): string {
   const deadline = started + ${waitMs};
   let reason = "missing";
   let last = "";
+  let coveredAt = 0;
   for (;;) {
     const el = queryDeep(document);
     if (el) {
@@ -358,6 +384,8 @@ export function clickPointScript(selector: string, waitMs = 5_000): string {
           return { x: left, y: top };
         }
         reason = "covered";
+        coveredAt = coveredAt || Date.now();
+        if (Date.now() - coveredAt > 1500) return { reason };
       }
     }
     // Nothing like it on a page that has finished loading: say so soon, so the
@@ -370,6 +398,18 @@ export function clickPointScript(selector: string, waitMs = 5_000): string {
     await pause(50);
   }
 })(${JSON.stringify(selector)})`;
+}
+
+/** Presses a control directly, for one that sits behind a banner. */
+export function pressElementScript(selector: string): string {
+  return onElementScript(
+    selector,
+    `if (!el) return "missing";
+  if (el.disabled) return "disabled";
+  el.click();
+  return "pressed";`,
+    true,
+  );
 }
 
 /**

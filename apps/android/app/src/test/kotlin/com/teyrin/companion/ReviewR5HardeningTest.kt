@@ -421,7 +421,7 @@ class ReviewR5HardeningTest {
             fingerprint = "fp-mac-r5",
         )
         val handoffApi = object : StubApi() {
-            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials): CloudSyncHandoffResponseDto =
+            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials, automatic: Boolean): CloudSyncHandoffResponseDto =
                 CloudSyncHandoffResponseDto(
                     activationCode = "HANDOFF-R5-001",
                     billingUrl = "https://billing.teyrin.app",
@@ -587,7 +587,7 @@ class ReviewR5HardeningTest {
         )
         val creds = CompanionCredentials("https://mac.local:8443", listOf("tok", "r5", "b").joinToString("_"), "mac-b", "Mac B", "fp-b")
         val handoffToC = object : StubApi() {
-            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials) = CloudSyncHandoffResponseDto(
+            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials, automatic: Boolean) = CloudSyncHandoffResponseDto(
                 activationCode = null,
                 billingUrl = "https://billing.teyrin.app",
                 planId = "pro",

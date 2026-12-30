@@ -176,6 +176,16 @@ async function startChatStream(
 }
 
 contextBridge.exposeInMainWorld("teyrin", {
+  mapShapes: (tile: {
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+  }) => ipcRenderer.invoke("teyrin:map:shapes", tile),
+  mapTile: (tile: {
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+  }) => ipcRenderer.invoke("teyrin:map:tile", tile),
   openExternal: (url: string) =>
     ipcRenderer.invoke("teyrin:shell:open-external", url),
   artifact: {
@@ -719,6 +729,7 @@ contextBridge.exposeInMainWorld("teyrin", {
         readonly codeWorkspaceId?: string | null;
         readonly conversationId?: string;
         readonly excludeMemory?: boolean;
+        readonly turnsBack?: number;
         readonly excludedFileIds?: readonly string[];
         readonly incognitoLocalOnly?: boolean;
         readonly intent?: "auto" | "chat" | "research" | "work";
@@ -865,6 +876,8 @@ contextBridge.exposeInMainWorld("teyrin", {
       ipcRenderer.invoke("teyrin:code:remove", workspaceId),
     setExecution: (workspaceId: string, target: "sandbox" | "host") =>
       ipcRenderer.invoke("teyrin:code:set-execution", workspaceId, target),
+    seePage: (workspaceId: string, page: string) =>
+      ipcRenderer.invoke("teyrin:code:see-page", workspaceId, page),
     revertFile: (workspaceId: string, filePath: string) =>
       ipcRenderer.invoke("teyrin:code:revert-file", workspaceId, filePath),
     revertHunk: (workspaceId: string, filePath: string, hunkIndex: number) =>
@@ -1242,7 +1255,8 @@ contextBridge.exposeInMainWorld("teyrin", {
     // The licence stays in main; the renderer sees the plan and its dates.
     activate: (code: string) =>
       ipcRenderer.invoke("teyrin:subscription:activate", code),
-    addComputer: () => ipcRenderer.invoke("teyrin:subscription:add-computer"),
+    addComputer: (options?: { readonly mine?: boolean }) =>
+      ipcRenderer.invoke("teyrin:subscription:add-computer", options ?? {}),
     billing: () => ipcRenderer.invoke("teyrin:subscription:billing"),
     plans: () => ipcRenderer.invoke("teyrin:subscription:plans"),
     refresh: () => ipcRenderer.invoke("teyrin:subscription:refresh"),
@@ -1269,6 +1283,8 @@ contextBridge.exposeInMainWorld("teyrin", {
     usage: () => ipcRenderer.invoke("teyrin:subscription:usage"),
   },
   cloudSync: {
+    acceptPlanExtras: (accepted: boolean) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:accept-plan-extras", accepted),
     acknowledgeRecoveryKey: () =>
       ipcRenderer.invoke("teyrin:cloud-sync:acknowledge-recovery-key"),
     connectExisting: (input?: { readonly migrateSharedConnectors?: boolean }) =>
@@ -1318,6 +1334,8 @@ contextBridge.exposeInMainWorld("teyrin", {
       readonly mcpServerId?: string;
       readonly providerKind: string;
     }) => ipcRenderer.invoke("teyrin:cloud-sync:promote-connector", input),
+    shareAllConnections: (enabled: boolean) =>
+      ipcRenderer.invoke("teyrin:cloud-sync:share-all-connections", enabled),
     removeSyncedProviderKeys: () =>
       ipcRenderer.invoke("teyrin:cloud-sync:remove-synced-provider-keys"),
     restoreBackup: (input: { readonly snapshotId: string }) =>

@@ -23,6 +23,11 @@ describe("chatName", () => {
     );
   });
 
+  it("leaves names that start small as they are", () => {
+    assert.equal(chatName("iPhone or Android?"), "iPhone or Android?");
+    assert.equal(chatName("plan my week"), "Plan my week");
+  });
+
   it("keeps the marks inside file names and sums", () => {
     assert.equal(
       chatName("Run test_price.py and fix it"),

@@ -4252,6 +4252,117 @@ test("0.10.15 Finding 1: companion listConversations with 30 long chats never fr
   activeChat = true;
 });
 
+test("the phone can ask this computer to share its connections, and only with a valid request", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "teyrin-companion-handoff-"));
+  const nowMs = Date.UTC(2026, 11, 30, 12, 0, 0);
+  const auth = await CompanionAuthStoreV1.create({
+    vaultPath: join(tempDir, "devices.enc"),
+    encrypt: (buf) => buf,
+    decrypt: (buf) => buf,
+    now: () => new Date(nowMs),
+  });
+  const asked: unknown[] = [];
+  const server = await CompanionServerV1.create({
+    auth,
+    port: 0,
+    now: () => new Date(nowMs),
+    bridge: {
+      getHostName: () => "Mac mini",
+      listModels: async () => [],
+      listConversations: async () => [],
+      getConversation: async () => null,
+      renameConversation: async () => undefined,
+      setConversationPinned: async () => undefined,
+      deleteConversation: async () => undefined,
+      startChat: async () => ({ conversationId: "c1", runId: "r1" }),
+      cancelChat: async () => true,
+      uploadAttachment: async (req) => ({
+        fileId: "f1",
+        fileName: req.fileName,
+      }),
+      downloadArtifact: async () => null,
+      listProjects: async () => ({ activeProjectId: "p1", projects: [] }),
+      selectProject: async () => undefined,
+      listPendingApprovals: () => [],
+      decideApproval: async () => undefined,
+      listBriefings: async () => [],
+      runBriefingNow: async () => ({ started: true }),
+      shareConnections: async (input) => {
+        asked.push(input);
+        if (input.connectionId === "refused") throw new Error("Cancelled.");
+        return { connections: [], sharing: { state: "on" } };
+      },
+    },
+  });
+  const port = await server.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const pairing = auth.issuePairingSession(
+      "https://teyrin-host.example.ts.net",
+      "Mac mini",
+    );
+    const pairRes = await fetch(`${baseUrl}/api/v1/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pairingCode: pairing.payload.pairingCode,
+        deviceName: "Pixel 10",
+        platform: "android",
+        appVersion: "1.5.15",
+      }),
+    });
+    const { accessToken } = (await pairRes.json()) as { accessToken: string };
+    const ask = (body: unknown, token = accessToken) =>
+      fetch(`${baseUrl}/api/v1/connections/sharing`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+
+    const all = await ask({ enabled: true });
+    assert.equal(all.status, 200);
+    assert.deepEqual(await all.json(), {
+      connections: [],
+      sharing: { state: "on" },
+    });
+    assert.equal(
+      (await ask({ connectionId: "github", enabled: false })).status,
+      200,
+    );
+    // The name shown on this computer comes from pairing, not the request.
+    assert.deepEqual(asked, [
+      { deviceName: "Pixel 10", enabled: true },
+      { connectionId: "github", deviceName: "Pixel 10", enabled: false },
+    ]);
+
+    assert.equal((await ask({ enabled: true }, "wrong")).status, 401);
+    for (const body of [
+      {},
+      { enabled: "yes" },
+      { connectionId: 7, enabled: true },
+      { connectionId: "x".repeat(201), enabled: true },
+    ]) {
+      assert.equal((await ask(body)).status, 400, JSON.stringify(body));
+    }
+    assert.equal(asked.length, 2, "bad requests never reach the owner");
+    assert.notEqual(
+      (await ask({ connectionId: "refused", enabled: true })).status,
+      200,
+    );
+  } finally {
+    await server.stop();
+    await rm(tempDir, {
+      force: true,
+      maxRetries: 5,
+      recursive: true,
+      retryDelay: 50,
+    });
+  }
+});
+
 test("companion pairing with includeCloudHandoff grants single-use pre-authorized handoff and bootstrap exposes computerCloudStatus", async () => {
   const tempDir = await mkdtemp(join(tmpdir(), "teyrin-companion-handoff-"));
   const nowMs = Date.UTC(2026, 11, 30, 12, 0, 0);

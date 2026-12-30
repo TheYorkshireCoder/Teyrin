@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { readFile, stat } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { nativeImage } from "electron";
 import type * as ChatRuntimeModule from "@teyrin/chat-runtime" with {
   "resolution-mode": "import",
@@ -148,6 +149,7 @@ import {
   requestsBrowserFollowUp,
   requestsScreenshotFollowUp,
   selectAdaptiveToolProfile,
+  requestsPicture,
 } from "./tool-profiles.js";
 import { buildWeatherTools } from "./weather-tools.js";
 import {
@@ -189,6 +191,7 @@ import {
   rtPersistMemoryAndVectorCacheSync,
 } from "./founder-runtime-memory.js";
 import {
+  rtConfiguredProviders,
   rtHasProviderCredential,
   rtLoadProvidersForRun,
 } from "./founder-runtime-providers.js";
@@ -939,6 +942,34 @@ const MCP_OR_CONNECTOR_INTENT_RE =
 const BROWSER_BOOKING_OR_ACTION_RE =
   /\b(?:book\s+(?:a\s+)?(?:table|flight|hotel|room|ticket|tickets|slot|appointment)|reserve\s+(?:a\s+)?(?:table|room|ticket|spot)|make\s+a\s+reservation|fill\s+(?:in|out)\s+(?:the\s+)?form|submit\s+(?:the\s+)?form|sign\s+in\s+to|log\s+in\s+to|open\s+(?:the\s+)?(?:site|website|page|link))\b/iu;
 
+/** The owner's own inbox or diary, not an email they want written. */
+const OWN_INBOX_RE =
+  /\b(?:inbox|unread|chief\s+of\s+staff|(?:my|our)\s+(?:latest\s+|recent\s+|new\s+|work\s+)?(?:e-?mails?|mail|messages|calendar|diary|schedule|agenda|meetings?|appointments?)|(?:any|new|check|read|search)\s+(?:new\s+|the\s+)?(?:e-?mails?|mail)|(?:what|anything)(?:['’]s|\s+is|\s+do\s+i\s+have)?\s+on\s+(?:today|tomorrow|this\s+(?:morning|afternoon|week)))\b/iu;
+
+/** Whether anything connected could hold the owner's email or calendar. */
+function hasInboxOrDiary(
+  ctx: FounderRuntimeContext,
+  services: ConnectedServicesV1 | undefined,
+  tools: readonly { readonly name: string }[],
+): boolean {
+  if (services?.google || services?.microsoft) return true;
+  try {
+    if (
+      rtPersonalMailStore(ctx).list().length > 0 ||
+      rtPersonalCalendarStore(ctx).list().length > 0
+    ) {
+      return true;
+    }
+  } catch {
+    // An account list that cannot be read must not be called empty.
+    return true;
+  }
+  return tools.some(
+    ({ name }) =>
+      name.startsWith("mcp.") && /mail|calendar|outlook|inbox/iu.test(name),
+  );
+}
+
 function textMentionsConnectedService(
   text: string,
   connectedServiceNames: readonly string[] | undefined,
@@ -1198,9 +1229,11 @@ export async function assembleChatTurnToolsAndContext(
         }));
       }
       try {
-        const projected = ctx.state.founderState
-          .loadConversation(resolvedConversationId)
-          .project(ctx.state.session.scope, resolvedConversationId);
+        const projected = ctx.state.contextEngine.conversationPath(
+          ctx.state.founderState
+            .loadConversation(resolvedConversationId)
+            .project(ctx.state.session.scope, resolvedConversationId),
+        );
         const currentUserEventId = options?.execution?.userEventId;
         return projected
           .filter(
@@ -1487,6 +1520,15 @@ export async function assembleChatTurnToolsAndContext(
       return tool.execute(argumentsValue, signal, metadata);
     },
   });
+  // A signed-in ChatGPT plan can make pictures, with no key to set up.
+  const wantsPicture =
+    !isPrivate && requestsPicture(chat.prompt, precomputedRecentTurnMessages);
+  const planMakesPictures =
+    wantsPicture &&
+    runClassification !== "restricted" &&
+    (await rtConfiguredProviders(ctx, { waitForOpenRouter: false })).some(
+      ({ id, manualOnly }) => id === "codex-cli" && manualOnly !== true,
+    );
   const baseTools: ChatRuntimeModule.TrustedChatToolV1[] = toolsAvailable
     ? [
         ...(webSession &&
@@ -1499,7 +1541,13 @@ export async function assembleChatTurnToolsAndContext(
         !isPrivate &&
         (!isActiveCodingWorkspaceTurn ||
           ACTIVE_CODING_WORKSPACE_SEARCH_RE.test(chat.prompt))
-          ? [workspaceSearchTool(searchSources, maxResultBytes)]
+          ? [
+              workspaceSearchTool(
+                searchSources,
+                maxResultBytes,
+                options?.services?.microsoft !== undefined,
+              ),
+            ]
           : []),
         ...(effectiveExcludeMemory ||
         (isActiveCodingWorkspaceTurn &&
@@ -2328,9 +2376,24 @@ export async function assembleChatTurnToolsAndContext(
         !options?.scheduledReadOnly &&
         (!isActiveCodingWorkspaceTurn ||
           ACTIVE_CODING_MEDIA_RE.test(chat.prompt)) &&
-        (rtHasProviderCredential(ctx, "openai") ||
+        (planMakesPictures ||
+          rtHasProviderCredential(ctx, "openai") ||
           rtHasProviderCredential(ctx, "google"))
           ? buildMediaTools({
+              ...(planMakesPictures
+                ? {
+                    createPlanPicture: async (request) => {
+                      if (getTurnGoogleWorkspaceIsolated?.()) {
+                        throw new Error(
+                          "This chat holds Google Workspace data, so it cannot be sent to ChatGPT to make a picture. Start a new chat for the picture.",
+                        );
+                      }
+                      const { createPictureWithCodex } =
+                        await import("@teyrin/model-fabric");
+                      return createPictureWithCodex(request);
+                    },
+                  }
+                : {}),
               findPicture,
               toPng: (bytes) => {
                 const image = nativeImage.createFromBuffer(Buffer.from(bytes));
@@ -2437,6 +2500,22 @@ export async function assembleChatTurnToolsAndContext(
                   ctx.state.localFolderHome ?? homedir(),
                   "Downloads",
                 ),
+                readDownload: async (path) => {
+                  if ((await stat(path)).size > 30 * 1024 * 1024)
+                    return undefined;
+                  const bytes = await readFile(path);
+                  const extraction = await import("@teyrin/file-extraction");
+                  const read = await extraction.extractFile(
+                    bytes,
+                    extraction.detectMediaType(basename(path), bytes),
+                  );
+                  return read.status === "extracted"
+                    ? read.units
+                        .map((unit) => `${unit.label}\n${unit.text}`)
+                        .join("\n\n")
+                        .slice(0, 200_000)
+                    : undefined;
+                },
                 ...(ctx.state.chromeAccess &&
                 ctx.state.founderState.loadBrowserPlace() === "chrome"
                   ? { sites: ctx.state.chromeAccess }
@@ -3686,6 +3765,30 @@ export async function assembleChatTurnToolsAndContext(
     ]
       .filter(Boolean)
       .join("\n\n") || undefined;
+  // Asked about their inbox or diary with nothing connected: say so, rather
+  // than searching nowhere and reporting an empty inbox.
+  const noInboxNote =
+    !isPrivate &&
+    OWN_INBOX_RE.test(chat.prompt) &&
+    !hasInboxOrDiary(ctx, options?.services, baseTools)
+      ? "No email or calendar account is connected to Teyrin. If this request needs the owner's own email or calendar, do not search for it, and never say an account is connected or that nothing was found in it. Say in one or two friendly sentences that they can connect Gmail, Outlook or another account in Settings → Connections (write it exactly like that) and what you will then do for them. Still do any part that needs no account."
+      : undefined;
+  // A drawing made in code is not the photo-like picture they may expect.
+  const noPictureNote =
+    wantsPicture &&
+    !baseTools.some(({ name }) => name === "media.generate_image")
+      ? "Nothing that makes photo-like pictures is connected. If the owner asks for a new picture, make a simple drawing as an SVG file if that suits, and say in one friendly sentence that it is a simple drawing, and that signing in to ChatGPT or adding an OpenAI or Gemini key in Settings → Models & Keys lets you make real pictures."
+      : undefined;
+  // What the owner just told Teyrin to remember is saved before the answer.
+  const savedNote =
+    capturedMemorySaved.length > 0
+      ? `Teyrin saved this from the owner's latest message a moment ago:\n${capturedMemorySaved
+          .slice(0, 8)
+          .map((item) => `- ${sanitizeMetadataLine(item.text, 200)}`)
+          .join(
+            "\n",
+          )}\nIf they asked you to remember it, say briefly that you will. It is new, so never say you already had it, and do not save it again.`
+      : undefined;
   // Asked to use the computer while the owner has it switched off: say where
   // to switch it on rather than claiming it cannot be done.
   const computerOffNote =
@@ -3807,6 +3910,25 @@ export async function assembleChatTurnToolsAndContext(
             },
           ]
         : []),
+      ...[
+        { id: "no_inbox_connected", text: noInboxNote },
+        { id: "memory_just_saved", text: savedNote },
+        { id: "no_picture_maker", text: noPictureNote },
+      ].flatMap(({ id, text }) =>
+        text
+          ? [
+              {
+                classification: "internal" as const,
+                message: {
+                  content: [{ text, type: "text" as const }],
+                  id,
+                  role: "system" as const,
+                  sourceTrust: "system" as const,
+                },
+              },
+            ]
+          : [],
+      ),
       ...(computerOffNote
         ? [
             {

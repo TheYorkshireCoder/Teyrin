@@ -1617,6 +1617,34 @@ export interface WeatherRegionalPreferencesInputV1 {
   readonly unitSystem?: "auto" | "metric" | "uk" | "us";
 }
 
+const WEATHER_WEEKDAYS = [
+  "sunday",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+] as const;
+
+/**
+ * Turns the asked-for day into an index of the seven-day forecast, counted
+ * from the place's own first forecast date rather than this computer's clock.
+ */
+export function resolveWeatherDayIndexV1(
+  day: string,
+  firstForecastDate: string | undefined,
+): number {
+  if (day === "tomorrow") return 1;
+  if (day === "day_after") return 2;
+  const today = new Date(`${firstForecastDate ?? ""}T00:00:00Z`).getUTCDay();
+  if (Number.isNaN(today)) return 0;
+  // A weekend already under way starts today.
+  if (day === "weekend") return today === 0 ? 0 : 6 - today;
+  const wanted = WEATHER_WEEKDAYS.findIndex((name) => name === day);
+  return wanted < 0 ? 0 : (wanted - today + 7) % 7;
+}
+
 export function buildWeatherTools(options?: {
   readonly fetchImplementation?: typeof fetch;
   readonly regionalPreferences?: WeatherRegionalPreferencesInputV1;
@@ -1635,8 +1663,14 @@ export function buildWeatherTools(options?: {
         properties: {
           day: {
             description:
-              'Which day to focus on: "today", "tomorrow", or "day_after" (defaults to "today").',
-            enum: ["today", "tomorrow", "day_after"],
+              'Which day to focus on: "today", "tomorrow", "day_after", a weekday name such as "saturday" (the next one within 7 days), or "weekend" (defaults to "today"). The result also lists the rest of the week.',
+            enum: [
+              "today",
+              "tomorrow",
+              "day_after",
+              ...WEATHER_WEEKDAYS,
+              "weekend",
+            ],
             type: "string",
           },
           location: {
@@ -1694,8 +1728,6 @@ export function buildWeatherTools(options?: {
         typeof args["day"] === "string"
           ? args["day"].trim().toLowerCase()
           : "today";
-      const dayIndex =
-        dayArg === "tomorrow" ? 1 : dayArg === "day_after" ? 2 : 0;
       const periodArg =
         typeof args["period"] === "string" ? args["period"].trim() : undefined;
       const preferredCountryCode =
@@ -1899,7 +1931,7 @@ export function buildWeatherTools(options?: {
           "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code,wind_speed_10m_max",
         );
         forecastUrl.searchParams.set("timezone", "auto");
-        forecastUrl.searchParams.set("forecast_days", "3");
+        forecastUrl.searchParams.set("forecast_days", "7");
 
         const forecastRes = await fetchImpl(forecastUrl.toString(), {
           headers: { accept: "application/json" },
@@ -1949,6 +1981,20 @@ export function buildWeatherTools(options?: {
             .slice(0, 2)
             .join(", ");
 
+        const dayIndex = resolveWeatherDayIndexV1(
+          dayArg,
+          data.daily?.time?.[0],
+        );
+        if (
+          dayIndex > 2 &&
+          data.daily?.temperature_2m_max?.[dayIndex] == null
+        ) {
+          return {
+            classification: "public",
+            content: `No forecast is available for ${dayArg} yet.`,
+            status: "error",
+          };
+        }
         const dailyMin = Math.round(
           Number(
             data.daily?.temperature_2m_min?.[dayIndex] ??
@@ -2032,13 +2078,37 @@ export function buildWeatherTools(options?: {
           }
         }
         const bestWindow = computeBestWeatherWindow(daySlotsForWindow);
-        const dailyMaxRain =
-          typeof rawDailyMaxRain === "number" &&
-          Number.isFinite(rawDailyMaxRain)
+        // The hours people are up and about: rain at 3am is no reason to say
+        // "86%" above a dry-looking day.
+        const wakingFrom =
+          dayIndex === 0 && data.current?.time
+            ? Math.min(21, Number(data.current.time.slice(11, 13)) || 0)
+            : 7;
+        const wakingSlots = daySlotsForWindow.filter(
+          (slot) => slot.hour >= wakingFrom && slot.hour <= 21,
+        );
+        const wettest = wakingSlots.reduce<
+          (typeof wakingSlots)[number] | undefined
+        >(
+          (most, slot) => (!most || slot.rainPct > most.rainPct ? slot : most),
+          undefined,
+        );
+        const dailyMaxRain = wettest
+          ? wettest.rainPct
+          : typeof rawDailyMaxRain === "number" &&
+              Number.isFinite(rawDailyMaxRain)
             ? Math.max(0, Math.min(100, Math.round(rawDailyMaxRain)))
             : daySlotsForWindow.length > 0
               ? Math.max(...daySlotsForWindow.map((slot) => slot.rainPct))
               : 0;
+
+        // Say when, if the wettest hour is not among the hours shown.
+        const wettestTime =
+          wettest &&
+          wettest.rainPct >= LOW_RAIN_PROBABILITY_THRESHOLD_PCT &&
+          wettest.rainPct > Math.max(0, ...hourly.map((slot) => slot.rainPct))
+            ? ` around ${formatHourShort(`${String(wettest.hour).padStart(2, "0")}:00`)}`
+            : "";
 
         const formatNumericTempRange = (
           minVal: number,
@@ -2092,7 +2162,7 @@ export function buildWeatherTools(options?: {
           hourly,
           location: locationLabel || rawLocation,
           schemaVersion: 1,
-          summary: formatWeatherCardSummary(weatherDesc, dailyMaxRain),
+          summary: `${formatWeatherCardSummary(weatherDesc, dailyMaxRain)}${wettestTime}`,
           tempRangeC: formatNumericTempRange(dailyMin, dailyMax, "°C"),
           windSummary,
         };
@@ -2145,12 +2215,43 @@ export function buildWeatherTools(options?: {
             ? `Current: ${formatTempForUnits(currentTemp, effectiveUnits)} (feels like ${formatTempForUnits(currentFeelsLike, effectiveUnits)}), wind ${formatSpeedForUnits(currentWindKmh, effectiveUnits)}.`
             : `Daytime conditions: ${textWindSummary}.`;
 
+        const weekDates = data.daily?.time ?? [];
+        const weekLines =
+          weekDates.length > 3
+            ? weekDates.flatMap((date, index) => {
+                const min = data.daily?.temperature_2m_min?.[index];
+                const max = data.daily?.temperature_2m_max?.[index];
+                if (typeof min !== "number" || typeof max !== "number") {
+                  return [];
+                }
+                const sky = describeWmoWeatherCode(
+                  Number(data.daily?.weather_code?.[index] ?? 0),
+                );
+                const rain = Math.round(
+                  Number(
+                    data.daily?.precipitation_probability_max?.[index] ?? 0,
+                  ),
+                );
+                return [
+                  `- ${formatDateLabel(date, regionalPrefs?.dateFormat)}: ${formatFormattedTempRange(formatTempForUnits(Math.round(min), effectiveUnits), formatTempForUnits(Math.round(max), effectiveUnits))}, ${formatWeatherCardSummary(sky, rain)}`,
+                ];
+              })
+            : [];
+
         const content = [
           `Live weather for ${card.location} (${card.dateLabel}):`,
           conditionsLine,
           `Day range: ${textTempRange}, ${card.summary}.`,
           ...(hourlySummaryLine ? [`Hourly: ${hourlySummaryLine}.`] : []),
           ...(bestWindow ? [bestWindow] : []),
+          ...(weekLines.length > 0
+            ? [
+                dayArg === "weekend"
+                  ? "Day by day (cover each remaining day of this weekend):"
+                  : "Day by day (use only if asked):",
+                ...weekLines,
+              ]
+            : []),
           "",
           "Teyrin renders the visual Weather Forecast Card automatically from this block:",
           "```teyrin-weather",

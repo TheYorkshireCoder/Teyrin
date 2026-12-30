@@ -173,6 +173,8 @@ data class ComputerCloudStatusDto(
     val planId: String? = null,
     val planName: String? = null,
     val syncEnabled: Boolean = false,
+    /** The plan covers this phone, so it links without anyone being asked. */
+    val phonesLinkThemselves: Boolean = false,
 )
 
 @Serializable
@@ -218,11 +220,28 @@ data class ConnectionItemDto(
     val canRemove: Boolean = false,
     val canTest: Boolean = false,
     val setupNote: String? = null,
+    /** "on", "off", or "never" when it only works through the computer. */
+    val whenOff: String? = null,
+    val cloudConnectorId: String? = null,
+)
+
+/** Missing from a computer that is too old to offer it. */
+@Serializable
+data class ConnectionSharingDto(
+    val state: String = "unavailable",
+    val failed: List<String> = emptyList(),
 )
 
 @Serializable
 data class ConnectionsResponseDto(
     val connections: List<ConnectionItemDto> = emptyList(),
+    val sharing: ConnectionSharingDto? = null,
+)
+
+@Serializable
+data class ConnectionSharingRequestDto(
+    val enabled: Boolean,
+    val connectionId: String? = null,
 )
 
 @Serializable
@@ -1033,6 +1052,8 @@ data class CompanionUiState(
     val proactiveUnreadCount: Int = 0,
     val connections: List<ConnectionItemDto> = emptyList(),
     val isConnectionsLoading: Boolean = false,
+    val connectionSharing: ConnectionSharingDto? = null,
+    val connectionSharingBusy: Boolean = false,
     val busyConnectionId: String? = null,
     val missionControlCampaigns: List<MissionControlCampaignDto> = emptyList(),
     val missionControlResourcePressure: MissionControlResourcePressureDto? = null,
@@ -1086,7 +1107,7 @@ data class CompanionUiState(
     val issuedDesktopActivationExpiresAt: Long? = null,
     val issuedDeviceTransferCode: String? = null,
     val issuedDeviceTransferCodeExpiresAt: Long? = null,
-    val generatedRecoveryKeyToBackup: String? = null,
+    val shownRecoveryKey: String? = null,
     val freeStarterEnabled: Boolean = false,
     val hasCloudRecoveryKey: Boolean = false,
     val cloudSyncEnabled: Boolean = false,
@@ -1102,9 +1123,11 @@ data class CompanionUiState(
     val activeSendDestinationLabel: String = "",
     val pendingOfflineCodePrompt: PendingOfflineCodePrompt? = null,
     val pendingRouteSwitchPrompt: PendingRouteSwitchPrompt? = null,
-    val pendingKeySyncConsentFromImport: Boolean = false,
+    /** The computer's plan covers this phone, so nothing has to be asked. */
+    val computerPlanCoversPhone: Boolean = false,
     val approximateLocationPreview: String? = null,
     val cloudConnectors: List<CloudConnectorDto> = emptyList(),
+    val cloudConnectorsLoaded: Boolean = false,
     val pendingCloudApprovals: List<CloudConnectorApprovalDto> = emptyList(),
     val pendingExternalToolApprovals: List<PendingExternalToolApproval> = emptyList(),
     val externalToolApprovalBusy: Boolean = false,
@@ -1124,14 +1147,17 @@ data class CompanionUiState(
     val computerCloudBannerKey: String
         get() = "${activeComputerId.orEmpty()}:${computerCloudPlanId.orEmpty()}:$computerCloudSyncEnabled"
 
-    val shouldPromptComputerCloudImport: Boolean
+    /** The computer has a plan or synced chats that this phone does not have yet. */
+    val canLinkToComputerPlan: Boolean
         get() {
             if (isDemoMode || connectionState != ConnectionState.CONNECTED || cloudSyncBusy) return false
             val needsPlan = !computerCloudPlanName.isNullOrBlank() && cloudPlanName.isNullOrBlank()
             val needsSync = computerCloudSyncEnabled && !cloudSyncEnabled && !hasCloudRecoveryKey
-            if (!needsPlan && !needsSync) return false
-            return dismissedComputerCloudBannerKey != computerCloudBannerKey
+            return needsPlan || needsSync
         }
+
+    val shouldPromptComputerCloudImport: Boolean
+        get() = canLinkToComputerPlan && dismissedComputerCloudBannerKey != computerCloudBannerKey
 }
 
 data class ConversationSearchMatch(

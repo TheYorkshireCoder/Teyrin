@@ -154,6 +154,7 @@ export interface MainWorkspaceContentProps {
     forceNewConversation?: boolean,
     overrideChatMode?: ChatMode,
     workspaceOverride?: string,
+    replacesMessageId?: string,
   ) => Promise<void>;
   readonly handleSlashAction: (command: string) => void;
   readonly handleToggleAgentsSidebar: () => void;
@@ -505,8 +506,15 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
           onPasteImages={handlePasteImages}
           onPickFile={() => void handleAttachFile()}
           onReconciliationResolved={handleReconciliationResolved}
-          onRegenerate={(prompt, mode) =>
-            void handleSend(prompt, undefined, false, mode)
+          onRegenerate={(prompt, mode, messageId) =>
+            void handleSend(
+              prompt,
+              undefined,
+              false,
+              mode,
+              undefined,
+              messageId,
+            )
           }
           onRemoveFile={(id) => void handleRemoveFile(id)}
           onRemovePastedImage={(id) =>

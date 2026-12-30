@@ -161,13 +161,26 @@ function formatScopeDetails(
       title: `Will verify HEAD stays at ${approval.expectedHeadSha}`,
     });
   }
-  if (approval.payloadHash) {
-    items.push({
-      label: "Payload verified",
-      title: `SHA-256 ${approval.payloadHash.slice(0, 12)}…`,
-    });
-  }
   return items;
+}
+
+/**
+ * The details as rows, but only when the rows say exactly what the payload
+ * says. Anything else is shown as the payload itself, word for word.
+ */
+function payloadRows(
+  approval: PendingApprovalItem,
+): readonly { readonly label: string; readonly value: string }[] | undefined {
+  const { destination, fields, payloadText } = approval;
+  if (!fields?.length) return undefined;
+  const text = [
+    destination ?? approval.summary,
+    "",
+    ...fields.map(({ label, value }) =>
+      value.includes("\n") ? `${label}:\n${value}` : `${label}: ${value}`,
+    ),
+  ].join("\n");
+  return text.trim() === payloadText.trim() ? fields : undefined;
 }
 
 function effectBadgeLabel(effectClass: string): string {
@@ -200,6 +213,7 @@ export function ApprovalCard({ approval, onDecide }: ApprovalCardProps) {
     !approval.toolName.startsWith("browser.") &&
     !approval.toolName.startsWith("computer.");
   const scopeDetails = formatScopeDetails(approval);
+  const rows = payloadRows(approval);
 
   async function choose(
     decision: ApprovalDecisionKindView,
@@ -223,12 +237,6 @@ export function ApprovalCard({ approval, onDecide }: ApprovalCardProps) {
         <div>
           <h3 className="approval-card__title">{approval.title}</h3>
           <p className="approval-card__summary">{approval.summary}</p>
-        </div>
-        <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-          <span className="pill pill--warning">
-            {effectBadgeLabel(approval.effectClass)}
-          </span>
-          <span className="pill">{approval.toolName}</span>
         </div>
       </div>
 
@@ -254,13 +262,38 @@ export function ApprovalCard({ approval, onDecide }: ApprovalCardProps) {
         </div>
       )}
 
-      <pre
-        aria-label="Action details"
-        className="approval-card__payload"
-        tabIndex={0}
-      >
-        {approval.payloadText}
-      </pre>
+      {rows ? (
+        <dl
+          aria-label="Action details"
+          className="approval-card__payload approval-card__payload--rows"
+          tabIndex={0}
+        >
+          {rows.map(({ label, value }, index) => (
+            <div key={index}>
+              <dt>{label}</dt>
+              <dd
+                className={
+                  /^(?:code|git|shell|terminal|deploy|cloudflare)\./u.test(
+                    approval.toolName,
+                  )
+                    ? "approval-card__code"
+                    : undefined
+                }
+              >
+                {value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <pre
+          aria-label="Action details"
+          className="approval-card__payload"
+          tabIndex={0}
+        >
+          {approval.payloadText}
+        </pre>
+      )}
 
       <div className="approval-card__actions">
         <div className="approval-card__primary-group">
@@ -326,6 +359,20 @@ export function ApprovalCard({ approval, onDecide }: ApprovalCardProps) {
           </button>
         </div>
       </div>
+
+      <details className="approval-card__technical">
+        <summary>Technical details</summary>
+        <span className="pill">{effectBadgeLabel(approval.effectClass)}</span>
+        <span className="pill">{approval.toolName}</span>
+        {approval.payloadHash && (
+          <span
+            className="pill"
+            title={`SHA-256 ${approval.payloadHash.slice(0, 12)}…`}
+          >
+            Payload verified
+          </span>
+        )}
+      </details>
     </section>
   );
 }

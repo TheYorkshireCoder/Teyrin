@@ -11,7 +11,8 @@ import {
 } from "../utils/platform-shortcuts";
 import type { InteractiveArtifactPayload } from "../markdown/artifact-extract";
 import type { ActiveCodePaneState } from "../services/use-active-code-pane";
-import { chatStore } from "../store/chat-store";
+import { chatVersions } from "../services/chat-versions";
+import { chatStore, useChatStore } from "../store/chat-store";
 import type {
   OrchestrationSummaryViewV1,
   PendingApprovalItem,
@@ -27,6 +28,7 @@ import type {
   ModelOption,
   PastedImageItem,
 } from "../types/app";
+import { errorMessage } from "../types/app";
 import {
   AgentActivitySidebar,
   deriveAgentSidebarSnapshot,
@@ -73,6 +75,18 @@ const UNIFIED_STARTER_ACTIONS = [
       "Turn my notes and source files into a clear, sourced Word brief, spreadsheet or slide deck",
   },
   {
+    id: "read-document",
+    label: "Check a document",
+    prompt:
+      "Read the document I attach and tell me what matters, anything I should worry about, and what to do next",
+  },
+  {
+    id: "plan",
+    label: "Plan my week",
+    prompt:
+      "Help me plan my week. Ask me what is on and what matters most, then give me a simple day-by-day plan",
+  },
+  {
     id: "compare-quotes",
     label: "Compare three quotes",
     prompt:
@@ -91,6 +105,9 @@ const INCOGNITO_STARTER_PROMPTS = [
   "Explain a concept privately",
   "Think through a sensitive decision",
 ] as const;
+
+/** A browser nobody has used for this long is open, not being controlled. */
+const BROWSER_QUIET_MS = 20_000;
 
 interface BrowserControlStatusView {
   readonly active: boolean;
@@ -201,7 +218,12 @@ export interface ChatViewProps {
   ) => Promise<void> | void;
   readonly onConnectAi?: () => void;
   readonly onOpenModelsSettings?: () => void;
-  readonly onRegenerate: (prompt: string, chatMode?: ChatMode) => void;
+  /** Asks a question again in place of `messageId`, keeping both versions. */
+  readonly onRegenerate: (
+    prompt: string,
+    chatMode?: ChatMode,
+    messageId?: string,
+  ) => void;
   readonly onReconciliationResolved?: (
     messageId: string,
     workPackageId: string,
@@ -271,7 +293,7 @@ export function ChatView({
   conversationTitle,
   activeProjectId = null,
   activeProjectName,
-  messages,
+  messages: allMessages,
   isStreaming,
   currentApprovals,
   otherChatApprovals,
@@ -363,6 +385,13 @@ export function ChatView({
   openOfflineExampleToken = 0,
   onNewChat,
 }: ChatViewProps) {
+  const chosenTurn = useChatStore((state) =>
+    conversationId ? state.shownTurns[conversationId] : undefined,
+  );
+  const { messages, versions } = useMemo(
+    () => chatVersions(allMessages, chosenTurn),
+    [allMessages, chosenTurn],
+  );
   const [showOfflineExample, setShowOfflineExample] = useState(false);
   useEffect(() => {
     if (openOfflineExampleToken > 0) {
@@ -371,10 +400,12 @@ export function ChatView({
   }, [openOfflineExampleToken]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [browserStatus, setBrowserStatus] =
     useState<BrowserControlStatusView | null>(null);
+  const [browserBusy, setBrowserBusy] = useState(false);
   const [stoppingBrowser, setStoppingBrowser] = useState(false);
   const [previewArtifact, setPreviewArtifact] =
     useState<PreviewableArtifactV1 | null>(null);
@@ -858,11 +889,18 @@ export function ChatView({
         })
         .catch(() => undefined);
     }
+    let quiet: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = bridge.onStatus?.((next) => {
-      if (active) setBrowserStatus(next);
+      if (!active) return;
+      setBrowserStatus(next);
+      // Another chat may be the one using it, so go by what the browser does.
+      setBrowserBusy(next.active);
+      clearTimeout(quiet);
+      quiet = setTimeout(() => setBrowserBusy(false), BROWSER_QUIET_MS);
     });
     return () => {
       active = false;
+      clearTimeout(quiet);
       unsubscribe?.();
     };
   }, []);
@@ -975,6 +1013,52 @@ export function ChatView({
     }
   }, [contentSignature, isStreaming]);
 
+  // Sending always shows the new message, wherever the reader had got to.
+  const lastOwnMessageId = messages.findLast(
+    (message) => message.role === "user",
+  )?.id;
+  const seenOwnMessage = useRef({ conversationId, id: lastOwnMessageId });
+  useEffect(() => {
+    const seen = seenOwnMessage.current;
+    seenOwnMessage.current = { conversationId, id: lastOwnMessageId };
+    if (!lastOwnMessageId || seen.id === lastOwnMessageId) return;
+    autoScrollRef.current = true;
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    setShowJumpLatest(false);
+  }, [conversationId, lastOwnMessageId]);
+
+  // Pictures, diagrams and file previews arrive just after the words. Until
+  // the reader does something, stay with the end instead of leaving it below.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (
+      !el ||
+      isStreaming ||
+      !autoScrollRef.current ||
+      typeof ResizeObserver !== "function"
+    ) {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (!autoScrollRef.current) return;
+      el.scrollTop = el.scrollHeight;
+      setShowJumpLatest(false);
+    });
+    observer.observe(el.firstElementChild ?? el);
+    const stop = () => observer.disconnect();
+    const timer = window.setTimeout(stop, 6_000);
+    const signs = ["wheel", "pointerdown", "keydown", "touchstart"] as const;
+    for (const sign of signs) {
+      el.addEventListener(sign, stop, { once: true, passive: true });
+    }
+    return () => {
+      stop();
+      window.clearTimeout(timer);
+      for (const sign of signs) el.removeEventListener(sign, stop);
+    };
+  }, [conversationId, contentSignature, isStreaming]);
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !isStreaming) return;
@@ -1032,6 +1116,10 @@ export function ChatView({
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const nearBottom = distanceFromBottom < 64;
+    // Content growing below is not the reader leaving; only going up is.
+    const wentUp = el.scrollTop < lastScrollTopRef.current - 1;
+    lastScrollTopRef.current = el.scrollTop;
+    if (!nearBottom && !wentUp && autoScrollRef.current) return;
     autoScrollRef.current = nearBottom;
     setShowJumpLatest(!nearBottom && messages.length > 0);
   }
@@ -1055,6 +1143,17 @@ export function ChatView({
       : null;
   const scopedCodePane = activeCodeWorkspace ? codePane : undefined;
   const codeApi = window.teyrin?.code;
+  async function seePage(workspaceId: string, madePage: string) {
+    setFolderPickerError("");
+    try {
+      await codeApi?.seePage?.(workspaceId, madePage);
+      onOpenDrawer("browser", { title: "Browser" });
+    } catch (error) {
+      setFolderPickerError(
+        errorMessage(error, "Teyrin could not show that page. Try again."),
+      );
+    }
+  }
   const lastMessage = messages.at(-1);
   const detachedRunId =
     privacyMode === "standard" && !isStreaming && lastMessage?.streaming
@@ -1701,7 +1800,7 @@ export function ChatView({
           </div>
         )}
 
-        {browserStatus?.active && (
+        {browserStatus?.active && (isStreaming || browserBusy) && (
           <div
             aria-live="assertive"
             className="browser-control-banner"
@@ -2069,6 +2168,7 @@ export function ChatView({
                         .reverse()
                         .find((m) => m.role === "user")
                     : undefined;
+                const version = versions.get(previousUser?.id ?? message.id);
                 const messageMode: ChatMode | undefined =
                   message.chatMode ??
                   (message.orchestration ? "orchestrate" : undefined);
@@ -2088,6 +2188,15 @@ export function ChatView({
                     key={message.id}
                   >
                     <MessageItem
+                      version={
+                        version?.sameQuestion === (message.role !== "user")
+                          ? version
+                          : undefined
+                      }
+                      onShowVersion={(chosen) => {
+                        if (conversationId)
+                          chatStore.showTurn(conversationId, chosen);
+                      }}
                       chatMode={messageMode ?? suggestedChatMode}
                       conversationId={conversationId ?? undefined}
                       currencyDisplay={currencyDisplay}
@@ -2097,7 +2206,12 @@ export function ChatView({
                       onOpenMissionControl={onOpenMissionControl}
                       onRerunWithMode={
                         previousUser
-                          ? (mode) => onRegenerate(previousUser.content, mode)
+                          ? (mode) =>
+                              onRegenerate(
+                                previousUser.content,
+                                mode,
+                                previousUser.id,
+                              )
                           : undefined
                       }
                       onStopActiveRun={onStop}
@@ -2119,7 +2233,8 @@ export function ChatView({
                       }
                       onEditResend={
                         message.role === "user"
-                          ? (edited) => onSend(edited)
+                          ? (edited) =>
+                              onRegenerate(edited, undefined, message.id)
                           : undefined
                       }
                       onEnableConfidentialAndRetry={
@@ -2155,6 +2270,12 @@ export function ChatView({
                               })
                           : undefined
                       }
+                      onSeePage={
+                        activeCodeWorkspace && codeApi?.seePage
+                          ? (madePage) =>
+                              void seePage(activeCodeWorkspace.id, madePage)
+                          : undefined
+                      }
                       onOpenWorktreeDiff={({ text, truncated }) => {
                         if (
                           chatStore.getState().activeConversationId !==
@@ -2174,6 +2295,7 @@ export function ChatView({
                           ? () => void chooseCodingFolder()
                           : undefined
                       }
+                      onOpenConnections={onOpenConnections}
                       onOpenCodeReference={(filePath, line) => {
                         if (onOpenCodeReference) {
                           onOpenCodeReference(filePath, line);
@@ -2237,7 +2359,11 @@ export function ChatView({
                       onRegenerate={
                         previousUser
                           ? () =>
-                              onRegenerate(previousUser.content, messageMode)
+                              onRegenerate(
+                                previousUser.content,
+                                messageMode,
+                                previousUser.id,
+                              )
                           : undefined
                       }
                       onRetry={(runId) => onRetry(runId, messageMode)}
@@ -2310,10 +2436,16 @@ export function ChatView({
         </div>
 
         {showJumpLatest && (
-          <button className="jump-latest" onClick={jumpToLatest} type="button">
-            <Icon name="arrow-down" />
-            <span>Jump to latest</span>
-          </button>
+          <div className="jump-latest-anchor">
+            <button
+              className="jump-latest"
+              onClick={jumpToLatest}
+              type="button"
+            >
+              <Icon name="arrow-down" />
+              <span>Jump to latest</span>
+            </button>
+          </div>
         )}
 
         {!isEmptyChat && composerNode}

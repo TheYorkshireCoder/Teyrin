@@ -130,6 +130,8 @@ test("Unified Calm Home, starter actions, Context & Privacy Anchor Strip, and Ma
     "Build software",
     "Research a topic",
     "Create a file",
+    "Check a document",
+    "Plan my week",
     "Compare three quotes",
     "Open a project",
   ]) {

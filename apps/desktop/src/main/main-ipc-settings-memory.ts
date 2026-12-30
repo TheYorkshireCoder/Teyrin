@@ -11,6 +11,11 @@ import type {
 } from "./collab-host.js";
 import { configureTailscaleServe } from "./companion-tailscale.js";
 import { normaliseSafeExternalUrl } from "./context-menu.js";
+import { createMapTileStoreV1, parseMapTileRequestV1 } from "./map-tiles.js";
+import {
+  placesServiceAddressV1,
+  usePlacesServiceV1,
+} from "./places-service.js";
 import type { ProactiveHeartbeatConfigPatchV1 } from "./proactive-heartbeat.js";
 import {
   BUILT_IN_FOUNDER_PROVIDERS,
@@ -177,6 +182,18 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
       return { opened: true } as const;
     },
   );
+  usePlacesServiceV1(placesServiceAddressV1(process.env));
+  const mapTiles = createMapTileStoreV1({
+    directory: join(app.getPath("userData"), "map-tiles"),
+  });
+  secureHandle("teyrin:map:tile", "workspace.read", (value: unknown) => {
+    const request = parseMapTileRequestV1(value);
+    return request ? mapTiles.picture(request) : null;
+  });
+  secureHandle("teyrin:map:shapes", "workspace.read", (value: unknown) => {
+    const request = parseMapTileRequestV1(value);
+    return request ? mapTiles.shapes(request) : null;
+  });
   secureHandle("teyrin:workspace:get-catalogue", "workspace.read", () =>
     requireWorkspaceRuntime().safeCatalogue(),
   );

@@ -198,3 +198,32 @@ test("Memory Step 1 (M1 & M5): open-ended mood, council, and medical phrases nev
     /^user\.context\.note\./u,
   );
 });
+
+test("keeps what someone says about their business and how they like answers, in plain words", () => {
+  const facts = (prompt: string) =>
+    extractExplicitUserMemories(prompt).map((item) => item.naturalLanguage);
+  assert.deepEqual(
+    facts(
+      "My name's Sam, I run a small bakery in Hexham and I like short answers",
+    ),
+    [
+      "Your name is Sam.",
+      "You run a small bakery in Hexham.",
+      "You prefer short answers.",
+    ],
+  );
+  assert.deepEqual(facts("Hi, I run a bakery and need a flyer"), [
+    "You run a bakery.",
+  ]);
+  assert.deepEqual(facts("I'm responsible for three sites in Leeds"), [
+    "You are responsible for three sites in Leeds.",
+  ]);
+  for (const passing of [
+    "I run every morning",
+    "I run python 3.12 on my mac",
+    "I run a test and it fails",
+    "I like answers",
+  ]) {
+    assert.deepEqual(facts(passing), []);
+  }
+});

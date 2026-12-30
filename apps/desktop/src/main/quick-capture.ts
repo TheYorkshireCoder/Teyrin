@@ -25,6 +25,15 @@ export function defaultQuickCaptureShortcut(
     : DEFAULT_QUICK_CAPTURE_SHORTCUT;
 }
 
+/**
+ * Other assistants also claim the usual shortcut. Tried in order when it is
+ * taken and the owner has never chosen one, so nobody starts with a warning.
+ */
+export const QUICK_CAPTURE_FALLBACK_SHORTCUTS = [
+  "Alt+Shift+Space",
+  "Ctrl+Alt+Space",
+] as const;
+
 export function defaultBrowserStopHotkeyLabel(
   platform: NodeJS.Platform = process.platform,
 ): string {
@@ -408,6 +417,7 @@ export class QuickCaptureManager {
   #config: QuickCaptureConfigV1;
   #registeredShortcut?: string;
   #conflict = false;
+  #hasSavedConfig = false;
   #lastError?: string;
   #window: QuickCaptureWindowLikeV1 | null = null;
 
@@ -454,6 +464,17 @@ export class QuickCaptureManager {
    * if enabled. Never throws on registration conflicts.
    */
   public start(): QuickCaptureStatusV1 {
+    const first = this.#syncShortcutRegistration();
+    if (!first.conflict || this.#hasSavedConfig) return first;
+    const usual = this.#config;
+    for (const fallback of QUICK_CAPTURE_FALLBACK_SHORTCUTS) {
+      const { normalized } = validateQuickCaptureShortcut(fallback);
+      if (!normalized) continue;
+      this.#config = { ...usual, shortcut: normalized };
+      const next = this.#syncShortcutRegistration();
+      if (!next.conflict) return next;
+    }
+    this.#config = usual;
     return this.#syncShortcutRegistration();
   }
 
@@ -637,6 +658,7 @@ export class QuickCaptureManager {
         return defaults;
       }
       const record = parsed as Record<string, unknown>;
+      this.#hasSavedConfig = true;
       const enabled =
         typeof record["enabled"] === "boolean" ? record["enabled"] : true;
       const rawShortcut =

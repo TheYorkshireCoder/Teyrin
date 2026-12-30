@@ -1,3 +1,6 @@
+import type { CompanionComputerCloudStatusV1 } from "@teyrin/companion-protocol" with {
+  "resolution-mode": "import",
+};
 import { app, safeStorage } from "electron";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -13,6 +16,7 @@ import {
   validateCloudBriefingSaveInput,
 } from "./cloud-briefings-client.js";
 import {
+  CloudConnectorNotFoundError,
   isGoogleCloudConnectorsEnabled,
   isValidCloudConnectorProviderKind,
   listPromotedCloudConnectors,
@@ -23,6 +27,7 @@ import {
   type CloudConnectorProviderKindV1,
 } from "./connected-services.js";
 import { registerDesktopCloudTokenAuthorityProvider } from "./cloud-connector-token-vault.js";
+import { startPlanV1, type StartPlanOptionsV1 } from "./cloud-plan.js";
 import {
   CloudSyncRuntime,
   readSyncChannel,
@@ -31,6 +36,13 @@ import {
   type CloudSyncProjectRecordV1,
   type CloudSyncSkillRecordV1,
 } from "./cloud-sync-runtime.js";
+import {
+  connectedDeveloperProvidersV1,
+  ConnectionSharingV1,
+  shareableConnectionsV1,
+  type ShareableConnectionV1,
+} from "./connection-sharing.js";
+import { getConnectorDirectory } from "./connector-directory.js";
 import type { MainIpcContext } from "./main-context.js";
 import { openSubscription } from "./main-ipc-subscription.js";
 
@@ -39,85 +51,91 @@ const AUTO_SYNC_INTERVAL_MS = 3 * 60_000;
 
 let sharedCloudSyncLoading: Promise<CloudSyncRuntime> | undefined;
 let sharedCloudSyncNotify: (() => void) | undefined;
+let sharedConnectionSharing: ConnectionSharingV1 | undefined;
+
+/** Which connections the phone may use while this computer is off. */
+export function getConnectionSharing(): ConnectionSharingV1 | undefined {
+  return sharedConnectionSharing;
+}
+
+/**
+ * Brings the phone's connections up to date after a change here, without
+ * keeping anyone waiting on a slow network.
+ */
+export async function catchUpConnectionSharing(): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    sharedConnectionSharing?.catchUp().catch(() => undefined),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 2_500);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
+/** Something was disconnected here, so its copy in Teyrin Cloud goes too. */
+export async function dropCloudCopy(id: string): Promise<void> {
+  await sharedConnectionSharing?.disconnected(id).catch(() => undefined);
+}
 
 /** Returns the active Cloud Sync runtime once IPC has registered it. */
 export function getCloudSyncRuntime(): Promise<CloudSyncRuntime> | undefined {
   return sharedCloudSyncLoading;
 }
 
-/**
- * Publishes the non-sensitive computer plan/sync summary to both the Desktop
- * renderer and any connected mobile companion devices.
- */
+/** The plan and sync summary that the phone and this window show. */
+export async function readComputerCloudStatus(): Promise<CompanionComputerCloudStatusV1> {
+  try {
+    const paid = await (await openSubscription()).paidLicence();
+    const runtime = await sharedCloudSyncLoading;
+    const syncEnabled = (await runtime?.isCloudSyncEnabled()) ?? false;
+    return {
+      hasPaidPlan: Boolean(paid),
+      ...(paid ? { planId: paid.planId, planName: paid.planName } : {}),
+      ...(paid && syncEnabled && (await runtime?.hasAgreedToPlan())
+        ? { phonesLinkThemselves: true }
+        : {}),
+      syncEnabled,
+    };
+  } catch {
+    return { hasPaidPlan: false, syncEnabled: false };
+  }
+}
+
+/** Tells this window and any connected phone that the plan or sync changed. */
 export async function publishComputerCloudStatus(
-  getCompanionServer?: () =>
-    | {
-        publishCloudStatusChanged?(status: {
-          readonly hasPaidPlan: boolean;
-          readonly planId?: string;
-          readonly planName?: string;
-          readonly syncEnabled: boolean;
-        }): void;
-      }
-    | undefined,
-  getPrimaryWindow?: () =>
-    | {
-        isDestroyed(): boolean;
-        webContents: {
-          isDestroyed(): boolean;
-          send(channel: string, payload: unknown): void;
-        };
-      }
-    | undefined,
+  getCompanionServer: MainIpcContext["getCompanionServer"],
+  getPrimaryWindow: MainIpcContext["getPrimaryWindow"],
 ): Promise<void> {
   try {
-    const win = getPrimaryWindow?.();
+    const win = getPrimaryWindow();
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
       win.webContents.send("teyrin:cloud-sync:updated", {
         updatedAt: new Date().toISOString(),
       });
     }
-    const server = getCompanionServer?.();
-    if (server?.publishCloudStatusChanged) {
-      const paid = await (
-        await openSubscription()
-      )
-        .paidLicence()
-        .catch(() => undefined);
-      const syncEnabled = sharedCloudSyncLoading
-        ? await (
-            await sharedCloudSyncLoading
-          )
-            .isCloudSyncEnabled()
-            .catch(() => false)
-        : false;
-      server.publishCloudStatusChanged({
-        hasPaidPlan: Boolean(paid),
-        ...(paid ? { planId: paid.planId, planName: paid.planName } : {}),
-        syncEnabled,
-      });
-    }
+    getCompanionServer()?.publishCloudStatusChanged(
+      await readComputerCloudStatus(),
+    );
   } catch {
     // Non-fatal notification.
   }
 }
 
 /**
- * Automatically enables Cloud Sync on first paid activation when safe to do so
- * (never overrides manual disable, existing shared vault, or another active device).
+ * Starts everything the plan covers, so there is nothing to set up after
+ * subscribing. Safe to call again: it only does what is still to be done.
  */
-export async function autoEnableCloudSyncOnFirstSubscription(): Promise<boolean> {
-  const loading = sharedCloudSyncLoading;
-  if (!loading) return false;
+export async function startCloudPlan(
+  options: StartPlanOptionsV1 = {},
+): Promise<void> {
+  if (!sharedCloudSyncLoading) return;
   try {
-    const result = await (await loading).autoSetupOnFirstSubscription();
-    if (result.autoEnabled) {
-      sharedCloudSyncNotify?.();
-    }
-    return result.autoEnabled;
-  } catch {
-    return false;
+    await startPlanV1(await sharedCloudSyncLoading, options);
+  } finally {
+    sharedCloudSyncNotify?.();
   }
+  void sharedConnectionSharing?.catchUp().catch(() => undefined);
 }
 
 /**
@@ -381,6 +399,8 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
     const runBackgroundSync = () =>
       void loading
         .then((runtime) => runtime.syncIfEnabled())
+        .catch(() => undefined)
+        .then(() => sharedConnectionSharing?.catchUp())
         .catch(() => undefined);
     setTimeout(runBackgroundSync, AUTO_SYNC_STARTUP_DELAY_MS).unref();
     setInterval(runBackgroundSync, AUTO_SYNC_INTERVAL_MS).unref();
@@ -411,6 +431,18 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
       );
       emitCloudStatusChanged();
       return result;
+    },
+  );
+
+  // For people who subscribed before the plan covered this. New subscribers
+  // are never asked.
+  secureHandle(
+    "teyrin:cloud-sync:accept-plan-extras",
+    "workspace.configure",
+    async (accepted: unknown) => {
+      if (accepted === true) await startCloudPlan({ everything: true });
+      else await (await loading).declinePlanExtras();
+      return (await loading).status();
     },
   );
 
@@ -518,7 +550,7 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
         typeof (raw as Record<string, unknown>)["enabled"] === "boolean"
           ? ((raw as Record<string, unknown>)["enabled"] as boolean)
           : false;
-      if (enabled) {
+      if (enabled && !(await (await loading).hasAgreedToPlan())) {
         await requireNativeConfirmation(
           "Turn on Encrypted API Key Sync",
           "Your AI model provider API keys (such as OpenAI, Anthropic, Mistral, DeepSeek, Google Gemini and OpenRouter) will be encrypted on this computer using a separate vault key derived from your Sync Recovery Key before upload, so your other computers and linked phone can use the same models without re-typing keys.\n\nTeyrin servers never see your keys, backups never store them, and local CLI logins, OAuth sessions and shell permissions are never synced. If you ever lose a device, revoke it in Settings and rotate synced API keys at your provider.",
@@ -675,15 +707,28 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
       const cloudSyncEnabled = await runtime.isCloudSyncEnabled();
       try {
         const ownerId = await runtime.getCloudOwnerId();
-        const connectors = await listPromotedCloudConnectors({
-          licenceToken: paid.token,
-          ownerId,
-          serviceUrl: channel.serviceUrl,
-        });
-        await runtime
-          .reconcilePromotedCloudConnectors(connectors)
-          .catch(() => undefined);
+        const list = () =>
+          listPromotedCloudConnectors({
+            licenceToken: paid.token,
+            ownerId,
+            serviceUrl: channel.serviceUrl,
+          });
+        let connectors = await list();
+        await sharing.removedElsewhere(
+          await runtime
+            .reconcilePromotedCloudConnectors(connectors, ownerId)
+            .catch(() => []),
+        );
+        const { all: sharesAll } = await runtime.readConnectionSharing();
+        const isShared = new Set(connectors.map((item) => item.connectorId));
+        const before = isShared.size;
+        if (sharesAll) {
+          await catchUpConnectionSharing();
+          const after = await runtime.listPersistedPromotedCloudConnectors();
+          if (after.length !== before) connectors = await list();
+        }
         return {
+          sharesAll,
           available: true,
           cloudSyncEnabled,
           connectors,
@@ -706,168 +751,292 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
     },
   );
 
-  secureHandle(
-    "teyrin:cloud-sync:promote-connector",
-    "workspace.configure",
-    async (raw) => {
-      if (!channel) {
-        throw new Error("Teyrin Cloud is not configured in this build.");
-      }
-      const paid = await (await openSubscription()).paidLicence();
-      if (!paid) {
-        throw new Error(
-          "Using connectors on your phone when this computer is off requires a Cloud Sync, Plus, or Pro plan.",
-        );
-      }
-      const runtime = await loading;
-      if (!(await runtime.isCloudSyncEnabled())) {
-        throw new Error(
-          "Turn on Cloud Sync first so your phone shares your encrypted key.",
-        );
-      }
-      const input =
-        raw && typeof raw === "object" && !Array.isArray(raw)
-          ? (raw as Record<string, unknown>)
-          : {};
-      const explicitOptIn = input["explicitOptIn"] === true;
-      if (!explicitOptIn) {
-        throw new Error(
-          "Explicit opt-in is required before promoting a connector to Teyrin Cloud.",
-        );
-      }
-      const rawConnectorId =
-        typeof input["connectorId"] === "string" ? input["connectorId"] : "";
-      const rawProviderKind = input["providerKind"];
-      if (!isValidCloudConnectorProviderKind(rawProviderKind)) {
-        throw new TypeError("Unsupported cloud connector provider kind.");
-      }
-      const connectorId = normalizeCloudConnectorId(rawConnectorId);
-      const googleCloudConnectorsEnabled = isGoogleCloudConnectorsEnabled();
-      if (
-        rawProviderKind === "google_workspace" &&
-        !googleCloudConnectorsEnabled
-      ) {
-        throw new Error(
-          "Google Workspace stays desktop-only until Google Cloud (CASA) verification is enabled.",
-        );
-      }
-      const requestedDisplayName =
-        typeof input["displayName"] === "string" && input["displayName"].trim()
-          ? input["displayName"].trim().slice(0, 80)
-          : connectorId;
-      const mcpServerId =
-        typeof input["mcpServerId"] === "string" && input["mcpServerId"].trim()
-          ? input["mcpServerId"].trim()
-          : undefined;
-
-      await requireNativeConfirmation(
-        `Allow ${requestedDisplayName} on your phone when this computer is off?`,
-        `Teyrin will store an encrypted copy of your ${requestedDisplayName} connection credentials in Teyrin Cloud so your phone can use it via Teyrin Cloud when this computer is off.\n\nRead-only checks run in Teyrin Cloud; sending messages, making changes, deletions, and payments still require your explicit approval. Turn this switch off at any time to immediately wipe the cloud copy without affecting this computer.`,
+  const requirePaidChannel = async () => {
+    if (!channel) {
+      throw new Error("Teyrin Cloud is not configured in this build.");
+    }
+    const paid = await (await openSubscription()).paidLicence();
+    if (!paid) {
+      throw new Error(
+        "Using connectors on your phone when this computer is off requires a Cloud Sync, Plus, or Pro plan.",
       );
+    }
+    return { channel, paid };
+  };
 
-      let providerKind: CloudConnectorProviderKindV1 = rawProviderKind;
-      let displayName: string;
-      let endpointUrl: string | undefined;
-      let oauthBundle: CloudConnectorOAuthBundleV1 | undefined;
-      let resolvedMcpServerId: string | undefined = mcpServerId;
-      let secret: string | undefined;
+  const shareConnection = async (connection: ShareableConnectionV1) => {
+    const { channel, paid } = await requirePaidChannel();
+    const runtime = await loading;
+    const { connectorId, mcpServerId } = connection;
+    let providerKind: CloudConnectorProviderKindV1 = connection.providerKind;
+    let displayName: string;
+    let endpointUrl: string | undefined;
+    let oauthBundle: CloudConnectorOAuthBundleV1 | undefined;
+    let resolvedMcpServerId: string | undefined = mcpServerId;
+    let secret: string | undefined;
 
-      if (rawProviderKind === "microsoft_365") {
-        const exported =
-          await getMicrosoftRuntime()?.exportCloudConnectorCredential();
-        if (!exported) {
-          throw new Error(
-            "Connect Microsoft 365 on this computer first before enabling phone cloud access.",
-          );
-        }
-        displayName = exported.displayName;
-        oauthBundle = exported.oauthBundle;
-      } else if (rawProviderKind === "github") {
-        const exported =
-          await getDeveloperRuntime()?.exportCloudConnectorCredential("github");
-        if (!exported) {
-          throw new Error(
-            "Connect GitHub on this computer first before enabling phone cloud access.",
-          );
-        }
-        displayName = exported.displayName;
-        oauthBundle = exported.oauthBundle;
-      } else if (rawProviderKind === "notion") {
-        const nativeExported =
-          await getDeveloperRuntime()?.exportCloudConnectorCredential("notion");
-        if (nativeExported) {
-          displayName = nativeExported.displayName;
-          oauthBundle = nativeExported.oauthBundle;
-        } else {
-          const mcpExported =
-            await getFounderRuntime()?.exportMcpCloudConnectorCredential(
-              mcpServerId ?? "notion",
-            );
-          if (!mcpExported) {
-            throw new Error(
-              "Connect Notion on this computer first before enabling phone cloud access.",
-            );
-          }
-          providerKind = "remote_mcp";
-          displayName = mcpExported.displayName;
-          endpointUrl = mcpExported.endpointUrl;
-          oauthBundle = mcpExported.oauthBundle;
-          resolvedMcpServerId = mcpExported.serverId;
-          secret = mcpExported.secret;
-        }
-      } else if (
-        rawProviderKind === "linear" ||
-        rawProviderKind === "stripe" ||
-        rawProviderKind === "remote_mcp"
-      ) {
+    if (connection.providerKind === "microsoft_365") {
+      const exported =
+        await getMicrosoftRuntime()?.exportCloudConnectorCredential();
+      if (!exported) {
+        throw new Error(
+          "Connect Microsoft 365 on this computer first before enabling phone cloud access.",
+        );
+      }
+      displayName = exported.displayName;
+      oauthBundle = exported.oauthBundle;
+    } else if (connection.providerKind === "github") {
+      const exported =
+        await getDeveloperRuntime()?.exportCloudConnectorCredential("github");
+      if (!exported) {
+        throw new Error(
+          "Connect GitHub on this computer first before enabling phone cloud access.",
+        );
+      }
+      displayName = exported.displayName;
+      oauthBundle = exported.oauthBundle;
+    } else if (connection.providerKind === "notion") {
+      const nativeExported =
+        await getDeveloperRuntime()?.exportCloudConnectorCredential("notion");
+      if (nativeExported) {
+        displayName = nativeExported.displayName;
+        oauthBundle = nativeExported.oauthBundle;
+      } else {
         const mcpExported =
           await getFounderRuntime()?.exportMcpCloudConnectorCredential(
-            mcpServerId ?? connectorId,
+            mcpServerId ?? "notion",
           );
         if (!mcpExported) {
           throw new Error(
-            `Connect ${requestedDisplayName} as a remote HTTPS connector on this computer first before enabling phone cloud access.`,
+            "Connect Notion on this computer first before enabling phone cloud access.",
           );
         }
-        // Hosted MCP OAuth/header connectors execute via their public HTTPS MCP endpoint.
         providerKind = "remote_mcp";
         displayName = mcpExported.displayName;
         endpointUrl = mcpExported.endpointUrl;
         oauthBundle = mcpExported.oauthBundle;
         resolvedMcpServerId = mcpExported.serverId;
         secret = mcpExported.secret;
-      } else {
+      }
+    } else if (
+      connection.providerKind === "linear" ||
+      connection.providerKind === "stripe" ||
+      connection.providerKind === "remote_mcp"
+    ) {
+      const mcpExported =
+        await getFounderRuntime()?.exportMcpCloudConnectorCredential(
+          mcpServerId ?? connectorId,
+        );
+      if (!mcpExported) {
         throw new Error(
-          "Google Workspace desktop-to-cloud promotion is not enabled in this build.",
+          `Connect ${connection.name} as a remote HTTPS connector on this computer first before enabling phone cloud access.`,
         );
       }
-
-      const ownerId = await runtime.getCloudOwnerId();
-      const promoted = await promoteConnectorToCloud({
-        connectorId,
-        displayName,
-        ...(endpointUrl ? { endpointUrl } : {}),
-        explicitOptIn: true,
-        googleCloudConnectorsEnabled,
-        licenceToken: paid.token,
-        ...(oauthBundle ? { oauthBundle } : {}),
-        ownerId,
-        providerKind,
-        ...(secret ? { secret } : {}),
-        serviceUrl: channel.serviceUrl,
-      });
-      const usesCloudTokenVault = Boolean(
-        oauthBundle &&
-        (oauthBundle.refreshToken || oauthBundle.expiresAt !== undefined),
+      // Hosted MCP OAuth/header connectors execute via their public HTTPS MCP endpoint.
+      providerKind = "remote_mcp";
+      displayName = mcpExported.displayName;
+      endpointUrl = mcpExported.endpointUrl;
+      oauthBundle = mcpExported.oauthBundle;
+      resolvedMcpServerId = mcpExported.serverId;
+      secret = mcpExported.secret;
+    } else {
+      throw new Error(
+        "Google Workspace desktop-to-cloud promotion is not enabled in this build.",
       );
-      await runtime.recordPromotedCloudConnector({
-        connectorId: promoted.connector.connectorId,
-        ...(resolvedMcpServerId ? { mcpServerId: resolvedMcpServerId } : {}),
-        providerKind: promoted.connector.providerKind,
-        updatedAt: promoted.connector.updatedAt,
-        usesCloudTokenVault,
+    }
+
+    const ownerId = await runtime.getCloudOwnerId();
+    const promoted = await promoteConnectorToCloud({
+      connectorId,
+      displayName,
+      ...(endpointUrl ? { endpointUrl } : {}),
+      explicitOptIn: true,
+      licenceToken: paid.token,
+      ...(oauthBundle ? { oauthBundle } : {}),
+      ownerId,
+      providerKind,
+      ...(secret ? { secret } : {}),
+      serviceUrl: channel.serviceUrl,
+    });
+    const usesCloudTokenVault = Boolean(
+      oauthBundle &&
+      (oauthBundle.refreshToken || oauthBundle.expiresAt !== undefined),
+    );
+    await runtime.recordPromotedCloudConnector({
+      connectorId: promoted.connector.connectorId,
+      ...(resolvedMcpServerId ? { mcpServerId: resolvedMcpServerId } : {}),
+      providerKind: promoted.connector.providerKind,
+      updatedAt: promoted.connector.updatedAt,
+      ownerId,
+      usesCloudTokenVault,
+    });
+    return promoted.connector;
+  };
+
+  /** Keeps the sign-in on this computer, unless it is being disconnected. */
+  const removeCloudCopy = async (connectorId: string, keepSignIn: boolean) => {
+    if (!channel) {
+      throw new Error("Teyrin Cloud is not configured in this build.");
+    }
+    const deletionLic =
+      (await (await openSubscription()).paidLicence()) ??
+      (await (await openSubscription()).anyLicenceForDeletion());
+    if (!deletionLic) {
+      throw new Error(
+        "No subscription licence was found on this computer to remove cloud connector credentials.",
+      );
+    }
+    const runtime = await loading;
+    const existingBinding =
+      await runtime.getPromotedCloudConnector(connectorId);
+    const ownerId = await runtime.getCloudOwnerId();
+
+    // Smaller Point #1 — Two-phase safe `/demote` handback:
+    // 1) POST /demote { commitAfterSave: true } returns any rotated OAuth
+    //    bundle + commitToken WITHOUT deleting the cloud copy yet.
+    // 2) Save into Desktop OS safeStorage and verify `saved === true`.
+    // 3) ONLY AFTER verified local save does `revokeCloudConnector` call
+    //    POST /demote-confirm { commitToken } to wipe the cloud copy!
+    await revokeCloudConnector({
+      connectorId,
+      licenceToken: deletionLic.token,
+      ownerId,
+      saveHandedBackOAuthBundle: async (oauthBundle) => {
+        if (!keepSignIn) return true;
+        if (
+          connectorId === "microsoft_365" ||
+          existingBinding?.providerKind === "microsoft_365"
+        ) {
+          const msRuntime = getMicrosoftRuntime();
+          if (!msRuntime) return false;
+          return (
+            (await msRuntime.importHandedBackOAuthBundle(oauthBundle)) === true
+          );
+        }
+        if (
+          connectorId === "github" ||
+          existingBinding?.providerKind === "github"
+        ) {
+          const devRuntime = getDeveloperRuntime();
+          if (!devRuntime) return false;
+          return (
+            (await devRuntime.importHandedBackGitHubOAuthBundle(
+              oauthBundle,
+            )) === true
+          );
+        }
+        const founderRuntime = getFounderRuntime();
+        if (!founderRuntime) return false;
+        return (
+          (await founderRuntime.importMcpHandedBackOAuthBundle(
+            existingBinding?.mcpServerId ?? connectorId,
+            oauthBundle,
+          )) === true
+        );
+      },
+      serviceUrl: channel.serviceUrl,
+    }).catch((error: unknown) => {
+      // Already removed, from the phone for example. That is what was asked.
+      const isAlreadyGone =
+        error instanceof CloudConnectorNotFoundError &&
+        existingBinding?.ownerId === ownerId;
+      if (!isAlreadyGone) throw error;
+    });
+
+    await runtime.removePromotedCloudConnector(connectorId);
+  };
+
+  const sharing = new ConnectionSharingV1({
+    agreed: async () => (await loading).hasAgreedToPlan(),
+    availability: async () => {
+      if (!channel) return "unavailable";
+      if (!(await (await openSubscription()).paidLicence())) {
+        return "needs_plan";
+      }
+      return (await (await loading).isCloudSyncEnabled())
+        ? "ready"
+        : "needs_sync";
+    },
+    confirm: requireNativeConfirmation,
+    deleteCopy: (connectorId) => removeCloudCopy(connectorId, false),
+    listConnected: async () => {
+      const developer = getDeveloperRuntime();
+      const providers = developer
+        ? connectedDeveloperProvidersV1(developer)
+        : new Set<string>();
+      const [microsoft, mcpServers] = await Promise.all([
+        getMicrosoftRuntime()?.getState(),
+        getFounderRuntime()?.listMcpServers(),
+      ]);
+      return shareableConnectionsV1({
+        directory: getConnectorDirectory(),
+        github: providers.has("github"),
+        mcpServers: mcpServers ?? [],
+        microsoft: Boolean(microsoft?.connections.length),
+        notion: providers.has("notion"),
       });
-      return promoted;
+    },
+    listPaused: async () =>
+      ((await getFounderRuntime()?.listMcpServers()) ?? [])
+        .filter((server) => !server.enabled)
+        .map((server) => server.id),
+    listShared: async () =>
+      (await loading).listPersistedPromotedCloudConnectors(),
+    readChoice: async () => (await loading).readConnectionSharing(),
+    saveChoice: async (choice) => (await loading).saveConnectionSharing(choice),
+    share: shareConnection,
+    stopSharing: (connectorId) => removeCloudCopy(connectorId, true),
+  });
+  sharedConnectionSharing = sharing;
+
+  const readConnectorId = (raw: unknown): string => {
+    const connectorId =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)["connectorId"]
+        : undefined;
+    return normalizeCloudConnectorId(
+      typeof connectorId === "string" ? connectorId : "",
+    );
+  };
+
+  secureHandle(
+    "teyrin:cloud-sync:share-all-connections",
+    "workspace.configure",
+    async (enabled: unknown) => {
+      if (typeof enabled !== "boolean") {
+        throw new TypeError("Choose on or off.");
+      }
+      return { failed: await sharing.setAll(enabled) };
+    },
+  );
+
+  secureHandle(
+    "teyrin:cloud-sync:promote-connector",
+    "workspace.configure",
+    async (raw) => {
+      await requirePaidChannel();
+      const input =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : {};
+      if (input["explicitOptIn"] !== true) {
+        throw new Error(
+          "Explicit opt-in is required before promoting a connector to Teyrin Cloud.",
+        );
+      }
+      if (!isValidCloudConnectorProviderKind(input["providerKind"])) {
+        throw new TypeError("Unsupported cloud connector provider kind.");
+      }
+      if (input["providerKind"] === "google_workspace") {
+        throw new Error(
+          "Google Workspace stays desktop-only until Google Cloud (CASA) verification is enabled.",
+        );
+      }
+      return {
+        connector: await sharing.setOne(readConnectorId(raw), true),
+        ok: true as const,
+        promoted: true as const,
+      };
     },
   );
 
@@ -875,84 +1044,14 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
     "teyrin:cloud-sync:revoke-cloud-connector",
     "workspace.configure",
     async (raw) => {
-      if (!channel) {
-        throw new Error("Teyrin Cloud is not configured in this build.");
-      }
-      const paid = await (await openSubscription()).paidLicence();
-      const deletionLic =
-        paid ?? (await (await openSubscription()).anyLicenceForDeletion());
-      if (!deletionLic) {
-        throw new Error(
-          "No subscription licence was found on this computer to remove cloud connector credentials.",
-        );
-      }
-      const rawConnectorId =
-        raw &&
-        typeof raw === "object" &&
-        !Array.isArray(raw) &&
-        typeof (raw as Record<string, unknown>)["connectorId"] === "string"
-          ? ((raw as Record<string, unknown>)["connectorId"] as string)
-          : "";
-      const connectorId = normalizeCloudConnectorId(rawConnectorId);
-      const runtime = await loading;
-      const existingBinding =
-        await runtime.getPromotedCloudConnector(connectorId);
-      const ownerId = await runtime.getCloudOwnerId();
-
-      // Smaller Point #1 — Two-phase safe `/demote` handback:
-      // 1) POST /demote { commitAfterSave: true } returns any rotated OAuth
-      //    bundle + commitToken WITHOUT deleting the cloud copy yet.
-      // 2) Save into Desktop OS safeStorage and verify `saved === true`.
-      // 3) ONLY AFTER verified local save does `revokeCloudConnector` call
-      //    POST /demote-confirm { commitToken } to wipe the cloud copy!
-      const revoked = await revokeCloudConnector({
-        connectorId,
-        licenceToken: deletionLic.token,
-        ownerId,
-        saveHandedBackOAuthBundle: async (oauthBundle) => {
-          if (
-            connectorId === "microsoft_365" ||
-            existingBinding?.providerKind === "microsoft_365"
-          ) {
-            const msRuntime = getMicrosoftRuntime();
-            if (!msRuntime) return false;
-            return (
-              (await msRuntime.importHandedBackOAuthBundle(oauthBundle)) ===
-              true
-            );
-          }
-          if (
-            connectorId === "github" ||
-            existingBinding?.providerKind === "github"
-          ) {
-            const devRuntime = getDeveloperRuntime();
-            if (!devRuntime) return false;
-            return (
-              (await devRuntime.importHandedBackGitHubOAuthBundle(
-                oauthBundle,
-              )) === true
-            );
-          }
-          const founderRuntime = getFounderRuntime();
-          if (!founderRuntime) return false;
-          return (
-            (await founderRuntime.importMcpHandedBackOAuthBundle(
-              existingBinding?.mcpServerId ?? connectorId,
-              oauthBundle,
-            )) === true
-          );
-        },
-        serviceUrl: channel.serviceUrl,
-      });
-
-      await runtime.removePromotedCloudConnector(connectorId);
-
+      const connectorId = readConnectorId(raw);
+      const known = (await sharing.view()).connections.some(
+        (connection) => connection.connectorId === connectorId,
+      );
       // Rule 1: NEVER return `oauthBundle` or any token across IPC to renderer.
-      return {
-        connectorId: revoked.connectorId,
-        deleted: true as const,
-        ok: true as const,
-      };
+      if (known) await sharing.setOne(connectorId, false);
+      else await removeCloudCopy(connectorId, true);
+      return { connectorId, deleted: true as const, ok: true as const };
     },
   );
 

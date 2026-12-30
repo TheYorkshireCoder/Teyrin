@@ -563,7 +563,11 @@ export function FirstLaunchOnboarding({
                           <span>
                             <strong>{provider.displayName}</strong>
                             <span className="onboarding-provider__summary">
-                              {provider.authSummary}
+                              {provider.kind === "local"
+                                ? provider.authSummary
+                                : provider.id === "codex-cli"
+                                  ? "Uses the plan you already pay for. Also makes pictures."
+                                  : "Uses the plan you already pay for."}
                             </span>
                           </span>
                         </label>

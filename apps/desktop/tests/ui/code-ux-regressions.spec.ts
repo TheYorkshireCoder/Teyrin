@@ -1015,3 +1015,91 @@ test("Composer Bypass permissions pill toggles cleanly via toolApprovals.bypassP
     ),
   ).toEqual([true, false]);
 });
+
+test("A coding reply that made a web page offers to show it, in the built-in browser", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const seen: unknown[] = [];
+    (window as unknown as Record<string, unknown>)["__seen"] = seen;
+    const ws = {
+      checkpoints: [],
+      createdAt: "2026-12-30T08:00:00.000Z",
+      id: "ws_page",
+      mode: "host",
+      name: "my-site",
+      source: { hostPath: "/tmp/my-site", kind: "folder", label: "my-site" },
+    };
+    const reply = (id: string, path: string) => ({
+      artifacts: [],
+      assistantMessageId: `a-${id}`,
+      attemptId: `att-${id}`,
+      citations: [],
+      partialText: "",
+      partialTextTruncated: false,
+      runId: `run-${id}`,
+      status: "completed",
+      toolSteps: [
+        {
+          argsPreview: JSON.stringify({ path }),
+          id: `step-${id}`,
+          label: "Editing code…",
+          name: "code.edit",
+          phase: "completed",
+          round: 1,
+          status: "completed",
+        },
+      ],
+      unavailableSourceCount: 0,
+    });
+    const conv = {
+      codeWorkspaceId: ws.id,
+      id: "conv-page",
+      messages: [
+        { content: "Fix the sums", id: "u-1", role: "user" },
+        { content: "Done.", id: "a-1", role: "assistant", runId: "run-1" },
+        { content: "Now a page", id: "u-2", role: "user" },
+        { content: "Built it.", id: "a-2", role: "assistant", runId: "run-2" },
+      ],
+      pinned: false,
+      runs: [reply("1", "src/sums.js"), reply("2", "site/index.html")],
+      title: "My site",
+      updatedAt: "2026-12-30T08:00:00.000Z",
+    };
+    Object.defineProperty(window, "teyrin", {
+      configurable: true,
+      value: {
+        chat: {
+          getConversation: async () => conv,
+          listConversations: async () => [conv],
+        },
+        code: {
+          diff: async () => "",
+          onChanged: () => () => undefined,
+          onTerminalOutput: () => () => undefined,
+          parsedDiff: async () => [],
+          seePage: async (...args: unknown[]) => {
+            seen.push(args);
+          },
+          select: async () => ({ activeWorkspaceId: ws.id, workspaces: [ws] }),
+          state: async () => ({ activeWorkspaceId: ws.id, workspaces: [ws] }),
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  await page.locator(".sidebar__chat-btn", { hasText: "My site" }).click();
+  await expect(page.getByTestId("result-card")).toHaveCount(2);
+  // Only the reply with a page in it offers one.
+  const see = page.getByRole("button", { name: "See the page" });
+  await expect(see).toHaveCount(1);
+  await see.click();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __seen: unknown[] }).__seen,
+    ),
+  ).toEqual([["ws_page", "site/index.html"]]);
+  await expect(
+    page.getByRole("complementary", { name: "Browser" }),
+  ).toBeVisible();
+});

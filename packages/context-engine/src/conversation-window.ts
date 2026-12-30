@@ -5,6 +5,7 @@ import type {
 } from "@teyrin/contracts";
 
 import { Bm25Index, tokenize } from "./bm25.js";
+import { checkpointsOnPath, conversationPath } from "./conversation-path.js";
 import { estimateTokens } from "./tokens.js";
 
 export { Bm25Index, tokenize, type Bm25Hit } from "./bm25.js";
@@ -75,19 +76,20 @@ export interface ConversationWindow {
 /**
  * The history a request carries within `budgetTokens`: every active
  * checkpoint, then the newest messages no checkpoint covers. The newest
- * message is always kept, even alone over budget.
+ * message is always kept, even alone over budget. Versions replaced by
+ * Regenerate or Edit are left out.
  */
 export function selectConversationWindow(
   projection: readonly ConversationProjectionMessage[],
   checkpoints: readonly CheckpointSummary[],
   budgetTokens: number,
 ): ConversationWindow {
-  const active = activeCheckpoints(checkpoints);
+  const active = activeCheckpoints(checkpointsOnPath(projection, checkpoints));
   let estimatedTokens = active.reduce(
     (total, checkpoint) => total + estimateTokens(checkpoint.summary),
     0,
   );
-  const uncovered = uncoveredMessages(projection, active);
+  const uncovered = uncoveredMessages(conversationPath(projection), active);
   const messages: ConversationProjectionMessage[] = [];
   for (let index = uncovered.length - 1; index >= 0; index -= 1) {
     const message = uncovered[index]!;
@@ -134,11 +136,12 @@ export function planCheckpoint(
   const threshold = options.threshold ?? 0.6;
   const keep = options.keep ?? 0.3;
   const minimumMessages = options.minimumMessages ?? 4;
-  const active = activeCheckpoints(checkpoints);
+  const active = activeCheckpoints(checkpointsOnPath(projection, checkpoints));
   const previous = active.at(-1);
-  const uncovered = uncoveredMessages(projection, active).filter(
-    (message) => !previous || message.sequence > previous.endSequence,
-  );
+  const uncovered = uncoveredMessages(
+    conversationPath(projection),
+    active,
+  ).filter((message) => !previous || message.sequence > previous.endSequence);
   const uncoveredTokens = uncovered.reduce(
     (total, message) => total + estimateTokens(message.message.content),
     0,

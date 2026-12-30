@@ -4,6 +4,7 @@ import { homedir, hostname } from "node:os";
 import { basename, relative, resolve } from "node:path";
 
 import { companionAutomation } from "./companion-automations.js";
+import { phoneReadableAnswerV1 } from "./rich-answer-cards.js";
 import type {
   CompanionApprovalDecisionV1,
   CompanionAttachmentUploadRequestV1,
@@ -64,6 +65,7 @@ import {
   type CompanionApprovalViewV1,
   type CompanionProactiveBridgeV1,
   type CompanionRuntimeBridgeV1,
+  type RequestCloudHandoffV1,
 } from "./companion-server.js";
 import type { LocalResourceStatusV1 } from "./local-resource-manager.js";
 
@@ -110,7 +112,9 @@ export interface CompanionBridgeDependenciesV1 {
   readonly onBypassPermissionsChanged?: (enabled: boolean) => void;
   /** Asks the owner on the computer; rejects when they say no. */
   readonly confirmBypassPermissions?: () => Promise<void>;
+  readonly connectionRemoved?: (connectionId: string) => Promise<void>;
   readonly listConnections?: () => Promise<CompanionConnectionsResponseV1>;
+  readonly shareConnections?: CompanionRuntimeBridgeV1["shareConnections"];
   readonly openConnection?: (connectionId: string) => Promise<{
     readonly opened: boolean;
     readonly connectionId: string;
@@ -122,19 +126,7 @@ export interface CompanionBridgeDependenciesV1 {
     readonly planName?: string;
     readonly syncEnabled: boolean;
   }>;
-  readonly requestCloudSyncHandoff?: (
-    deviceName: string,
-    options?: { readonly preAuthorized?: boolean },
-  ) => Promise<{
-    readonly activationCode?: string;
-    readonly billingUrl?: string;
-    readonly planId?: string;
-    readonly planName?: string;
-    readonly recoveryKey?: string;
-    readonly syncEnabled: boolean;
-    readonly syncProviderKeys: boolean;
-    readonly syncServiceUrl?: string;
-  }>;
+  readonly requestCloudSyncHandoff?: RequestCloudHandoffV1;
 }
 
 const MAX_BOOTSTRAP_PREVIEW_ENRICHMENTS = 30;
@@ -1043,9 +1035,13 @@ export function createCompanionRuntimeBridge(
         ? deps.listConnections()
         : { connections: [] };
     },
+    ...(deps.shareConnections
+      ? { shareConnections: (input) => deps.shareConnections!(input) }
+      : {}),
     removeConnection: async (connectionId) => {
       const runtime = deps.getFounderRuntime();
       await runtime.removeMcpServer(connectionId);
+      await deps.connectionRemoved?.(connectionId);
       return deps.listConnections
         ? deps.listConnections()
         : { connections: [] };
@@ -1063,10 +1059,7 @@ export function createCompanionRuntimeBridge(
       : {}),
     ...(deps.requestCloudSyncHandoff
       ? {
-          requestCloudSyncHandoff: (
-            deviceName: string,
-            options?: { readonly preAuthorized?: boolean },
-          ) => deps.requestCloudSyncHandoff!(deviceName, options),
+          requestCloudSyncHandoff: deps.requestCloudSyncHandoff,
         }
       : {}),
     deleteConversation: async (conversationId) => {
@@ -1132,6 +1125,7 @@ export function createCompanionRuntimeBridge(
           request.incognitoLocalOnly === true &&
           request.routeId !== undefined &&
           request.routeId !== "auto" &&
+          request.routeId !== "auto:local" &&
           request.routeId !== "ollama"
         ) {
           throw new TypeError(
@@ -2441,11 +2435,11 @@ export function formatCompanionConversationPreview(content: string): string {
   const hasGallery = /teyrin-gallery/iu.test(content);
   const withoutBlocks = content
     .replace(
-      /```[ \t]*teyrin-(?:weather|gallery|bars|answer|generated-image)\b[\s\S]*?(?:```|$)/giu,
+      /```[ \t]*teyrin-(?:weather|gallery|map|bars|chart|answer|generated-image)\b[\s\S]*?(?:```|$)/giu,
       " ",
     )
     .replace(
-      /^[ \t]*teyrin-(?:weather|gallery|bars|answer|generated-image)[ \t]*\{.*$/gimu,
+      /^[ \t]*teyrin-(?:weather|gallery|map|bars|chart|answer|generated-image)[ \t]*\{.*$/gimu,
       " ",
     )
     .replace(/```[\w-]*/gu, "")
@@ -2563,7 +2557,9 @@ function unfinishedAnswer(
   return {
     id: `${view.id}-run-${run.runId}`,
     role: "assistant",
-    content: [run.partialText.trim(), note].filter(Boolean).join("\n\n"),
+    content: [phoneReadableAnswerV1(run.partialText.trim()), note]
+      .filter(Boolean)
+      .join("\n\n"),
     createdAt: view.updatedAt,
     outcome,
     ...(run.route?.displayName ? { modelLabel: run.route.displayName } : {}),
@@ -2584,7 +2580,7 @@ export function toCompanionConversationDetail(
   );
   let fallbackIdx = 0;
 
-  const messages: CompanionChatMessageDtoV1[] = view.messages.map(
+  const everyMessage: CompanionChatMessageDtoV1[] = view.messages.map(
     (msg, index) => {
       if (msg.role === "user") {
         return {
@@ -2602,7 +2598,7 @@ export function toCompanionConversationDetail(
       return {
         id: msg.id ?? `${view.id}-msg-${index}`,
         role: "assistant",
-        content: msg.content,
+        content: phoneReadableAnswerV1(msg.content),
         createdAt: view.updatedAt,
         ...(matched?.thinking ? { thinking: matched.thinking } : {}),
         ...(matched?.route?.displayName
@@ -2649,13 +2645,17 @@ export function toCompanionConversationDetail(
       };
     },
   );
+  // The phone shows one plain list: the newest version of each question.
+  const messages = everyMessage.filter(
+    (_, index) => view.messages[index]?.replaced !== true,
+  );
 
   const activeRun = view.runs.find((run) => run.status === "active");
   if (activeRun) {
     messages.push({
       id: `${view.id}-run-${activeRun.runId}`,
       role: "assistant",
-      content: activeRun.partialText,
+      content: phoneReadableAnswerV1(activeRun.partialText),
       createdAt: view.updatedAt,
       ...(activeRun.thinking ? { thinking: activeRun.thinking } : {}),
       ...(activeRun.route?.displayName

@@ -34,7 +34,11 @@ import {
   type DesktopChatRuntimeOptions,
   type FixtureChatLoopConfigurationV1,
 } from "./index.js";
-import { redactToolContent } from "./chat-loop-helpers.js";
+import {
+  onlySaysWhatItWillDo,
+  redactToolContent,
+  saysToolsAreMissing,
+} from "./chat-loop-helpers.js";
 
 const scope = {
   tenantId: "tenant_1",
@@ -5395,4 +5399,138 @@ test("0.10.13 Issues 1, 2, 3 & 6: deleted files/old instructions never replay, 6
     "Resumed request must keep repo map",
   );
   state3.close();
+});
+
+test("a model that wrongly says its tools are not connected is put right once, and the wrong reply disappears", async () => {
+  const wrong =
+    "I couldn’t inspect the project or run its tests. The workspace tools described in the message aren’t connected to this session.";
+  for (const stubborn of [false, true]) {
+    const requests: ModelRequest[] = [];
+    const providerFabric: ChatProviderFabric = {
+      async *stream(request) {
+        requests.push(request);
+        yield started(request);
+        if (requests.length === 1 || stubborn) {
+          yield {
+            delta: { text: wrong, type: "text" as const },
+            index: 0,
+            requestId: request.id,
+            type: "response.delta" as const,
+          };
+          yield completed(request, [{ text: wrong, type: "text" }], "stop");
+          return;
+        }
+        if (requests.length === 2) {
+          yield completed(
+            request,
+            [
+              {
+                argumentsJson: '{"query":"project"}',
+                id: "call_after_correction",
+                name: "fixture.lookup",
+                type: "tool_call",
+              },
+            ],
+            "tool_call",
+          );
+          return;
+        }
+        yield {
+          delta: { text: "Fixed.", type: "text" as const },
+          index: 0,
+          requestId: request.id,
+          type: "response.delta" as const,
+        };
+        yield completed(request, [{ text: "Fixed.", type: "text" }], "stop");
+      },
+    };
+    const fixture = createLoopRuntime(providerFabric);
+    let visible = "";
+    for await (const event of fixture.runtime.stream(
+      loopInput(stubborn ? "looprun_tools_stubborn" : "looprun_tools_denied"),
+    )) {
+      if (event.type === "chat.response_reset") visible = "";
+      if (event.type === "chat.delta") visible += event.content;
+    }
+    assert.match(
+      JSON.stringify(requests[1]?.messages.at(-1)),
+      /every tool in your list is connected/u,
+    );
+    // Told once only: a model that will not listen still ends the turn.
+    assert.equal(requests.length, stubborn ? 2 : 3);
+    assert.equal(visible, stubborn ? wrong : "Fixed.");
+    fixture.state.close();
+  }
+  assert.equal(saysToolsAreMissing("Your inbox isn't connected yet."), false);
+  assert.equal(saysToolsAreMissing("The best garden tools are Spear."), false);
+  assert.equal(saysToolsAreMissing("I don't have access to any tools."), true);
+});
+
+test("a model that says what it will do and stops is told once to do it", async () => {
+  const promise = "I'll download the price list from the page.";
+  for (const stubborn of [false, true]) {
+    const requests: ModelRequest[] = [];
+    const call = (request: ModelRequest, id: string) =>
+      completed(
+        request,
+        [
+          {
+            argumentsJson: `{"query":"${id}"}`,
+            id,
+            name: "fixture.lookup",
+            type: "tool_call",
+          },
+        ],
+        "tool_call",
+      );
+    const say = function* (request: ModelRequest, text: string) {
+      yield {
+        delta: { text, type: "text" as const },
+        index: 0,
+        requestId: request.id,
+        type: "response.delta" as const,
+      };
+      yield completed(request, [{ text, type: "text" }], "stop");
+    };
+    const providerFabric: ChatProviderFabric = {
+      async *stream(request) {
+        requests.push(request);
+        yield started(request);
+        // It opens the page, says what comes next, and stops.
+        if (requests.length === 1) yield call(request, "open_page");
+        else if (requests.length === 2 || stubborn)
+          yield* say(request, promise);
+        else if (requests.length === 3) yield call(request, "download_it");
+        else yield* say(request, "A wash is £12.");
+      },
+    };
+    const fixture = createLoopRuntime(providerFabric);
+    let visible = "";
+    for await (const event of fixture.runtime.stream(
+      loopInput(stubborn ? "looprun_promise_stubborn" : "looprun_promise"),
+    )) {
+      if (event.type === "chat.response_reset") visible = "";
+      if (event.type === "chat.delta") visible += event.content;
+    }
+    assert.match(
+      JSON.stringify(requests[2]?.messages.at(-1)),
+      /nothing has happened yet/u,
+    );
+    assert.equal(requests.length, stubborn ? 3 : 4);
+    assert.equal(visible, stubborn ? promise : "A wash is £12.");
+    fixture.state.close();
+  }
+  for (const [text, expected] of [
+    ["Let me check the weather for you.", true],
+    ["_placeholder_do_not_use\n\n_placeholder_do_not_use", true],
+    ["Placeholder text goes in the grey box.", false],
+    ["Right, I'll now open the file and read it.", true],
+    ["I'll use short answers from now on.", false],
+    ["I'll read it once you attach the file.", false],
+    ["Let me know if you want it shorter.", false],
+    ["I'll add it. Which list should it go on?", false],
+    ["I checked, and the shop opens at nine.", false],
+  ] as const) {
+    assert.equal(onlySaysWhatItWillDo(text), expected, text);
+  }
 });

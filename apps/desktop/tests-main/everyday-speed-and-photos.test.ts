@@ -27,6 +27,7 @@ import {
 } from "../src/main/founder-runtime.js";
 import {
   PLACE_GALLERY_COMPLETION_WAIT_MS,
+  applyQuickEverydayFreePlanReasoningEffortV1,
   applyQuickEverydayOllamaReasoningEffortV1,
   containsPersonOrSpatialShopClauseV1,
   detectAmbiguousShopOrPersonVenueClarificationV1,
@@ -2033,6 +2034,26 @@ test("Smaller Points #1 & #2 + Broader Everyday & Weather Fast Route: hardened p
     }),
     { day: "tomorrow", location: "York", period: "afternoon" },
   );
+  for (const [prompt, day] of [
+    ["What's the weather like in York this weekend?", "weekend"],
+    ["weather in York on Saturday", "saturday"],
+    ["Will it rain in York on Friday afternoon?", "friday"],
+  ] as const) {
+    const plan = planQuickWeatherFastPathV1({ ...baseInput, prompt });
+    assert.equal(plan?.day, day, prompt);
+    assert.equal(plan?.location, "York", prompt);
+  }
+  for (const prompt of [
+    "What's the weather in York next weekend?",
+    "weather in York Friday or Saturday",
+    "What was the weather in York last Friday?",
+  ]) {
+    assert.equal(
+      planQuickWeatherFastPathV1({ ...baseInput, prompt }),
+      undefined,
+      prompt,
+    );
+  }
   assert.equal(
     planQuickWeatherFastPathV1({
       ...baseInput,
@@ -2346,6 +2367,43 @@ test("Finding 6 (Desktop caller side): sets reasoningEffort 'low' on quick every
     isQuickEverydayTurn: true,
   });
   assert.equal(cloudQwen.reasoningEffort, undefined);
+});
+
+test("the plan's free model thinks lightly on everyday questions only", () => {
+  const request: ModelRequest = {
+    contractVersion: MODEL_CONTRACT_VERSION,
+    id: "req_free_plan",
+    messages: [
+      {
+        content: [{ text: "What is there to do in Hexham", type: "text" }],
+        id: "m1",
+        role: "user",
+        sourceTrust: "user",
+      },
+    ],
+    model: "nemotron-3.5-lightning-free",
+    requirements: {
+      dataClassifications: ["internal"],
+      effectiveDataClassification: "internal",
+      minContextTokens: 100,
+    },
+    role: "reasoner",
+    taskId: "task_free_plan",
+  };
+  const effort = (
+    isQuickEverydayTurn: boolean,
+    change: Partial<ModelRequest> = {},
+    providerId = "teyrin",
+  ) =>
+    applyQuickEverydayFreePlanReasoningEffortV1(
+      { ...request, ...change },
+      { isQuickEverydayTurn, providerId },
+    ).reasoningEffort;
+  assert.equal(effort(true), "low");
+  assert.equal(effort(false), undefined);
+  assert.equal(effort(true, { reasoningEffort: "high" }), "high");
+  assert.equal(effort(true, { model: "deepseek-v4.1-flash" }), undefined);
+  assert.equal(effort(true, {}, "openrouter"), undefined);
 });
 
 test("Finding 6 end-to-end: FounderDesktopRuntime sends reasoningEffort 'low' on quick everyday Ollama qwen3.5:9b turns (tool-free fast prefetch + everyday Q&A) and leaves coding/debugging turns unthrottled", async () => {

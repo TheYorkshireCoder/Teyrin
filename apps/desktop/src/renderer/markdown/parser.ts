@@ -102,9 +102,14 @@ function convertListItem(item: Tokens.ListItem): ListItemNode {
       (tok.type === "text" || tok.type === "paragraph")
     ) {
       const lead = tok as Tokens.Text | Tokens.Paragraph;
+      // A spaced-out list keeps its tick box inside the paragraph as well; the
+      // box is drawn once, from the item itself.
+      const leadTokens = lead.tokens?.filter(
+        (part) => part.type !== "checkbox",
+      );
       children =
-        lead.tokens && lead.tokens.length > 0
-          ? convertMarkedInlineTokens(lead.tokens)
+        leadTokens && leadTokens.length > 0
+          ? convertMarkedInlineTokens(leadTokens)
           : parseInline(lead.text);
       consumedLeadInline = true;
       continue;

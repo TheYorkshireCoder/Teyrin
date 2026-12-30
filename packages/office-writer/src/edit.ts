@@ -1492,10 +1492,19 @@ const W = NS.wordprocessing;
 
 function editWordDocument(
   parts: Record<string, Uint8Array>,
-  operations: readonly EditOperationV1[],
+  requested: readonly EditOperationV1[],
   changes: string[],
   options: { readonly reviewer?: ReviewerV1; readonly track?: boolean },
 ): void {
+  // Word shows "**" as it is, so bold marks are not carried into its text.
+  const operations = requested.map((operation) =>
+    operation.op === "replace_text" && !operation.find.includes("**")
+      ? {
+          ...operation,
+          replace: operation.replace.replace(/\*\*([^*\n]+)\*\*/gu, "$1"),
+        }
+      : operation,
+  );
   const name = "word/document.xml";
   const document = readXml(parts, name);
   const body = descendants(document, W, "body")[0];
@@ -1732,13 +1741,31 @@ function editWordDocument(
       changes.push(`Deleted the paragraph "${text.slice(0, 80)}".`);
     } else if (operation.op === "insert_after") {
       const { paragraph } = locate(operation);
-      const nodes = makeBlocks(operation.blocks);
+      // An item added after one in a list joins that list and its numbering.
+      const list = wordListKind(parts, paragraph);
+      const blocks = operation.blocks.flatMap((block): DocumentBlockV1[] =>
+        list === "numbered" && block.type === "numbered"
+          ? block.items.map((text) => ({ text, type: "paragraph" }))
+          : list === "bullets" &&
+              block.type === "bullets" &&
+              (!block.bulletStyle || block.bulletStyle === "dot")
+            ? block.items.map((text) => ({ text, type: "paragraph" }))
+            : list && block.type === "paragraph"
+              ? [{ ...block, text: withoutListMark(block.text) }]
+              : [block],
+      );
+      const nodes = makeBlocks(blocks);
       // Added wording looks like the clause it follows.
       const look = children(paragraph, "pPr")[0];
-      const run = descendants(paragraph, W, "r").find(
-        (one) => children(one, "rPr")[0],
+      const runs = descendants(paragraph, W, "r").filter(
+        (one) => descendants(one, W, "t").length > 0,
       );
-      if (operation.blocks.every((block) => block.type === "paragraph"))
+      // "**Quiet hours** – after 10pm": only the first words are bold.
+      const plain = runs.find((one) => !isBoldRun(one));
+      const run = [plain ?? runs[0]].find(
+        (one) => one && children(one, "rPr")[0],
+      );
+      if (blocks.every((block) => block.type === "paragraph"))
         nodes.forEach((node) => {
           if (look && !children(node, "pPr")[0]) {
             const own = look.cloneNode(true) as XmlElement;
@@ -2142,7 +2169,9 @@ function editWordDocument(
         rewriteWordParagraphPreservingFormatting(
           document,
           target,
-          operation.text,
+          wordListKind(parts, target)
+            ? withoutListMark(operation.text)
+            : operation.text,
         );
         if (operation.highlight || operation.textColor) {
           applyFormattingToNodes(document, [target], {
@@ -3186,34 +3215,103 @@ function rewriteWordParagraphPreservingFormatting(
   newText: string,
 ): void {
   const runs = descendants(paragraph, W, "r");
-  let templateRPr: XmlElement | undefined;
-  for (const run of runs) {
-    const rPr = children(run, "rPr")[0];
-    if (rPr) {
-      templateRPr = rPr.cloneNode(true) as XmlElement;
-      break;
-    }
-  }
+  const lookOf = (run: XmlElement | undefined) =>
+    run && (children(run, "rPr")[0]?.cloneNode(true) as XmlElement | undefined);
+  const styled = runs.filter((run) => children(run, "rPr")[0]);
+  const pieces = inlinePieces(newText);
+  const mixed = pieces.some((piece) => piece.bold);
+  // With its own **bold** words, the rest is written as the plain words were.
+  const templateRPr = lookOf(
+    mixed ? runs.find((run) => !isBoldRun(run)) : styled[0],
+  );
+  const boldRPr = mixed
+    ? (lookOf(runs.find(isBoldRun)) ??
+      (() => {
+        const look =
+          (templateRPr?.cloneNode(true) as XmlElement | undefined) ??
+          document.createElementNS(W, "w:rPr");
+        const fonts = children(look, "rFonts")[0];
+        look.insertBefore(
+          document.createElementNS(W, "w:b"),
+          fonts ? fonts.nextSibling : look.firstChild,
+        );
+        return look;
+      })())
+    : undefined;
   const pPr = children(paragraph, "pPr")[0];
   // Remove all children except <w:pPr>
   for (const child of Array.from(paragraph.childNodes)) {
     if (child !== pPr) paragraph.removeChild(child);
   }
-  const lines = newText.split("\n");
-  lines.forEach((line, index) => {
-    const run = document.createElementNS(W, "w:r");
-    if (templateRPr) {
-      run.appendChild(templateRPr.cloneNode(true));
-    }
-    if (index > 0) {
-      run.appendChild(document.createElementNS(W, "w:br"));
-    }
-    const textElement = document.createElementNS(W, "w:t");
-    textElement.setAttribute("xml:space", "preserve");
-    textElement.textContent = line;
-    run.appendChild(textElement);
-    paragraph.appendChild(run);
-  });
+  for (const piece of mixed ? pieces : [{ bold: false, text: newText }]) {
+    const look = piece.bold ? boldRPr : templateRPr;
+    piece.text.split("\n").forEach((line, index) => {
+      const run = document.createElementNS(W, "w:r");
+      if (look) run.appendChild(look.cloneNode(true));
+      if (index > 0) run.appendChild(document.createElementNS(W, "w:br"));
+      const textElement = document.createElementNS(W, "w:t");
+      textElement.setAttribute("xml:space", "preserve");
+      textElement.textContent = line;
+      run.appendChild(textElement);
+      paragraph.appendChild(run);
+    });
+  }
+}
+
+function isBoldRun(run: XmlElement): boolean {
+  const look = children(run, "rPr")[0];
+  const bold = look && children(look, "b")[0];
+  return Boolean(
+    bold &&
+    !/^(?:0|false|off)$/iu.test(bold.getAttributeNS(W, "val") || "true"),
+  );
+}
+
+/** "9. Recycling" is only "Recycling" where Word writes the 9 itself. */
+function withoutListMark(text: string): string {
+  return text.replace(/^\s*(?:\d{1,3}[.)]|[•▪➢✓])\s+/u, "");
+}
+
+/** Whether Word numbers or bullets this paragraph by itself. */
+function wordListKind(
+  parts: Record<string, Uint8Array>,
+  paragraph: XmlElement,
+): "bullets" | "numbered" | undefined {
+  const value = (parent: XmlElement | undefined, name: string) =>
+    (parent && children(parent, name)[0]?.getAttributeNS(W, "val")) || "";
+  const look = children(paragraph, "pPr")[0];
+  const style = value(look, "pStyle");
+  const own = look && children(look, "numPr")[0];
+  const numberId = value(own, "numId");
+  if (!numberId) {
+    return /^ListNumber/u.test(style)
+      ? "numbered"
+      : /^ListBullet/u.test(style)
+        ? "bullets"
+        : undefined;
+  }
+  if (numberId === "0" || !parts["word/numbering.xml"]) return undefined;
+  const numbering = readXml(parts, "word/numbering.xml");
+  const named = (name: string, id: string, attribute: string) =>
+    descendants(numbering, W, name).find(
+      (one) => one.getAttributeNS(W, attribute) === id,
+    );
+  const abstract = named(
+    "abstractNum",
+    value(named("num", numberId, "numId"), "abstractNumId"),
+    "abstractNumId",
+  );
+  const level =
+    abstract &&
+    children(abstract, "lvl").find(
+      (one) => one.getAttributeNS(W, "ilvl") === (value(own, "ilvl") || "0"),
+    );
+  const format = value(level, "numFmt");
+  return format === "bullet"
+    ? "bullets"
+    : format && format !== "none"
+      ? "numbered"
+      : undefined;
 }
 
 /**

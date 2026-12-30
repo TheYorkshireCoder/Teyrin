@@ -89,6 +89,11 @@ export const ROUTING_PRESETS = [
   "custom",
 ] as const;
 
+/** "auto" and its variants ("auto:economy", "auto:local", ...): no fixed model. */
+export function isAutoRoute(routeId: string | undefined): boolean {
+  return !routeId || routeId === "auto" || routeId.startsWith("auto:");
+}
+
 export type RoutingPresetV1 = (typeof ROUTING_PRESETS)[number];
 
 export const ROUTING_PRESET_LABELS: Readonly<Record<RoutingPresetV1, string>> =
@@ -599,6 +604,48 @@ export function isSmallLocalModel(model: AvailableModelV1): boolean {
   const text = model.label ? `${model.model} ${model.label}` : model.model;
   const paramsB = parseModelParameterBillions(text);
   return paramsB !== undefined && paramsB <= 14;
+}
+
+/** The free model that comes with a Teyrin plan, for when its allowance runs out. */
+export function isPlanOverflowModel(
+  model: Pick<AvailableModelV1, "model" | "providerId">,
+): boolean {
+  return model.providerId === "teyrin" && /-free$/iu.test(model.model.trim());
+}
+
+/**
+ * Keeps last resorts behind the healthy cloud models: the plan's free overflow
+ * model and, unless `overflowOnly`, small on-device models, which are slow and
+ * invent facts. Economy only does so where the cloud model costs nothing extra.
+ */
+export function lastResortModelsLast(
+  ordered: readonly AvailableModelV1[],
+  options: {
+    readonly cooldownKeys?: ReadonlySet<string> | undefined;
+    readonly economy: boolean;
+    readonly overflowOnly?: boolean;
+  },
+): readonly AvailableModelV1[] {
+  const isLastResort = (model: AvailableModelV1): boolean =>
+    isPlanOverflowModel(model) ||
+    (options.overflowOnly !== true && isSmallLocalModel(model));
+  const last = ordered.findLastIndex(
+    (model) =>
+      !isLastResort(model) &&
+      !isLocalModel(model) &&
+      (!options.economy ||
+        model.providerId === "teyrin" ||
+        model.isSubscription === true) &&
+      !isCandidateCooledDown(model, options.cooldownKeys),
+  );
+  const early = ordered.slice(0, Math.max(0, last)).filter(isLastResort);
+  if (early.length === 0) return ordered;
+  return [
+    ...ordered.slice(0, last + 1).filter((model) => !early.includes(model)),
+    ...early.filter(isPlanOverflowModel),
+    ...early.filter((model) => !isPlanOverflowModel(model)),
+    ...ordered.slice(last + 1),
+  ];
 }
 
 /** True for OpenRouter / aggregator `:free` variants (e.g. `z-ai/glm-5.3:free`). */
@@ -1949,6 +1996,11 @@ export function orderCandidates(
       })
       .map(({ model }) => model);
   }
+  ordered = lastResortModelsLast(ordered, {
+    cooldownKeys,
+    economy: mode === "lowest_cost",
+    overflowOnly: true,
+  });
 
   if (campaignPin) {
     const chosenCampaign = ordered.find(

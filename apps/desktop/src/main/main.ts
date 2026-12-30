@@ -52,6 +52,7 @@ import { connectedServices } from "./connected-services.js";
 import { connectorSignIn } from "./connector-auth.js";
 import { ChromeBridge } from "./browser-chrome-bridge.js";
 import { BrowserPane } from "./browser-pane.js";
+import { CodePagePreview } from "./code-page-preview.js";
 import { buildSafeContextMenuTemplate } from "./context-menu.js";
 import { guardPageFromControlInput } from "./control-input-guard.js";
 import {
@@ -129,6 +130,7 @@ import { registerAppUpdateIpc } from "./main-ipc-app-update.js";
 import {
   getCloudSyncRuntime,
   notifyMobilePushWakeBestEffort,
+  readComputerCloudStatus,
   registerCloudSyncIpc,
 } from "./main-ipc-cloud-sync.js";
 import { readBillingChannel } from "./subscription.js";
@@ -495,33 +497,25 @@ const companionLifecycle = createCompanionLifecycleController({
       send();
     }
   },
-  getComputerCloudStatus: async () => {
-    try {
-      const sub = await openSubscription();
-      const paid = await sub.paidLicence().catch(() => undefined);
-      const cloudSyncRuntime = getCloudSyncRuntime();
-      const syncEnabled = cloudSyncRuntime
-        ? await (await cloudSyncRuntime).isCloudSyncEnabled().catch(() => false)
-        : false;
-      return {
-        hasPaidPlan: Boolean(paid),
-        ...(paid ? { planId: paid.planId, planName: paid.planName } : {}),
-        syncEnabled,
-      };
-    } catch {
-      return { hasPaidPlan: false, syncEnabled: false };
-    }
-  },
+  getComputerCloudStatus: readComputerCloudStatus,
   requestCloudSyncHandoff: async (deviceName, options) => {
-    const preAuthorized = options?.preAuthorized === true;
+    const cloudSyncRuntime = getCloudSyncRuntime();
+    // Subscribing covers the owner's phones, once each. A phone that asks again
+    // is one the owner is asked about.
+    const handoff = cloudSyncRuntime
+      ? await (await cloudSyncRuntime).exportPhoneHandoffData()
+      : { syncEnabled: false, syncProviderKeys: false };
+    const isFirstTime =
+      handoff.syncEnabled &&
+      options?.deviceId !== undefined &&
+      (await (await cloudSyncRuntime)?.linkPhoneOnce(options.deviceId)) ===
+        true;
+    if (options?.automatic && !isFirstTime) return undefined;
+    const preAuthorized = options?.preAuthorized === true || isFirstTime;
     if (!preAuthorized && primaryWindow && !primaryWindow.isDestroyed()) {
       if (primaryWindow.isMinimized()) primaryWindow.restore();
       primaryWindow.show();
     }
-    const cloudSyncRuntime = getCloudSyncRuntime();
-    const handoff = cloudSyncRuntime
-      ? await (await cloudSyncRuntime).exportPhoneHandoffData()
-      : { syncEnabled: false, syncProviderKeys: false };
     const sub = await openSubscription();
     const paid = await sub.paidLicence().catch(() => undefined);
     const billingChannel = readBillingChannel(app.getAppPath());
@@ -621,6 +615,8 @@ const browserPane = new BrowserPane({
   },
 });
 
+const codePagePreview = new CodePagePreview();
+
 let chromeBridgeInstance: ChromeBridge | undefined;
 /** The link to the owner's own Chrome; it only listens once they choose it. */
 function getChromeBridge(): ChromeBridge {
@@ -662,6 +658,7 @@ const mainIpcContext: MainIpcContext = {
   enqueueProjectSwitch,
   enqueueWorkspaceSwitch,
   getBrowserPane: () => browserPane,
+  getCodePagePreview: () => codePagePreview,
   getChromeBridge,
   getCompanionServer: () => companionLifecycle.getCompanionServer(),
   getCompanionStatusView: companionLifecycle.getCompanionStatusView,
@@ -1809,6 +1806,7 @@ if (ownsDesktopInstance) {
     proactiveHeartbeat?.close();
     proactiveHeartbeat = undefined;
     founderRuntime?.disposeCodeTerminals();
+    codePagePreview.close();
     approvalBroker.cancelAllPending();
     companionLifecycle.stopCompanionServerInBackground();
     desktopTray?.destroy();

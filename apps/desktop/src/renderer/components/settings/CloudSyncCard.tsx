@@ -27,6 +27,7 @@ interface CloudSyncStatus {
   readonly cursor: number;
   readonly deviceId?: string;
   readonly deviceName: string;
+  readonly chatsOnAnotherDevice?: boolean;
   readonly enabled: boolean;
   readonly hasPaidPlan: boolean;
   readonly hasPendingSetupRecovery?: boolean;
@@ -580,25 +581,6 @@ export function CloudSyncCard({
     }
   }
 
-  async function handleAcknowledgeRecoveryKey() {
-    if (!bridge?.acknowledgeRecoveryKey) {
-      setStatus((prev) =>
-        prev ? { ...prev, recoveryKeyBackupPending: false } : prev,
-      );
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await bridge.acknowledgeRecoveryKey();
-      setStatus(next);
-    } catch (err) {
-      setError(errorMessage(err, "Could not dismiss recovery key reminder."));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleCopyRecoveryKey() {
     if (!recoveryKey) return;
     try {
@@ -927,7 +909,7 @@ export function CloudSyncCard({
         <div className="backup-preview-box">
           {status.hasPendingSetupRecovery && (
             <div
-              className="conn-alert conn-alert--warn"
+              className="conn-alert conn-alert--warning"
               data-testid="cloud-sync-pending-recovery-banner"
               role="alert"
             >
@@ -961,9 +943,9 @@ export function CloudSyncCard({
             </div>
           </div>
           <p className="route-copy" style={{ margin: 0 }}>
-            Start a new encrypted sync vault on your first computer, or enter an
-            existing recovery key to connect this computer to a vault you
-            already set up.
+            {status.chatsOnAnotherDevice
+              ? "Your chats are on another of your devices. The easy way to bring them here: on that device choose Add a computer, then paste the code in Plans & Usage. Turn on starts afresh with the chats on this computer."
+              : "Turn this on to keep your chats the same on all your devices. If you have a recovery key from another device, use that instead."}
           </p>
           <div
             data-testid="cloud-sync-scope-checklist"
@@ -984,8 +966,7 @@ export function CloudSyncCard({
             <div className="muted">
               <strong>Stays on this computer only:</strong> local files,
               automations, passwords, local CLI logins, folder permissions, and
-              Local-only, Incognito or Private Vault chats. API keys stay local
-              unless you turn on the optional switch after setup.
+              Local-only, Incognito or Private Vault chats.
             </div>
             <div className="muted">
               <strong>Backups:</strong> kept for 30 days on Cloud Sync and Plus,
@@ -1008,7 +989,7 @@ export function CloudSyncCard({
               onClick={() => void handleSetupNew()}
               type="button"
             >
-              {busy ? "Setting up…" : "Create new sync vault"}
+              {busy ? "Turning on…" : "Turn on"}
             </button>
             <button
               className="secondary-button"
@@ -1017,7 +998,7 @@ export function CloudSyncCard({
               onClick={() => void handleConnectExisting()}
               type="button"
             >
-              Connect existing vault
+              Use a recovery key
             </button>
             {bridge.createDeviceTransferCode && (
               <button
@@ -1177,7 +1158,7 @@ export function CloudSyncCard({
               (status.leftBehindVaultSummary.connectorCount > 0 ||
                 status.leftBehindVaultSummary.briefingCount > 0))) && (
             <div
-              className="conn-alert conn-alert--warn"
+              className="conn-alert conn-alert--warning"
               data-testid="cloud-sync-left-behind-notice"
               role="status"
             >
@@ -1220,52 +1201,6 @@ export function CloudSyncCard({
               </div>
             </div>
           )}
-          {!recoveryKey && status.recoveryKeyBackupPending && (
-            <div
-              aria-label="Recovery key backup reminder"
-              className="backup-confirm-bar"
-              data-testid="cloud-sync-auto-backup-banner"
-              role="region"
-            >
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "0.45rem",
-                  width: "100%",
-                }}
-              >
-                <strong>
-                  Cloud Sync turned on automatically — save your recovery key
-                  somewhere safe
-                </strong>
-                <span className="muted" style={{ fontSize: "0.85rem" }}>
-                  Teyrin never sees or stores this key. Save a copy so you can
-                  restore backups or connect another computer later.
-                </span>
-                <div className="backup-actions-row">
-                  <button
-                    className="primary-button"
-                    data-testid="cloud-sync-auto-reveal-key"
-                    disabled={busy}
-                    onClick={() => void handleRevealKey()}
-                    type="button"
-                  >
-                    Show &amp; copy recovery key
-                  </button>
-                  <button
-                    className="text-button"
-                    data-testid="cloud-sync-auto-dismiss-reminder"
-                    disabled={busy}
-                    onClick={() => void handleAcknowledgeRecoveryKey()}
-                    type="button"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
           {recoveryKey && (
             <div
               className="backup-confirm-bar"
@@ -1283,10 +1218,9 @@ export function CloudSyncCard({
               >
                 <strong>Save your recovery key somewhere safe</strong>
                 <span className="muted" style={{ fontSize: "0.85rem" }}>
-                  Enter this key on your other computers to decrypt your synced
-                  chats and backups. Teyrin never sees or stores this key on our
-                  servers and cannot recover it if lost. Hides automatically
-                  after 60s or when you leave this page.
+                  You only need this if you lose every device you use Teyrin on.
+                  Nobody at Teyrin has a copy, so it can&apos;t be replaced.
+                  Hides automatically after 60s or when you leave this page.
                 </span>
                 <div
                   data-testid="cloud-sync-recovery-key-value"
@@ -1472,21 +1406,14 @@ export function CloudSyncCard({
                   type="checkbox"
                 />
                 <span>
-                  <strong>
-                    Sync AI model API keys across devices (optional, off by
-                    default)
-                  </strong>
+                  <strong>Use my AI model keys on all my devices</strong>
                 </span>
               </label>
               <p className="muted" style={{ fontSize: "0.82rem", margin: 0 }}>
-                Add an OpenAI, Anthropic, Mistral, DeepSeek, Google Gemini or
-                OpenRouter key once on this computer and use it automatically on
-                your other computers and linked phone. Encrypted on this device
-                under a separate vault key derived from your Sync Recovery Key —
-                Teyrin servers never see your keys, backups never store them,
-                and local CLI logins, OAuth sessions and shell permissions never
-                sync. If you lose a device, revoke it below and rotate synced
-                keys at your provider.
+                Add a key once and it works on your other computers and your
+                phone. Keys are locked on this computer first, so Teyrin&apos;s
+                servers can never read them. If you lose a device, revoke it
+                below and replace your keys with their provider.
               </p>
               {status.syncProviderKeys === true && (
                 <div
@@ -1557,9 +1484,10 @@ export function CloudSyncCard({
                 Link another device
               </strong>
               <p className="muted" style={{ fontSize: "0.82rem", margin: 0 }}>
-                Paired phones can turn on your plan and Cloud Sync in one tap —
-                use a transfer code or recovery key only for another computer or
-                an unpaired phone.
+                A phone paired with this computer links itself. For another
+                computer, choose Add a computer in Plans &amp; Usage. The
+                recovery key is only for getting your chats back if you lose
+                every device.
               </p>
               <div className="backup-actions-row">
                 <button
@@ -1698,7 +1626,7 @@ export function CloudSyncCard({
                 <div
                   className={
                     status.lastBackupStatus === "failed"
-                      ? "conn-alert conn-alert--warn"
+                      ? "conn-alert conn-alert--warning"
                       : "conn-alert"
                   }
                   data-testid="cloud-sync-backup-status"

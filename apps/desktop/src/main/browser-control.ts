@@ -72,6 +72,15 @@ export interface BrowserInteractiveElementV1 {
   readonly selected?: string;
   readonly checked?: boolean;
   readonly disabled?: boolean;
+  /** Which form on its page a field is in, counted from 1. */
+  readonly form?: number;
+  /** Set for a box that takes text: whether there is anything in it. */
+  readonly filled?: boolean;
+  /**
+   * What the box holds, never for a password or card box. It may be a private
+   * detail, so the model is only shown words it typed itself.
+   */
+  readonly value?: string;
 }
 
 export interface BrowserPageSnapshotV1 {
@@ -100,6 +109,9 @@ export interface BrowserElementMetadataV1 {
   readonly ariaLabel?: string;
   readonly href?: string;
   readonly formAction?: string;
+  /** For a tick box or a round choice button: whether it is chosen. */
+  readonly checked?: boolean;
+  readonly label?: string;
   /** The control sits on a page or form that takes card or wallet payments. */
   readonly paymentContext?: boolean;
   readonly inForm?: boolean;

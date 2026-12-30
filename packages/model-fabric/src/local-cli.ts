@@ -449,6 +449,61 @@ function ensureEmptyCliCwd(): string {
   return dir;
 }
 
+/**
+ * Codex's own long brief tells the model it is a coding program with a
+ * read-only folder. Inside Teyrin that made it try its own switched-off tools,
+ * find an empty folder and give up. This short one says how things really are.
+ */
+function codexBrief(offersTools: boolean, webSearch: boolean): string {
+  return [
+    "You are the model answering inside Teyrin, a desktop app. Teyrin, not this program, holds the person's files, commands, browser and connected services.",
+    `${webSearch ? "Your only tool of your own here is web search. Never try to call another" : "You have no tools of your own here. Never try to call one"}, and ignore the working folder, sandbox and permissions of this program: they are empty and say nothing about the person's work.`,
+    offersTools
+      ? "The message lists Teyrin's tools and the exact text block that calls one. Writing that block as plain text in your reply is how a tool is called: Teyrin reads it, runs the tool for real and sends you the result. Every tool listed is connected and working. When the request needs one, reply with only the block or blocks, starting straight away. Otherwise answer the person directly."
+      : "Answer the person directly.",
+  ].join("\n\n");
+}
+
+let codexBriefDirectory: string | undefined;
+/** Off once the service has refused a brief that is not its own. */
+let codexBriefRefused = false;
+
+function codexBriefFile(
+  offersTools: boolean,
+  webSearch: boolean,
+): string | undefined {
+  if (codexBriefRefused) return undefined;
+  try {
+    if (!codexBriefDirectory || !existsSync(codexBriefDirectory)) {
+      codexBriefDirectory = mkdtempSync(join(tmpdir(), "teyrin-cli-brief-"));
+    }
+    const path = join(
+      codexBriefDirectory,
+      `brief-${offersTools ? "tools" : "chat"}${webSearch ? "-web" : ""}.md`,
+    );
+    writeFileSync(path, codexBrief(offersTools, webSearch), { mode: 0o600 });
+    return path;
+  } catch {
+    // Without a place to write it, the program's own brief still answers.
+    return undefined;
+  }
+}
+
+/**
+ * Abilities of Codex that Teyrin provides itself. Named as settings, not with
+ * `--disable`, so a version that does not know one ignores it.
+ */
+const CODEX_UNUSED_FEATURES = [
+  "goals",
+  "image_generation",
+  "in_app_browser",
+  "multi_agent",
+  "plugins",
+  "sleep_tool",
+  "tool_suggest",
+  "view_image",
+] as const;
+
 interface ToolCallTags {
   readonly closeTag: string;
   readonly openTag: string;
@@ -581,12 +636,6 @@ export const LOCAL_CLI_MODELS: Readonly<
       id: "gpt-6-luna",
       label: "GPT-6 Luna",
       tier: "fast",
-    },
-    {
-      contextTokens: 272_000,
-      id: "gpt-5.6-sol",
-      label: "GPT-5.6 Sol",
-      tier: "strong",
     },
   ],
   "gemini-cli": [
@@ -1768,7 +1817,7 @@ function imageAttachmentNote(
 
 function serializeMessageText(
   message: CanonicalMessage,
-  tags: ToolCallTags,
+  tags: ToolCallTags | undefined,
   imagePlan?: CliPromptImagePlanV1,
 ): { readonly hasToolResult: boolean; readonly text: string } {
   const parts: string[] = [];
@@ -1791,7 +1840,13 @@ function serializeMessageText(
         `<untrusted_tool_result name="${safeName}" id="${safeId}" status="${block.status}">\n${safeContent}\n</untrusted_tool_result>`,
       );
     } else if (block.type === "tool_call") {
-      parts.push(serializeToolCallBlock(block.name, block.argumentsJson, tags));
+      // With no tools this turn, the exact format would only be copied into the
+      // answer, where the person would see it.
+      parts.push(
+        tags
+          ? serializeToolCallBlock(block.name, block.argumentsJson, tags)
+          : `[Teyrin ran ${block.name.replace(/[^\w.-]/gu, "")} here.]`,
+      );
     }
   }
   return { hasToolResult, text: parts.join("\n").trim() };
@@ -1985,10 +2040,12 @@ export function formatModelRequestAsCliPrompt(
   const turns: { readonly role: string; readonly text: string }[] = [];
   let sawToolResult = false;
 
+  const toolsOffered =
+    Boolean(request.tools?.length) && request.toolChoice !== "none";
   for (const message of request.messages) {
     const { hasToolResult, text } = serializeMessageText(
       message,
-      tags,
+      toolsOffered ? tags : undefined,
       options?.imagePlan,
     );
     if (hasToolResult) sawToolResult = true;
@@ -2034,12 +2091,14 @@ export function formatModelRequestAsCliPrompt(
       sections.push(`${turn.role}:\n${turn.text}`);
     }
   }
+  const reminder = openRequestReminder(request);
+  if (reminder) sections.push(reminder);
   if (toolProtocol) {
-    const sampleTool = request.tools?.[0]?.name ?? "web.search";
+    const sampleTool = exampleToolName(request);
     sections.push(
       [
         options?.nativeWebSearch === true
-          ? "[Teyrin host bridge active: use your own web search for public facts; every listed Teyrin tool runs through this text bridge. To use a Teyrin tool, reply with ONLY blocks in this exact format:"
+          ? "[Teyrin host bridge active: use your own web search for public facts, unless the user asked for the browser or another listed tool by name; every listed Teyrin tool is available and runs through this text bridge. To use a Teyrin tool, reply with ONLY blocks in this exact format:"
           : "[Teyrin host bridge active: your CLI has no native tools, so ALL listed Teyrin tools run through this text bridge. When you need to inspect files, code, git, or external data, reply with ONLY blocks in this exact format:",
         tags.openTag,
         `{"name":"${sampleTool}","arguments":{}}`,
@@ -2163,6 +2222,29 @@ function lookupResumableClaudeSession(
   return cached;
 }
 
+/**
+ * A round that ends in tool results reaches a CLI as a fresh message with
+ * nothing asked in it, and models have answered "there is no new request".
+ * This says whose question the results belong to.
+ */
+function openRequestReminder(request: ModelRequest): string | undefined {
+  if (request.messages.at(-1)?.role !== "tool") return undefined;
+  return `[The tool results above are for the user's latest request, which you are still answering. Carry on with it: call another tool if one is needed, otherwise give the user the finished answer. Never say there is no new request.]`;
+}
+
+/** The tool last used in this turn, so the example fits the work in hand. */
+function exampleToolName(request: ModelRequest): string {
+  const offered = new Set(request.tools?.map(({ name }) => name));
+  for (const message of [...request.messages].reverse()) {
+    if (message.role === "user") break;
+    for (const block of message.content) {
+      if (block.type === "tool_call" && offered.has(block.name))
+        return block.name;
+    }
+  }
+  return request.tools?.[0]?.name ?? "web.search";
+}
+
 function formatDeltaMessagesAsCliPrompt(
   deltaMessages: readonly CanonicalMessage[],
   request: ModelRequest,
@@ -2236,6 +2318,8 @@ function formatDeltaMessagesAsCliPrompt(
   for (const turn of turns) {
     sections.push(`${turn.role}:\n${turn.text}`);
   }
+  const reminder = openRequestReminder(request);
+  if (reminder) sections.push(reminder);
   return sections.join("\n\n");
 }
 
@@ -2285,6 +2369,7 @@ function buildStaticCliArgs(
   providerId: LocalCliProviderId,
   model: string,
   options?: {
+    readonly briefFile?: string | undefined;
     readonly imagePaths?: readonly string[];
     readonly nativeWebSearch?: boolean;
     readonly persistSession?: boolean;
@@ -2367,6 +2452,20 @@ function buildStaticCliArgs(
       "mcp_servers={}",
       "-c",
       options?.nativeWebSearch ? "web_search=live" : "web_search=disabled",
+      ...CODEX_UNUSED_FEATURES.flatMap((feature) => [
+        "-c",
+        `features.${feature}=false`,
+      ]),
+      // Codex adds its own note that the session is read-only. True of its empty
+      // folder, but models took it to mean the person's files and refused to
+      // edit them. The sandbox itself stays on.
+      "-c",
+      "include_permissions_instructions=false",
+      "-c",
+      "include_environment_context=false",
+      ...(options?.briefFile
+        ? ["-c", `model_instructions_file=${options.briefFile}`]
+        : []),
       "--ephemeral",
       "--color",
       "never",
@@ -2429,6 +2528,8 @@ interface CliStreamState {
   errorMessage?: string;
   /** A finished Codex message held until it is known not to be a preamble. */
   heldCodexMessage?: string;
+  /** The service would not accept Teyrin's brief in place of its own. */
+  codexBriefRefused?: boolean;
   interceptCodexWebSearch?: boolean;
   nativeWebSearch?: boolean;
   /** A new assistant message began after text: start it as a new paragraph. */
@@ -2923,7 +3024,11 @@ function parseCodexLine(
   }
 
   if (type === "turn.failed" || type === "error") {
-    return { error: classifyCliErrorMessage(extractCliErrorDetail(payload)) };
+    const detail = extractCliErrorDetail(payload);
+    if (/\binstructions?\b[^.\n]{0,60}\b(?:invalid|not)\b/iu.test(detail)) {
+      state.codexBriefRefused = true;
+    }
+    return { error: classifyCliErrorMessage(detail) };
   }
 
   return {};
@@ -3235,6 +3340,7 @@ function trailingTagPrefixLength(text: string, tag: string): number {
 export class ToolCallStreamFilter {
   readonly #closeTag: string;
   readonly #closeTagAlt: string;
+  #fences = 0;
   #hasEmittedVisible = false;
   #mode: "inside" | "outside" = "outside";
   readonly #openTag: string;
@@ -3292,6 +3398,22 @@ export class ToolCallStreamFilter {
         continue;
       }
 
+      // A call written without its opening tag is held until its closing tag,
+      // or the end of the reply, shows what it was.
+      const strayIdx = this.#strayCallIndex(emitted);
+      if (strayIdx !== -1) {
+        const before = this.#pending.slice(0, strayIdx);
+        if (before.trim().length > 0) {
+          emitted += before;
+          this.#hasEmittedVisible = true;
+        }
+        this.#pending = this.#pending.slice(strayIdx);
+        const closeIdx = this.#pending.indexOf(this.#closeTag);
+        if (closeIdx === -1) break;
+        this.#pending = this.#pending.slice(closeIdx + this.#closeTag.length);
+        continue;
+      }
+
       // Hold brief leading whitespace or opening markdown fence when no
       // visible text has been emitted yet, in case the open tag follows.
       if (
@@ -3310,7 +3432,11 @@ export class ToolCallStreamFilter {
         }
       }
 
-      const hold = trailingTagPrefixLength(this.#pending, this.#openTag);
+      const hold = Math.max(
+        ...[this.#openTag, ...STRAY_CALL_STARTS].map((tag) =>
+          trailingTagPrefixLength(this.#pending, tag),
+        ),
+      );
       const safeEnd = this.#pending.length - hold;
       if (safeEnd > 0) {
         const safeText = this.#pending.slice(0, safeEnd);
@@ -3321,7 +3447,25 @@ export class ToolCallStreamFilter {
       break;
     }
 
+    this.#fences += emitted.split("```").length - 1;
     return emitted;
+  }
+
+  /** Where a call missing its opening tag starts, outside any code block. */
+  #strayCallIndex(emitted: string): number {
+    if (
+      !this.#hasEmittedVisible &&
+      /^\s*\{\s*"name"\s*:/u.test(this.#pending)
+    ) {
+      return this.#pending.indexOf("{");
+    }
+    const at = this.#pending.search(STRAY_CALL_RE);
+    if (at === -1) return -1;
+    const fences =
+      this.#fences +
+      (emitted + this.#pending.slice(0, at)).split("```").length -
+      1;
+    return fences % 2 === 0 ? at : -1;
   }
 
   /** The tool call being written now, if one is. */
@@ -3420,6 +3564,78 @@ function stripTopLevelFencedCodeBlocks(
   return kept.join("\n");
 }
 
+/** How a call looks when a model writes it in its own habitual layout. */
+const STRAY_CALL_STARTS = [
+  "<function_calls>",
+  "<invoke name=",
+  "<parameter name=",
+] as const;
+const STRAY_CALL_RE = /<(?:function_calls>|(?:invoke|parameter) name=)/u;
+
+/**
+ * Restores a missing opening tag. The closing tag carries this turn's secret,
+ * so only the model itself can have written it.
+ */
+function withMissingOpenTag(text: string, tags: ToolCallTags): string {
+  const closeIdx = text.indexOf(tags.closeTag);
+  if (closeIdx === -1 || text.includes(tags.openTag)) return text;
+  const start = /^\s*\{/u.test(text)
+    ? text.indexOf("{")
+    : text.search(STRAY_CALL_RE);
+  return start === -1 || start > closeIdx
+    ? text
+    : text.slice(0, start) + tags.openTag + text.slice(start);
+}
+
+/** Reads `<parameter name="…">` markup as a tool name and its arguments. */
+function parseMarkupToolCall(
+  inner: string,
+  tools: NonNullable<ModelRequest["tools"]>,
+  decode: (name: string) => string | undefined,
+): { readonly argumentsJson: string; readonly name: string } | undefined {
+  const values = new Map<string, string>();
+  for (const [, key, value] of inner.matchAll(
+    /<parameter name="([^"<>]{1,128})"\s*>((?:(?!<parameter name=)[\s\S])*?)<\/parameter>/gu,
+  )) {
+    if (key) values.set(key, (value ?? "").replace(/^\r?\n|\r?\n$/gu, ""));
+  }
+  const heading = /<(?:invoke|parameter) name="([^"<>]{1,128})"/u.exec(
+    inner,
+  )?.[1];
+  const named = values.get("name")?.trim();
+  const rawName =
+    heading && decode(heading)
+      ? heading
+      : named && decode(named)
+        ? named
+        : undefined;
+  const name = rawName ? decode(rawName) : undefined;
+  if (!rawName || !name) return undefined;
+  if (rawName === named) {
+    return {
+      argumentsJson: values.get("arguments")?.trim() || "{}",
+      name: rawName,
+    };
+  }
+  const properties = tools.find((tool) => tool.name === name)?.inputSchema[
+    "properties"
+  ];
+  const args: Record<string, unknown> = {};
+  for (const [key, value] of values) {
+    if (key === rawName) continue;
+    const schema = isPlainRecord(properties) ? properties[key] : undefined;
+    args[key] = value;
+    if (isPlainRecord(schema) && schema["type"] !== "string") {
+      try {
+        args[key] = JSON.parse(value) as unknown;
+      } catch {
+        // Kept as text: the tool's own checks say what is wrong with it.
+      }
+    }
+  }
+  return { argumentsJson: JSON.stringify(args), name: rawName };
+}
+
 function parseTeyrinToolCalls(
   rawText: string,
   request: ModelRequest,
@@ -3437,7 +3653,10 @@ function parseTeyrinToolCalls(
   }
 
   const codec = createWireToolNameCodec(request.tools, request.messages);
-  const sanitizedText = stripTopLevelFencedCodeBlocks(rawText, tags);
+  const sanitizedText = withMissingOpenTag(
+    stripTopLevelFencedCodeBlocks(rawText, tags),
+    tags,
+  );
   const closePattern = tags.closeTag.endsWith(">")
     ? `${escapeRegExpLiteral(tags.closeTag.slice(0, -1))}[>}]`
     : escapeRegExpLiteral(tags.closeTag);
@@ -3479,7 +3698,15 @@ function parseTeyrinToolCalls(
       // identifiable, forward the raw body through normaliseToolArgumentsForLoop
       // so the upper loop emits a recoverable `tool_arguments_invalid` result.
       const nameMatch = /"name"\s*:\s*"([^"]+)"/u.exec(inner);
-      if (nameMatch?.[1]) {
+      const markup = inner.startsWith("<")
+        ? parseMarkupToolCall(inner, request.tools, (name) =>
+            codec.decode(name),
+          )
+        : undefined;
+      if (markup) {
+        rawName = markup.name;
+        rawArgumentsJson = markup.argumentsJson;
+      } else if (nameMatch?.[1]) {
         rawName = nameMatch[1].trim();
         rawArgumentsJson = inner;
       }
@@ -3763,7 +3990,8 @@ export function createLocalCliAdapter(
         assertModelEvent(started);
         yield started;
 
-        const maxAttempts = resumableSession ? 2 : 1;
+        const maxAttempts =
+          resumableSession || providerId === "codex-cli" ? 2 : 1;
         for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
           const useResume = attempt === 0 && resumableSession !== undefined;
           const promptMessages = useResume
@@ -3783,7 +4011,12 @@ export function createLocalCliAdapter(
           const imagePaths = imageDirectory
             ? writeCliPromptImages(imageDirectory, imagePlan?.images ?? [])
             : [];
+          const briefFile =
+            providerId === "codex-cli"
+              ? codexBriefFile(toolsEnabled, nativeWebSearch)
+              : undefined;
           const cliArgs = buildStaticCliArgs(providerId, request.model, {
+            briefFile,
             nativeWebSearch,
             persistSession,
             ...(request.reasoningEffort !== undefined
@@ -4127,6 +4360,16 @@ export function createLocalCliAdapter(
             Boolean(state.errorMessage) ||
             nonZeroFailed ||
             emptyFailed;
+
+          if (
+            attemptFailed &&
+            briefFile &&
+            state.codexBriefRefused === true &&
+            !emittedAnyOutput
+          ) {
+            codexBriefRefused = true;
+            continue;
+          }
 
           if (attemptFailed && useResume && !emittedAnyOutput) {
             if (sessionCacheKey) {

@@ -44,7 +44,8 @@ export const PAID_FREE_DAILY_BUDGET = 50_000;
 export const RESERVATION_TTL_MS = 10 * 60_000;
 
 const MAX_OUTPUT_TOKENS = 32_000;
-export const FREE_MAX_OUTPUT_TOKENS = 4_096;
+/** Covers thinking and the answer together; daily budgets cap the spend. */
+export const FREE_MAX_OUTPUT_TOKENS = 8_192;
 export const MIN_PAID_OUTPUT_TOKENS = 256;
 export const MIN_FREE_OUTPUT_TOKENS = 128;
 const MAX_MESSAGES = 4_000;

@@ -904,3 +904,98 @@ test("round 6 P2: highlight on replacement colours only newly replaced spans and
   ]);
   assert.deepEqual(highlightedRuns(cellAccepted.bytes), ["Acting Lead"]);
 });
+
+test("a rule added to a numbered list joins it, however it is asked for", async () => {
+  const plan = parseDocumentPlan({
+    blocks: [
+      { text: "Please follow these two rules.", type: "paragraph" },
+      {
+        items: [
+          "**No smoking** – Please keep the cottage smoke-free.",
+          "**Leave it tidy** – Wash up before you go.",
+        ],
+        type: "numbered",
+      },
+      { text: "Thank you for staying.", type: "paragraph" },
+    ],
+    kind: "document",
+    title: "House rules",
+  });
+  const original = (await buildOfficeFile(plan)).bytes;
+  const rule = "**Recycling on Thursdays** – Rinse everything first.";
+  const added = (operations: readonly unknown[], from = original) =>
+    editOfficeFile(from, "docx", operations).bytes;
+  const lines = (bytes: Uint8Array) => {
+    const document = new DOMParser().parseFromString(
+      documentXml(bytes),
+      "text/xml",
+    );
+    return Array.from(
+      document.getElementsByTagNameNS(NS.wordprocessing, "p"),
+    ).map((paragraph) => ({
+      bold: Array.from(paragraph.getElementsByTagNameNS(NS.wordprocessing, "r"))
+        .filter((run) => {
+          const mark = run.getElementsByTagNameNS(NS.wordprocessing, "b")[0];
+          return (
+            mark && mark.getAttributeNS(NS.wordprocessing, "val") !== "false"
+          );
+        })
+        .map((run) => run.textContent)
+        .join(""),
+      list:
+        paragraph
+          .getElementsByTagNameNS(NS.wordprocessing, "numId")[0]
+          ?.getAttributeNS(NS.wordprocessing, "val") ?? "",
+      text: visibleText(paragraph),
+    }));
+  };
+  const find = "Leave it tidy";
+  const withNumber = added([
+    {
+      blocks: [{ text: "3. Something else", type: "paragraph" }],
+      find,
+      op: "insert_after",
+    },
+  ]);
+  for (const bytes of [
+    added([
+      {
+        blocks: [{ items: [rule], type: "numbered" }],
+        find,
+        op: "insert_after",
+      },
+    ]),
+    added([
+      {
+        blocks: [{ text: `3. ${rule}`, type: "paragraph" }],
+        find,
+        op: "insert_after",
+      },
+    ]),
+    added(
+      [{ find: "Something else", op: "replace_paragraph", text: `3. ${rule}` }],
+      withNumber,
+    ),
+  ]) {
+    const all = lines(bytes);
+    const index = all.findIndex((line) => line.text.startsWith("Recycling"));
+    assert.deepEqual(
+      { bold: all[index]!.bold, text: all[index]!.text },
+      {
+        bold: "Recycling on Thursdays",
+        text: "Recycling on Thursdays – Rinse everything first.",
+      },
+    );
+    assert.ok(all[index]!.list);
+    assert.equal(all[index]!.list, all[index - 1]!.list);
+    assert.match(all[index + 1]!.text, /^Thank you/u);
+  }
+  assert.match(
+    await read(
+      added([
+        { find: "two rules", op: "replace_text", replace: "**three** rules" },
+      ]),
+    ),
+    /follow these three rules/u,
+  );
+});

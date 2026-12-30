@@ -47,3 +47,21 @@ test("an arbitrary or foreign renderer identifier is rejected", () => {
     /different workspace/,
   );
 });
+
+test("a first private message gets an identifier its follow-ups can use", () => {
+  const unchecked = () => {
+    throw new Error("A new chat has no earlier conversation to check.");
+  };
+  for (const [privacyMode, prefix] of [
+    ["incognito", "incog_"],
+    ["vault", "vault_"],
+    ["standard", "conversation_"],
+    [undefined, "conversation_"],
+  ] as const) {
+    const result = withMainConversationId(
+      { ...(privacyMode ? { privacyMode } : {}), prompt: "Hello" },
+      unchecked,
+    );
+    assert.ok(result.conversationId.startsWith(prefix), String(privacyMode));
+  }
+});

@@ -2433,6 +2433,18 @@ declare global {
           } | null,
         ) => Promise<void>;
       };
+      /** The shapes in one square of Teyrin's own map, or null without it. */
+      readonly mapShapes?: (tile: {
+        readonly x: number;
+        readonly y: number;
+        readonly z: number;
+      }) => Promise<Uint8Array | null>;
+      /** One square of the map in an answer, or null when it is unavailable. */
+      readonly mapTile?: (tile: {
+        readonly x: number;
+        readonly y: number;
+        readonly z: number;
+      }) => Promise<string | null>;
       readonly openExternal?: (
         url: string,
       ) => Promise<{ readonly opened: boolean }>;
@@ -3356,6 +3368,7 @@ declare global {
             readonly codeWorkspaceId?: string | null;
             readonly conversationId?: string;
             readonly excludeMemory?: boolean;
+            readonly turnsBack?: number;
             readonly excludedFileIds?: readonly string[];
             readonly incognitoLocalOnly?: boolean;
             readonly intent?: "auto" | "chat" | "research" | "work";
@@ -3499,6 +3512,7 @@ declare global {
           workspaceId: string,
           target: "sandbox" | "host",
         ) => Promise<CodeStateView>;
+        readonly seePage?: (workspaceId: string, page: string) => Promise<void>;
         readonly revertFile?: (
           workspaceId: string,
           filePath: string,

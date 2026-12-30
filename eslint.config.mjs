@@ -41,6 +41,22 @@ export default tseslint.config(
     },
   },
   {
+    files: ["services/places/test/*.mjs"],
+    languageOptions: {
+      globals: {
+        Buffer: "readonly",
+        Request: "readonly",
+        Response: "readonly",
+        TextDecoder: "readonly",
+        TextEncoder: "readonly",
+        URL: "readonly",
+        URLSearchParams: "readonly",
+        fetch: "readonly",
+        setTimeout: "readonly",
+      },
+    },
+  },
+  {
     // Electron starts these directly, as CommonJS.
     files: ["**/tests-packaged/*.cjs"],
     languageOptions: { globals: { __dirname: "readonly" } },

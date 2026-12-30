@@ -141,6 +141,17 @@ function parseJsonPlanBlock(rawJson: string): ExtractedPlan | null {
   };
 }
 
+/** A plan step is plain text: no bold marks and no source codes. */
+function plainStepTitle(raw: string): string {
+  return raw
+    .replace(/\[\[(?:cite|source):[^\]]*\]\]/giu, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/(\*\*|__|`)(.+?)\1/gu, "$2")
+    .replace(/\s{2,}/gu, " ")
+    .replace(/\s+([.,;:])/gu, "$1")
+    .trim();
+}
+
 function parseMarkdownHeadingPlan(
   content: string,
   allowOrderedSteps: boolean,
@@ -186,7 +197,7 @@ function parseMarkdownHeadingPlan(
       const done = taskMatch[1]!.toLowerCase() === "x";
       taskSteps.push({
         id: `md-step-${taskSteps.length + 1}`,
-        title: taskMatch[2]!.trim(),
+        title: plainStepTitle(taskMatch[2]!),
         status: done ? "done" : "pending",
         checked: true,
       });
@@ -197,7 +208,7 @@ function parseMarkdownHeadingPlan(
       if (ordMatch) {
         orderedSteps.push({
           id: `md-ord-${orderedSteps.length + 1}`,
-          title: ordMatch[2]!.trim(),
+          title: plainStepTitle(ordMatch[2]!),
           status: "pending",
           checked: true,
         });

@@ -107,6 +107,8 @@ data class CloudAccountVaultV1(
     val syncCursor: Long = 0L,
     val lastSyncedAt: String? = null,
     val syncProviderKeys: Boolean = false,
+    /** Subscribed with the plan's features described, which starts them all once. */
+    val planAgreed: Boolean = false,
     val providerApiKeys: Map<String, StoredProviderKeyV1> = emptyMap(),
     val knownSyncedProviderDigests: Map<String, String> = emptyMap(),
     val suppressedSyncedProviderDigests: Map<String, String> = emptyMap(),
@@ -137,6 +139,12 @@ data class CloudAccountVaultV1(
         !licenceToken.isNullOrBlank() ||
             (freePassEnabled && !freePassToken.isNullOrBlank()) ||
             providerApiKeys.isNotEmpty()
+
+    /**
+     * Subscribing starts everything the plan covers, once, and a later no is kept.
+     * People who already had a plan were told these were off, so theirs stay as set.
+     */
+    fun isNewToPlan(): Boolean = !planAgreed && licenceToken.isNullOrBlank()
 
     fun ensureSecuritySecrets(): CloudAccountVaultV1 {
         val ownerSecret = personalOwnerSecret.trim().ifEmpty { CloudSyncCrypto.generateRandomHexSecret(32) }

@@ -222,6 +222,21 @@ test("asking for a picture in everyday words keeps the picture tool", () => {
     assert.equal(requestsPicture(prompt), true, prompt);
   for (const prompt of ["Fix the failing test", "What's the weather?"])
     assert.equal(requestsPicture(prompt), false, prompt);
+  // A change to the picture just made, however it is put.
+  const made = [
+    { content: "Design a logo for my dog walking business", role: "user" },
+    { content: "Here's your new logo!", role: "assistant" },
+  ] as const;
+  for (const prompt of [
+    "Make the background dark green",
+    "ok now add a hat",
+    "Bigger please",
+    "Can you use blue instead?",
+  ]) {
+    assert.equal(requestsPicture(prompt, made), true, prompt);
+    assert.equal(requestsPicture(prompt), false, prompt);
+  }
+  assert.equal(requestsPicture("What's the weather?", made), false);
   const tools = [
     ...Array.from({ length: 40 }, (_, index) => ({ name: `other.${index}` })),
     { name: "media.generate_image" },

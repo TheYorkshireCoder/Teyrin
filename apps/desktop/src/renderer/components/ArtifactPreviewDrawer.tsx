@@ -115,6 +115,7 @@ export function officeOpenAppLabel(
   if (lower.endsWith(".xlsx") || fmt === "xlsx" || fmt === "spreadsheet") {
     return "Open in Excel";
   }
+  if (lower.endsWith(".pdf") || fmt === "pdf") return "Open PDF";
   if (
     lower.endsWith(".xml") ||
     lower.endsWith(".csv") ||
@@ -123,7 +124,7 @@ export function officeOpenAppLabel(
     lower.endsWith(".jsonl") ||
     lower.endsWith(".md") ||
     lower.endsWith(".html") ||
-    lower.endsWith(".svg") ||
+    /\.(?:gif|jpe?g|png|svg|webp)$/u.test(lower) ||
     fmt === "xml" ||
     fmt === "structured"
   ) {

@@ -208,12 +208,6 @@ const LOCAL_CLI_META: Readonly<
         label: "GPT-6 Luna",
         tier: "fast",
       },
-      {
-        contextTokens: 272_000,
-        id: "gpt-5.6-sol",
-        label: "GPT-5.6 Sol",
-        tier: "strong",
-      },
     ],
   },
   "antigravity-cli": {

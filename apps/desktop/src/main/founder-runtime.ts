@@ -2813,6 +2813,10 @@ export class FounderDesktopRuntime {
     return workspaceOps.codeParsedDiff(this.#ctx, id);
   }
 
+  public codeFolderOnThisComputer(id: unknown): string {
+    return workspaceOps.codeFolderOnThisComputer(this.#ctx, id);
+  }
+
   public async codeRevertFile(id: unknown, filePath: unknown): Promise<string> {
     return workspaceOps.codeRevertFile(this.#ctx, id, filePath);
   }

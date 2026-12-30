@@ -82,6 +82,14 @@ export interface GeneratedImageArtifactResultV1 {
 }
 
 export interface MediaToolContextV1 {
+  /** Makes the picture with the ChatGPT plan signed in on this computer. */
+  readonly createPlanPicture?: (request: {
+    readonly aspectRatio?: string | undefined;
+    readonly prompt: string;
+    readonly signal?: AbortSignal | undefined;
+    readonly sources: readonly PictureV1[];
+    readonly transparent: boolean;
+  }) => Promise<Uint8Array>;
   readonly fetchImplementation?: typeof fetch;
   /** Finds a picture attached to, or made in, this conversation. */
   readonly findPicture?: FindPictureV1;
@@ -122,21 +130,21 @@ function safeImageFileName(
   requested: string | undefined,
   prompt: string,
 ): string {
-  const baseSource = (requested?.trim() || prompt.slice(0, 48)).replace(
-    /\.png$/iu,
-    "",
-  );
+  const short = prompt.length > 48 ? prompt.slice(0, 48) : `${prompt} `;
+  const baseSource = (
+    requested?.trim() || short.replace(/[\s,;:.]+\S*$/u, "")
+  ).replace(/\.png$/iu, "");
   const cleaned = [...baseSource]
     .map((character) => {
       const code = character.charCodeAt(0);
       return code <= 31 || '<>:"/\\|?*'.includes(character) ? "-" : character;
     })
     .join("")
-    .replace(/\s+/gu, "-")
+    .replace(/\s+/gu, " ")
     .replace(/-+/gu, "-")
-    .replace(/^-|-$/gu, "")
-    .slice(0, 80);
-  return `${cleaned || "generated-image"}.png`;
+    .slice(0, 80)
+    .replace(/^[\s.-]+|[\s.,-]+$/gu, "");
+  return `${cleaned || "Picture"}.png`;
 }
 
 function redactSecrets(message: string, secrets: readonly string[]): string {
@@ -330,7 +338,7 @@ export function buildMediaTools(
     cancellation: "abort_signal",
     definition: {
       description:
-        "Make a picture from a description, or edit and combine pictures, using the person's OpenAI or Gemini key. It is shown in the conversation. To edit, give imageIds: the imageId of an attached picture, or the artifactId of one you made; say in the prompt what to change and what must stay the same. Never available on restricted / Local-only turns.",
+        "Make a real picture, photo-like or in any style, from a description, or edit and combine pictures. Use it whenever a picture, photo, logo or illustration is asked for, rather than drawing one in code. It takes about half a minute and is shown in the conversation, so do not describe it at length afterwards. To edit, give imageIds: the imageId of an attached picture, or the artifactId of one you made; say in the prompt what to change and what must stay the same. Never available on restricted / Local-only turns.",
       inputSchema: {
         additionalProperties: false,
         properties: {
@@ -347,7 +355,7 @@ export function buildMediaTools(
             type: "string",
           },
           provider: {
-            enum: ["auto", "openai", "gemini"],
+            enum: ["auto", "chatgpt", "openai", "gemini"],
             type: "string",
           },
           quality: {
@@ -419,7 +427,7 @@ export function buildMediaTools(
         argumentsValue,
         "provider",
         16,
-      ) ?? "auto") as "auto" | "gemini" | "openai";
+      ) ?? "auto") as "auto" | "chatgpt" | "gemini" | "openai";
 
       const [openAiKeyRaw, geminiKeyRaw] = await Promise.all([
         context.getOpenAiApiKey?.(),
@@ -432,7 +440,9 @@ export function buildMediaTools(
       );
 
       let chosenProvider: "gemini" | "openai" | undefined;
-      if (requestedProvider === "openai") {
+      if (requestedProvider === "chatgpt") {
+        chosenProvider = undefined;
+      } else if (requestedProvider === "openai") {
         chosenProvider = openAiKey ? "openai" : undefined;
       } else if (requestedProvider === "gemini") {
         chosenProvider = geminiKey ? "gemini" : undefined;
@@ -450,10 +460,15 @@ export function buildMediaTools(
             : undefined;
       }
 
-      if (!chosenProvider) {
+      // The plan they already pay for comes first; a key is the way back.
+      const planPicture =
+        requestedProvider === "auto" || requestedProvider === "chatgpt"
+          ? context.createPlanPicture
+          : undefined;
+      if (!chosenProvider && !planPicture) {
         return {
           content:
-            "No OpenAI or Gemini API key is configured for image generation. Add one in Settings to generate images.",
+            "Nothing that makes pictures is connected. The person can sign in to ChatGPT, or add an OpenAI or Gemini key, in Settings → Models & Keys.",
           status: "error",
         };
       }
@@ -467,7 +482,21 @@ export function buildMediaTools(
           sources,
           transparent: argumentsValue["transparentBackground"] === true,
         };
-        const received =
+        let received: Uint8Array | undefined;
+        if (planPicture) {
+          try {
+            received = await planPicture({
+              aspectRatio,
+              prompt,
+              signal,
+              sources,
+              transparent: request.transparent,
+            });
+          } catch (error) {
+            if (!chosenProvider || signal?.aborted) throw error;
+          }
+        }
+        received ??=
           chosenProvider === "openai"
             ? await generateWithOpenAi({
                 ...request,
@@ -507,6 +536,8 @@ export function buildMediaTools(
           kind: "image" as const,
           ...(width !== undefined ? { width } : {}),
           ...(height !== undefined ? { height } : {}),
+          shown:
+            "The person can already see the picture. Reply with one short, friendly sentence and offer a change; do not describe it.",
           ...(saved.temporary
             ? {
                 note: "Private, so it is kept only until Teyrin closes. Tell the person to save it if they want to keep it.",

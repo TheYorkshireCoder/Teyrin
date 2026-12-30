@@ -1,3 +1,4 @@
+import { turnsBackForNext } from "../services/chat-versions";
 import {
   useCallback,
   useEffect,
@@ -281,6 +282,7 @@ export function useChatSessionController(input: UseChatSessionControllerInput) {
       forceNewConversation?: boolean,
       overrideChatMode?: ChatMode,
       workspaceOverride?: string,
+      replacesMessageId?: string,
     ) => Promise<void>
   >(async () => {});
 
@@ -360,6 +362,8 @@ export function useChatSessionController(input: UseChatSessionControllerInput) {
       forceNewConversation = false,
       overrideChatMode?: ChatMode,
       workspaceOverride?: string,
+      /** The question being asked again, for Regenerate and Edit. */
+      replacesMessageId?: string,
     ) => {
       const rawPrompt = (overridePrompt ?? composerValue).trim();
       if (overridePrompt !== AUTO_CONTINUE_PROMPT && activeConversationId) {
@@ -423,7 +427,18 @@ export function useChatSessionController(input: UseChatSessionControllerInput) {
         currentPrivacy === "standard"
           ? (workspaceOverride ?? scopedFolder)
           : undefined;
+      // Private chats keep one plain list, so nothing is replaced there.
+      const { messagesByConversationId, shownTurns } = chatStore.getState();
+      const turnsBack =
+        currentPrivacy === "standard" && targetConvId && !retryRunId
+          ? turnsBackForNext(
+              messagesByConversationId[targetConvId] ?? [],
+              shownTurns[targetConvId],
+              replacesMessageId,
+            )
+          : undefined;
       await startChatTurn({
+        ...(turnsBack ? { turnsBack } : {}),
         ...(currentPrivacy !== "standard"
           ? { privacyMode: currentPrivacy }
           : {}),

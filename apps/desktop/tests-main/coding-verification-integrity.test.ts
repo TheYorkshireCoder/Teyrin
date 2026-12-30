@@ -559,13 +559,23 @@ test("CodingVerificationTracker fails closed when workspace fingerprint is unava
     }
   }
 
-  // Non-Git directory and byte-limit exceeded return explicit unavailable reasons.
+  // A folder without Git is proved by its files; going over a limit is not.
   const nonGit = mkdtempSync(join(tmpdir(), "teyrin-nongit-verify-"));
   try {
     writeFileSync(join(nonGit, "index.js"), "module.exports = 1;\n");
     const nonGitInspection = inspectWorkspaceContentFingerprint(nonGit);
-    assert.equal(nonGitInspection.status, "unavailable");
-    assert.equal(nonGitInspection.reason, "git_unavailable");
+    assert.equal(nonGitInspection.status, "available");
+    assert.deepEqual([...nonGitInspection.entries.keys()], ["index.js"]);
+    // Installed packages are not the owner's work, and links are not followed.
+    mkdirSync(join(nonGit, "node_modules"));
+    writeFileSync(join(nonGit, "node_modules", "a.js"), "1");
+    assert.equal(
+      computeWorkspaceContentFingerprint(nonGit),
+      nonGitInspection.fingerprint,
+    );
+    const limited = inspectWorkspaceContentFingerprint(nonGit, { maxFiles: 0 });
+    assert.equal(limited.status, "unavailable");
+    assert.equal(limited.reason, "file_limit_exceeded");
 
     const ngTracker = new CodingVerificationTracker({
       prompt: "Fix index.js and run tests.",
@@ -597,8 +607,11 @@ test("CodingVerificationTracker fails closed when workspace fingerprint is unava
       toolCallId: "tc2",
       toolName: "code.run",
     });
+    assert.equal(ngTracker.evaluate().hasPostEditVerification, true);
+    // Anything changed since the pass still undoes it.
+    writeFileSync(join(nonGit, "index.js"), "module.exports = 2;\n");
     assert.equal(ngTracker.evaluate().hasPostEditVerification, false);
-    assert.equal(ngTracker.evaluate().verificationProofStatus, "unavailable");
+    assert.equal(ngTracker.evaluate().verificationProofStatus, "changed");
 
     // Read-only ask tasks remain allowed without fingerprinting.
     const askTracker = new CodingVerificationTracker({

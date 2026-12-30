@@ -406,12 +406,16 @@ class PhaseS25MobileStandaloneTest {
         assertEquals("pro", state.cloudPlanId)
         assertEquals("google", state.storeSubscriptionOrigin)
         assertTrue(state.cloudSyncEnabled)
-        assertNotNull("Phone-first purchase must auto-generate E2EE Recovery Key", state.generatedRecoveryKeyToBackup)
-        assertTrue(state.generatedRecoveryKeyToBackup!!.startsWith("TEYRIN-SYNC-"))
+        assertTrue("Phone-first purchase must create the recovery key", state.hasCloudRecoveryKey)
+        assertTrue("Subscribing is the yes for model keys too", state.cloudSyncProviderKeys)
+        assertNull("The key is there to find, not pushed at people", state.shownRecoveryKey)
+        repo.showRecoveryKey()
+        val recoveryKey = repo.uiState.value.shownRecoveryKey!!
+        assertTrue(recoveryKey.startsWith("TEYRIN-SYNC-"))
 
         repo.issueDesktopActivationCode()
         advanceUntilIdle()
-        assertEquals("ABCD-EFGH-JKLM-NPQR-2345", repo.uiState.value.issuedDesktopActivationCode)
+        assertEquals("ABCD-EFGH-JKLM-NPQR-2345-$recoveryKey", repo.uiState.value.issuedDesktopActivationCode)
     }
 
     @Test
@@ -603,6 +607,6 @@ class PhaseS25MobileStandaloneTest {
         assertTrue(repo.uiState.value.cloudConnectors.isEmpty())
         assertTrue(repo.uiState.value.pendingCloudApprovals.isEmpty())
         assertNull(repo.uiState.value.issuedDesktopActivationCode)
-        assertNull(repo.uiState.value.generatedRecoveryKeyToBackup)
+        assertNull(repo.uiState.value.shownRecoveryKey)
     }
 }

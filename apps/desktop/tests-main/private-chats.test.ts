@@ -452,6 +452,13 @@ test("FounderDesktopRuntime: Incognito mode keeps turns in RAM only, blocks memo
     });
     assert.match(exec1.conversationId, /^incog_/);
 
+    // A first message that stops early must not lock the person out of the chat.
+    runtime.assertConversationContinuation(exec1.conversationId);
+    assert.throws(
+      () => runtime.assertConversationContinuation("incog_never_started"),
+      /unavailable/u,
+    );
+
     // Ephemeral checkpoint must succeed without touching founder-state.
     assert.equal(
       runtime.checkpointChatExecution(exec1, {

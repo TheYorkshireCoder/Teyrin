@@ -70,6 +70,8 @@ export interface CompanionPairResponseV1 {
 export interface CompanionComputerCloudStatusV1 {
   readonly hasPaidPlan: boolean;
   readonly planId?: string;
+  /** The plan covers paired phones, so they link without anyone being asked. */
+  readonly phonesLinkThemselves?: boolean;
   readonly planName?: string;
   readonly syncEnabled: boolean;
 }
@@ -378,10 +380,25 @@ export interface CompanionConnectionItemV1 {
   readonly canRemove?: boolean;
   readonly canTest?: boolean;
   readonly setupNote?: string;
+  /** Whether the phone can use it while the computer is off. */
+  readonly whenOff?: CompanionConnectionWhenOffV1;
+  /** Its name in Teyrin Cloud, so the phone can match the two. */
+  readonly cloudConnectorId?: string;
+}
+
+/** `never` is for connections that only work through the computer. */
+export type CompanionConnectionWhenOffV1 = "never" | "off" | "on";
+
+export interface CompanionConnectionSharingV1 {
+  readonly state: "needs_plan" | "needs_sync" | "off" | "on" | "unavailable";
+  /** Names of any that could not be shared just now. */
+  readonly failed?: readonly string[];
 }
 
 export interface CompanionConnectionsResponseV1 {
   readonly connections: readonly CompanionConnectionItemV1[];
+  /** Missing from a computer too old to offer this. */
+  readonly sharing?: CompanionConnectionSharingV1;
 }
 
 export interface CompanionConnectionOpenResponseV1 {

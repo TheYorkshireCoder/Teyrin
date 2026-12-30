@@ -10,6 +10,7 @@ import com.teyrin.companion.data.CompanionApi
 import com.teyrin.companion.data.CompanionCacheStore
 import com.teyrin.companion.data.CompanionCredentials
 import com.teyrin.companion.data.CompanionCredentialStore
+import com.teyrin.companion.data.CompanionHttpException
 import com.teyrin.companion.data.CompanionPreferences
 import com.teyrin.companion.data.CompanionRepository
 import com.teyrin.companion.data.CompanionSocket
@@ -23,6 +24,7 @@ import com.teyrin.companion.data.ModelOptionDto
 import com.teyrin.companion.data.OutboxItem
 import com.teyrin.companion.data.PairRequestDto
 import com.teyrin.companion.data.PairResponseDto
+import com.teyrin.companion.data.PlanCode
 import com.teyrin.companion.data.ProjectsResponseDto
 import com.teyrin.companion.data.SyncPlaintextRecordDto
 import com.teyrin.companion.data.SyncPullResult
@@ -39,6 +41,7 @@ import okhttp3.Call
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,11 +49,11 @@ import org.junit.Test
 class AutoSubscriptionSyncAndLocationTest {
 
     private fun makeLicenceToken(plan: String = "professional"): String {
-        val header = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"alg":"EdDSA"}""".toByteArray())
         val payload = Base64.getUrlEncoder().withoutPadding().encodeToString(
-            """{"plan":"$plan","paidThrough":1999999999000,"deviceId":"phone-auto"}""".toByteArray(),
+            """{"plan":"$plan","paidThrough":1999999999000,"expiresAt":1999999999000,"subscriptionId":"sub_1","deviceId":"phone-auto"}"""
+                .toByteArray(),
         )
-        return "$header.$payload.sig"
+        return "teyrin1.$payload.sig"
     }
 
     @Test
@@ -94,7 +97,7 @@ class AutoSubscriptionSyncAndLocationTest {
                     ),
                 )
 
-                override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials) =
+                override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials, automatic: Boolean) =
                     CloudSyncHandoffResponseDto(
                         activationCode = "CODE-1234",
                         billingUrl = "https://billing.teyrin.app",
@@ -127,11 +130,141 @@ class AutoSubscriptionSyncAndLocationTest {
         assertEquals("Plus", repo.uiState.value.cloudPlanName)
         assertTrue(repo.uiState.value.cloudSyncEnabled)
         assertFalse(repo.uiState.value.shouldPromptComputerCloudImport)
-        assertFalse(repo.uiState.value.pendingKeySyncConsentFromImport)
+        // The computer has key sync off, so it stays off here.
+        assertFalse(repo.uiState.value.cloudSyncProviderKeys)
+    }
+
+    /** The computer answers an automatic request once, then only if the owner is asked. */
+    private fun linkingApi(asked: MutableList<Boolean>, recoveryKey: String, covers: Boolean = true) =
+        object : BaseStubApi() {
+            override suspend fun bootstrap(creds: CompanionCredentials) = BootstrapResponseDto(
+                hostName = "Mac",
+                protocolVersion = "2026-12-05.2",
+                computerCloudStatus = ComputerCloudStatusDto(
+                    hasPaidPlan = true,
+                    planId = "professional",
+                    planName = "Plus",
+                    syncEnabled = true,
+                    phonesLinkThemselves = covers,
+                ),
+            )
+
+            override suspend fun requestCloudSyncHandoff(
+                creds: CompanionCredentials,
+                automatic: Boolean,
+            ): CloudSyncHandoffResponseDto {
+                asked += automatic
+                if (automatic && asked.size > 1) throw CompanionHttpException(409, "Ask on this phone first.")
+                return CloudSyncHandoffResponseDto(
+                    activationCode = "CODE-1234",
+                    billingUrl = "https://billing.teyrin.app",
+                    planId = "professional",
+                    planName = "Plus",
+                    recoveryKey = recoveryKey,
+                    syncEnabled = true,
+                    syncProviderKeys = true,
+                    syncServiceUrl = "https://sync.teyrin.app",
+                )
+            }
+        }
+
+    private fun linkingRepo(scope: TestScope, api: CompanionApi, store: TestCredentialStore) = CompanionRepository(
+        scope = scope,
+        credentialStore = store,
+        cacheStore = TestCacheStore(),
+        api = api,
+        socket = NoOpSocket(),
+        cacheDir = File(System.getProperty("java.io.tmpdir")),
+        directAi = FakeDirectAi(makeLicenceToken("professional")),
+        cloudSyncApi = FakeCloudSyncApi(),
+    )
+
+    private fun pairedStore() = TestCredentialStore(
+        creds = CompanionCredentials(
+            serverUrl = "https://mac.example.ts.net",
+            accessToken = "tok",
+            deviceId = "phone-auto",
+            hostName = "Mac",
+        ),
+    )
+
+    @Test
+    fun `a paired phone gets the plan, chats and model keys with nothing to press`() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val asked = mutableListOf<Boolean>()
+        val repo = linkingRepo(scope, linkingApi(asked, CloudSyncCrypto.generateRecoveryKey()), pairedStore())
+
+        repo.start()
+        scope.advanceUntilIdle()
+
+        assertEquals(listOf(true), asked)
+        assertEquals("Plus", repo.uiState.value.cloudPlanName)
+        assertTrue(repo.uiState.value.cloudSyncEnabled)
+        assertTrue(repo.uiState.value.cloudSyncProviderKeys)
+        assertFalse(repo.uiState.value.shouldPromptComputerCloudImport)
     }
 
     @Test
-    fun `pairing with cloudHandoffReady automatically imports plan and sync while keeping API key sync opt-in`() = runTest {
+    fun `an older computer is never asked without a press`() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val asked = mutableListOf<Boolean>()
+        val api = linkingApi(asked, CloudSyncCrypto.generateRecoveryKey(), covers = false)
+        val repo = linkingRepo(scope, api, pairedStore())
+
+        repo.start()
+        scope.advanceUntilIdle()
+
+        assertTrue(asked.isEmpty())
+        assertTrue(repo.uiState.value.shouldPromptComputerCloudImport)
+    }
+
+    @Test
+    fun `clearing the plan from the phone is not undone behind the owner's back`() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val asked = mutableListOf<Boolean>()
+        val repo = linkingRepo(scope, linkingApi(asked, CloudSyncCrypto.generateRecoveryKey()), pairedStore())
+        repo.start()
+        scope.advanceUntilIdle()
+
+        repo.signOutCloudAccount()
+        scope.advanceUntilIdle()
+        repo.refreshSummaryOnly()
+        scope.advanceUntilIdle()
+
+        assertNull(repo.uiState.value.cloudPlanName)
+        assertNull(repo.uiState.value.errorMessage)
+        assertTrue(repo.uiState.value.shouldPromptComputerCloudImport)
+    }
+
+    @Test
+    fun `one code brings the plan and the chats, and half of one is refused`() {
+        val key = CloudSyncCrypto.generateRecoveryKey()
+        val whole = PlanCode("ABCDE-FGHJK-MNPQR-STUVW", key)
+        assertEquals(whole, PlanCode.read(whole.text))
+        assertEquals(whole, PlanCode.read("  " + whole.text.lowercase().chunked(50).joinToString("\n")))
+        assertEquals(PlanCode("ABCDE-FGHJK-MNPQR-STUVW", null), PlanCode.read("ABCDE-FGHJK-MNPQR-STUVW"))
+        assertEquals(PlanCode(null, key), PlanCode.read(key))
+        assertTrue(runCatching { PlanCode.read(whole.text.dropLast(6)) }.isFailure)
+    }
+
+    @Test
+    fun `entering one code on a phone with no computer brings the chats too`() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val key = CloudSyncCrypto.generateRecoveryKey()
+        val store = TestCredentialStore()
+        val repo = linkingRepo(scope, object : BaseStubApi() {}, store)
+
+        repo.activateCloudPlan(PlanCode("ABCDE-FGHJK-MNPQR-STUVW", key).text)
+        scope.advanceUntilIdle()
+
+        assertEquals("Plus", repo.uiState.value.cloudPlanName)
+        assertTrue(repo.uiState.value.cloudSyncEnabled)
+        assertTrue(repo.uiState.value.cloudSyncProviderKeys)
+        assertEquals(key, store.loadCloudAccount().recoveryKey)
+    }
+
+    @Test
+    fun `pairing with cloudHandoffReady automatically brings the plan, sync and model keys`() = runTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val recoveryKey = CloudSyncCrypto.generateRecoveryKey()
         var handoffCalls = 0
@@ -161,7 +294,7 @@ class AutoSubscriptionSyncAndLocationTest {
                     ),
                 )
 
-                override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials): CloudSyncHandoffResponseDto {
+                override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials, automatic: Boolean): CloudSyncHandoffResponseDto {
                     handoffCalls += 1
                     return CloudSyncHandoffResponseDto(
                         activationCode = "ACT-9999",
@@ -187,9 +320,8 @@ class AutoSubscriptionSyncAndLocationTest {
         assertEquals(1, handoffCalls)
         assertEquals("Plus", repo.uiState.value.cloudPlanName)
         assertTrue(repo.uiState.value.cloudSyncEnabled)
-        // P0 safety invariant: third-party API key sync must STILL ask explicitly!
-        assertTrue(repo.uiState.value.pendingKeySyncConsentFromImport)
-        assertFalse(repo.uiState.value.cloudSyncProviderKeys)
+        // Model keys follow the computer, where the owner has already chosen.
+        assertTrue(repo.uiState.value.cloudSyncProviderKeys)
     }
 
     @Test

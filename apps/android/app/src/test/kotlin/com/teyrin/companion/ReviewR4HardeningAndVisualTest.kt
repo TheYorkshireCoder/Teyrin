@@ -331,7 +331,7 @@ class ReviewR4HardeningAndVisualTest {
         assertTrue("Recovery Key MUST be generated BEFORE /v1/store/google/verify is called", recoveryKeyExistedBeforeVerifyCall)
         val createdKey = phone1Vault.cloud.recoveryKey
         assertNotNull(createdKey)
-        assertEquals(createdKey, repo1.uiState.value.generatedRecoveryKeyToBackup)
+        assertTrue(repo1.uiState.value.hasCloudRecoveryKey)
         assertEquals("Pro", repo1.uiState.value.cloudPlanName)
         assertEquals(
             "Stored billing hash MUST already match the Recovery Key secret",
@@ -386,7 +386,7 @@ class ReviewR4HardeningAndVisualTest {
         assertNull(repoReinstalled.uiState.value.pendingStoreReclaim)
         assertEquals("Pro", repoReinstalled.uiState.value.cloudPlanName)
         assertNotNull("Reclaim MUST create a fresh Recovery Key before verifying", reinstalledVault.cloud.recoveryKey)
-        assertEquals(reinstalledVault.cloud.recoveryKey, repoReinstalled.uiState.value.generatedRecoveryKeyToBackup)
+        assertTrue(repoReinstalled.uiState.value.hasCloudRecoveryKey)
         assertEquals(setOf("phone-reinstalled"), registeredDevices)
 
         // Step 3b: Rotating Recovery Key on an already-known Google Play device syncs the updated accountSecret to billing!

@@ -45,6 +45,12 @@
 .md-paragraph {
   margin: 0.75em 0;
 }
+.md-paragraph--title {
+  margin: 1.1em 0 0;
+}
+.md-paragraph--titled {
+  margin-top: 0.2em;
+}
 .md-hr {
   margin: 1.4em 0;
   border: 0;
@@ -547,6 +553,12 @@
   fill: var(--teyrin-muted);
   font-size: var(--teyrin-text-xs);
   text-anchor: middle;
+  dominant-baseline: central;
+  /* Keeps the words readable where they cross their own arrow. */
+  paint-order: stroke;
+  stroke: var(--teyrin-surface);
+  stroke-width: 5px;
+  stroke-linejoin: round;
 }
 .md-mermaid-lifeline {
   stroke: var(--teyrin-border-strong);

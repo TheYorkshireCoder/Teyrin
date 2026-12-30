@@ -14,6 +14,32 @@ export interface MermaidBlockProps {
   readonly onCopyCode?: (code: string) => void;
 }
 
+/** Brings the small label size up to the size of ordinary small text. */
+const DRAWING_SCALE = 1.2;
+
+/** SVG text does not wrap, so each line is placed on its own. */
+function SvgLabel({
+  className,
+  lines,
+  x,
+  y,
+}: {
+  readonly className: string;
+  readonly lines: readonly string[];
+  readonly x: number;
+  readonly y: number;
+}) {
+  return (
+    <text className={className} x={x} y={y}>
+      {lines.map((line, index) => (
+        <tspan key={index} x={x} y={y + (index - (lines.length - 1) / 2) * 16}>
+          {line}
+        </tspan>
+      ))}
+    </text>
+  );
+}
+
 function renderFlowNode(node: MermaidFlowNode) {
   const cx = node.x + node.width / 2;
   const cy = node.y + node.height / 2;
@@ -22,9 +48,12 @@ function renderFlowNode(node: MermaidFlowNode) {
     return (
       <g key={node.id} className="md-mermaid-node">
         <polygon points={pts} className="md-mermaid-node-shape" />
-        <text x={cx} y={cy} className="md-mermaid-node-label">
-          {node.label}
-        </text>
+        <SvgLabel
+          className="md-mermaid-node-label"
+          lines={node.lines}
+          x={cx}
+          y={cy}
+        />
       </g>
     );
   }
@@ -45,9 +74,12 @@ function renderFlowNode(node: MermaidFlowNode) {
         ry={rx}
         className="md-mermaid-node-shape"
       />
-      <text x={cx} y={cy} className="md-mermaid-node-label">
-        {node.label}
-      </text>
+      <SvgLabel
+        className="md-mermaid-node-label"
+        lines={node.lines}
+        x={cx}
+        y={cy}
+      />
     </g>
   );
 }
@@ -59,11 +91,11 @@ function FlowchartSvg({
   readonly diagram: MermaidFlowDiagram;
   readonly markerId: string;
 }) {
-  const byId = new Map(diagram.nodes.map((n) => [n.id, n]));
   return (
     <svg
       className="md-mermaid-svg"
-      viewBox={`0 0 ${diagram.width} ${diagram.height}`}
+      viewBox={`${diagram.left} ${diagram.top} ${diagram.width} ${diagram.height}`}
+      width={diagram.width * DRAWING_SCALE}
       role="img"
       aria-label="Mermaid flowchart diagram"
     >
@@ -80,39 +112,29 @@ function FlowchartSvg({
           <path d="M 0 1 L 10 5 L 0 9 z" className="md-mermaid-arrow" />
         </marker>
       </defs>
-      {diagram.edges.map((edge, idx) => {
-        const from = byId.get(edge.from);
-        const to = byId.get(edge.to);
-        if (!from || !to) return null;
-        const horizontal = diagram.direction === "LR";
-        const x1 = horizontal ? from.x + from.width : from.x + from.width / 2;
-        const y1 = horizontal ? from.y + from.height / 2 : from.y + from.height;
-        const x2 = horizontal ? to.x : to.x + to.width / 2;
-        const y2 = horizontal ? to.y + to.height / 2 : to.y;
-        const mx = (x1 + x2) / 2;
-        const my = (y1 + y2) / 2;
-        const pathD = horizontal
-          ? `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`
-          : `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`;
-        return (
-          <g key={`${edge.from}-${edge.to}-${idx}`} className="md-mermaid-edge">
-            <path
-              d={pathD}
-              className={
-                edge.dashed
-                  ? "md-mermaid-edge-path md-mermaid-edge-path--dashed"
-                  : "md-mermaid-edge-path"
-              }
-              markerEnd={`url(#${markerId})`}
-            />
-            {edge.label && (
-              <text x={mx} y={my - 5} className="md-mermaid-edge-label">
-                {edge.label}
-              </text>
-            )}
-          </g>
-        );
-      })}
+      {diagram.edges.map((edge, idx) => (
+        <path
+          className={
+            edge.dashed
+              ? "md-mermaid-edge-path md-mermaid-edge-path--dashed"
+              : "md-mermaid-edge-path"
+          }
+          d={edge.path}
+          key={`${edge.from}-${edge.to}-${idx}`}
+          markerEnd={`url(#${markerId})`}
+        />
+      ))}
+      {diagram.edges.map((edge, idx) =>
+        edge.labelLines.length > 0 ? (
+          <SvgLabel
+            className="md-mermaid-edge-label"
+            key={`${edge.from}-${edge.to}-${idx}`}
+            lines={edge.labelLines}
+            x={edge.labelX}
+            y={edge.labelY}
+          />
+        ) : null,
+      )}
       {diagram.nodes.map(renderFlowNode)}
     </svg>
   );
@@ -131,6 +153,7 @@ function SequenceSvg({
     <svg
       className="md-mermaid-svg"
       viewBox={`0 0 ${diagram.width} ${diagram.height}`}
+      width={diagram.width * DRAWING_SCALE}
       role="img"
       aria-label="Mermaid sequence diagram"
     >
@@ -157,9 +180,9 @@ function SequenceSvg({
             className="md-mermaid-lifeline"
           />
           <rect
-            x={p.x - 56}
+            x={p.x - diagram.boxWidth / 2}
             y={14}
-            width={112}
+            width={diagram.boxWidth}
             height={34}
             rx={6}
             className="md-mermaid-node-shape"
@@ -200,14 +223,13 @@ function SequenceSvg({
                 markerEnd={`url(#${markerId})`}
               />
             )}
-            {msg.label && (
-              <text
-                x={selfLoop ? x1 + 42 : (x1 + x2) / 2}
-                y={msg.y - 6}
+            {msg.labelLines.length > 0 && (
+              <SvgLabel
                 className="md-mermaid-edge-label"
-              >
-                {msg.label}
-              </text>
+                lines={msg.labelLines}
+                x={selfLoop ? x1 + 42 : (x1 + x2) / 2}
+                y={msg.y - 4 - msg.labelLines.length * 8}
+              />
             )}
           </g>
         );
@@ -250,7 +272,7 @@ export const MermaidBlock = memo(function MermaidBlock({
     <div className="md-code-block md-mermaid-block" data-testid="mermaid-block">
       <div className="md-code-header">
         <div className="md-code-header-left">
-          <span className="md-code-lang">mermaid</span>
+          <span className="md-code-lang">Diagram</span>
           {diagram.kind !== "unsupported" && (
             <span className="md-code-subpill">{diagram.kind}</span>
           )}

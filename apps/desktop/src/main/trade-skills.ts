@@ -113,6 +113,7 @@ export const TRADE_SKILLS_V1: readonly SkillRecordV1[] = [
       "- **Management accounts**: profit and loss, balance sheet and cash flow for the month and year to date, against budget and last year, with variances in money and per cent. Explain the variances the records explain, and list questions for the rest. Finish with a one-page summary and a few ratios with how each is worked out.",
       "- **Cash flow forecast**: 13 weeks or 12 months; opening balance, receipts by when customers really pay, payments by due date, wages, tax and loan dates as given, closing balance, and the lowest point. Show a worse case with the assumptions changed.",
       "- **Budget, break-even or pricing model**: inputs in one place, one formula per row, and a table showing what changes if the main inputs move.",
+      "- **A home budget or starter template with no figures given** is the one place to put amounts in: use typical example figures for that household and country so it opens working, title them as examples to change, and say so in your reply. Never leave a page of empty cells.",
       "- **Reconciliation**: match by amount, date and reference; list what matches, what doesn't and why it might not; never force a balance.",
       "- **Aged debtors or creditors**: by days overdue from the due date, with a polite chasing message ready to check and send if asked.",
       "- **Quotes, invoices and payment applications**: use documents.priced, which works out tax and totals itself.",

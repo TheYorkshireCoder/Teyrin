@@ -4,6 +4,11 @@ import {
   type GalleryImageItemV1,
   type ValidatedRichCardV1,
 } from "./rich-answer-cards.js";
+import { withPlacesServiceV1 } from "./places-service.js";
+import {
+  isWikipediaPausedV1,
+  noteWikipediaResponseV1,
+} from "./wikipedia-pause.js";
 
 const PLACE_IMAGES_TIMEOUT_MS = 3_800;
 const PLACE_IMAGES_ATTEMPT_TIMEOUT_MS = 1_900;
@@ -612,6 +617,11 @@ function isLikelyPersonNamedGalleryPhrase(candidate: string): boolean {
   return false;
 }
 
+/** The same privacy checks, for other public place lookups. */
+export function isSafePublicPlacePhraseV1(candidate: string): boolean {
+  return isSafeCandidatePhrase(candidate);
+}
+
 function isSafeCandidatePhrase(candidate: string): boolean {
   const trimmed = candidate.trim();
   if (trimmed.length < 3 || trimmed.length > 80) return false;
@@ -984,10 +994,12 @@ async function attemptPublicPlaceGalleryLookupV1(
   combinedSignal: AbortSignal,
   callerSignal: AbortSignal | undefined,
   onDiagnostic?: (entry: PlaceGalleryLookupDiagnosticV1) => void,
+  language = "en",
 ): Promise<{
   readonly card?: ValidatedRichCardV1;
   readonly retryable: boolean;
 }> {
+  const apiUrl = `https://${language}.wikipedia.org/w/api.php`;
   const attemptSignal = AbortSignal.any([
     combinedSignal,
     AbortSignal.timeout(PLACE_IMAGES_ATTEMPT_TIMEOUT_MS),
@@ -996,7 +1008,7 @@ async function attemptPublicPlaceGalleryLookupV1(
   let searchRes: Response;
   try {
     // 1. Find the canonical English Wikipedia article for this exact place.
-    const searchUrl = new URL("https://en.wikipedia.org/w/api.php");
+    const searchUrl = new URL(apiUrl);
     searchUrl.searchParams.set("action", "query");
     searchUrl.searchParams.set("list", "search");
     searchUrl.searchParams.set("srsearch", querySubject);
@@ -1018,7 +1030,8 @@ async function attemptPublicPlaceGalleryLookupV1(
   }
 
   if (!searchRes.ok) {
-    const retryable = searchRes.status === 429 || searchRes.status >= 500;
+    noteWikipediaResponseV1(searchRes);
+    const retryable = searchRes.status >= 500 && !isWikipediaPausedV1();
     logPlaceImageFailure(
       { attempt, reason: `http_${searchRes.status}`, stage: "search" },
       onDiagnostic,
@@ -1053,7 +1066,7 @@ async function attemptPublicPlaceGalleryLookupV1(
   // 2. Fetch article lead thumbnail + page images + short description.
   let imgRes: Response;
   try {
-    const imagesUrl = new URL("https://en.wikipedia.org/w/api.php");
+    const imagesUrl = new URL(apiUrl);
     imagesUrl.searchParams.set("action", "query");
     imagesUrl.searchParams.set("titles", articleTitle);
     imagesUrl.searchParams.set("prop", "pageimages|images|info|description");
@@ -1080,7 +1093,8 @@ async function attemptPublicPlaceGalleryLookupV1(
   }
 
   if (!imgRes.ok) {
-    const retryable = imgRes.status === 429 || imgRes.status >= 500;
+    noteWikipediaResponseV1(imgRes);
+    const retryable = imgRes.status >= 500 && !isWikipediaPausedV1();
     logPlaceImageFailure(
       { attempt, reason: `http_${imgRes.status}`, stage: "pageimages" },
       onDiagnostic,
@@ -1144,7 +1158,7 @@ async function attemptPublicPlaceGalleryLookupV1(
   const articleUrl =
     typeof page.fullurl === "string" && page.fullurl.startsWith("https://")
       ? page.fullurl
-      : `https://en.wikipedia.org/wiki/${encodeURIComponent(articleTitle.replace(/\s+/gu, "_"))}`;
+      : `https://${language}.wikipedia.org/wiki/${encodeURIComponent(articleTitle.replace(/\s+/gu, "_"))}`;
 
   const items: GalleryImageItemV1[] = [];
   const seen = new Set<string>();
@@ -1178,7 +1192,7 @@ async function attemptPublicPlaceGalleryLookupV1(
 
   if (fileTitles.length > 0 && items.length < 4) {
     try {
-      const infoUrl = new URL("https://en.wikipedia.org/w/api.php");
+      const infoUrl = new URL(apiUrl);
       infoUrl.searchParams.set("action", "query");
       infoUrl.searchParams.set("titles", fileTitles.join("|"));
       infoUrl.searchParams.set("prop", "imageinfo");
@@ -1297,6 +1311,8 @@ export async function fetchPublicPlaceGalleryV1(
     readonly fetchImplementation?: typeof fetch;
     /** @deprecated Inline base64 data URLs are never embedded in gallery markdown. */
     readonly includeInlineDataUrls?: boolean;
+    /** Which Wikipedia to ask. English unless the question was not. */
+    readonly language?: string;
     readonly onDiagnostic?: (entry: PlaceGalleryLookupDiagnosticV1) => void;
     readonly retryDelayMs?: number;
     readonly signal?: AbortSignal;
@@ -1304,7 +1320,8 @@ export async function fetchPublicPlaceGalleryV1(
 ): Promise<ValidatedRichCardV1 | undefined> {
   const cleanSubject = cleanExactPlaceNameV1(subject);
   if (!isSafeCandidatePhrase(cleanSubject)) return undefined;
-  const fetchImpl = options?.fetchImplementation ?? fetch;
+  if (isWikipediaPausedV1()) return undefined;
+  const fetchImpl = withPlacesServiceV1(options?.fetchImplementation ?? fetch);
   const combinedSignal = options?.signal
     ? AbortSignal.any([
         options.signal,
@@ -1320,6 +1337,7 @@ export async function fetchPublicPlaceGalleryV1(
       combinedSignal,
       options?.signal,
       options?.onDiagnostic,
+      options?.language,
     );
     if (first.card) return first.card;
     if (!first.retryable || combinedSignal.aborted) return undefined;
@@ -1345,6 +1363,7 @@ export async function fetchPublicPlaceGalleryV1(
       combinedSignal,
       options?.signal,
       options?.onDiagnostic,
+      options?.language,
     );
     return second.card;
   } catch {

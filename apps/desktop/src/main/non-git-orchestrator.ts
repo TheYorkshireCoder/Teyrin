@@ -46,7 +46,7 @@ import {
   isSubscriptionBackedCliProvider,
   type RuntimeProviderDefinition,
 } from "./local-cli-providers.js";
-import type { AvailableModelV1 } from "./model-routes.js";
+import { isAutoRoute, type AvailableModelV1 } from "./model-routes.js";
 import {
   selectOrchestrationRoutes,
   type OrchestrationAgentActivityViewV1,
@@ -2129,8 +2129,9 @@ export async function* rtStreamNonGitOrchestrateChat(
     options?.scheduledReadOnly === true,
   );
   const localOnly =
-    (!chat.routeId || chat.routeId === "auto") &&
-    ctx.state.founderState.loadRoutingPreset() === "local_only";
+    chat.routeId === "auto:local" ||
+    (isAutoRoute(chat.routeId) &&
+      ctx.state.founderState.loadRoutingPreset() === "local_only");
   const configured = localOnly
     ? providers.configured.filter(isLocalRuntimeProvider)
     : providers.configured;
@@ -2173,7 +2174,9 @@ export async function* rtStreamNonGitOrchestrateChat(
     providers: routePool,
     classification: effectiveClassification,
     goal: chat.prompt,
-    routingPreset: ctx.state.founderState.loadRoutingPreset(),
+    routingPreset: localOnly
+      ? "local_only"
+      : ctx.state.founderState.loadRoutingPreset(),
     availableModels,
     ...(champions.length > 0 ? { champions } : {}),
     ...(cooldowns.size > 0 ? { cooldownKeys: cooldowns } : {}),

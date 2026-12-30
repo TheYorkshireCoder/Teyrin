@@ -10,11 +10,13 @@ import { MarkdownContent } from "../markdown/MarkdownContent";
 import { isOrchestrationPrerequisiteBlocked } from "../services/chat-bridge";
 import {
   countEditedFilesFromSteps,
+  pageToSeeFromSteps,
   formatToolStepLabel,
   livePlanFromSteps,
   passedChecksFromSteps,
   PLAN_STEP_NAME,
 } from "../services/tool-step-format";
+import type { ChosenTurn, MessageVersion } from "../services/chat-versions";
 import { formatArtifactDisplayFilename } from "../utils/artifact-filename";
 import { useSmoothedStreamText } from "../utils/streaming-text-smoother";
 import {
@@ -827,6 +829,9 @@ export interface MessageItemProps {
   readonly onCopyText?: (text: string) => void;
   readonly onEditResend?: (newPrompt: string) => void;
   readonly onRegenerate?: () => void;
+  readonly onShowVersion?: (chosen: ChosenTurn) => void;
+  /** Set where the question was asked again: which version this is. */
+  readonly version?: MessageVersion;
   readonly onRetry?: (runId: string) => void;
   readonly onEnableConfidentialAndRetry?: () => Promise<void> | void;
   /** This is the latest message, and no AI is connected to answer it. */
@@ -839,12 +844,14 @@ export interface MessageItemProps {
     citations: readonly RichCitation[],
   ) => void;
   readonly onOpenCodeDiff?: () => void;
+  readonly onSeePage?: (page: string) => void;
   readonly onOpenWorktreeDiff?: (diff: {
     readonly text: string;
     readonly truncated: boolean;
   }) => void;
   readonly onChooseCodingFolder?: () => void;
   readonly onOpenCodeReference?: (filePath: string, line?: number) => void;
+  readonly onOpenConnections?: () => void;
   readonly onReconciliationResolved?: (
     workPackageId: string,
     resolution: "committed" | "failed",
@@ -872,6 +879,48 @@ export interface MessageItemProps {
   ) => void;
   readonly onReviseArtifact?: (artifact: RichArtifactRef) => void;
   readonly onAskAboutSelection?: (promptText: string) => void;
+}
+
+/** ‹ 2 / 3 › between the versions left by Regenerate and Edit. */
+function VersionPicker({
+  onShow,
+  version,
+}: {
+  readonly onShow?: (chosen: ChosenTurn) => void;
+  readonly version?: MessageVersion;
+}) {
+  if (!version || !onShow) return null;
+  const { count, index, next, previous } = version;
+  return (
+    <span
+      aria-label={`Version ${index} of ${count}`}
+      className="msg__versions"
+      data-testid="message-versions"
+      role="group"
+    >
+      <button
+        aria-label="Show the version before"
+        className="text-button"
+        disabled={!previous}
+        onClick={() => previous && onShow(previous)}
+        type="button"
+      >
+        <Icon className="msg__versions-back" name="chevron" />
+      </button>
+      <span aria-hidden="true">
+        {index} / {count}
+      </span>
+      <button
+        aria-label="Show the version after"
+        className="text-button"
+        disabled={!next}
+        onClick={() => next && onShow(next)}
+        type="button"
+      >
+        <Icon className="msg__versions-on" name="chevron" />
+      </button>
+    </span>
+  );
 }
 
 export interface VersionedArtifactGroup {
@@ -932,7 +981,8 @@ function InlineFilePreview({
     let cancelled = false;
     setWorkbook(undefined);
     setText(undefined);
-    if (/^(?:docx|pptx|xlsx|pdf|png)$/u.test(format)) return undefined;
+    // A project file's code says nothing to a person, so it is not shown.
+    if (/^(?:docx|pptx|xlsx|pdf|png|xml)$/u.test(format)) return undefined;
     void (async () => {
       if (format === "csv" || format === "tsv") {
         const view = await fetchArtifactWorkbook(artifactId);
@@ -945,7 +995,14 @@ function InlineFilePreview({
         ?.preview?.(artifactId)
         .catch(() => null);
       if (!cancelled && loaded?.previewText)
-        setText(loaded.previewText.slice(0, 1_600));
+        setText(
+          // A drawing is shown whole or not at all.
+          format === "svg"
+            ? loaded.previewText.length <= 500_000
+              ? loaded.previewText
+              : undefined
+            : loaded.previewText.slice(0, 1_600),
+        );
     })();
     return () => {
       cancelled = true;
@@ -955,8 +1012,21 @@ function InlineFilePreview({
   const sheet = workbook?.sheets[0];
   if (!sheet && !text) return null;
   return (
-    <div className="artifact-card__peek" data-testid="artifact-peek">
-      {sheet ? (
+    <div
+      className={
+        format === "svg"
+          ? "artifact-card__peek artifact-card__peek--picture"
+          : "artifact-card__peek"
+      }
+      data-testid="artifact-peek"
+    >
+      {format === "svg" ? (
+        // As an image, a drawing cannot run scripts or load anything.
+        <img
+          alt={fileName}
+          src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(text ?? "")}`}
+        />
+      ) : sheet ? (
         <table>
           <tbody>
             {sheet.rows.slice(0, 7).map((row) => (
@@ -1059,6 +1129,10 @@ function VersionedArtifactCard({
   }, [activeArtifact.previewDataUrl, previewPages]);
 
   const openLabel = officeOpenAppLabel(displayFileName, activeArtifact.format);
+  // A picture is the answer itself, so it is shown large and first.
+  const picture = /\.(?:jpe?g|png|webp)$/iu.test(displayFileName)
+    ? stripPages[0]
+    : undefined;
   const unitLabel =
     activeArtifact.format === "pptx" ||
     displayFileName.toLowerCase().endsWith(".pptx")
@@ -1072,6 +1146,23 @@ function VersionedArtifactCard({
       className="artifact-card artifact-card--rich"
       data-artifact-group={group.key}
     >
+      {picture && (
+        <button
+          aria-label={`Preview ${displayFileName}`}
+          className="artifact-card__picture"
+          data-testid="artifact-picture"
+          onClick={() =>
+            onPreviewArtifact?.(activeArtifact, picture.page, stripPages)
+          }
+          title="See it full size"
+          type="button"
+        >
+          <img
+            alt={activeArtifact.title ?? displayFileName}
+            src={picture.dataUrl}
+          />
+        </button>
+      )}
       <div className="artifact-card__head">
         {stripPages.length === 0 ? (
           <span className="artifact-card__icon-wrap">
@@ -1116,13 +1207,13 @@ function VersionedArtifactCard({
             {activeArtifact.sizeBytes !== undefined
               ? ` · ${formatBytes(activeArtifact.sizeBytes)}`
               : ""}
-            {stripPages.length > 0
+            {stripPages.length > 0 && !picture
               ? ` · ${stripPages.length} ${unitLabel.toLowerCase()}${stripPages.length === 1 ? "" : "s"}`
               : ""}
           </span>
         </div>
         <div className="artifact-card__actions">
-          {onPreviewArtifact && (
+          {onPreviewArtifact && !picture && (
             <button
               aria-label={`Preview ${displayFileName}`}
               className="secondary-button"
@@ -1162,7 +1253,7 @@ function VersionedArtifactCard({
               onClick={() => onReviseArtifact(activeArtifact)}
               type="button"
             >
-              Revise
+              {picture ? "Change it" : "Revise"}
             </button>
           )}
         </div>
@@ -1175,7 +1266,7 @@ function VersionedArtifactCard({
           onOpen={() => onPreviewArtifact(activeArtifact)}
         />
       ) : null}
-      {stripPages.length > 0 && (
+      {stripPages.length > 0 && !picture && (
         <div
           aria-label={`${displayFileName} page previews`}
           className={
@@ -1245,7 +1336,11 @@ function formatFinishedRun(
   const count = `${steps.length} step${steps.length === 1 ? "" : "s"}`;
   // A step that failed and was then put right is part of the work, so it is
   // mentioned quietly rather than counted as something that stopped.
-  const failed = steps.filter((step) => step.status === "failed").length;
+  // A web page that would not open says nothing about the answer, so it is
+  // left to the list of steps.
+  const failed = steps.filter(
+    (step) => step.status === "failed" && !step.name.startsWith("web."),
+  ).length;
   const denied = steps.filter((step) => step.status === "denied").length;
   return [
     elapsedMs !== undefined && elapsedMs >= 1000
@@ -1292,6 +1387,25 @@ function ToolStepRow({ step }: { readonly step: RichToolStep }) {
   );
 }
 
+/**
+ * Puts photos and weather where the finished answer will have them, straight
+ * after its first paragraph, so nothing jumps when the answer completes.
+ */
+function withEarlyCards(content: string, cards: readonly string[]): string {
+  const missing = cards.filter((card) => {
+    const kind = /^```(teyrin-[a-z]+)/u.exec(card)?.[1];
+    return kind !== undefined && !content.includes(`\`\`\`${kind}`);
+  });
+  if (missing.length === 0) return content;
+  const block = missing.join("\n\n");
+  const text = content.trimStart();
+  if (!text) return block;
+  const firstBreak = text.indexOf("\n\n");
+  return firstBreak > 0
+    ? `${text.slice(0, firstBreak)}\n\n${block}\n\n${text.slice(firstBreak + 2)}`
+    : `${text}\n\n${block}`;
+}
+
 export const MessageItem = memo(function MessageItem({
   message,
   showWorkingStatus = true,
@@ -1299,6 +1413,8 @@ export const MessageItem = memo(function MessageItem({
   onCopyText,
   onEditResend,
   onRegenerate,
+  onShowVersion,
+  version,
   onRetry,
   onEnableConfidentialAndRetry,
   connectFirst = false,
@@ -1306,9 +1422,11 @@ export const MessageItem = memo(function MessageItem({
   onOpenModelsSettings,
   onCitationClick,
   onOpenCodeDiff,
+  onSeePage,
   onOpenWorktreeDiff,
   onChooseCodingFolder,
   onOpenCodeReference,
+  onOpenConnections,
   onReconciliationResolved,
   onFixAllFindings,
   onOpenSources,
@@ -1546,8 +1664,13 @@ export const MessageItem = memo(function MessageItem({
         ) : (
           <>
             <div className="msg__bubble">{message.content}</div>
-            <div className="msg__footer">
+            <div
+              className={
+                version ? "msg__footer msg__footer--pinned" : "msg__footer"
+              }
+            >
               <div className="msg__actions">
+                <VersionPicker onShow={onShowVersion} version={version} />
                 <button
                   aria-label="Copy message"
                   className="text-button"
@@ -1661,11 +1784,26 @@ export const MessageItem = memo(function MessageItem({
       : message.usage?.costCompleteness === "unknown"
         ? "cost unknown"
         : undefined;
+  // "$0" under every answer from a plan or a model on this computer says
+  // nothing; the receipt still explains it.
+  const costIncluded =
+    walletLabel !== "Direct" &&
+    message.usage?.costUsd === 0 &&
+    !message.usage.hasUnpricedUsage;
+  const nothingSpent =
+    costIncluded ||
+    (message.stopped === true &&
+      message.usage?.costUsd === 0 &&
+      !message.usage.hasUnpricedUsage);
   const editedFileCount = useMemo(
     () => countEditedFilesFromSteps(message.toolSteps),
     [message.toolSteps],
   );
 
+  const pageToSee = useMemo(
+    () => pageToSeeFromSteps(message.toolSteps),
+    [message.toolSteps],
+  );
   const livePlan = useMemo(
     () => livePlanFromSteps(message.toolSteps),
     [message.toolSteps],
@@ -1744,7 +1882,14 @@ export const MessageItem = memo(function MessageItem({
               typeof step.outputPreview === "string" &&
               step.outputPreview.startsWith("Using · "),
           )
-          .map((step) => step.outputPreview!.split("\n")[0]!.trim())
+          // The preview runs lines together, so take the name, not the line.
+          .map(
+            (step) =>
+              /^Using · (.{1,80}?) v\d+(?=\s|$)/u.exec(
+                step.outputPreview!,
+              )?.[1],
+          )
+          .map((title) => (title ? `Using ${title}` : ""))
           .filter(
             (label, idx, arr) => label.length > 0 && arr.indexOf(label) === idx,
           );
@@ -1778,11 +1923,13 @@ export const MessageItem = memo(function MessageItem({
       {livePlan && (
         <LivePlanCard plan={livePlan} streaming={Boolean(message.streaming)} />
       )}
-      {message.thinking && (
+      {message.thinking?.trim() && (
         <details className="thinking-block">
           <summary className="thinking-block__summary">
             <Icon name="spark" />
-            <span>{message.streaming ? "Thinking…" : "Thought process"}</span>
+            <span>
+              {message.streaming ? "Show thinking" : "Thought process"}
+            </span>
           </summary>
           <div className="thinking-block__body">{message.thinking}</div>
         </details>
@@ -1791,7 +1938,6 @@ export const MessageItem = memo(function MessageItem({
         <details
           aria-label="Tool steps"
           className="tool-steps-list tool-steps-group"
-          open={workSteps.length <= 2}
         >
           <summary className="tool-steps-group__summary">
             <span className="run-finished">
@@ -1828,7 +1974,11 @@ export const MessageItem = memo(function MessageItem({
             citationLabels={citationLabels}
             citationLocators={citationLocators}
             citationTitles={citationTitles}
-            content={smoothedContent}
+            content={
+              message.streaming && message.earlyCards
+                ? withEarlyCards(smoothedContent, message.earlyCards)
+                : smoothedContent
+            }
             onAskAboutSelection={onAskAboutSelection}
             onCitationClick={
               onCitationClick && message.citations
@@ -1852,10 +2002,13 @@ export const MessageItem = memo(function MessageItem({
       {!message.streaming && editedFileCount > 0 && (
         <ResultCard
           checksPassed={checksPassed}
-          costText={costText}
+          costText={nothingSpent ? undefined : costText}
           editedFileCount={editedFileCount}
           needsVerification={message.verificationStatus !== undefined}
           onReview={onOpenCodeDiff}
+          onSeePage={
+            pageToSee && onSeePage ? () => onSeePage(pageToSee) : undefined
+          }
           stopped={message.stopped === true}
         />
       )}
@@ -1871,6 +2024,19 @@ export const MessageItem = memo(function MessageItem({
             : undefined;
         return <ChatBuildArtifacts profileId={profile} />;
       })()}
+
+      {!message.streaming &&
+        onOpenConnections &&
+        /Settings\W{1,6}Connections/u.test(message.content) && (
+          <button
+            className="secondary-button msg__open-connections"
+            onClick={onOpenConnections}
+            type="button"
+          >
+            <Icon name="plug" />
+            Open Connections
+          </button>
+        )}
 
       {message.artifacts && message.artifacts.length > 0 && (
         <div className="artifact-list" aria-label="Created files">
@@ -2022,10 +2188,16 @@ export const MessageItem = memo(function MessageItem({
           </details>
         )}
 
+      {!message.streaming && message.stopped && (
+        <p className="msg__stopped" role="status">
+          You stopped this reply.
+        </p>
+      )}
+
       {!message.streaming && (
         <div
           className={
-            memoryUsedOpen || routeDisclosureOpen || canFixFindings
+            memoryUsedOpen || routeDisclosureOpen || canFixFindings || version
               ? "msg__footer msg__footer--hover-reveal msg__footer--pinned"
               : "msg__footer msg__footer--hover-reveal"
           }
@@ -2052,15 +2224,9 @@ export const MessageItem = memo(function MessageItem({
                 name="chevron"
               />
             </button>
-            {message.stopped && (
-              <span
-                className="pill"
-                title="You stopped this reply before it finished."
-              >
-                Stopped
-              </span>
+            {costText && !nothingSpent && (
+              <span className="pill">{costText}</span>
             )}
-            {costText && <span className="pill">{costText}</span>}
             {message.memoryUsed && message.memoryUsed.length > 0 && (
               <button
                 aria-expanded={memoryUsedOpen}
@@ -2106,6 +2272,7 @@ export const MessageItem = memo(function MessageItem({
               })()}
           </div>
           <div className="msg__actions">
+            <VersionPicker onShow={onShowVersion} version={version} />
             {canFixFindings && onFixAllFindings && (
               <button
                 aria-label="Fix all findings"
@@ -2203,8 +2370,14 @@ export const MessageItem = memo(function MessageItem({
             <div className="route-trust-receipt__row">
               <dt>Spend</dt>
               <dd data-testid="route-receipt-spend">
-                {costText ??
-                  (walletLabel === "Local" ? "Free (local)" : "Not recorded")}
+                {costIncluded && walletLabel === "Subscription"
+                  ? "Included in your plan"
+                  : costIncluded
+                    ? "Free (local)"
+                    : (costText ??
+                      (walletLabel === "Local"
+                        ? "Free (local)"
+                        : "Not recorded"))}
               </dd>
             </div>
             <div className="route-trust-receipt__row route-trust-receipt__row--reason">

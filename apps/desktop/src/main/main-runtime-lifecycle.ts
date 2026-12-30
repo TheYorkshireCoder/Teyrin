@@ -10,14 +10,23 @@ import {
   createCompanionRuntimeBridge,
   resolveCompanionChatMode,
 } from "./companion-bridge.js";
-import { CompanionServerV1 } from "./companion-server.js";
+import {
+  CompanionServerV1,
+  type RequestCloudHandoffV1,
+} from "./companion-server.js";
 import {
   configureTailscaleServe,
   probeTailscale,
   type TailscaleProbeResultV1,
 } from "./companion-tailscale.js";
 import { connectedServices } from "./connected-services.js";
-import { notifyMobilePushWakeBestEffort } from "./main-ipc-cloud-sync.js";
+import { withConnectionSharingV1 } from "./connection-sharing.js";
+import {
+  catchUpConnectionSharing,
+  dropCloudCopy,
+  getConnectionSharing,
+  notifyMobilePushWakeBestEffort,
+} from "./main-ipc-cloud-sync.js";
 import { getConnectorDirectory } from "./connector-directory.js";
 import { summariseConnections } from "./connector-store-state.js";
 import { withMainConversationId } from "./conversation-id.js";
@@ -526,19 +535,7 @@ export function createCompanionLifecycleController(deps: {
     readonly planName?: string;
     readonly syncEnabled: boolean;
   }>;
-  readonly requestCloudSyncHandoff?: (
-    deviceName: string,
-    options?: { readonly preAuthorized?: boolean },
-  ) => Promise<{
-    readonly activationCode?: string;
-    readonly billingUrl?: string;
-    readonly planId?: string;
-    readonly planName?: string;
-    readonly recoveryKey?: string;
-    readonly syncEnabled: boolean;
-    readonly syncProviderKeys: boolean;
-    readonly syncServiceUrl?: string;
-  }>;
+  readonly requestCloudSyncHandoff?: RequestCloudHandoffV1;
   readonly syncDesktopTray: (config?: {
     readonly enabled: boolean;
     readonly runInTray: boolean;
@@ -657,6 +654,151 @@ export function createCompanionLifecycleController(deps: {
     companionServer = undefined;
   }
 
+  const listCompanionConnections = async () => {
+    const connectedProviders = new Set<string>();
+    const developerRuntime = deps.getDeveloperRuntime?.();
+    const googleRuntime = deps.getGoogleRuntime?.();
+    const microsoftRuntime = deps.getMicrosoftRuntime?.();
+    const founderRuntime = deps.getFounderRuntime();
+    const [devRes, googleRes, msRes, mcpRes] = await Promise.allSettled([
+      developerRuntime
+        ? developerRuntime.getState()
+        : Promise.resolve(undefined),
+      googleRuntime
+        ? googleRuntime.connectorStoreState()
+        : Promise.resolve(undefined),
+      microsoftRuntime
+        ? microsoftRuntime.getState()
+        : Promise.resolve(undefined),
+      founderRuntime
+        ? founderRuntime.listMcpServers()
+        : Promise.resolve(undefined),
+    ]);
+    const devState = devRes.status === "fulfilled" ? devRes.value : undefined;
+    const googleStore =
+      googleRes.status === "fulfilled" ? googleRes.value : undefined;
+    const msState = msRes.status === "fulfilled" ? msRes.value : undefined;
+    const mcpServers =
+      mcpRes.status === "fulfilled" ? (mcpRes.value ?? []) : [];
+    try {
+      const summaries = summariseConnections({
+        ...(developerRuntime
+          ? {
+              developer: developerRuntime.connectorStoreState(),
+              ...(devState ? { github: devState.github } : {}),
+            }
+          : {}),
+        ...(googleStore ? { google: googleStore } : {}),
+      });
+      for (const summary of summaries) {
+        if (summary.lifecycle !== "revoked") {
+          connectedProviders.add(summary.provider);
+        }
+      }
+    } catch {
+      // Ignore built-in summary errors so the library remains usable.
+    }
+    if (msState && msState.connections.length > 0) {
+      connectedProviders.add("microsoft");
+    }
+    const matchedMcpIds = new Set<string>();
+    const directoryItems = getConnectorDirectory()
+      .filter((entry) => !entry.hiddenByDefault)
+      .map((entry) => {
+        const kind = entry.kind === "native" ? "builtin" : entry.kind;
+        const entryNameLower = entry.name.trim().toLowerCase();
+        const entryIdLower = entry.id.toLowerCase();
+        const entryUrlLower = entry.endpointUrl?.trim().toLowerCase();
+        const matchedMcp =
+          entry.kind !== "native"
+            ? mcpServers.find((server) => {
+                const serverName = server.name.trim().toLowerCase();
+                const serverTarget = server.target.trim().toLowerCase();
+                return (
+                  serverName === entryNameLower ||
+                  serverName === entryIdLower ||
+                  (entryUrlLower !== undefined &&
+                    serverTarget === entryUrlLower)
+                );
+              })
+            : undefined;
+        if (matchedMcp) matchedMcpIds.add(matchedMcp.id);
+        const connected =
+          connectedProviders.has(entry.id) ||
+          Boolean(matchedMcp && matchedMcp.enabled);
+        return {
+          id: matchedMcp ? matchedMcp.id : entry.id,
+          name: entry.name,
+          description: entry.tagline || entry.description,
+          category: entry.category,
+          kind,
+          logoKey: entry.logoKey,
+          connected,
+          ...(matchedMcp
+            ? {
+                enabled: matchedMcp.enabled,
+                mcpServerId: matchedMcp.id,
+                canToggle: true,
+                canRemove: true,
+                canTest: true,
+              }
+            : {
+                setupNote:
+                  entry.authHint || "Connect in Teyrin on your computer",
+              }),
+        };
+      });
+    const sanitizeCompanionTarget = (rawTarget: string): string => {
+      const trimmed = rawTarget.trim();
+      if (!trimmed) return "Local server";
+      if (/^https?:\/\//iu.test(trimmed)) {
+        try {
+          const parsed = new URL(trimmed);
+          return `${parsed.origin}${parsed.pathname}`;
+        } catch {
+          return "Remote server";
+        }
+      }
+      const firstToken = trimmed.split(/\s+/u)[0] ?? trimmed;
+      return (
+        firstToken
+          .replace(/^["']|["']$/gu, "")
+          .split(/[\\/]/u)
+          .pop() || "Local server"
+      );
+    };
+    const sanitizeCompanionError = (rawError: string): string =>
+      rawError
+        .replace(
+          /([a-z][a-z0-9+.-]*:\/\/)([^/\s@:]+):([^/\s@]+)@/giu,
+          "$1***:***@",
+        )
+        .replace(
+          /(--?(?:dsn|password|passwd|pwd|token|secret|key|api[-_]?key|auth)=?)(\S+)/giu,
+          "$1[redacted]",
+        );
+    const customMcpItems = mcpServers
+      .filter((server) => !matchedMcpIds.has(server.id))
+      .map((server) => ({
+        id: server.id,
+        name: server.name,
+        description:
+          server.error && server.status === "error"
+            ? `Error: ${sanitizeCompanionError(server.error)}`
+            : `${server.tools.length} tool${server.tools.length === 1 ? "" : "s"} · ${sanitizeCompanionTarget(server.target)}`,
+        category: "custom",
+        kind: "mcp_custom",
+        logoKey: "mcp",
+        connected: server.enabled && server.status === "ready",
+        enabled: server.enabled,
+        mcpServerId: server.id,
+        canToggle: true,
+        canRemove: true,
+        canTest: true,
+      }));
+    return { connections: [...customMcpItems, ...directoryItems] };
+  };
+
   async function syncCompanionLifecycle(
     overrideConfig?: CompanionConfigSnapshotV1,
   ): Promise<void> {
@@ -693,150 +835,29 @@ export function createCompanionLifecycleController(deps: {
       getScheduledTaskRuntime: deps.requireScheduledTaskRuntime,
       getWorkspaceRuntime: deps.requireWorkspaceRuntime,
       hasActiveChatRuns: () => deps.activeChatOperations.size > 0,
+      connectionRemoved: dropCloudCopy,
       listConnections: async () => {
-        const connectedProviders = new Set<string>();
-        const developerRuntime = deps.getDeveloperRuntime?.();
-        const googleRuntime = deps.getGoogleRuntime?.();
-        const microsoftRuntime = deps.getMicrosoftRuntime?.();
-        const founderRuntime = deps.getFounderRuntime();
-        const [devRes, googleRes, msRes, mcpRes] = await Promise.allSettled([
-          developerRuntime
-            ? developerRuntime.getState()
-            : Promise.resolve(undefined),
-          googleRuntime
-            ? googleRuntime.connectorStoreState()
-            : Promise.resolve(undefined),
-          microsoftRuntime
-            ? microsoftRuntime.getState()
-            : Promise.resolve(undefined),
-          founderRuntime
-            ? founderRuntime.listMcpServers()
-            : Promise.resolve(undefined),
+        await catchUpConnectionSharing();
+        const [listed, view] = await Promise.all([
+          listCompanionConnections(),
+          getConnectionSharing()
+            ?.view()
+            .catch(() => undefined),
         ]);
-        const devState =
-          devRes.status === "fulfilled" ? devRes.value : undefined;
-        const googleStore =
-          googleRes.status === "fulfilled" ? googleRes.value : undefined;
-        const msState = msRes.status === "fulfilled" ? msRes.value : undefined;
-        const mcpServers =
-          mcpRes.status === "fulfilled" ? (mcpRes.value ?? []) : [];
-        try {
-          const summaries = summariseConnections({
-            ...(developerRuntime
-              ? {
-                  developer: developerRuntime.connectorStoreState(),
-                  ...(devState ? { github: devState.github } : {}),
-                }
-              : {}),
-            ...(googleStore ? { google: googleStore } : {}),
-          });
-          for (const summary of summaries) {
-            if (summary.lifecycle !== "revoked") {
-              connectedProviders.add(summary.provider);
-            }
-          }
-        } catch {
-          // Ignore built-in summary errors so the library remains usable.
-        }
-        if (msState && msState.connections.length > 0) {
-          connectedProviders.add("microsoft");
-        }
-        const matchedMcpIds = new Set<string>();
-        const directoryItems = getConnectorDirectory()
-          .filter((entry) => !entry.hiddenByDefault)
-          .map((entry) => {
-            const kind = entry.kind === "native" ? "builtin" : entry.kind;
-            const entryNameLower = entry.name.trim().toLowerCase();
-            const entryIdLower = entry.id.toLowerCase();
-            const entryUrlLower = entry.endpointUrl?.trim().toLowerCase();
-            const matchedMcp =
-              entry.kind !== "native"
-                ? mcpServers.find((server) => {
-                    const serverName = server.name.trim().toLowerCase();
-                    const serverTarget = server.target.trim().toLowerCase();
-                    return (
-                      serverName === entryNameLower ||
-                      serverName === entryIdLower ||
-                      (entryUrlLower !== undefined &&
-                        serverTarget === entryUrlLower)
-                    );
-                  })
-                : undefined;
-            if (matchedMcp) matchedMcpIds.add(matchedMcp.id);
-            const connected =
-              connectedProviders.has(entry.id) ||
-              Boolean(matchedMcp && matchedMcp.enabled);
-            return {
-              id: matchedMcp ? matchedMcp.id : entry.id,
-              name: entry.name,
-              description: entry.tagline || entry.description,
-              category: entry.category,
-              kind,
-              logoKey: entry.logoKey,
-              connected,
-              ...(matchedMcp
-                ? {
-                    enabled: matchedMcp.enabled,
-                    mcpServerId: matchedMcp.id,
-                    canToggle: true,
-                    canRemove: true,
-                    canTest: true,
-                  }
-                : {
-                    setupNote:
-                      entry.authHint || "Connect in Teyrin on your computer",
-                  }),
-            };
-          });
-        const sanitizeCompanionTarget = (rawTarget: string): string => {
-          const trimmed = rawTarget.trim();
-          if (!trimmed) return "Local server";
-          if (/^https?:\/\//iu.test(trimmed)) {
-            try {
-              const parsed = new URL(trimmed);
-              return `${parsed.origin}${parsed.pathname}`;
-            } catch {
-              return "Remote server";
-            }
-          }
-          const firstToken = trimmed.split(/\s+/u)[0] ?? trimmed;
-          return (
-            firstToken
-              .replace(/^["']|["']$/gu, "")
-              .split(/[\\/]/u)
-              .pop() || "Local server"
-          );
-        };
-        const sanitizeCompanionError = (rawError: string): string =>
-          rawError
-            .replace(
-              /([a-z][a-z0-9+.-]*:\/\/)([^/\s@:]+):([^/\s@]+)@/giu,
-              "$1***:***@",
-            )
-            .replace(
-              /(--?(?:dsn|password|passwd|pwd|token|secret|key|api[-_]?key|auth)=?)(\S+)/giu,
-              "$1[redacted]",
-            );
-        const customMcpItems = mcpServers
-          .filter((server) => !matchedMcpIds.has(server.id))
-          .map((server) => ({
-            id: server.id,
-            name: server.name,
-            description:
-              server.error && server.status === "error"
-                ? `Error: ${sanitizeCompanionError(server.error)}`
-                : `${server.tools.length} tool${server.tools.length === 1 ? "" : "s"} · ${sanitizeCompanionTarget(server.target)}`,
-            category: "custom",
-            kind: "mcp_custom",
-            logoKey: "mcp",
-            connected: server.enabled && server.status === "ready",
-            enabled: server.enabled,
-            mcpServerId: server.id,
-            canToggle: true,
-            canRemove: true,
-            canTest: true,
-          }));
-        return { connections: [...customMcpItems, ...directoryItems] };
+        return withConnectionSharingV1(listed, view);
+      },
+      shareConnections: async ({ connectionId, deviceName, enabled }) => {
+        const sharing = getConnectionSharing();
+        if (!sharing) throw new Error("Teyrin Cloud is still starting.");
+        const askedBy = { phone: deviceName };
+        let failed: readonly string[] = [];
+        if (connectionId) await sharing.setOne(connectionId, enabled, askedBy);
+        else failed = await sharing.setAll(enabled, askedBy);
+        return withConnectionSharingV1(
+          await listCompanionConnections(),
+          await sharing.view(),
+          failed,
+        );
       },
       ...(deps.openConnectionSetup
         ? {
@@ -857,10 +878,7 @@ export function createCompanionLifecycleController(deps: {
         : {}),
       ...(deps.requestCloudSyncHandoff
         ? {
-            requestCloudSyncHandoff: (
-              deviceName: string,
-              options?: { readonly preAuthorized?: boolean },
-            ) => deps.requestCloudSyncHandoff!(deviceName, options),
+            requestCloudSyncHandoff: deps.requestCloudSyncHandoff,
           }
         : {}),
       ...(deps.onBypassPermissionsChanged

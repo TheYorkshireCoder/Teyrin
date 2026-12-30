@@ -11,6 +11,8 @@ import { mathFenceExpression } from "./math-fence";
 import { MathRender } from "./math-render";
 import { MermaidBlock } from "./mermaid-block";
 import { BarsCard } from "./BarsCard";
+import { ChartCard } from "./ChartCard";
+import { MapCard } from "./MapCard";
 import { GalleryCard } from "./GalleryCard";
 import { WeatherCard } from "./WeatherCard";
 import { groupInlineCitations, parseMarkdown, sanitizeLinkUrl } from "./parser";
@@ -1655,6 +1657,22 @@ function renderListItem(
   );
 }
 
+/**
+ * Models often write a bold title on its own line with the text straight
+ * under it. Markdown joins the two; readers see a title.
+ */
+function splitTitledParagraph(children: readonly InlineNode[]): {
+  readonly rest: readonly InlineNode[];
+  readonly title: InlineNode;
+} | null {
+  const [title, next, ...others] = children;
+  if (title?.kind !== "strong" || next?.kind !== "text") return null;
+  if (!/^[ \t]*\n/u.test(next.value)) return null;
+  const value = next.value.trimStart();
+  const rest = value ? [{ ...next, value }, ...others] : others;
+  return rest.length > 0 ? { rest, title } : null;
+}
+
 interface BlockViewProps {
   readonly block: MarkdownBlock;
   readonly blockIndex: number;
@@ -1684,13 +1702,28 @@ const MarkdownBlockView = memo(
           </Tag>
         );
       }
-      case "paragraph":
+      case "paragraph": {
+        const titled = splitTitledParagraph(block.children);
+        if (titled) {
+          return (
+            <>
+              <p className="md-paragraph md-paragraph--title">
+                {renderInlines([titled.title], callbacks, "pt")}
+              </p>
+              <p className="md-paragraph md-paragraph--titled">
+                {renderInlines(titled.rest, callbacks, "p")}
+                {cursor}
+              </p>
+            </>
+          );
+        }
         return (
           <p className="md-paragraph">
             {renderInlines(block.children, callbacks, "p")}
             {cursor}
           </p>
         );
+      }
       case "code": {
         const codeBlock = (
           <CodeBlockView
@@ -1726,6 +1759,24 @@ const MarkdownBlockView = memo(
               {...(callbacks.onOpenLink
                 ? { onOpenLink: callbacks.onOpenLink }
                 : {})}
+            />
+          );
+        }
+        if (block.language.trim().toLowerCase() === "teyrin-map") {
+          return (
+            <MapCard
+              closed={block.closed}
+              code={block.code}
+              onOpenLink={callbacks.onOpenLink}
+            />
+          );
+        }
+        if (block.language.trim().toLowerCase() === "teyrin-chart") {
+          return (
+            <ChartCard
+              closed={block.closed}
+              code={block.code}
+              fallback={codeBlock}
             />
           );
         }

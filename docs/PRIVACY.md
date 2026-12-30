@@ -9,11 +9,14 @@ hello@teyrin.app.
 ## In short
 
 Teyrin runs on your computer. By default there is no Teyrin account and no
-Teyrin server holding your data. If you choose an optional paid plan and turn on
-Cloud Sync & Encrypted Backups, only your end-to-end encrypted chats, projects,
-portable personal memories and custom skills are stored on our sync service —
-encrypted with a recovery key we never see. The desktop and phone apps have no
-analytics, no advertising and no automatic crash reports.
+Teyrin server holding your data. If you choose an optional paid plan, Cloud Sync
+& Encrypted Backups start with it: your chats, projects, portable personal
+memories, custom skills and AI model API keys are stored on our sync service,
+end-to-end encrypted with a recovery key we never see. If you have connected
+apps such as GitHub or Notion, our service also keeps an encrypted copy of those
+sign-ins, which it can use for you while your computer is off. You can turn any
+of this off in Settings. The desktop and phone apps have no analytics, no
+advertising and no automatic crash reports.
 
 ## What is kept on your computer
 
@@ -128,8 +131,8 @@ analytics, no advertising and no automatic crash reports.
 - **Web search, place photos and browsing.** Unless you connect your own search
   provider (Brave Search, Perplexity, Tavily, Firecrawl or OpenRouter — any
   optional API key you add on Desktop stays encrypted in your computer's own
-  protected `safeStorage` via `secret-broker` and is never exposed to pages,
-  models or sync unless you explicitly opt in to Encrypted API Key Sync),
+  protected `safeStorage` via `secret-broker` and is never exposed to pages or
+  models, and syncs only as part of Encrypted API Key Sync, described below),
   built-in web search works as follows: on both desktop and standalone mobile
   Cloud Chat, the AI model decides when public web facts are needed and
   constructs short, public search queries — Teyrin never puts your saved
@@ -146,14 +149,14 @@ analytics, no advertising and no automatic crash reports.
   Workspace isolated, Incognito and Private Vault chats, whenever files or
   pictures are attached, once private tool results such as email have been read,
   and when your message contains sensitive data (where public lookup runs
-  separately through Teyrin's own inspected search if allowed). On desktop, fast public venue
-  and weather shortcuts filter out personal phrasing, private and sensitive
-  topics (including crisis and support venues), two-word names ending in
-  common surname-like place words (unless on our known landmarks list), and bare
-  generic place words before running automatic lookups, requiring positive
+  separately through Teyrin's own inspected search if allowed). On desktop, fast
+  public venue and weather shortcuts filter out personal phrasing, private and
+  sensitive topics (including crisis and support venues), two-word names ending
+  in common surname-like place words (unless on our known landmarks list), and
+  bare generic place words before running automatic lookups, requiring positive
   evidence of a specific public destination (such as a named venue or landmark,
-  a known retail brand, or a place already confirmed in the conversation).
-  In Google Workspace isolated chats, web search, web fetch, weather, image
+  a known retail brand, or a place already confirmed in the conversation). In
+  Google Workspace isolated chats, web search, web fetch, weather, image
   generation and memory saving are completely blocked. In ordinary standalone
   mobile chats, once a chat contains private connector results or untrusted
   fetched web content, Teyrin restricts web page fetches to URLs you typed or
@@ -174,14 +177,20 @@ analytics, no advertising and no automatic crash reports.
   DuckDuckGo and Wikipedia. When you ask about a confirmed public visitor
   attraction, Teyrin may fetch public thumbnail photos from Wikipedia and
   Wikimedia Commons (filtering out personal phrasing, common personal names,
-  private topics and private addresses);
-  place photo galleries store only validated HTTPS Wikimedia URLs (never inline
-  base64 image data embedded in chat history or forwarded to AI models or sync;
-  cleaning of legacy inline base64 thumbnails applies strictly to Teyrin's own
-  earlier assistant `teyrin-gallery` cards, so user messages, pasted code,
-  CSS/HTML/TypeScript/SVG data URIs and tool results are never modified).
-  Pages you or Teyrin open load from their own sites as they would in any
-  browser (on standalone mobile Cloud Chat, clean public HTTPS page reads go
+  private topics and private addresses); place photo galleries store only
+  validated HTTPS Wikimedia URLs (never inline base64 image data embedded in
+  chat history or forwarded to AI models or sync; cleaning of legacy inline
+  base64 thumbnails applies strictly to Teyrin's own earlier assistant
+  `teyrin-gallery` cards, so user messages, pasted code, CSS/HTML/TypeScript/SVG
+  data URIs and tool results are never modified). When you ask about visiting a
+  town, Teyrin looks up that town and the places around it, and may show them on
+  a map. Only the town's name, the places' names and the map squares on screen
+  are sent, never your message or account. They go to Teyrin's own places server
+  (places.teyrin.app, hosted on Cloudflare Workers), which keeps public answers
+  so it can share them, keeps no request logs and stores nothing about who
+  asked. If that server is not available, they go to Wikipedia and OpenStreetMap
+  directly. Pages you or Teyrin open load from their own sites as they would in
+  any browser (on standalone mobile Cloud Chat, clean public HTTPS page reads go
   through `/v1/fetch` on `billing.teyrin.app`, which strips common tracking
   parameters and blocks local or private network addresses).
 - **Weather.** Asking about the weather sends the confirmed public place you
@@ -219,26 +228,30 @@ analytics, no advertising and no automatic crash reports.
   note and the app version are e-mailed to us. The reply is included only if you
   choose. We use reports to make Teyrin safer.
 - **Optional Cloud Sync and encrypted cloud backups.** Only if you subscribe to
-  Cloud Sync, Plus or Pro and turn on Cloud Sync in Settings → Backups & Cloud
-  Sync. Teyrin then uploads only your ordinary chats, end-to-end encrypted
-  projects (`kind: "project"` — project name, instructions and linked ordinary
-  conversation IDs, strictly excluding Incognito, Local-only and Google
-  Workspace isolated chats), portable personal memories (`kind: "memory"` —
-  profile, preferences, family, projects and general slots) and custom skills
-  (plus automatic daily and manual backup snapshots of those same items) to our
-  sync service (sync.teyrin.app), hosted on Cloudflare Workers and Cloudflare
-  D1. Everything is encrypted on your device (AES-256-GCM) before upload using a
-  key derived from your Cloud Sync recovery key. We never receive or store your
-  recovery key and cannot read the contents of your chats, projects, memories,
-  skills or backups. "Local only" chats and local-only memories, Incognito and
-  Private Vault chats, Google Workspace isolated conversations and memories,
-  restricted or secret items, repo-specific coding diagnostics, local files,
-  automations, passwords, desktop-only OAuth tokens, local CLI logins and local
-  folder permissions are never uploaded. AI model API keys stay strictly on each
-  device by default; only if you explicitly opt in to **Encrypted API Key Sync**
-  in Settings → Backups & Cloud Sync does Teyrin upload your approved model
-  provider API keys encrypted under a separate vault key derived from your Sync
-  Recovery Key (never included in cloud backups, and never readable by Teyrin).
+  Cloud Sync, Plus, Pro or a Business plan. Subscribing starts it, as the plan
+  screen says beside the Subscribe button, and you can turn it off in Settings →
+  Backups & Cloud Sync. If you subscribed before a plan included all of this,
+  Teyrin asks you once and adds nothing until you say yes. Teyrin then uploads
+  only your ordinary chats, end-to-end encrypted projects (`kind: "project"` —
+  project name, instructions and linked ordinary conversation IDs, strictly
+  excluding Incognito, Local-only and Google Workspace isolated chats), portable
+  personal memories (`kind: "memory"` — profile, preferences, family, projects
+  and general slots) and custom skills (plus automatic daily and manual backup
+  snapshots of those same items) to our sync service (sync.teyrin.app), hosted
+  on Cloudflare Workers and Cloudflare D1. Everything is encrypted on your
+  device (AES-256-GCM) before upload using a key derived from your Cloud Sync
+  recovery key. We never receive or store your recovery key and cannot read the
+  contents of your chats, projects, memories, skills or backups. "Local only"
+  chats and local-only memories, Incognito and Private Vault chats, Google
+  Workspace isolated conversations and memories, restricted or secret items,
+  repo-specific coding diagnostics, local files, automations, passwords,
+  desktop-only OAuth tokens, local CLI logins and local folder permissions are
+  never uploaded. Without a plan, AI model API keys stay strictly on each
+  device. With one, **Encrypted API Key Sync** lets your other devices use them:
+  Teyrin uploads your model provider API keys encrypted under a separate vault
+  key derived from your Sync Recovery Key (never included in cloud backups, and
+  never readable by Teyrin). You can turn it off, or remove the synced keys, in
+  Settings → Backups & Cloud Sync. The iPhone app asks you before it uses this.
   If you lose a device while Encrypted API Key Sync is enabled, revoke that
   device in Settings and rotate synced keys with your model providers. When
   using **Cloud Chat** on the phone app without a computer online, prompts —
@@ -260,119 +273,121 @@ analytics, no advertising and no automatic crash reports.
   requesting inline `b64_json` data only. Prompts containing detected secrets
   (private keys, API keys, tokens or credentials) are blocked before any
   upstream call, and zero generated images are stored on Cloudflare or upstream
-  servers. **Optional Opt-In Cloud Connectors & Single-Authority Cloud Token
-  Vault:** desktop-only sign-in tokens are never uploaded automatically, and
-  Cloud Sync (with a shared Recovery Key) is required before enabling phone
-  access so desktop and phone share the same owner scope. During Cloud Sync
-  setup on Desktop, Teyrin persists an encrypted pending recovery key locally
-  before calling `POST /v1/cloud-owner/migrate` (re-encrypting owner-bound
-  blobs on the server) so an interrupted setup resumes with the exact same key
-  and clears the pending key only after setup and sync complete. Single-computer
-  vaults move connectors and briefings automatically when changing vaults, and
-  automatic purchase recovery keys on iPhone and Android are marked unshared
-  until paired or synced with another device so joining a computer's vault
-  migrates the phone's existing connectors, approvals, briefings and push
-  registrations cleanly. To detect whether a vault is shared even before another
-  device adds chats, Desktop writes an end-to-end encrypted per-device vault
-  membership marker when creating or joining a vault. Opening Cloud Sync
-  settings returns your locally saved status immediately with zero network
-  downloads; bounded (5-second) incremental vault-membership verification runs
-  only when turning sync off or switching vaults — failing closed to an explicit
-  choice ("Move to new vault", "Keep on old vault", or "Cancel") whenever a
-  vault is shared or solo ownership cannot be confirmed, never moving shared
-  connectors or briefings away from other devices without your explicit choice,
-  and showing a notice with a quick option to pause briefings left behind on
-  the old vault (which pauses those briefings for all devices still connected to
-  that old vault).
-  Only if you explicitly
-  opt in per connector in
-  Settings (for supported connectors: GitHub, Notion, Linear, Stripe, Microsoft
-  365, or a public HTTPS remote MCP server) so it works while your computers
-  are off does Teyrin store that connector's OAuth token bundle or API
-  credential in the Single-Authority Cloud Token Vault on `sync.teyrin.app`,
-  envelope-encrypted at rest (AES-256-GCM under a dedicated master key, stored
-  separately from your end-to-end encrypted sync vault). While phone access is
-  enabled for an OAuth connector, Desktop fetches short-lived access tokens
-  from `sync.teyrin.app` rather than refreshing its own copy; token refreshes
-  are synchronised with a database-backed lock across server instances so
-  concurrent desktop and phone requests never race to invalidate rotating
-  refresh tokens. Turning phone access off uses a safe two-phase handback
-  (`/demote` → verified desktop `safeStorage` save → `/demote-confirm`) so
-  cloud credentials are revoked and wiped only after your computer confirms
-  saving its live rotated sign-in (and missing connectors return `404` rather
-  than reporting false success). Fixed API keys (such as Stripe or Linear API
-  keys) are never exported from the cloud token route — they are used only
-  inside `sync.teyrin.app` to run approved connector actions. **Per-owner Team
-  isolation:** on multi-seat / Business Team plans, opt-in Cloud Connectors,
-  pending approvals, push device registrations and 24/7 Cloud Briefings are
-  scoped strictly to the individual member who added them and cannot be listed,
-  invoked, briefed from or downloaded by colleagues on the same Team
-  subscription. **Google Workspace is strictly excluded from Cloud Connectors,
-  the Cloud Token Vault and 24/7 Cloud Briefings** (desktop-only, blocked on
-  both clients and `sync.teyrin.app`) until Google CASA Tier 2 verification
-  covers `sync.teyrin.app`. Every write, send, post, delete, payment, or
-  unannotated remote MCP action requires explicit one-tap approval showing the
-  full unredacted action details before running. While awaiting your decision
-  (up to 15 minutes), pending approval payloads are AES-256-GCM encrypted at
-  rest on `sync.teyrin.app` (bound to your subscription, owner scope and
-  approval ID, with no plaintext argument previews stored in the database) and
-  are immediately purged upon resolution, denial, connector-edit invalidation,
-  or expiry; only minimal non-content audit metadata remains (approval ID,
-  connector name and revision, tool name, status, SHA-256 argument digest, and
-  timestamps). **Optional 24/7 Cloud Briefings:** paid-plan subscribers can
-  schedule optional read-only daily, weekday or weekly Cloud Briefings on
-  `sync.teyrin.app` using local time and an IANA timezone (adjusting
-  automatically across Daylight Saving Time changes). Active subscription
-  entitlement (honouring the same 14-day renewal grace period as billing) is
-  verified before every scheduled run and every manual run-now, immediately
-  pausing the briefing with zero external calls only if a plan has ended or
-  been refunded — transient server, network or configuration errors (`401`,
-  `403`, `5xx`) never pause briefings, and paused briefings resume
-  automatically once a plan is renewed. Shortened briefing item lists show
-  exact "and N more" counts. Cloud Briefings enforce a strict read-only safety
-  floor (optional Open-Meteo weather plus strictly allowlisted read-only tools
-  on promoted Cloud Connectors — never unattended writes, sends, deletions or
-  payments, and never Google Workspace until CASA Tier 2 clears). Both
-  completed briefing results (including run titles) and sensitive briefing
-  configuration (title, Focus prompt and weather location) are AES-256-GCM
-  encrypted at rest on `sync.teyrin.app` (bound to your subscription, owner
-  scope and briefing/run ID); only minimal non-sensitive scheduling fields
-  needed to trigger runs (local hour and minute, IANA timezone, cadence,
-  enabled/paused state, selected connector IDs and timestamps) remain stored in
-  plaintext. Completed briefing runs are automatically purged after 30 days, and
-  deleted immediately if you delete the briefing or delete your synced cloud
-  data. **Optional phone location and zero-content push notifications:**
-  location sharing on Android and iPhone is strictly off by default and never
-  runs in the background. If you turn it on in Settings, Teyrin reads your
-  approximate city-level location (rounded to roughly 1 km) only while the app
-  is open to help answer nearby questions in standard chats (never in Incognito
-  or Local-only chats), and Teyrin does not store location history. Optional
-  APNs (iPhone) and FCM (Android) push wake notifications (for approvals needed,
-  finished tasks, new replies or ready briefings) are strictly zero-content:
-  push device tokens are AES-256-GCM encrypted at rest on `sync.teyrin.app`
-  (bound to your subscription, owner scope and device ID, never returned by any
-  API, and deleted automatically when unregistered), and the server strictly
-  rejects custom titles, bodies or extra fields — Apple and Google receive only
-  fixed generic server-side wake text (such as "Approval needed in Teyrin" or
-  "Your briefing is ready") plus an optional opaque target ID, never message
-  text, emails, memories, diffs, prompts or secrets. You can set quiet hours or
-  turn off push wake alerts in Settings on phone or desktop. **Deleting synced
-  cloud data (single-seat vs Team plans):** on single-seat plans, choosing
-  "Delete all synced cloud data" immediately deletes all synced records,
-  backups, device registrations, cloud connectors, approvals, encrypted push
-  device tokens and cloud briefings/runs for that subscription. On multi-seat /
-  Business Team plans, "Delete all synced cloud data" deletes ONLY the calling
-  member's own connectors, approvals, briefings, briefing runs, push
-  registrations and their namespace's synced chats and backups — colleagues'
-  data and devices remain untouched, and team-wide deletion is refused
-  (`403 team_owner_required`) until a verified plan-owner role exists.
-  Our sync service can still see technical routing metadata needed to deliver
-  updates, detect shared-vault membership and enforce plan limits: your opaque
-  subscription ID, device ID, computer name, operating system, opaque vault
-  namespace ID (including per-vault active device membership timestamps on
-  existing vaults), record kind and ID, revision numbers, timestamps, backup
-  snapshot labels and expiry times, and your IP address while syncing. Encrypted automatic backup snapshots are kept
-  on a fixed retention schedule: 30 daily restore points (plus up to 5 separate
+  servers. **Cloud Connectors & Single-Authority Cloud Token Vault:** without a
+  plan, sign-ins stay on your computer. With one, your connections also work
+  while your computers are off, and Cloud Sync (with a shared Recovery Key) is
+  required for this so desktop and phone share the same owner scope. A phone you
+  have already paired with your computer joins your plan by itself, once; after
+  that, your computer asks you first. During Cloud Sync setup on Desktop, Teyrin
+  persists an encrypted pending recovery key locally before calling
+  `POST /v1/cloud-owner/migrate` (re-encrypting owner-bound blobs on the server)
+  so an interrupted setup resumes with the exact same key and clears the pending
+  key only after setup and sync complete. Single-computer vaults move connectors
+  and briefings automatically when changing vaults, and automatic purchase
+  recovery keys on iPhone and Android are marked unshared until paired or synced
+  with another device so joining a computer's vault migrates the phone's
+  existing connectors, approvals, briefings and push registrations cleanly. To
+  detect whether a vault is shared even before another device adds chats,
+  Desktop writes an end-to-end encrypted per-device vault membership marker when
+  creating or joining a vault. Opening Cloud Sync settings returns your locally
+  saved status immediately with zero network downloads; bounded (5-second)
+  incremental vault-membership verification runs only when turning sync off or
+  switching vaults — failing closed to an explicit choice ("Move to new vault",
+  "Keep on old vault", or "Cancel") whenever a vault is shared or solo ownership
+  cannot be confirmed, never moving shared connectors or briefings away from
+  other devices without your explicit choice, and showing a notice with a quick
+  option to pause briefings left behind on the old vault (which pauses those
+  briefings for all devices still connected to that old vault). This covers all
+  your connections, including any you connect later, unless you turn it off for
+  all of them or for one at a time in Settings → Connections (supported
+  connectors: GitHub, Notion, Linear, Stripe, Microsoft 365, or a public HTTPS
+  remote MCP server). For each one it covers, Teyrin stores the connector's
+  OAuth token bundle or API credential in the Single-Authority Cloud Token Vault
+  on `sync.teyrin.app`, envelope-encrypted at rest (AES-256-GCM under a
+  dedicated master key, stored separately from your end-to-end encrypted sync
+  vault). While phone access is enabled for an OAuth connector, Desktop fetches
+  short-lived access tokens from `sync.teyrin.app` rather than refreshing its
+  own copy; token refreshes are synchronised with a database-backed lock across
+  server instances so concurrent desktop and phone requests never race to
+  invalidate rotating refresh tokens. Turning phone access off uses a safe
+  two-phase handback (`/demote` → verified desktop `safeStorage` save →
+  `/demote-confirm`) so cloud credentials are revoked and wiped only after your
+  computer confirms saving its live rotated sign-in (and missing connectors
+  return `404` rather than reporting false success). Disconnecting something on
+  your computer deletes its copy too, or as soon as the computer is next online,
+  and pausing it while everything is shared removes the copy until you resume
+  it. Fixed API keys (such as Stripe or Linear API keys) are never exported from
+  the cloud token route — they are used only inside `sync.teyrin.app` to run
+  approved connector actions. **Per-owner Team isolation:** on multi-seat /
+  Business Team plans, Cloud Connectors, pending approvals, push device
+  registrations and 24/7 Cloud Briefings are scoped strictly to the individual
+  member who added them and cannot be listed, invoked, briefed from or
+  downloaded by colleagues on the same Team subscription. **Google Workspace is
+  strictly excluded from Cloud Connectors, the Cloud Token Vault and 24/7 Cloud
+  Briefings** (desktop-only, blocked on both clients and `sync.teyrin.app`)
+  until Google CASA Tier 2 verification covers `sync.teyrin.app`. Every write,
+  send, post, delete, payment, or unannotated remote MCP action requires
+  explicit one-tap approval showing the full unredacted action details before
+  running. While awaiting your decision (up to 15 minutes), pending approval
+  payloads are AES-256-GCM encrypted at rest on `sync.teyrin.app` (bound to your
+  subscription, owner scope and approval ID, with no plaintext argument previews
+  stored in the database) and are immediately purged upon resolution, denial,
+  connector-edit invalidation, or expiry; only minimal non-content audit
+  metadata remains (approval ID, connector name and revision, tool name, status,
+  SHA-256 argument digest, and timestamps). **Optional 24/7 Cloud Briefings:**
+  paid-plan subscribers can schedule optional read-only daily, weekday or weekly
+  Cloud Briefings on `sync.teyrin.app` using local time and an IANA timezone
+  (adjusting automatically across Daylight Saving Time changes). Active
+  subscription entitlement (honouring the same 14-day renewal grace period as
+  billing) is verified before every scheduled run and every manual run-now,
+  immediately pausing the briefing with zero external calls only if a plan has
+  ended or been refunded — transient server, network or configuration errors
+  (`401`, `403`, `5xx`) never pause briefings, and paused briefings resume
+  automatically once a plan is renewed. Shortened briefing item lists show exact
+  "and N more" counts. Cloud Briefings enforce a strict read-only safety floor
+  (optional Open-Meteo weather plus strictly allowlisted read-only tools on
+  promoted Cloud Connectors — never unattended writes, sends, deletions or
+  payments, and never Google Workspace until CASA Tier 2 clears). Both completed
+  briefing results (including run titles) and sensitive briefing configuration
+  (title, Focus prompt and weather location) are AES-256-GCM encrypted at rest
+  on `sync.teyrin.app` (bound to your subscription, owner scope and briefing/run
+  ID); only minimal non-sensitive scheduling fields needed to trigger runs
+  (local hour and minute, IANA timezone, cadence, enabled/paused state, selected
+  connector IDs and timestamps) remain stored in plaintext. Completed briefing
+  runs are automatically purged after 30 days, and deleted immediately if you
+  delete the briefing or delete your synced cloud data. **Optional phone
+  location and zero-content push notifications:** location sharing on Android
+  and iPhone is strictly off by default and never runs in the background. If you
+  turn it on in Settings, Teyrin reads your approximate city-level location
+  (rounded to roughly 1 km) only while the app is open to help answer nearby
+  questions in standard chats (never in Incognito or Local-only chats), and
+  Teyrin does not store location history. Optional APNs (iPhone) and FCM
+  (Android) push wake notifications (for approvals needed, finished tasks, new
+  replies or ready briefings) are strictly zero-content: push device tokens are
+  AES-256-GCM encrypted at rest on `sync.teyrin.app` (bound to your
+  subscription, owner scope and device ID, never returned by any API, and
+  deleted automatically when unregistered), and the server strictly rejects
+  custom titles, bodies or extra fields — Apple and Google receive only fixed
+  generic server-side wake text (such as "Approval needed in Teyrin" or "Your
+  briefing is ready") plus an optional opaque target ID, never message text,
+  emails, memories, diffs, prompts or secrets. You can set quiet hours or turn
+  off push wake alerts in Settings on phone or desktop. **Deleting synced cloud
+  data (single-seat vs Team plans):** on single-seat plans, choosing "Delete all
+  synced cloud data" immediately deletes all synced records, backups, device
+  registrations, cloud connectors, approvals, encrypted push device tokens and
+  cloud briefings/runs for that subscription. On multi-seat / Business Team
+  plans, "Delete all synced cloud data" deletes ONLY the calling member's own
+  connectors, approvals, briefings, briefing runs, push registrations and their
+  namespace's synced chats and backups — colleagues' data and devices remain
+  untouched, and team-wide deletion is refused (`403 team_owner_required`) until
+  a verified plan-owner role exists. Our sync service can still see technical
+  routing metadata needed to deliver updates, detect shared-vault membership and
+  enforce plan limits: your opaque subscription ID, device ID, computer name,
+  operating system, opaque vault namespace ID (including per-vault active device
+  membership timestamps on existing vaults), record kind and ID, revision
+  numbers, timestamps, backup snapshot labels and expiry times, and your IP
+  address while syncing. Encrypted automatic backup snapshots are kept on a
+  fixed retention schedule: 30 daily restore points (plus up to 5 separate
   manual snapshots, expiring after 30 days) on Cloud Sync and Plus plans, or 30
   daily plus 12 monthly restore points spanning up to 365 days (plus up to 10
   separate manual snapshots, expiring after 365 days) on Pro plans. Manual

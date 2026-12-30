@@ -1630,6 +1630,10 @@
   background: var(--teyrin-surface);
 }
 
+/* The name matters more here, and Connect explains how to sign in. */
+.conn-list--grid > .conn-row:not(.conn-row--open) .conn-account-chip {
+  display: none;
+}
 .conn-list--grid > .conn-row--open {
   grid-column: 1 / -1;
 }

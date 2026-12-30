@@ -1693,7 +1693,7 @@ export function rtAfterChatTurn(
   });
 }
 
-const MEMORY_EXTRACTION_QUIET_WINDOW_MS = 20_000;
+const MEMORY_EXTRACTION_QUIET_WINDOW_MS = 8_000;
 const MEMORY_EXTRACTION_BATCH_SIZE = 3;
 const MEMORY_EXTRACTION_MAX_ATTEMPTS = 3;
 const MEMORY_EXTRACTION_RETRY_MS = 5 * 60_000;
@@ -1747,6 +1747,13 @@ export function rtQueueUserMessageForMemoryExtraction(
   if (trimmed.length < 6) return;
   // A message holding a password or PIN never goes to the background pass.
   if (cachedChatRuntimeModule?.containsNeverSaveContentV1(trimmed)) return;
+
+  // Moving on to another chat: learn from the last one now, so it is known here.
+  for (const other of ctx.state.memoryExtractionBatches.values()) {
+    if (other.conversationId !== input.conversationId && other.timer) {
+      scheduleMemoryExtraction(ctx, other, 0);
+    }
+  }
 
   const messageHash = hashMemorySourceMessage(trimmed);
   let batch = ctx.state.memoryExtractionBatches.get(input.conversationId);
@@ -3187,6 +3194,9 @@ export async function rtRememberAutomaticChatStatement(
     ) {
       continue;
     }
+    // Nothing private about it: the fuller pass a moment later can tell, and
+    // words it better than a question from these quick rules.
+    if (policy.unsure) continue;
     if (policy.policy === "ask_first") {
       const scope =
         candidate.scopeHint === "workspace_private"

@@ -169,6 +169,30 @@ interface CompanionChatStartResult {
   readonly runActive?: boolean;
 }
 
+/** Gives a paired phone the plan and the key to the owner's synced chats. */
+export type RequestCloudHandoffV1 = (
+  deviceName: string,
+  options?: {
+    /** Sent by the phone itself, so the owner must not be interrupted. */
+    readonly automatic?: boolean;
+    readonly deviceId?: string;
+    readonly preAuthorized?: boolean;
+  },
+) => Promise<
+  | {
+      readonly activationCode?: string;
+      readonly billingUrl?: string;
+      readonly planId?: string;
+      readonly planName?: string;
+      readonly recoveryKey?: string;
+      readonly syncEnabled: boolean;
+      readonly syncProviderKeys: boolean;
+      readonly syncServiceUrl?: string;
+    }
+  // An automatic request that the owner would have to be asked about.
+  | undefined
+>;
+
 export interface CompanionRuntimeBridgeV1 {
   getHostName(): string;
   listModels(): Promise<readonly CompanionModelOptionV1[]>;
@@ -188,6 +212,12 @@ export interface CompanionRuntimeBridgeV1 {
     connectionId: string,
     enabled: boolean,
   ): Promise<CompanionConnectionsResponseV1>;
+  /** Asks the owner on this computer first. Everything, or one of them. */
+  shareConnections?(input: {
+    readonly connectionId?: string;
+    readonly deviceName: string;
+    readonly enabled: boolean;
+  }): Promise<CompanionConnectionsResponseV1>;
   testConnection?(
     connectionId: string,
   ): Promise<CompanionConnectionsResponseV1>;
@@ -200,19 +230,7 @@ export interface CompanionRuntimeBridgeV1 {
     readonly message?: string;
   }>;
   getComputerCloudStatus?(): Promise<CompanionComputerCloudStatusV1>;
-  requestCloudSyncHandoff?(
-    deviceName: string,
-    options?: { readonly preAuthorized?: boolean },
-  ): Promise<{
-    readonly activationCode?: string;
-    readonly billingUrl?: string;
-    readonly planId?: string;
-    readonly planName?: string;
-    readonly recoveryKey?: string;
-    readonly syncEnabled: boolean;
-    readonly syncProviderKeys: boolean;
-    readonly syncServiceUrl?: string;
-  }>;
+  requestCloudSyncHandoff?: RequestCloudHandoffV1;
   startChat(
     request: CompanionChatStartRequestV1,
     context?: { readonly deviceId: string },
@@ -1790,6 +1808,38 @@ export class CompanionServerV1 {
         return;
       }
 
+      if (method === "POST" && path === "/api/v1/connections/sharing") {
+        if (!this.#bridge.shareConnections) {
+          sendJson(res, 503, {
+            error: "Teyrin Cloud is not available on this computer.",
+          });
+          return;
+        }
+        const body = asPlainObject(await readJsonBody(req, SMALL_BODY_BYTES));
+        const { connectionId, enabled } = body;
+        if (typeof enabled !== "boolean") {
+          throw new TypeError("enabled must be a boolean.");
+        }
+        if (
+          connectionId !== undefined &&
+          (typeof connectionId !== "string" ||
+            !connectionId ||
+            connectionId.length > 200)
+        ) {
+          throw new TypeError("connectionId is invalid.");
+        }
+        sendJson(
+          res,
+          200,
+          await this.#bridge.shareConnections({
+            ...(connectionId ? { connectionId } : {}),
+            deviceName: device.deviceName,
+            enabled,
+          }),
+        );
+        return;
+      }
+
       const connectionToggleMatch =
         /^\/api\/v1\/connections\/([^/]+)\/toggle$/u.exec(path);
       if (method === "POST" && connectionToggleMatch) {
@@ -1885,14 +1935,18 @@ export class CompanionServerV1 {
             preAuthorized = true;
           }
         }
+        const body = asPlainObject(await readJsonBody(req, SMALL_BODY_BYTES));
         res.setHeader("Cache-Control", "no-store");
-        sendJson(
-          res,
-          200,
-          await this.#bridge.requestCloudSyncHandoff(device.deviceName, {
+        const handoff = await this.#bridge.requestCloudSyncHandoff(
+          device.deviceName,
+          {
+            automatic: body["automatic"] === true,
+            deviceId: device.deviceId,
             preAuthorized,
-          }),
+          },
         );
+        if (handoff) sendJson(res, 200, handoff);
+        else sendJson(res, 409, { error: "Ask on this phone first." });
         return;
       }
 

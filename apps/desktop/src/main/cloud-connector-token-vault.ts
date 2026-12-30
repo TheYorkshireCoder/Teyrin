@@ -27,6 +27,8 @@ const FALLBACK_TOKEN_TTL_MS = 5 * 60_000;
 export interface PromotedCloudConnectorBindingV1 {
   readonly connectorId: string;
   readonly mcpServerId?: string;
+  /** Whose copy it is. A new sync vault has a new owner. */
+  readonly ownerId?: string;
   readonly providerKind: CloudConnectorProviderKindV1;
   readonly updatedAt: string;
   readonly usesCloudTokenVault: boolean;

@@ -42,7 +42,6 @@ export function MobileSettingsTab() {
     readonly hasPaidPlan: boolean;
     readonly planName?: string;
   } | null>(null);
-  const [includeCloudHandoff, setIncludeCloudHandoff] = useState(true);
 
   const loadStatus = useCallback(async () => {
     const api = window.teyrin?.companion;
@@ -230,7 +229,7 @@ export function MobileSettingsTab() {
     setLinkNotice(null);
     try {
       setPairing(
-        await (canOfferCloudHandoff && includeCloudHandoff
+        await (canOfferCloudHandoff
           ? api.createPairing({ includeCloudHandoff: true, purpose: "qr" })
           : api.createPairing()),
       );
@@ -417,33 +416,10 @@ export function MobileSettingsTab() {
       body: (
         <>
           {canOfferCloudHandoff && (
-            <label
-              style={{
-                alignItems: "flex-start",
-                cursor: "pointer",
-                display: "flex",
-                fontSize: "0.88rem",
-                gap: "8px",
-                lineHeight: 1.4,
-                marginBottom: "0.55rem",
-              }}
-            >
-              <input
-                checked={includeCloudHandoff}
-                data-testid="companion-include-cloud-handoff"
-                disabled={busy}
-                onChange={(event) =>
-                  setIncludeCloudHandoff(event.target.checked)
-                }
-                style={{ flexShrink: 0, marginTop: "2px" }}
-                type="checkbox"
-              />
-              <span>
-                Also link my {cloudSummary?.planName ?? "paid"} plan and Cloud
-                Sync when scanning this QR code (includes the key that unlocks
-                your synced chats)
-              </span>
-            </label>
+            <p className="companion-qr-note">
+              Your phone gets your {cloudSummary?.planName ?? "paid"} plan and
+              your synced chats too, so it works while this computer is off.
+            </p>
           )}
           <div className="companion-actions">
             <button

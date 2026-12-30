@@ -56,6 +56,8 @@ export type {
   CompanionCodeWorkspacesResponseV1,
   CompanionComputerCloudStatusV1,
   CompanionConnectionItemV1,
+  CompanionConnectionSharingV1,
+  CompanionConnectionWhenOffV1,
   CompanionConnectionOpenResponseV1,
   CompanionConnectionsResponseV1,
   CompanionConversationDetailV1,

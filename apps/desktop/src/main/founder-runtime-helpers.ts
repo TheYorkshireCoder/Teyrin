@@ -612,7 +612,8 @@ export function assertFounderChatInput(value: unknown): FounderChatInput {
       key !== "routeId" &&
       key !== "researchProviderId" &&
       key !== "runUntilComplete" &&
-      key !== "sensitivity"
+      key !== "sensitivity" &&
+      key !== "turnsBack"
     ) {
       throw new TypeError("Chat request contains an unsupported field.");
     }
@@ -781,6 +782,16 @@ export function assertFounderChatInput(value: unknown): FounderChatInput {
   if (excludeMemory !== undefined && typeof excludeMemory !== "boolean") {
     throw new TypeError("Chat memory exclusion flag is invalid.");
   }
+  const turnsBack = record.turnsBack;
+  if (
+    turnsBack !== undefined &&
+    (typeof turnsBack !== "number" ||
+      !Number.isSafeInteger(turnsBack) ||
+      turnsBack < 1 ||
+      turnsBack > 100_000)
+  ) {
+    throw new TypeError("Chat turn position is invalid.");
+  }
   const runUntilComplete = record.runUntilComplete;
   if (runUntilComplete !== undefined && typeof runUntilComplete !== "boolean") {
     throw new TypeError("Chat run-until-complete flag is invalid.");
@@ -875,6 +886,7 @@ export function assertFounderChatInput(value: unknown): FounderChatInput {
       ? { ephemeralAttachments: sanitizedEphemeralAttachments }
       : {}),
     ...(excludeMemory === true ? { excludeMemory: true } : {}),
+    ...(turnsBack !== undefined && turnsBack > 1 ? { turnsBack } : {}),
     ...(Array.isArray(excludedFileIds) && excludedFileIds.length > 0
       ? { excludedFileIds: [...excludedFileIds] as readonly string[] }
       : {}),
@@ -1817,6 +1829,15 @@ export const STRICT_HOUSE_ANSWER_STYLE_SYSTEM_GUIDANCE_V1 = [
   "Never add a separate 'Sources' list at the bottom of a reply (Teyrin renders inline citation pills and a Sources bar automatically), and never emit raw HTML tags such as <br>.",
   CONVERSATIONAL_CORRECTION_STYLE_RULE_V1,
   "Never output placeholder citation tags.",
+].join(" ");
+
+/** How to show something rather than describe it, in the reply itself. */
+export const VISUAL_ANSWER_GUIDANCE_V1 = [
+  "Showing things: when figures over time or across options are clearer drawn, or a graph or chart is asked for, put one ```teyrin-chart block in the reply holding only JSON such as",
+  '{"type":"line","title":"Average price","unit":"£","labels":["2024","2025"],"series":[{"name":"UK","values":[281000,289000]}],"note":"Source and dates"}.',
+  'Use "line" for change over time and "bar" to compare; 2–60 labels, up to 6 series sharing one unit, plain numbers, null for a gap. Chart only figures the person gave or a source you read, never guesses. If sources differ, chart the most official one and say so in the note; fewer points or gaps are better than no chart when one was asked for.',
+  "For how something works, a process or a relationship, draw a small ```mermaid diagram in the reply. Draw in the reply itself and make a file only when the person asks for a file.",
+  "Teyrin adds photos and maps of places by itself: never write image links, ```teyrin-gallery or ```teyrin-map, and never say you cannot show them.",
 ].join(" ");
 
 export const EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1 = [
@@ -3544,6 +3565,8 @@ export function applyHouseAnswerStyleAndLocalMemoryGuard(
   options: {
     readonly allowLowerTrustMemories?: boolean;
     readonly everydayPersonalChat?: boolean;
+    /** Leave the drawing advice out of coding turns, which never need it. */
+    readonly visualAnswers?: boolean;
     readonly isLocalProvider: boolean;
     readonly localOnlyTexts: ReadonlySet<string>;
     readonly nowMs?: number;
@@ -3708,6 +3731,16 @@ export function applyHouseAnswerStyleAndLocalMemoryGuard(
           text: CONVERSATIONAL_CORRECTION_STYLE_RULE_V1,
           type: "text",
         });
+      }
+      if (
+        options.visualAnswers === true &&
+        !message.content.some(
+          (block) =>
+            block.type === "text" &&
+            block.text.includes(VISUAL_ANSWER_GUIDANCE_V1),
+        )
+      ) {
+        appendedBlocks.push({ text: VISUAL_ANSWER_GUIDANCE_V1, type: "text" });
       }
       if (
         conversationalCorrectionHint &&

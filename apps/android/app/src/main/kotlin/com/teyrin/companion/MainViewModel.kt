@@ -205,8 +205,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissIssuedActivationCode() = repository.dismissIssuedActivationCode()
     fun issueDeviceTransferCode() = repository.issueDeviceTransferCode()
     fun dismissIssuedDeviceTransferCode() = repository.dismissIssuedDeviceTransferCode()
-    fun dismissGeneratedRecoveryKey() = repository.dismissGeneratedRecoveryKey()
-    fun refreshCloudConnectors() = repository.refreshCloudConnectors()
+    fun showRecoveryKey() = repository.showRecoveryKey()
+    fun hideRecoveryKey() = repository.hideRecoveryKey()
+    fun refreshCloudConnectors() = repository.refreshCloudConnectors(silent = true)
+    fun shareConnections(enabled: Boolean, connectionId: String?) =
+        repository.shareConnections(enabled, connectionId)
     fun saveCloudConnector(
         connectorId: String,
         providerKind: String,
@@ -245,7 +248,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissOfflineCodePrompt() = repository.dismissOfflineCodePrompt()
     fun resolveRouteSwitchPrompt(confirmSwitch: Boolean) = repository.resolveRouteSwitchPrompt(confirmSwitch)
     fun dismissRouteSwitchPrompt() = repository.dismissRouteSwitchPrompt()
-    fun resolveImportedKeySyncConsent(accept: Boolean) = repository.resolveImportedKeySyncConsent(accept)
     fun startFreeStarter() = repository.startFreeStarter()
     fun activateCloudPlan(code: String) = repository.activateCloudPlan(code)
     fun saveDirectProviderKey(providerId: String, apiKey: String) =

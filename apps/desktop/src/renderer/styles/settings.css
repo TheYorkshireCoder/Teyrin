@@ -1343,3 +1343,25 @@
   color: var(--teyrin-accent);
   font-weight: 600;
 }
+
+.backup-confirm-bar.plan-extras {
+  border-color: var(--teyrin-border);
+  background: var(--teyrin-surface);
+}
+
+.plan-extras .muted,
+.plan-covers {
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.plan-covers {
+  color: var(--teyrin-ink);
+  margin: 0.15rem 0 0.35rem;
+}
+
+.notice.notice--good {
+  border-color: var(--teyrin-success-border);
+  background: var(--teyrin-success-soft);
+  color: var(--teyrin-success);
+}

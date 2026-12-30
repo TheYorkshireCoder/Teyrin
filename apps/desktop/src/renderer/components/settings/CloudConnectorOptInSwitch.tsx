@@ -32,6 +32,8 @@ export interface CloudConnectorsListStateView {
   readonly error?: string;
   readonly googleCloudConnectorsEnabled: boolean;
   readonly hasPaidPlan: boolean;
+  /** One yes covers every connection, now and later. */
+  readonly sharesAll?: boolean;
 }
 
 export interface CloudConnectorsBridge {
@@ -46,6 +48,9 @@ export interface CloudConnectorsBridge {
     readonly connector: PromotedCloudConnectorItemView;
     readonly ok: true;
     readonly promoted: true;
+  }>;
+  readonly shareAllConnections?: (enabled: boolean) => Promise<{
+    readonly failed: readonly string[];
   }>;
   readonly revokeCloudConnector?: (input: {
     readonly connectorId: string;
@@ -231,7 +236,7 @@ export function CloudConnectorOptInSwitch({
           };
         });
         onStatusMessage(
-          `${target.displayName} now also works on your phone when this computer is off (Via Teyrin Cloud).`,
+          `Your phone can use ${target.displayName} while this computer is off.`,
         );
       } else {
         if (!bridge.revokeCloudConnector) {
@@ -251,15 +256,15 @@ export function CloudConnectorOptInSwitch({
             : prev,
         );
         onStatusMessage(
-          `Removed ${target.displayName} from Teyrin Cloud. Your desktop connection stays active.`,
+          `${target.displayName} now needs this computer to be on. The copy in Teyrin Cloud is deleted.`,
         );
       }
     } catch (error) {
       const msg = errorMessage(
         error,
         nextEnabled
-          ? `Could not enable ${target.displayName} via Teyrin Cloud.`
-          : `Could not remove ${target.displayName} from Teyrin Cloud.`,
+          ? `Could not share ${target.displayName} with your phone.`
+          : `Could not remove the copy of ${target.displayName} in Teyrin Cloud.`,
       );
       setLocalError(msg);
       onStatusMessage(msg);
@@ -309,27 +314,21 @@ export function CloudConnectorOptInSwitch({
               <span className="conn-claude-cli-toggle__thumb" />
             </span>
             <span className="conn-claude-cli-toggle__label">
-              Also works on phone when PC is off (Via Teyrin Cloud)
+              Use when this computer is off
             </span>
           </label>
           <p className="conn-drawer__hint" style={{ marginTop: "4px" }}>
             {googleBlocked
-              ? "Desktop only by default until Google Cloud (CASA) verification is enabled."
+              ? "Google needs this computer to be on for now, until Google has finished checking Teyrin Cloud."
               : unavailable
-                ? "Requires an active Cloud Sync, Plus, or Pro plan to run connectors via Teyrin Cloud when this computer is off."
+                ? "Comes with a Teyrin plan."
                 : syncRequired && !isPromoted
-                  ? "Turn on Cloud Sync first so your phone shares your encrypted key."
+                  ? "Turn on Cloud Sync first."
                   : isPromoted
-                    ? "Enabled via Teyrin Cloud. Writes, sends, deletions, and payments still ask for approval on your phone. Turn off anytime to wipe the cloud credentials immediately."
-                    : "Opt in to store an encrypted copy of this connection in Teyrin Cloud so your phone can use it when this computer is off."}
+                    ? "Your phone can use this on its own. Sending, changing, deleting and paying still ask you first."
+                    : "Keeps an encrypted copy of this sign-in in Teyrin Cloud, so your phone can use it on its own."}
           </p>
         </div>
-        {isPromoted && (
-          <span className="conn-account-chip">Via Teyrin Cloud</span>
-        )}
-        {googleBlocked && (
-          <span className="conn-account-chip">Desktop only</span>
-        )}
       </div>
       {localError && (
         <div
@@ -340,6 +339,87 @@ export function CloudConnectorOptInSwitch({
           {localError}
         </div>
       )}
+    </div>
+  );
+}
+
+/** One switch for every connection, so nobody signs in twice. */
+export function ShareAllConnectionsSwitch({
+  cloudState,
+  onChanged,
+  onStatusMessage,
+}: {
+  readonly cloudState: CloudConnectorsListStateView | null;
+  readonly onChanged: () => Promise<void> | void;
+  readonly onStatusMessage: (message: string | null) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const share = getCloudConnectorsBridge()?.shareAllConnections;
+  if (!share || !cloudState?.available) return null;
+  const isOn = cloudState.sharesAll === true;
+  const names = cloudState.connectors
+    .filter((item) => item.enabled)
+    .map((item) => item.displayName.replace(/\s*\(.*\)$/u, ""));
+  const blocked = !cloudState.hasPaidPlan
+    ? "Comes with a Teyrin plan."
+    : cloudState.cloudSyncEnabled !== true
+      ? "Turn on Cloud Sync first."
+      : undefined;
+
+  async function handleToggle(enabled: boolean) {
+    setBusy(true);
+    onStatusMessage(null);
+    try {
+      const { failed } = await share!(enabled);
+      onStatusMessage(
+        failed.length > 0
+          ? enabled
+            ? `Could not share ${failed.join(", ")} just now. Teyrin will try again.`
+            : `Could not delete the copy of ${failed.join(", ")}. Try turning it off on its own below.`
+          : enabled
+            ? "Your phone can now use your connections on its own."
+            : "Your connections now need this computer to be on. The copies in Teyrin Cloud are deleted.",
+      );
+    } catch (error) {
+      onStatusMessage(errorMessage(error, "Could not change this just now."));
+    } finally {
+      await onChanged();
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="conn-share-all" data-testid="share-all-connections">
+      <label
+        className={
+          busy || (blocked && !isOn)
+            ? "conn-claude-cli-toggle conn-claude-cli-toggle--disabled"
+            : "conn-claude-cli-toggle"
+        }
+      >
+        <input
+          aria-checked={isOn}
+          checked={isOn}
+          className="conn-claude-cli-toggle__input"
+          disabled={busy || Boolean(blocked && !isOn)}
+          onChange={(event) => void handleToggle(event.target.checked)}
+          role="switch"
+          type="checkbox"
+        />
+        <span aria-hidden="true" className="conn-claude-cli-toggle__track">
+          <span className="conn-claude-cli-toggle__thumb" />
+        </span>
+        <span className="conn-claude-cli-toggle__label">
+          Use these when this computer is off
+        </span>
+      </label>
+      <p className="conn-drawer__hint">
+        {blocked && !isOn
+          ? blocked
+          : isOn && names.length > 0
+            ? `On your phone: ${names.join(", ")}. Anything you connect later is added for you.`
+            : "Your phone can then use them on its own. You never sign in twice."}
+      </p>
     </div>
   );
 }

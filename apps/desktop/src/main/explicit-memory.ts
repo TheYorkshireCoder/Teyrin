@@ -438,16 +438,57 @@ function extractClause(input: string): ExplicitUserMemory | undefined {
       ).toISOString(),
     };
 
-  const context = value(
-    /^(?:i manage|i'm responsible for|i am responsible for|my business is|i run|i usually work with)\s+(.{2,180})$/iu,
+  const answerLength = value(
+    /^i (?:like|prefer|want)\s+((?:[a-z-]+,? (?:and )?){1,3}(?:answers|replies|responses|explanations))$/iu,
   );
-  if (context && usefulStatementIsSafe(context))
+  if (
+    answerLength &&
+    /\b(?:short|brief|quick|concise|simple|plain|direct|detailed|long|thorough)\b/iu.test(
+      answerLength,
+    )
+  )
+    return memory(
+      "preference",
+      `You prefer ${answerLength}.`,
+      answerLength,
+      communicationPredicate(answerLength),
+    );
+
+  // "I run a bakery" is worth keeping; "I run a script" or "I run every
+  // morning" is not one of these.
+  const business = text.match(
+    /^i\s+(run|own|manage)\s+((?:a|an|the|my|our|two|three|four)\s+(?:[\p{L}\p{N}&'’-]+\s+){0,4}?(?:agency|b&b|bakery|bar|barbers?|business|butchers?|caf[eé]|charity|clinic|club|company|consultancy|dairy|farm|firm|florists?|franchise|garage|gym|hotel|nursery|office|pharmacy|practice|pub|restaurant|salon|school|shop|site|store|studio|surgery|takeaway|team|warehouse|workshop)s?\b.{0,80})$/iu,
+  );
+  if (business?.[1] && business[2] && usefulStatementIsSafe(business[2])) {
+    const what = business[2].replace(/^(?:my|our)\b/iu, "your");
     return memory(
       "fact",
-      `Useful context: ${context}.`,
-      context,
-      hashedPredicate("user.context.note", context),
+      `You ${business[1].toLowerCase()} ${what}.`,
+      what,
+      hashedPredicate("user.context.note", what),
     );
+  }
+
+  const responsibility = text.match(
+    /^(i manage|(?:i'm|i am) responsible for|my business is|i usually work with)\s+(.{2,180})$/iu,
+  );
+  if (
+    responsibility?.[1] &&
+    responsibility[2] &&
+    usefulStatementIsSafe(responsibility[2])
+  ) {
+    const lead = responsibility[1]
+      .toLowerCase()
+      .replace(/^(?:i am|i'm)\b/u, "you are")
+      .replace(/^i\b/u, "you")
+      .replace(/^my\b/u, "your");
+    return memory(
+      "fact",
+      `${lead[0]!.toUpperCase()}${lead.slice(1)} ${responsibility[2]}.`,
+      responsibility[2],
+      hashedPredicate("user.context.note", responsibility[2]),
+    );
+  }
   return undefined;
 }
 
@@ -463,7 +504,7 @@ function memory(
 function clauses(value: string): string[] {
   return value
     .replace(
-      /\s+and\s+(?=(?:live in|moved to|relocated to|am based in|work at|work for|work as|use|manage|prefer|enjoy|like)\b)/giu,
+      /\s+and\s+(?=(?:live in|moved to|relocated to|am based in|work at|work for|work as|use|manage|prefer|enjoy|like|need|want|would like|am looking)\b)/giu,
       ". I ",
     )
     .replace(
@@ -482,6 +523,7 @@ function normalise(value: string): string {
   return value
     .trim()
     .replace(/^(?:hi|hello|hey)[,!]?\s+/iu, "")
+    .replace(/^(?:and|but|so)\s+(?=(?:i|my|we|our)\b)/iu, "")
     .replace(/[.!?]+$/u, "")
     .replace(/\s+/g, " ");
 }

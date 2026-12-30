@@ -75,6 +75,12 @@ interface CompanionApi {
         connectionId: String,
         enabled: Boolean,
     ): ConnectionsResponseDto = throw UnsupportedOperationException("Connections are unavailable.")
+    /** Lets this phone use everything, or one connection, while the computer is off. */
+    suspend fun shareConnections(
+        creds: CompanionCredentials,
+        enabled: Boolean,
+        connectionId: String? = null,
+    ): ConnectionsResponseDto = throw UnsupportedOperationException("Update Teyrin on your computer first.")
     suspend fun testConnection(
         creds: CompanionCredentials,
         connectionId: String,
@@ -87,8 +93,10 @@ interface CompanionApi {
         creds: CompanionCredentials,
         connectionId: String,
     ): ConnectionOpenResponseDto = throw UnsupportedOperationException("Opening connection setup is unavailable.")
+    /** `automatic` when nobody pressed anything, so the computer must not ask. */
     suspend fun requestCloudSyncHandoff(
         creds: CompanionCredentials,
+        automatic: Boolean = false,
     ): CloudSyncHandoffResponseDto = throw UnsupportedOperationException("Cloud Sync handoff is unavailable.")
     suspend fun startChat(creds: CompanionCredentials, request: ChatStartRequestDto): ChatStartResponseDto
     suspend fun cancelChat(creds: CompanionCredentials, runId: String)
@@ -296,6 +304,22 @@ class OkHttpCompanionApi(
                 .build(),
         )
 
+    override suspend fun shareConnections(
+        creds: CompanionCredentials,
+        enabled: Boolean,
+        connectionId: String?,
+    ): ConnectionsResponseDto =
+        executeJson(
+            authBuilder(creds, "/api/v1/connections/sharing")
+                .post(
+                    json.encodeToString(ConnectionSharingRequestDto(enabled = enabled, connectionId = connectionId))
+                        .toRequestBody(jsonMediaType),
+                )
+                .build(),
+            // Someone may have to walk over to the computer and say yes.
+            client = (http as? OkHttpClient)?.newBuilder()?.readTimeout(3, TimeUnit.MINUTES)?.build() ?: http,
+        )
+
     override suspend fun testConnection(
         creds: CompanionCredentials,
         connectionId: String,
@@ -328,10 +352,11 @@ class OkHttpCompanionApi(
 
     override suspend fun requestCloudSyncHandoff(
         creds: CompanionCredentials,
+        automatic: Boolean,
     ): CloudSyncHandoffResponseDto =
         executeJson(
             authBuilder(creds, "/api/v1/cloud-sync/handoff")
-                .post("{}".toRequestBody(jsonMediaType))
+                .post((if (automatic) """{"automatic":true}""" else "{}").toRequestBody(jsonMediaType))
                 .build(),
         )
 
@@ -795,9 +820,9 @@ class OkHttpCompanionApi(
     private fun authGet(creds: CompanionCredentials, path: String): Request =
         authBuilder(creds, path).get().build()
 
-    private suspend inline fun <reified T> executeJson(request: Request): T =
+    private suspend inline fun <reified T> executeJson(request: Request, client: Call.Factory = http): T =
         withContext(Dispatchers.IO) {
-            http.newCall(request).execute().use { response ->
+            client.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (response.code == 401) {
                     throw unauthorizedException(raw)

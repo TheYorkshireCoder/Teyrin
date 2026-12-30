@@ -70,5 +70,9 @@ export function chatName(
   const rest = own.slice(shared).join(" ");
   // Two or more shared words are a pattern; drop them if enough is left.
   const name = shared >= 2 && rest.length >= ENOUGH ? rest : whole;
-  return shorten(`${name.charAt(0).toUpperCase()}${name.slice(1)}`);
+  // "iPhone or Android" and "eBay fees" already have the capital they want.
+  const styled = /^\p{Ll}\p{Lu}/u.test(name);
+  return shorten(
+    styled ? name : `${name.charAt(0).toUpperCase()}${name.slice(1)}`,
+  );
 }

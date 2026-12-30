@@ -114,6 +114,8 @@ export interface BrowserToolContextV1 {
   };
   /** Where an approved download is saved. Without it there is no download. */
   readonly downloadDirectory?: string;
+  /** The words in a saved download, when the model asked to read it. */
+  readonly readDownload?: (path: string) => Promise<string | undefined>;
   /**
    * Turns names the model gives into files it may upload, or throws. Without
    * it there is no upload.
@@ -128,6 +130,8 @@ export interface BrowserToolContextV1 {
 }
 
 const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
+/** As much of a downloaded file as goes back to the model. */
+const DOWNLOAD_READ_BYTES = 24_000;
 const MAX_UPLOAD_FILES = 10;
 const MAX_FORM_FIELDS = 25;
 
@@ -183,6 +187,20 @@ export function buildBrowserApprovalScope(
   };
 }
 
+/** Whether "yes", "no" or the choice's own name asks for it to be ticked. */
+function wantsTick(text: string, meta: BrowserElementMetadataV1): boolean {
+  const said = text.trim().toLowerCase();
+  if (/^(?:yes|y|true|on|1|x|tick|ticked|check|checked|selected)$/u.test(said))
+    return true;
+  if (/^(?:|no|n|false|off|0|untick|unticked|uncheck|unchecked)$/u.test(said))
+    return false;
+  if (said === (meta.label ?? meta.ariaLabel ?? "").trim().toLowerCase())
+    return true;
+  throw new TypeError(
+    `"${sanitizeInlineUntrusted(meta.label ?? meta.name ?? "That box")}" is a tick box: use yes or no.`,
+  );
+}
+
 /** A control from read_page may be named by its bare reference. */
 function selectorArg(args: JsonObject, key = "selector"): string {
   return expandRef(requiredString(args, key, 500));
@@ -202,13 +220,31 @@ function shortSelector(selector: string): string {
   );
 }
 
-function elementLine(el: BrowserInteractiveElementV1): string {
+function elementLine(
+  el: BrowserInteractiveElementV1,
+  typed: ReadonlySet<string>,
+): string {
   const attrs = [
     el.type ? `type=${sanitizeInlineUntrusted(el.type)}` : "",
     el.role ? `role=${sanitizeInlineUntrusted(el.role)}` : "",
     el.href ? `href=${sanitizeInlineUntrusted(el.href.slice(0, 120))}` : "",
     el.label ? `label="${sanitizeInlineUntrusted(el.label)}"` : "",
-    el.checked ? "checked" : "",
+    el.checked
+      ? "checked"
+      : el.type === "checkbox" || el.type === "radio"
+        ? "not checked"
+        : "",
+    el.filled === undefined
+      ? ""
+      : !el.filled
+        ? "empty"
+        : el.value !== undefined && typed.has(el.value.trim())
+          ? `contains="${sanitizeInlineUntrusted(el.value.slice(0, 120))}"`
+          : "filled in",
+    // A box's own name is not what it holds.
+    !el.label && !el.text && !el.ariaLabel && el.name
+      ? `name=${sanitizeInlineUntrusted(el.name)}`
+      : "",
     el.disabled ? "disabled" : "",
     el.options
       ? `options=[${el.options.map((option) => sanitizeInlineUntrusted(option)).join(" | ")}]`
@@ -216,9 +252,7 @@ function elementLine(el: BrowserInteractiveElementV1): string {
   ]
     .filter(Boolean)
     .join(" ");
-  const label = sanitizeInlineUntrusted(
-    el.text || el.ariaLabel || el.name || "",
-  );
+  const label = sanitizeInlineUntrusted(el.text || el.ariaLabel || "");
   return `<${sanitizeInlineUntrusted(el.tag)}${attrs ? ` ${attrs}` : ""}> ${label ? `"${label}" ` : ""}selector="${sanitizeInlineUntrusted(shortSelector(el.selector))}"`;
 }
 
@@ -258,8 +292,12 @@ export function buildBrowserTools(
       // Noted first, so a page that shows it at once is never pictured.
       if (origin) rememberFilledSite(manager, origin);
     }
+    if (!detail) typed.add(text.trim().slice(0, 200));
     return manager.type(selector, detail?.value ?? text, options, signal);
   }
+
+  /** Words the model typed, which it may be shown again in their box. */
+  const typed = new Set<string>();
 
   /** What the model was last shown, so a step only repeats what is new. */
   let shown: { lines: ReadonlySet<string>; text: string } | undefined;
@@ -267,16 +305,17 @@ export function buildBrowserTools(
   function snapshotClassification(
     snapshot: BrowserPageSnapshotV1,
   ): DataClassification {
-    return higherClassification(
-      isLocalhostUrl(snapshot.url) ? "confidential" : "internal",
-      classifyUserPrompt(snapshot.text).classification,
+    return classifyPageContent(
+      snapshot.text,
+      isLocalhostUrl(snapshot.url),
+      context.sites !== undefined,
     );
   }
 
   function fullSnapshot(
     snapshot: BrowserPageSnapshotV1,
   ): TrustedChatToolResultV1 {
-    const lines = snapshot.elements.map(elementLine);
+    const lines = snapshot.elements.map((el) => elementLine(el, typed));
     shown = { lines: new Set(lines), text: snapshot.text };
     return {
       classification: snapshotClassification(snapshot),
@@ -324,7 +363,7 @@ export function buildBrowserTools(
         status: "success",
       };
     }
-    const lines = snapshot.elements.map(elementLine);
+    const lines = snapshot.elements.map((el) => elementLine(el, typed));
     const before = shown;
     shown = { lines: new Set(lines), text: snapshot.text };
     const fresh = before
@@ -472,7 +511,7 @@ export function buildBrowserTools(
   }
 
   function pageTools(): readonly TrustedChatToolV1[] {
-    const { downloadDirectory, resolveUploads } = context;
+    const { downloadDirectory, readDownload, resolveUploads } = context;
     const selector: JsonObject = {
       description: "Selector of the element, from the page.",
       maxLength: 500,
@@ -481,7 +520,7 @@ export function buildBrowserTools(
     };
     return [
       tool({
-        description: `Fill in several fields of a form in one step, and optionally submit it. Text fields take text, dropdowns take the option's visible label. Asks the owner once for the whole form when anything in it is private or it is being submitted. Prefer this over repeated browser.type calls.${privateNote}`,
+        description: `Fill in several fields of a form in one step, and optionally submit it. Text fields take text, dropdowns take the option's visible label, tick boxes and round choices take "yes" or "no". Include every box the owner's request answers. Asks the owner once for the whole form when anything in it is private or it is being submitted. Prefer this over repeated browser.type calls.${privateNote}`,
         effect: "write",
         async execute(args, signal, metadata) {
           return fillForm(args, signal, metadata);
@@ -763,10 +802,12 @@ export function buildBrowserTools(
         ? [
             tool({
               description:
-                "Click a link or button that downloads a file, and save the file in the owner's Downloads folder. Always asks the owner first. The file is saved, never opened.",
+                "Click a link or button that downloads a file, and save the file in the owner's Downloads folder. Always asks the owner first. The file is saved, never opened. Set read to true only when the owner wants to know what is in it: its words then come back with the result.",
               effect: "write",
               async execute(args, signal, metadata) {
                 const target = selectorArg(args);
+                const read = args["read"] === true && readDownload;
+                let contents: string | undefined;
                 const meta = await manager
                   .inspectElement(target, signal)
                   .catch(() => undefined);
@@ -776,7 +817,7 @@ export function buildBrowserTools(
                   url,
                   meta?.href,
                 );
-                return approvedStep(
+                const result = await approvedStep(
                   {
                     destination: `Browser · ${url}`,
                     fields: [
@@ -798,17 +839,28 @@ export function buildBrowserTools(
                           ]
                         : []),
                       { label: "Saved in", value: downloadDirectory },
+                      ...(read
+                        ? [
+                            {
+                              label: "Then",
+                              value: "Read it, to answer you",
+                            },
+                          ]
+                        : []),
                     ],
                     kind: BROWSER_ACTION_KIND,
                     payload: {
                       action: "browser.download",
+                      ...(read ? { read: true } : {}),
                       selector: target,
                       ...(scope.targetOrigin
                         ? { targetOrigin: scope.targetOrigin }
                         : {}),
                       url,
                     },
-                    question: "Download this file?",
+                    question: read
+                      ? "Download this file and read it?"
+                      : "Download this file?",
                     requiresOneTimeApproval: true,
                     ...(isPaymentControl(url, meta)
                       ? { safetyFloor: "payment" as const }
@@ -834,6 +886,8 @@ export function buildBrowserTools(
                       },
                       signal,
                     );
+                    if (file && read)
+                      contents = await read(file.path).catch(() => undefined);
                     return {
                       message: file
                         ? `Saved ${file.path} (${formatSize(file.bytes)}).`
@@ -843,15 +897,85 @@ export function buildBrowserTools(
                   },
                   signal,
                 );
+                if (!read || result.status !== "success") return result;
+                const words = contents?.trim();
+                const head = words
+                  ? "What the file says:"
+                  : "No words could be read from the file.";
+                return {
+                  ...result,
+                  classification: higherClassification(
+                    result.classification ?? "internal",
+                    classifyPageContent(
+                      words ?? "",
+                      isLocalhostUrl(url),
+                      context.sites !== undefined,
+                    ),
+                  ),
+                  content: `${words ? result.content.split("\n", 1)[0] : result.content}\n\n${head}${
+                    words
+                      ? `\n${wrapUntrustedPageContent(words, Math.min(maxResultBytes - 1_600, DOWNLOAD_READ_BYTES))}`
+                      : ""
+                  }`,
+                };
               },
               label: "Downloading a file…",
               name: "browser.download",
-              properties: { selector },
+              properties: {
+                ...(readDownload ? { read: { type: "boolean" } } : {}),
+                selector,
+              },
               required: ["selector"],
             }),
           ]
         : []),
     ];
+  }
+
+  /** The empty and unticked boxes in the same form that nobody mentioned. */
+  async function fieldsLeftAlone(
+    fields: readonly {
+      readonly meta: BrowserElementMetadataV1 | undefined;
+      readonly selector: string;
+    }[],
+    signal: AbortSignal | undefined,
+  ): Promise<string> {
+    const page = await manager
+      .readPage(signal, { keepRefs: true })
+      .catch(() => undefined);
+    if (!page) return "";
+    const named = new Set(fields.map(({ meta }) => meta?.name).filter(Boolean));
+    const chosen = new Set(fields.map(({ selector }) => selector));
+    const mentioned = page.elements.filter(
+      ({ name, selector }) =>
+        chosen.has(selector) || (name !== undefined && named.has(name)),
+    );
+    const forms = new Set(mentioned.map(({ form }) => form));
+    const answered = new Set(
+      page.elements.flatMap(({ checked, name }) =>
+        checked && name ? [name] : [],
+      ),
+    );
+    const left = page.elements.flatMap((element) => {
+      const label = element.label ?? element.ariaLabel ?? element.text;
+      if (
+        !label ||
+        element.form === undefined ||
+        !forms.has(element.form) ||
+        mentioned.includes(element)
+      )
+        return [];
+      if (element.filled === false) return [`${label} (empty)`];
+      const isTick = element.type === "checkbox" || element.type === "radio";
+      return isTick &&
+        !element.checked &&
+        !(element.type === "radio" && answered.has(element.name ?? ""))
+        ? [`${label} (not ticked)`]
+        : [];
+    });
+    return sanitizeInlineUntrusted(
+      [...new Set(left)].slice(0, 8).join(", "),
+    ).slice(0, 400);
   }
 
   async function fillForm(
@@ -880,6 +1004,8 @@ export function buildBrowserTools(
       readonly selector: string;
       readonly sensitive: boolean;
       readonly text: string;
+      /** Set for a tick box or round choice: whether it should be chosen. */
+      readonly tick: boolean | undefined;
     }[] = [];
     for (const entry of raw) {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
@@ -898,14 +1024,16 @@ export function buildBrowserTools(
         detail,
         meta,
         name: sanitizeInlineUntrusted(
-          meta?.ariaLabel ?? meta?.name ?? shortSelector(target),
+          meta?.label ?? meta?.ariaLabel ?? meta?.name ?? shortSelector(target),
         ),
         selector: target,
         sensitive:
           detail !== undefined || isSensitiveTypeAction(target, text, meta),
         text,
+        tick: meta?.checked === undefined ? undefined : wantsTick(text, meta),
       });
     }
+    const left = await fieldsLeftAlone(fields, signal);
     const submitMeta = submit
       ? await manager.inspectElement(submit, signal).catch(() => undefined)
       : undefined;
@@ -914,13 +1042,16 @@ export function buildBrowserTools(
       let filled = 0;
       for (const field of fields) {
         try {
-          await typeInto(
-            field.selector,
-            field.text,
-            field.detail,
-            { clear: true },
-            signal,
-          );
+          if (field.tick === undefined)
+            await typeInto(
+              field.selector,
+              field.text,
+              field.detail,
+              { clear: true },
+              signal,
+            );
+          else if (field.tick !== field.meta?.checked)
+            await manager.click(field.selector, signal);
         } catch (error) {
           const reason =
             error instanceof Error ? error.message : "it did not accept text";
@@ -933,7 +1064,7 @@ export function buildBrowserTools(
       }
       if (submit) await manager.submit(submit, signal);
       return {
-        message: `Filled in ${filled} field${filled === 1 ? "" : "s"}${submit ? " and submitted the form" : ""}.`,
+        message: `Filled in ${filled} field${filled === 1 ? "" : "s"}${submit ? " and submitted the form" : ""}.${left ? ` Left as they were: ${left}.` : ""}`,
         url: manager.getState().url ?? url,
       };
     };
@@ -966,8 +1097,13 @@ export function buildBrowserTools(
               ? privateValueNote(field.detail)
               : field.sensitive
                 ? `[redacted sensitive text, ${field.text.length} characters]`
-                : field.text,
+                : field.tick === undefined
+                  ? field.text
+                  : field.tick
+                    ? "Ticked"
+                    : "Not ticked",
           })),
+          ...(left ? [{ label: "Left as they are", value: left }] : []),
           ...(submit
             ? [
                 {
@@ -1174,6 +1310,7 @@ export function buildBrowserTools(
             classification: classifyPageContent(
               opened.text,
               opened.isLocalhost,
+              context.sites !== undefined,
             ),
             content: wrapUntrustedPageContent(
               [
@@ -1573,7 +1710,7 @@ export function buildBrowserTools(
             );
           }
 
-          await manager.type(selector, text, { clear }, signal);
+          await typeInto(selector, text, undefined, { clear }, signal);
           return await stepResult(
             `Typed into "${shortSelector(selector)}".`,
             signal,
@@ -1922,12 +2059,23 @@ function isSensitiveTypeAction(
   return false;
 }
 
-function classifyPageContent(
+/**
+ * Length alone says a paste may be somebody's document, but nearly every web
+ * page is long: counting it made each harmless search on a public site ask.
+ * What a page says still counts, and so does length in the owner's own
+ * browser, where pages show their accounts.
+ */
+export function classifyPageContent(
   text: string,
   isLocalhost: boolean,
+  signedInBrowser: boolean,
 ): DataClassification {
   const base: DataClassification = isLocalhost ? "confidential" : "internal";
-  return higherClassification(base, classifyUserPrompt(text).classification);
+  const found = classifyUserPrompt(text);
+  if (found.reasonCode === "large_pasted_material" && !signedInBrowser) {
+    return base;
+  }
+  return higherClassification(base, found.classification);
 }
 
 function isLocalhostUrl(rawUrl: string): boolean {

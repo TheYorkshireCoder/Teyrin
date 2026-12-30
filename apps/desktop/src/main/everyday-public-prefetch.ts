@@ -2086,14 +2086,27 @@ export interface QuickEverydayPublicPrefetchPlanV1 {
   };
 }
 
+type WeatherWeekdayV1 =
+  | "friday"
+  | "monday"
+  | "saturday"
+  | "sunday"
+  | "thursday"
+  | "tuesday"
+  | "wednesday";
+
 export interface QuickWeatherFastPathPlanV1 {
-  readonly day: "day_after" | "today" | "tomorrow";
+  readonly day:
+    "day_after" | "today" | "tomorrow" | "weekend" | WeatherWeekdayV1;
   readonly location: string;
   readonly period?: "afternoon" | "evening" | "morning" | "tonight";
 }
 
 const QUICK_WEATHER_DISQUALIFYING_WEEKDAY_OR_RANGE_RE =
-  /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|next\s+week|this\s+week|next\s+month|7[- ]?day|10[- ]?day|14[- ]?day|weekly|monthly|in\s+(?:january|february|march|april|may|june|july|august|september|october|november|december))\b/iu;
+  /\b(?:(?:next|last|every)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend)|bank\s+holiday|week\s+on|next\s+week|this\s+week|next\s+month|7[- ]?day|10[- ]?day|14[- ]?day|weekly|monthly|in\s+(?:january|february|march|april|may|june|july|august|september|october|november|december))\b/iu;
+
+const QUICK_WEATHER_NAMED_DAY_RE =
+  /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend)\b/giu;
 
 const QUICK_WEATHER_NON_WEATHER_FORECAST_RE =
   /\b(?:(?:sales|revenue|profit|profits|earnings|financial|budget|cash\s*flow|market|stock|share|economic|economy|election|poll|polling|vote|voting|traffic|congestion|demand|growth|hiring|mortgage|interest\s+rates?|house\s+prices?|inflation|gdp)\b[\w\s'-]{0,24}\bforecasts?\b|\bforecasts?\b[\w\s'-]{0,24}\b(?:sales|revenue|profit|profits|earnings|financial|budget|cash\s*flow|market|stock|share|economic|economy|election|poll|polling|vote|voting|traffic|congestion|demand|growth|hiring|mortgage|interest\s+rates?|house\s+prices?|inflation|gdp)\b)/iu;
@@ -2134,7 +2147,7 @@ function cleanWeatherLocationCandidate(raw: string): string | undefined {
     .replace(/['’]/gu, "'")
     .replace(/[?!.,]+$/gu, "")
     .replace(
-      /\s+(?:today|tomorrow|tonight|now|right\s+now|this\s+(?:morning|afternoon|evening)|day\s+after\s+tomorrow|morning|afternoon|evening)\b.*$/iu,
+      /\s+(?:today|tomorrow|tonight|now|right\s+now|(?:(?:on|this|at|over)\s+)?(?:the\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend)|this\s+(?:morning|afternoon|evening)|day\s+after\s+tomorrow|morning|afternoon|evening)\b.*$/iu,
       "",
     )
     .replace(
@@ -2175,7 +2188,7 @@ function cleanWeatherLocationCandidate(raw: string): string | undefined {
 function extractRawWeatherLocationPhrase(prompt: string): string | undefined {
   const trimmed = prompt.trim();
   const patterns: readonly RegExp[] = [
-    /\b(?:weather(?:\s+check|\s+forecast)?|forecast|temperature|rain(?:ing|y)?|wind(?:y)?|sunny|cold|warm|hot|wet)\s+(?:like\s+)?(?:in|for|at|around|outside|behind|from|opposite|beside)\s+([a-zA-Z][a-zA-Z' ,-]{1,80}?)(?=\s+(?:today|tomorrow|tonight|now|this\s+\w+|day\s+after\s+tomorrow|morning|afternoon|evening)\b|[?!.,]*$)/iu,
+    /\b(?:weather(?:\s+check|\s+forecast)?|forecast|temperature|rain(?:ing|y)?|wind(?:y)?|sunny|cold|warm|hot|wet)\s+(?:like\s+)?(?:in|for|at|around|outside|behind|from|opposite|beside)\s+([a-zA-Z][a-zA-Z' ,-]{1,80}?)(?=\s+(?:today|tomorrow|tonight|now|this\s+\w+|day\s+after\s+tomorrow|morning|afternoon|evening|(?:on|at|over)\s+(?:the\s+)?\w+(?:day|end))\b|[?!.,]*$)/iu,
     /\b(?:is\s+it|will\s+it(?:\s+be)?|how\s+(?:warm|cold|hot|windy|wet)\s+is\s+it)\s+(?:going\s+to\s+)?(?:rain|snow|drizzle|be\s+(?:rainy|sunny|windy|cold|warm|wet|dry))\s+(?:in|at|around|outside|behind|from|opposite|beside)\s+([a-zA-Z][a-zA-Z' ,-]{1,80}?)(?=\s+(?:today|tomorrow|tonight|now|this\s+\w+|day\s+after\s+tomorrow|morning|afternoon|evening)\b|[?!.,]*$)/iu,
     /^\s*([a-zA-Z][a-zA-Z' -]{1,60}?)\s+(?:weather|forecast)(?:\s+(?:today|tomorrow|tonight|now|this\s+\w+|day\s+after\s+tomorrow|morning|afternoon|evening))?\s*[?!.]*$/iu,
   ];
@@ -2277,8 +2290,22 @@ export function planQuickWeatherFastPathV1(input: {
     return undefined;
   }
 
-  const day: QuickWeatherFastPathPlanV1["day"] =
-    /\bday\s+after\s+tomorrow\b/iu.test(trimmed)
+  const namedDays = new Set(
+    [...trimmed.matchAll(QUICK_WEATHER_NAMED_DAY_RE)].map((match) =>
+      match[1]!.toLowerCase(),
+    ),
+  );
+  // Two days at once ("Friday or Saturday") needs the full answer.
+  if (
+    namedDays.size > 1 ||
+    (namedDays.size === 1 && /\b(?:today|tomorrow|tonight)\b/iu.test(trimmed))
+  ) {
+    return undefined;
+  }
+  const [namedDay] = namedDays;
+  const day: QuickWeatherFastPathPlanV1["day"] = namedDay
+    ? (namedDay as QuickWeatherFastPathPlanV1["day"])
+    : /\bday\s+after\s+tomorrow\b/iu.test(trimmed)
       ? "day_after"
       : /\btomorrow\b/iu.test(trimmed)
         ? "tomorrow"
@@ -4295,6 +4322,25 @@ export function applyQuickEverydayOllamaReasoningEffortV1(
     };
   }
   return request;
+}
+
+/**
+ * The plan's free model counts its thinking towards a small reply limit, so on
+ * everyday questions it can think until nothing is left for the answer.
+ */
+export function applyQuickEverydayFreePlanReasoningEffortV1(
+  request: ModelRequest,
+  context: {
+    readonly isQuickEverydayTurn: boolean;
+    readonly providerId: string;
+  },
+): ModelRequest {
+  return context.isQuickEverydayTurn &&
+    context.providerId === "teyrin" &&
+    request.model.endsWith("-free") &&
+    request.reasoningEffort === undefined
+    ? { ...request, reasoningEffort: "low" }
+    : request;
 }
 
 const KNOWN_OFFICIAL_VENUE_WEBSITES_V1: Readonly<Record<string, string>> = {

@@ -3,6 +3,7 @@ import { shell } from "electron";
 import { GITHUB_APP_INSTALL_URL, connectorSignIn } from "./connector-auth.js";
 import { openProviderSignIn } from "./provider-sign-in.js";
 import { CONNECTOR_CATALOGUE_V1 } from "./connector-catalogue.js";
+import { connectedDeveloperProvidersV1 } from "./connection-sharing.js";
 import { getConnectorDirectory } from "./connector-directory.js";
 import { summariseConnections } from "./connector-store-state.js";
 import { assertMcpSecretEnvNames, describeTarget } from "./mcp-hub.js";
@@ -10,6 +11,7 @@ import { assertPublicHttpsUrlSync } from "./mcp-oauth.js";
 import { MICROSOFT_IPC } from "./microsoft-ipc.js";
 import { authoriseNotion } from "./notion-oauth.js";
 import type { MainIpcContext } from "./main-context.js";
+import { dropCloudCopy } from "./main-ipc-cloud-sync.js";
 import {
   assertConnectionId,
   assertMcpServerRequest,
@@ -550,7 +552,9 @@ export function registerMicrosoftIpc(ctx: MainIpcContext): void {
         "Disconnect Microsoft",
         "Disconnect this Microsoft account and revoke Teyrin's local session?",
       );
-      return requireMicrosoftRuntime().disconnect(connectionId);
+      const state = await requireMicrosoftRuntime().disconnect(connectionId);
+      if (state.connections.length === 0) await dropCloudCopy("microsoft_365");
+      return state;
     },
   );
   secureHandle(
@@ -1038,7 +1042,9 @@ export function registerDeveloperIpc(ctx: MainIpcContext): void {
         "Reset broken GitHub connection",
         "Reset GitHub only because Teyrin cannot prove which account this connection belongs to? Active broken authority and stored GitHub credentials will be revoked. Historical evidence and audit records will remain.",
       );
-      return requireDeveloperRuntime().resetGitHubConnection();
+      const state = await requireDeveloperRuntime().resetGitHubConnection();
+      await dropCloudCopy("github");
+      return state;
     },
   );
   secureHandle("teyrin:developer:sign-in-methods", "developer.read", () =>
@@ -1231,7 +1237,14 @@ export function registerDeveloperIpc(ctx: MainIpcContext): void {
         "Disconnect connector",
         "Disconnect this connector and remove its saved credentials and repository access grants? You can reconnect at any time.",
       );
-      return requireDeveloperRuntime().disconnect(input);
+      const runtime = requireDeveloperRuntime();
+      const before = connectedDeveloperProvidersV1(runtime);
+      const state = await runtime.disconnect(input);
+      const after = connectedDeveloperProvidersV1(runtime);
+      for (const provider of before) {
+        if (!after.has(provider)) await dropCloudCopy(provider);
+      }
+      return state;
     },
   );
 }
@@ -1616,8 +1629,14 @@ export function registerMcpAndPersonalConnectorsIpc(ctx: MainIpcContext): void {
       return added;
     },
   );
-  secureHandle("teyrin:mcp:remove", "preferences.write", (id: unknown) =>
-    requireFounderRuntime().removeMcpServer(id),
+  secureHandle(
+    "teyrin:mcp:remove",
+    "preferences.write",
+    async (id: unknown) => {
+      const servers = await requireFounderRuntime().removeMcpServer(id);
+      if (typeof id === "string") await dropCloudCopy(id);
+      return servers;
+    },
   );
   secureHandle(
     "teyrin:mcp:set-enabled",

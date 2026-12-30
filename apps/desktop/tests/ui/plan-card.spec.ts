@@ -8,6 +8,7 @@ async function openAbout(
   state: PlanState,
   usedPercent = 40,
   options?: {
+    readonly cloud?: Record<string, unknown>;
     readonly freeModelsEnabled?: boolean;
     readonly plans?: readonly {
       readonly computersPerSeat: number;
@@ -47,6 +48,7 @@ async function openAbout(
         state: "active",
       };
       let view: unknown = state === "active" ? active : none();
+      let cloud: Record<string, unknown> | undefined = options?.cloud;
       Object.defineProperty(window, "teyrin", {
         configurable: true,
         value: {
@@ -100,16 +102,30 @@ async function openAbout(
             setDisabled: async (input: unknown) => calls.push(input),
           },
           about: { get: async () => ({ crashes: 0, version: "0.9.0" }) },
+          ...(cloud
+            ? {
+                cloudSync: {
+                  acceptPlanExtras: async (accepted: boolean) => {
+                    calls.push({ accepted });
+                    cloud = { ...cloud, planAgreed: true };
+                    return cloud;
+                  },
+                  status: async () => cloud,
+                },
+              }
+            : {}),
           subscription: {
             activate: async (code: string) => {
               calls.push(code);
               if (code !== "GOOD") throw new Error("The code is wrong.");
               return (view = active);
             },
-            addComputer: async () => ({
-              code: "ABCDE-FGHJK-MNPQR-STUVW",
-              expiresAt: 0,
-            }),
+            addComputer: async (input?: { mine?: boolean }) => {
+              calls.push({ addComputer: input });
+              return input?.mine
+                ? { copied: true, expiresAt: 0 }
+                : { code: "ABCDE-FGHJK-MNPQR-STUVW", expiresAt: 0 };
+            },
             billing: async () => calls.push("billing"),
             ...(options?.plans
               ? {
@@ -237,15 +253,17 @@ test("an activation code is checked, refreshes providers immediately, and a wron
 }) => {
   await openAbout(page, true, "none");
   const card = page.getByRole("region", { name: /^Plan/u });
-  const field = card.getByRole("textbox", { name: "Activation code" });
+  const field = card.getByRole("textbox", {
+    name: "Code from your other device",
+  });
   await field.fill("BAD");
-  await card.getByRole("button", { name: "Activate" }).click();
+  await card.getByRole("button", { name: "Use code" }).click();
   await expect(card.getByRole("status")).toContainText("The code is wrong");
   const beforeCalls = await page.evaluate(
     () => (window as unknown as { __calls: unknown[] }).__calls.length,
   );
   await field.fill("GOOD");
-  await card.getByRole("button", { name: "Activate" }).click();
+  await card.getByRole("button", { name: "Use code" }).click();
   await expect(card).toContainText("Paid until 28 February 2027. 4 seats.");
   const afterCalls = await page.evaluate(
     () => (window as unknown as { __calls: unknown[] }).__calls,
@@ -346,7 +364,7 @@ test("a paid plan offers billing, extra credit, another computer and removal", a
   await expect(card).toContainText("25% of week");
   await expect(card).toContainText("$10.00 extra credit");
   await card.getByRole("button", { name: "Buy extra credit" }).click();
-  await card.getByRole("button", { name: "Create code" }).click();
+  await card.getByRole("button", { name: "For a colleague" }).click();
   await expect(card.getByRole("status")).toContainText(
     "ABCDE-FGHJK-MNPQR-STUVW",
   );
@@ -541,4 +559,84 @@ test("chat model picker labels Teyrin plan and free models clearly", async ({
   await expect(popup).toContainText("Included free");
   await expect(popup).toContainText("Teyrin (zero retention)");
   await expect(popup).not.toContainText("Pay as you go");
+});
+
+const PLUS = { planId: "professional", planName: "Plus", plans: [] } as const;
+
+const callsOn = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __calls: unknown[] }).__calls);
+
+test("once subscribed there is nothing to set up, and another computer takes one code", async ({
+  page,
+}) => {
+  await openAbout(page, true, "active", 40, {
+    ...PLUS,
+    cloud: { enabled: true, planAgreed: true, syncProviderKeys: true },
+  });
+  const card = page.getByRole("region", { name: "Plan: Plus" });
+  await expect(card).toContainText("are kept in step and backed up every day");
+  await expect(card).toContainText(
+    "Your AI model keys work on all your devices",
+  );
+  await expect(card.getByTestId("plan-turn-on-cloud-sync")).toHaveCount(0);
+  await expect(card).not.toContainText(/recovery key/iu);
+  await expect(page.getByTestId("plan-extras-notice")).toHaveCount(0);
+  await card.getByRole("button", { name: "Copy code" }).click();
+  await expect(card.getByRole("status")).toContainText("Copied.");
+  expect(await callsOn(page)).toContainEqual({ addComputer: { mine: true } });
+});
+
+test("someone who subscribed earlier is asked once before more is synced", async ({
+  page,
+}) => {
+  await openAbout(page, true, "active", 40, {
+    ...PLUS,
+    cloud: { enabled: true, planAgreed: false },
+  });
+  // Nothing is claimed that they have not said yes to.
+  await expect(
+    page.getByRole("region", { name: "Plan: Plus" }),
+  ).not.toContainText("Your AI model keys work on all your devices");
+  const notice = page.getByTestId("plan-extras-notice");
+  await expect(notice).toContainText("Teyrin Cloud keeps an encrypted copy");
+  await notice.getByRole("button", { name: "Turn it all on" }).click();
+  await expect(notice).toHaveCount(0);
+  expect(await callsOn(page)).toContainEqual({ accepted: true });
+});
+
+test("a second computer is asked for the code that brings its chats", async ({
+  page,
+}) => {
+  await openAbout(page, true, "active", 40, {
+    ...PLUS,
+    cloud: { chatsOnAnotherDevice: true, enabled: false, planAgreed: true },
+  });
+  const card = page.getByRole("region", { name: "Plan: Plus" });
+  await expect(card).toContainText("Bring your chats here");
+  await card
+    .getByRole("textbox", { name: "Code from your other device" })
+    .fill("GOOD");
+  await card.getByRole("button", { name: "Use code" }).click();
+  await expect.poll(() => callsOn(page)).toContain("GOOD");
+});
+
+test("what a plan starts is said beside the Subscribe buttons", async ({
+  page,
+}) => {
+  await openAbout(page, true, "none", 40, {
+    plans: [
+      {
+        computersPerSeat: 3,
+        id: "professional",
+        intervals: ["monthly"],
+        maxSeats: 1,
+        models: [],
+        name: "Plus",
+        summary: "Plus summary",
+      },
+    ],
+  });
+  const covers = page.getByTestId("plan-covers");
+  await expect(covers).toContainText("Subscribing turns all of this on");
+  await expect(covers).toContainText("those sign-ins to use for you");
 });

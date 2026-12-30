@@ -125,6 +125,171 @@ internal fun filterConnections(
     }
 }
 
+/** What the "when your computer is off" card says and offers. */
+internal data class WhenOffCardState(
+    val title: String,
+    val text: String,
+    val isOn: Boolean = false,
+    val showsSwitch: Boolean = false,
+    val canLink: Boolean = false,
+    val canAdd: Boolean = false,
+    /** Added on this phone, so not from the computer's list. */
+    val ownConnectors: List<CloudConnectorDto> = emptyList(),
+)
+
+internal fun whenComputerIsOff(state: CompanionUiState): WhenOffCardState? {
+    if (state.isDemoMode) return null
+    val hasPlan = state.cloudPlanName != null
+    if (state.connectionState == com.teyrin.companion.data.ConnectionState.UNPAIRED) {
+        return WhenOffCardState(
+            title = "Connections on this phone",
+            text = when {
+                !hasPlan -> "Use GitHub, Notion, Microsoft 365 and more without a computer. Comes with a Teyrin plan."
+                state.cloudConnectors.isEmpty() -> "The easiest way is to pair a computer. You sign in once there, and this phone can use the same connections."
+                else -> "These work without a computer."
+            },
+            canAdd = hasPlan,
+            ownConnectors = state.cloudConnectors,
+        )
+    }
+    val host = state.hostName.ifBlank { "your computer" }
+    val title = "When $host is off"
+    val sharing = state.connectionSharing
+    val fromComputer = state.connections.mapNotNull { it.cloudConnectorId }.toSet()
+    if (sharing == null) {
+        val working = state.cloudConnectors.filter { it.enabled }.map { it.displayName.substringBefore(" (") }
+        return when {
+            working.isNotEmpty() -> WhenOffCardState(title, "Working on this phone now: ${working.joinToString(", ")}.")
+            state.isConnectionsLoading -> null
+            state.connections.isEmpty() -> WhenOffCardState(title, "$host can't be reached right now. When it's back, you can let this phone use its connections.")
+            else -> WhenOffCardState(title, "Update Teyrin on $host, then you can let this phone use its connections.")
+        }
+    }
+    val own = state.cloudConnectors.filterNot { it.connectorId in fromComputer }
+    return when (sharing.state) {
+        "on" -> {
+            val shared = state.connections.filter { it.whenOff == "on" }
+            val arrived = state.cloudConnectors.map { it.connectorId }.toSet()
+            val isLinked = hasPlan &&
+                (!state.cloudConnectorsLoaded || shared.isEmpty() || shared.any { it.cloudConnectorId in arrived })
+            WhenOffCardState(
+                title = title,
+                text = when {
+                    !isLinked -> "$host is sharing its connections. Link this phone to your plan to use them."
+                    shared.isEmpty() -> "Anything you connect on $host will work here too."
+                    else -> "This phone can still use ${shared.joinToString(", ") { it.name }}. Anything you add on $host works here too."
+                },
+                isOn = true,
+                showsSwitch = true,
+                canLink = !isLinked,
+                ownConnectors = own,
+            )
+        }
+        "off" -> WhenOffCardState(
+            title = title,
+            text = "Let this phone keep using your connections. You don't sign in again: just say yes once on $host.",
+            showsSwitch = true,
+            ownConnectors = own,
+        )
+        "needs_plan" -> WhenOffCardState(title, "Using your connections while $host is off comes with a Teyrin plan.", ownConnectors = own)
+        "needs_sync" -> WhenOffCardState(title, "First turn on Cloud Sync on $host, in Settings.", ownConnectors = own)
+        else -> null
+    }
+}
+
+internal fun connectionInfoNote(item: ConnectionItemDto, hostName: String): String = when {
+    item.connected && item.whenOff == "on" ->
+        "Connected on $hostName. An encrypted copy of the sign-in is kept in Teyrin Cloud, so this phone can use it on its own."
+    item.connected && item.whenOff == "never" -> "Connected on $hostName. It only works while $hostName is on."
+    !item.setupNote.isNullOrBlank() -> item.setupNote
+    item.connected -> "Connected on $hostName. The sign-in stays encrypted there."
+    else -> "Sign in on $hostName, in Settings → Connections. Nothing is stored on this phone."
+}
+
+@Composable
+private fun WhenOffCard(
+    card: WhenOffCardState,
+    busy: Boolean,
+    linking: Boolean,
+    onAdd: () -> Unit,
+    onLinkPlan: () -> Unit,
+    onShare: (Boolean) -> Unit,
+    onSaveCloudConnector: (String, String, String, String?, String?, Boolean) -> Unit,
+    onTestCloudConnector: (String) -> Unit,
+    onDeleteCloudConnector: (String) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = card.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = card.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (busy && (card.showsSwitch || card.canAdd)) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                } else if (card.showsSwitch) {
+                    Switch(checked = card.isOn, onCheckedChange = onShare)
+                } else if (card.canAdd) {
+                    TextButton(onClick = onAdd) { Text("Add") }
+                }
+            }
+            if (card.canLink) {
+                FilledTonalButton(onClick = onLinkPlan, enabled = !linking, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (linking) "Linking…" else "Link this phone")
+                }
+            }
+            if (card.ownConnectors.isNotEmpty() && !card.canAdd) {
+                Text(
+                    text = "Added on this phone",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            card.ownConnectors.forEach { own ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = own.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { onTestCloudConnector(own.connectorId) }, enabled = !busy) { Text("Test") }
+                    TextButton(onClick = { onDeleteCloudConnector(own.connectorId) }, enabled = !busy) {
+                        Text("Remove", color = MaterialTheme.colorScheme.error)
+                    }
+                    Switch(
+                        checked = own.enabled,
+                        enabled = !busy,
+                        onCheckedChange = { next ->
+                            onSaveCloudConnector(own.connectorId, own.providerKind, own.displayName, own.endpointUrl, null, next)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectionsScreen(
@@ -136,6 +301,8 @@ fun ConnectionsScreen(
     onRemoveConnection: (String) -> Unit,
     onOpenConnectionOnComputer: (String, String) -> Unit = { _, _ -> },
     onRefreshCloudConnectors: () -> Unit = {},
+    onShareConnections: (Boolean, String?) -> Unit = { _, _ -> },
+    onLinkPlan: () -> Unit = {},
     onSaveCloudConnector: (String, String, String, String?, String?, Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onTestCloudConnector: (String) -> Unit = {},
     onDeleteCloudConnector: (String) -> Unit = {},
@@ -263,116 +430,19 @@ fun ConnectionsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (!state.isDemoMode) {
-                    item(key = "cloud-connectors-section") {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Cloud Connectors (Opt-In)",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            text = "Via Teyrin Cloud · Works when computers are off. Desktop tokens are never uploaded automatically.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    if (state.cloudPlanName != null) {
-                                        FilledTonalButton(
-                                            onClick = { showAddCloudConnector = true },
-                                            enabled = !state.cloudConnectorBusy,
-                                        ) {
-                                            Text("Add")
-                                        }
-                                    }
-                                }
-                                if (state.cloudPlanName == null) {
-                                    Text(
-                                        text = "Subscribe or activate a Teyrin plan in Settings to turn on opt-in Cloud Connectors.",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                } else if (state.cloudConnectors.isEmpty()) {
-                                    Text(
-                                        text = "No cloud connectors opted in yet. Add GitHub, Notion, Linear, Microsoft 365, Stripe, or a Remote HTTPS MCP server. Google Workspace stays Desktop-only until CASA Tier 2 clears.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                } else {
-                                    state.cloudConnectors.forEach { cc: CloudConnectorDto ->
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.padding(10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(cc.displayName, style = MaterialTheme.typography.titleSmall)
-                                                        Text(
-                                                            text = buildString {
-                                                                append(cc.executionBadge)
-                                                                if (cc.zdrRequired) append(" · ZDR models only")
-                                                                append(" · ${cc.tools.size} tools")
-                                                            },
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                        )
-                                                    }
-                                                    Switch(
-                                                        checked = cc.enabled,
-                                                        onCheckedChange = { next ->
-                                                            onSaveCloudConnector(
-                                                                cc.connectorId,
-                                                                cc.providerKind,
-                                                                cc.displayName,
-                                                                cc.endpointUrl,
-                                                                null,
-                                                                next,
-                                                            )
-                                                        },
-                                                    )
-                                                }
-                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    OutlinedButton(
-                                                        onClick = { onTestCloudConnector(cc.connectorId) },
-                                                        enabled = !state.cloudConnectorBusy,
-                                                    ) { Text("Test") }
-                                                    TextButton(
-                                                        onClick = { onDeleteCloudConnector(cc.connectorId) },
-                                                        enabled = !state.cloudConnectorBusy,
-                                                    ) {
-                                                        Text("Remove", color = MaterialTheme.colorScheme.error)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                whenComputerIsOff(state)?.let { card ->
+                    item(key = "when-off") {
+                        WhenOffCard(
+                            card = card,
+                            busy = state.connectionSharingBusy || state.cloudConnectorBusy,
+                            linking = state.cloudSyncBusy,
+                            onAdd = { showAddCloudConnector = true },
+                            onLinkPlan = onLinkPlan,
+                            onShare = { enabled -> onShareConnections(enabled, null) },
+                            onSaveCloudConnector = onSaveCloudConnector,
+                            onTestCloudConnector = onTestCloudConnector,
+                            onDeleteCloudConnector = onDeleteCloudConnector,
+                        )
                     }
                 }
                 if (filtered.isEmpty()) {
@@ -391,12 +461,12 @@ fun ConnectionsScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = "Pair a computer to unlock 45+ integrations",
+                                        text = "Pair a computer for the full list",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
-                                        text = "Connections including Microsoft 365, Google Workspace, GitHub, Notion, and custom MCP servers run on your paired desktop computer. Standalone Cloud Chat works on its own without pairing.",
+                                        text = "Sign in once on your computer and this phone can use the same connections, such as Microsoft 365, Google, GitHub and Notion.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -417,6 +487,7 @@ fun ConnectionsScreen(
                             item = item,
                             hostName = hostName,
                             busy = state.busyConnectionId == item.id,
+                            sharing = state.connectionSharing?.state == "on",
                             onClick = { selectedConnectionId = item.id },
                             onToggle = { enabled -> onToggleConnection(item.id, enabled) },
                         )
@@ -429,11 +500,11 @@ fun ConnectionsScreen(
     if (showAddCloudConnector) {
         AlertDialog(
             onDismissRequest = { showAddCloudConnector = false },
-            title = { Text("Add opt-in Cloud Connector") },
+            title = { Text("Add a connection") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Credentials are stored encrypted on Teyrin Cloud only for connectors you explicitly enable here. Write, send, and delete actions always require one-tap approval.",
+                        "For using Teyrin without a computer. If you have one, pair it instead and there is nothing to paste here. The key is kept encrypted in Teyrin Cloud, and sending, changing or deleting always asks you first.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -455,15 +526,10 @@ fun ConnectionsScreen(
                             )
                         }
                     }
-                    Text(
-                        text = OkHttpCloudConnectorClient.GOOGLE_WORKSPACE_CASA_NOTICE,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     OutlinedTextField(
                         value = cloudName,
                         onValueChange = { cloudName = it },
-                        label = { Text("Display name") },
+                        label = { Text("Name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -471,7 +537,7 @@ fun ConnectionsScreen(
                         OutlinedTextField(
                             value = cloudEndpoint,
                             onValueChange = { cloudEndpoint = it },
-                            label = { Text("Public HTTPS MCP URL") },
+                            label = { Text("Web address of the MCP server") },
                             placeholder = { Text("https://mcp.example.com/rpc") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -480,7 +546,7 @@ fun ConnectionsScreen(
                     OutlinedTextField(
                         value = cloudSecret,
                         onValueChange = { cloudSecret = it },
-                        label = { Text(if (cloudKind == "remote_mcp") "Bearer token (optional)" else "Access token") },
+                        label = { Text(if (cloudKind == "remote_mcp") "Key, if it needs one" else "Access token from ${cloudName.ifBlank { "the service" }}") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -506,7 +572,7 @@ fun ConnectionsScreen(
                     enabled = cloudName.isNotBlank() &&
                         (cloudKind != "remote_mcp" || cloudEndpoint.trim().startsWith("https://")),
                 ) {
-                    Text("Enable Via Teyrin Cloud")
+                    Text("Add")
                 }
             },
             dismissButton = {
@@ -529,6 +595,8 @@ fun ConnectionsScreen(
                 isRefreshing = state.isConnectionsLoading,
                 statusFeedback = state.statusMessage,
                 onToggle = { enabled -> onToggleConnection(selectedConnection.id, enabled) },
+                canShare = state.connectionSharing?.state.let { it == "on" || it == "off" },
+                onShare = { enabled -> onShareConnections(enabled, selectedConnection.id) },
                 onTest = { onTestConnection(selectedConnection.id) },
                 onRemove = { removeTarget = selectedConnection },
                 onOpenOnComputer = {
@@ -569,6 +637,7 @@ private fun ConnectionLibraryCard(
     item: ConnectionItemDto,
     hostName: String,
     busy: Boolean,
+    sharing: Boolean,
     onClick: () -> Unit,
     onToggle: (Boolean) -> Unit,
 ) {
@@ -608,10 +677,14 @@ private fun ConnectionLibraryCard(
                         }
                         Text(
                             text = when {
+                                item.connected && sharing && item.whenOff == "on" -> "Connected · works on its own"
+                                item.connected && sharing && item.whenOff != null -> "Connected · needs $hostName on"
                                 item.connected -> "Connected"
                                 item.canToggle -> "Paused"
                                 else -> "Not connected"
                             },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelMedium,
                             color = if (item.connected) {
                                 MaterialTheme.colorScheme.primary
@@ -672,6 +745,8 @@ private fun ConnectionDetailSheetContent(
     isRefreshing: Boolean,
     statusFeedback: String?,
     onToggle: (Boolean) -> Unit,
+    canShare: Boolean,
+    onShare: (Boolean) -> Unit,
     onTest: () -> Unit,
     onRemove: () -> Unit,
     onOpenOnComputer: () -> Unit,
@@ -742,12 +817,7 @@ private fun ConnectionDetailSheetContent(
             )
         }
 
-        val infoNote = item.setupNote?.takeIf { it.isNotBlank() }
-            ?: if (item.connected) {
-                "Connected on $hostName. Sign-in credentials stay encrypted on your computer."
-            } else {
-                "Sign in on $hostName in Settings → Connections. Credentials stay encrypted on your computer and are never stored on your phone."
-            }
+        val infoNote = connectionInfoNote(item, hostName)
 
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -801,6 +871,32 @@ private fun ConnectionDetailSheetContent(
                             checked = item.enabled ?: item.connected,
                             onCheckedChange = onToggle,
                         )
+                    }
+                }
+            }
+        }
+
+        if (item.connected && canShare && (item.whenOff == "on" || item.whenOff == "off")) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Use when $hostName is off",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (busy) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    } else {
+                        Switch(checked = item.whenOff == "on", onCheckedChange = onShare)
                     }
                 }
             }

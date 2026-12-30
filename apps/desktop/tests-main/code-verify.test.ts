@@ -387,9 +387,33 @@ test("code.verify marks a gate stale when workspace content changes during execu
     rmSync(repoDir, { force: true, recursive: true });
   }
 
-  // Non-Git workspace -> fingerprint unavailable -> stale.
+  // A folder without Git is proved by its files, so a pass there counts. One
+  // whose Git is broken cannot be read at all -> stale.
+  const plainDir = mkdtempSync(join(tmpdir(), "teyrin-verify-plain-"));
+  initGitRepo(plainDir, { skipGit: true });
+  const hPlain = makeWorkspaceHarness({
+    prompt: "Update math.mjs and run typecheck.",
+    repoDir: plainDir,
+  });
+  try {
+    hPlain.tracker.recordToolResult({
+      status: "success",
+      toolName: "code.edit",
+    });
+    const res = (await hPlain
+      .tool("code.verify")
+      .execute({ gate: "typecheck", mode: "gate" }, undefined, {
+        toolCallId: "tc_plain",
+      })) as TrustedChatToolResultV1;
+    assert.equal(res.verificationEvents?.[0]?.status, "passed");
+    assert.equal(res.verificationEvents?.[0]?.fingerprintStatus, "available");
+  } finally {
+    hPlain.cleanup();
+    rmSync(plainDir, { force: true, recursive: true });
+  }
   const nonGitDir = mkdtempSync(join(tmpdir(), "teyrin-verify-nongit-"));
   initGitRepo(nonGitDir, { skipGit: true });
+  mkdirSync(join(nonGitDir, ".git"));
   const hNonGit = makeWorkspaceHarness({
     prompt: "Update math.mjs and run typecheck.",
     repoDir: nonGitDir,

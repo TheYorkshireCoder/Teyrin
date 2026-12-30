@@ -99,6 +99,12 @@ internal fun shouldShowCloudPushControls(
     cloudPushConfigured: Boolean = BuildConfig.CLOUD_PUSH_CONFIGURED,
 ): Boolean = cloudPushConfigured
 
+/** What a plan starts by itself, in the same words as on the computer. */
+internal const val PLAN_COVERS =
+    "your chats, projects, memories and AI model keys sync to your other devices, locked with a key that only your devices hold. " +
+        "Apps you connect also work here while your computer is off, so Teyrin Cloud keeps an encrypted copy of those sign-ins to use for you. " +
+        "Sending, changing, deleting and paying still ask you first. Private and Incognito chats are never synced."
+
 @Composable
 fun SettingsScreen(
     state: CompanionUiState,
@@ -133,13 +139,13 @@ fun SettingsScreen(
     onDismissIssuedActivationCode: () -> Unit = {},
     onIssueDeviceTransferCode: () -> Unit = {},
     onDismissIssuedDeviceTransferCode: () -> Unit = {},
-    onDismissGeneratedRecoveryKey: () -> Unit = {},
+    onShowRecoveryKey: () -> Unit = {},
+    onHideRecoveryKey: () -> Unit = {},
     onConnectCloudSyncVault: (String) -> Unit = {},
     onSetCloudSyncEnabled: (Boolean) -> Unit = {},
     onDeleteAllSyncedCloudData: () -> Unit = {},
     onSyncCloudVaultNow: () -> Unit = {},
     onSetCloudSyncProviderKeys: (Boolean) -> Unit = {},
-    onResolveImportedKeySyncConsent: (Boolean) -> Unit = {},
     onImportCloudFromComputer: () -> Unit = {},
     onSaveDirectProviderKey: (String, String) -> Unit = { _, _ -> },
     onRemoveDirectProviderKey: (String, Boolean) -> Unit = { _, _ -> },
@@ -166,7 +172,6 @@ fun SettingsScreen(
     var memoryTextInput by remember { mutableStateOf("") }
     var selectedKeyProvider by remember { mutableStateOf("openai") }
     var apiKeyInput by remember { mutableStateOf("") }
-    var showKeySyncConfirm by remember { mutableStateOf(false) }
     var showDeleteCloudDataConfirm by remember { mutableStateOf(false) }
     var pendingRemoveKeyProvider by remember { mutableStateOf<String?>(null) }
     var showStorePlansDialog by remember { mutableStateOf(false) }
@@ -206,7 +211,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        "Subscribe via Google Play to use Teyrin standalone on your phone and unlock your computers with a one-time activation code. Subscriptions renew automatically unless cancelled in Google Play.",
+                        "Nothing to set up. Subscribing turns all of this on: $PLAN_COVERS You can turn any of it off in Settings.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -482,7 +487,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Open Teyrin Desktop on your Mac, Windows PC or Linux computer → Settings → Plans & Usage → Enter activation code:",
+                        "Copy this code. In Teyrin on your computer, open Settings, then Plans & Usage, and paste it there.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Surface(
@@ -492,13 +497,13 @@ fun SettingsScreen(
                     ) {
                         Text(
                             text = code,
-                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth().padding(14.dp),
                         )
                     }
                     Text(
-                        "Single-use code valid for 24 hours. Your mobile subscription unlocks Desktop automatically.",
+                        "It brings your plan and your chats, so only use it on a computer that is yours. The plan part works once, for 24 hours.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -561,14 +566,14 @@ fun SettingsScreen(
         )
     }
 
-    state.generatedRecoveryKeyToBackup?.let { newKey ->
+    state.shownRecoveryKey?.let { key ->
         AlertDialog(
-            onDismissRequest = onDismissGeneratedRecoveryKey,
-            title = { Text("Save your Sync Recovery Key") },
+            onDismissRequest = onHideRecoveryKey,
+            title = { Text("Your recovery key") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Teyrin created an end-to-end encrypted sync key on this phone. Save it in a password manager — you will enter this same key on your computer to sync chats privately.",
+                        "You only need this if you lose every device you use Teyrin on. Keep it in a password manager. Nobody at Teyrin has a copy, so it can't be replaced.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Surface(
@@ -577,7 +582,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = newKey,
+                            text = key,
                             style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                         )
@@ -586,14 +591,14 @@ fun SettingsScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    clipboard.setText(AnnotatedString(newKey))
-                    onDismissGeneratedRecoveryKey()
+                    clipboard.setText(AnnotatedString(key))
+                    onHideRecoveryKey()
                 }) {
-                    Text("Copy & saved")
+                    Text("Copy")
                 }
             },
             dismissButton = {
-                TextButton(onClick = onDismissGeneratedRecoveryKey) { Text("Later") }
+                TextButton(onClick = onHideRecoveryKey) { Text("Close") }
             },
         )
     }
@@ -619,14 +624,14 @@ fun SettingsScreen(
     if (showPlanCodeDialog) {
         AlertDialog(
             onDismissRequest = { showPlanCodeDialog = false },
-            title = { Text("Activate Teyrin plan") },
+            title = { Text("Already have a plan?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter a one-time activation code from Teyrin Desktop (Settings → Plans & Usage → Add device).")
+                    Text("On the device that has it, open Settings, choose Add a computer, and copy the code. Paste it here. It brings your chats too, so only use a code from a device of your own.")
                     OutlinedTextField(
                         value = planCodeInput,
                         onValueChange = { planCodeInput = it },
-                        label = { Text("Activation code") },
+                        label = { Text("Code") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -641,7 +646,7 @@ fun SettingsScreen(
                         onActivateCloudPlan(code)
                     },
                     enabled = planCodeInput.isNotBlank(),
-                ) { Text("Activate") }
+                ) { Text("Use code") }
             },
             dismissButton = { TextButton(onClick = { showPlanCodeDialog = false }) { Text("Cancel") } },
         )
@@ -650,14 +655,14 @@ fun SettingsScreen(
     if (showRecoveryKeyDialog) {
         AlertDialog(
             onDismissRequest = { showRecoveryKeyDialog = false },
-            title = { Text("Connect Cloud Sync vault") },
+            title = { Text("Use a recovery key") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter your Sync Recovery Key (starts with TEYRIN-SYNC-) to decrypt and sync your chats and projects directly on this phone.")
+                    Text("Your recovery key starts with TEYRIN-SYNC-. It brings back your synced chats and projects.")
                     OutlinedTextField(
                         value = recoveryKeyInput,
                         onValueChange = { recoveryKeyInput = it },
-                        label = { Text("Sync Recovery Key") },
+                        label = { Text("Recovery key") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -672,53 +677,9 @@ fun SettingsScreen(
                         onConnectCloudSyncVault(key)
                     },
                     enabled = recoveryKeyInput.isNotBlank(),
-                ) { Text("Connect vault") }
+                ) { Text("Bring back my chats") }
             },
             dismissButton = { TextButton(onClick = { showRecoveryKeyDialog = false }) { Text("Cancel") } },
-        )
-    }
-
-    if (showKeySyncConfirm) {
-        AlertDialog(
-            onDismissRequest = { showKeySyncConfirm = false },
-            title = { Text("Sync AI model API keys?") },
-            text = {
-                Text(
-                    "Approved model API keys (OpenAI, Anthropic, Mistral, DeepSeek, Google Gemini, OpenRouter) are encrypted on-device using a separate key derived from your Sync Recovery Key and stored inside Android Keystore. Teyrin servers never see your keys and cloud backups never include them. If you lose a device, revoke it and rotate synced keys at your provider.",
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showKeySyncConfirm = false
-                        onSetCloudSyncProviderKeys(true)
-                    },
-                ) { Text("Turn on key sync") }
-            },
-            dismissButton = { TextButton(onClick = { showKeySyncConfirm = false }) { Text("Cancel") } },
-        )
-    }
-
-    if (state.pendingKeySyncConsentFromImport) {
-        AlertDialog(
-            onDismissRequest = { onResolveImportedKeySyncConsent(false) },
-            title = { Text("Import AI model API keys?") },
-            text = {
-                Text(
-                    "Your chats and projects are synced on this phone. Your computer also has Encrypted API Key Sync turned on.\n\n" +
-                        "Do you want to import your synced model API keys into Android Keystore too, or keep chats only?",
-                )
-            },
-            confirmButton = {
-                Button(onClick = { onResolveImportedKeySyncConsent(true) }) {
-                    Text("Import model keys")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { onResolveImportedKeySyncConsent(false) }) {
-                    Text("Keep chats only")
-                }
-            },
         )
     }
 
@@ -1085,7 +1046,7 @@ fun SettingsScreen(
                             } else {
                                 "Turn on Cloud Sync from ${state.hostName.ifBlank { "computer" }}"
                             },
-                            subtitle = "One tap — brings your plan and encrypted sync to this phone",
+                            subtitle = "Brings your plan and your chats to this phone",
                             icon = Icons.Outlined.CloudDownload,
                             trailing = if (state.cloudSyncBusy) {
                                 { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
@@ -1118,11 +1079,11 @@ fun SettingsScreen(
                     }
                     if (state.cloudPlanName != null || state.cloudSyncEnabled || state.hasCloudRecoveryKey) {
                         SwitchRow(
-                            title = "Direct Cloud Sync",
+                            title = "Keep my devices in step",
                             subtitle = when {
                                 state.cloudSyncEnabled -> "On · Synced ${formatLastUpdatedLabel(state.cloudSyncLastSyncedAt)}"
                                 state.hasCloudRecoveryKey -> "Paused · Turn back on any time"
-                                else -> "Off · Sync chats, memories and settings encrypted"
+                                else -> "Off · Chats, projects and memories stay on this phone"
                             },
                             icon = Icons.Outlined.Sync,
                             checked = state.cloudSyncEnabled,
@@ -1187,7 +1148,7 @@ fun SettingsScreen(
                     if (showStandaloneActivationRow) {
                         GroupRow(
                             title = "Already subscribed on desktop?",
-                            subtitle = "Enter your one-time activation code",
+                            subtitle = "Paste the code from your computer",
                             icon = Icons.Outlined.Cloud,
                             showChevron = true,
                             onClick = { showPlanCodeDialog = true },
@@ -1202,8 +1163,8 @@ fun SettingsScreen(
                     if (showAdvancedPlanSetup) {
                         if (state.connectionState == ConnectionState.CONNECTED && !state.shouldPromptComputerCloudImport) {
                             GroupRow(
-                                title = "Import plan & Cloud Sync from computer",
-                                subtitle = "One tap (asks on your computer first)",
+                                title = "Bring my plan and chats from my computer",
+                                subtitle = "Your computer may ask you first",
                                 icon = Icons.Outlined.CloudDownload,
                                 trailing = if (state.cloudSyncBusy) {
                                     { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
@@ -1215,8 +1176,8 @@ fun SettingsScreen(
                         }
                         if (!showStandaloneActivationRow) {
                             GroupRow(
-                                title = "Enter activation code",
-                                subtitle = "Use a one-time code from desktop",
+                                title = "Use a code from another device",
+                                subtitle = "Brings your plan and your chats",
                                 icon = Icons.Outlined.Cloud,
                                 showChevron = true,
                                 onClick = { showPlanCodeDialog = true },
@@ -1224,8 +1185,8 @@ fun SettingsScreen(
                         }
                         if (state.cloudPlanName != null) {
                             GroupRow(
-                                title = "Add a computer (Get activation code)",
-                                subtitle = "Use this plan on Mac, Windows or Linux",
+                                title = "Add a computer",
+                                subtitle = "One code brings your plan and chats to it",
                                 icon = Icons.Outlined.LaptopMac,
                                 showChevron = true,
                                 onClick = onIssueDesktopActivationCode,
@@ -1239,11 +1200,11 @@ fun SettingsScreen(
                             )
                         }
                         GroupRow(
-                            title = if (state.cloudSyncEnabled) "Sync vault now" else "Enter existing Sync Recovery Key",
+                            title = if (state.cloudSyncEnabled) "Sync now" else "Use a recovery key",
                             subtitle = if (state.cloudSyncEnabled) {
                                 "Last synced ${formatLastUpdatedLabel(state.cloudSyncLastSyncedAt)}"
                             } else {
-                                "Connect manually to a vault from another device"
+                                "Bring back chats from a device you no longer have"
                             },
                             icon = Icons.Outlined.VpnKey,
                             trailing = if (state.cloudSyncBusy) {
@@ -1255,6 +1216,15 @@ fun SettingsScreen(
                                 if (state.cloudSyncEnabled) onSyncCloudVaultNow() else showRecoveryKeyDialog = true
                             },
                         )
+                        if (state.hasCloudRecoveryKey) {
+                            GroupRow(
+                                title = "Show my recovery key",
+                                subtitle = "Only needed if you lose every device",
+                                icon = Icons.Outlined.Key,
+                                showChevron = true,
+                                onClick = onShowRecoveryKey,
+                            )
+                        }
                         GroupRow(
                             title = "Own AI model API keys",
                             subtitle = if (state.configuredDirectProviders.isNotEmpty()) {
@@ -1268,17 +1238,15 @@ fun SettingsScreen(
                         )
                         if (state.cloudSyncEnabled) {
                             SwitchRow(
-                                title = "Sync AI model API keys (optional)",
+                                title = "Use my AI model keys on all my devices",
                                 subtitle = if (state.configuredDirectProviders.isNotEmpty()) {
                                     "Active keys: ${state.configuredDirectProviders.joinToString(", ")}"
                                 } else {
-                                    "Off by default — encrypted under a separate vault key"
+                                    "Locked on this phone first, so Teyrin can never read them"
                                 },
                                 icon = Icons.Outlined.VpnKey,
                                 checked = state.cloudSyncProviderKeys,
-                                onCheckedChange = { next ->
-                                    if (next) showKeySyncConfirm = true else onSetCloudSyncProviderKeys(false)
-                                },
+                                onCheckedChange = onSetCloudSyncProviderKeys,
                             )
                         }
                         if (state.cloudPlanName != null) {

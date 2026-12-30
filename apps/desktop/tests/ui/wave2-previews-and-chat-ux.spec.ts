@@ -489,3 +489,175 @@ test("W2-#10 & UI Design: plain Chat default, + Tools popover, 16px 720px column
   expect(typography.maxWidth).toBe("720px");
   await expect(page.getByText("Needs verification")).toBeVisible();
 });
+
+test("A made picture shows large with plain buttons, an unconnected inbox offers Connections, plan answers show no $0, and the browser bar goes once Teyrin has stopped using it", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.addInitScript(
+    ({ picture }) => {
+      const probe = window as unknown as Record<string, unknown>;
+      const usage = { costUsd: 0, provider: "claude-cli" };
+      const route = { model: "haiku", provider: "claude-cli" };
+      const conv = {
+        id: "conv-picture",
+        messages: [
+          { content: "Draw a cat", id: "u-1", role: "user" },
+          {
+            content: "Here is your cat.",
+            id: "a-1",
+            role: "assistant",
+            route,
+            runId: "run-1",
+            usage,
+          },
+          { content: "What's in my inbox?", id: "u-2", role: "user" },
+          {
+            content:
+              "No email is connected yet. You can add it in **Settings → Connections**.",
+            id: "a-2",
+            role: "assistant",
+            route,
+            usage,
+          },
+        ],
+        pinned: false,
+        runs: [
+          {
+            artifacts: [
+              {
+                artifactId: "art-cat",
+                createdAt: "2026-12-30T10:00:00.000Z",
+                format: "png",
+                sizeBytes: 2_500_000,
+                status: "ready",
+                title: "A sleeping cat.png",
+                verification: "passed",
+                versionId: "v1",
+              },
+            ],
+            assistantMessageId: "a-1",
+            attemptId: "att-1",
+            citations: [],
+            partialText: "",
+            partialTextTruncated: false,
+            runId: "run-1",
+            status: "completed",
+            unavailableSourceCount: 0,
+            userMessageId: "u-1",
+          },
+        ],
+        title: "Cat picture",
+        updatedAt: new Date().toISOString(),
+      };
+      Object.defineProperty(window, "teyrin", {
+        configurable: true,
+        value: {
+          artifact: {
+            open: async () => ({ status: "opened" }),
+            save: async () => ({ status: "saved" }),
+          },
+          artifacts: {
+            listPreviewPages: async () => [{ dataUrl: picture, page: 1 }],
+          },
+          browserControl: {
+            getStatus: async () => ({ active: true, title: "Wikipedia" }),
+            onStatus: (listener: (status: unknown) => void) => {
+              probe["__browser"] = () =>
+                listener({ active: true, title: "Wikipedia" });
+              return () => undefined;
+            },
+            stop: async () => undefined,
+          },
+          chat: {
+            getConversation: async () => conv,
+            listConversations: async () => [conv],
+          },
+        },
+      });
+    },
+    { picture: SLIDE_1_PNG },
+  );
+  await page.goto("/");
+  await page.locator(".sidebar__chat-btn", { hasText: "Cat picture" }).click();
+
+  const card = page.locator(".artifact-card");
+  await expect(card.getByTestId("artifact-picture")).toBeVisible();
+  await expect(card.getByTestId("artifact-preview-strip")).toHaveCount(0);
+  await expect(card.locator(".artifact-card__meta")).toHaveText(
+    /^PNG · 2\.\d MB$/u,
+  );
+  await expect(card.getByRole("button", { name: "Open file" })).toBeVisible();
+  await expect(card.getByText("Open in Office")).toHaveCount(0);
+
+  await expect(page.getByText("$0", { exact: true })).toHaveCount(0);
+
+  // Open, but idle: nothing to stop. In use: the bar and its Stop button.
+  const bar = page.getByTestId("browser-control-banner");
+  await expect(bar).toHaveCount(0);
+  await page.evaluate(() =>
+    (window as unknown as { __browser: () => void }).__browser(),
+  );
+  await expect(bar).toBeVisible();
+  await page.clock.fastForward(21_000);
+  await expect(bar).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Open Connections" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Connections" }).first(),
+  ).toBeVisible();
+});
+
+test("The chat stays with the end when something tall arrives late, until the reader scrolls up", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const conv = {
+      id: "conv-long",
+      messages: Array.from({ length: 12 }, (_, index) => ({
+        content: `Line ${index}. ${"Some words to read. ".repeat(20)}`,
+        id: `m-${index}`,
+        role: index % 2 === 0 ? "user" : "assistant",
+      })),
+      pinned: false,
+      runs: [],
+      title: "Long chat",
+      updatedAt: new Date().toISOString(),
+    };
+    Object.defineProperty(window, "teyrin", {
+      configurable: true,
+      value: {
+        chat: {
+          getConversation: async () => conv,
+          listConversations: async () => [conv],
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  await page.locator(".sidebar__chat-btn", { hasText: "Long chat" }).click();
+  await expect(page.getByText("Line 11.")).toBeVisible();
+  const gap = () =>
+    page.evaluate(() => {
+      const el = document.querySelector(".chat-scroll")!;
+      return el.scrollHeight - el.scrollTop - el.clientHeight;
+    });
+  await expect.poll(gap).toBeLessThan(5);
+
+  // As a picture does: the page grows, and a scroll event follows.
+  await page.evaluate(() => {
+    const el = document.querySelector(".chat-scroll")!;
+    const tall = document.createElement("div");
+    tall.style.height = "900px";
+    el.firstElementChild!.append(tall);
+    el.dispatchEvent(new Event("scroll"));
+  });
+  await expect.poll(gap).toBeLessThan(5);
+  const jump = page.getByRole("button", { name: "Jump to latest" });
+  await expect(jump).toHaveCount(0);
+
+  await page.locator(".chat-scroll").hover();
+  await page.mouse.wheel(0, -600);
+  await expect(jump).toBeVisible();
+  expect(await gap()).toBeGreaterThan(300);
+});

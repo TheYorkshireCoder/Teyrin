@@ -70,6 +70,8 @@ import {
   parseRouteTable,
   resolveCampaignPinnedRoute,
   selectLocalExplorationCandidate,
+  isAutoRoute,
+  lastResortModelsLast,
 } from "./model-routes.js";
 import { NO_AI_CONNECTED_MESSAGE } from "./chat-errors.js";
 import { filterGoogleWorkspaceCompliantProviders } from "./google-workspace-isolation.js";
@@ -344,7 +346,7 @@ export async function rtResolveModelContextTokens(
     if (fromOpenRouter) return fromOpenRouter;
   }
   const fabric = await import("@teyrin/model-fabric");
-  if (routeId && routeId !== "auto") {
+  if (routeId && !isAutoRoute(routeId)) {
     if (modelId) {
       const direct = fabric.REVIEWED_MODEL_CATALOGUE_V1.find(
         (entry) => entry.provider === routeId && entry.model === modelId,
@@ -374,7 +376,7 @@ export async function rtResolveModelContextTokens(
       (entry) => entry.model === modelId,
     );
     if (reviewed?.contextTokens) return reviewed.contextTokens;
-  } else if (routeId === "auto" || routeId === undefined) {
+  } else {
     // Cloud Auto mode resolves the exact model per round; avoid falling back
     // to the tiny unknown-window default (which prunes Round 1 reads on Round 2).
     const configured = await rtConfiguredProviders(ctx).catch(() => []);
@@ -1839,6 +1841,17 @@ export async function rtOrderedAutoCandidates(
       shadowRoleLabel = deterministic.role;
       deterministicReason = deterministic.reason;
     }
+    if (effectiveApproach === "auto" && !requireLocalOnly) {
+      // The role order above is blind to this: a small on-device model must
+      // not answer ahead of a connected cloud model just because it is free.
+      const roleTop = activeCandidates[0];
+      activeCandidates = lastResortModelsLast(activeCandidates, {
+        cooldownKeys,
+        economy: presetTier === "economy",
+      });
+      // The role router's sentence names the model it had put first.
+      if (activeCandidates[0] !== roleTop) deterministicReason = undefined;
+    }
     const chosenTop = activeCandidates[0];
     if (routingPolicyV2.shadowModeEnabled && chosenTop && laneContext.runId) {
       ctx.state.shadowRouteLog.record({
@@ -3097,9 +3110,11 @@ export async function preflightChat(
         attachedImages = [];
       }
       try {
-        const projected = ctx.state.founderState
-          .loadConversation(conversationId)
-          .project(ctx.state.session.scope, conversationId);
+        const projected = ctx.state.contextEngine.conversationPath(
+          ctx.state.founderState
+            .loadConversation(conversationId)
+            .project(ctx.state.session.scope, conversationId),
+        );
         for (const entry of projected) {
           conversationTokens += ctx.state.contextEngine.estimateTokens(
             entry.message.content,

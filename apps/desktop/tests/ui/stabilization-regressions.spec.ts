@@ -212,6 +212,8 @@ test("ApprovalCard surfaces Allow matching command and sends allow_pattern with 
   const netCard = page.locator('[data-approval-id="apr-net-1"]');
   await expect(netCard).toBeVisible();
   await expect(netCard.getByText("Domains: registry.npmjs.org")).toBeVisible();
+  await expect(netCard.getByText("Payload verified")).toBeHidden();
+  await netCard.getByText("Technical details").click();
   await expect(netCard.getByText("Payload verified")).toBeVisible();
   await expect(
     netCard.getByRole("button", { name: "Always allow" }),

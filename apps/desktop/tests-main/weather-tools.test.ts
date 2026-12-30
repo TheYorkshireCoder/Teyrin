@@ -7,6 +7,7 @@ import {
   formatWeatherCardSummary,
   inferPreferredCountryCodeV1,
   normalizeWeatherIconForRainPct,
+  resolveWeatherDayIndexV1,
   selectOpenMeteoLocationCandidateV1,
   type OpenMeteoGeocodingResultV1,
 } from "../src/main/weather-tools.js";
@@ -1747,4 +1748,79 @@ test("Wave 9 SP #2: direct AI weather.forecast({ location: 'Cornwall' | 'Lake Di
   );
   assert.equal(cornwallCanada.status, "success");
   assert.ok(cornwallCanada.content.includes("Ontario"));
+});
+
+test("weather.forecast answers for a named day or the weekend, not just the next three days", async () => {
+  // 30 December 2026 is a Wednesday.
+  const today = "2026-12-30";
+  assert.equal(resolveWeatherDayIndexV1("today", today), 0);
+  assert.equal(resolveWeatherDayIndexV1("tomorrow", today), 1);
+  assert.equal(resolveWeatherDayIndexV1("wednesday", today), 0);
+  assert.equal(resolveWeatherDayIndexV1("tuesday", today), 6);
+  assert.equal(resolveWeatherDayIndexV1("weekend", today), 3);
+  assert.equal(resolveWeatherDayIndexV1("weekend", "2027-01-02"), 0);
+  assert.equal(resolveWeatherDayIndexV1("weekend", "2027-01-03"), 0);
+  assert.equal(resolveWeatherDayIndexV1("weekend", undefined), 0);
+
+  const dates = Array.from({ length: 7 }, (_, day) =>
+    new Date(Date.UTC(2026, 11, 30 + day)).toISOString().slice(0, 10),
+  );
+  const perHour = <T>(value: (day: number) => T): T[] =>
+    dates.flatMap((_, day) => Array.from({ length: 24 }, () => value(day)));
+  const forecast =
+    (days: number): typeof fetch =>
+    async (input) => {
+      const url = String(input);
+      if (url.includes("geocoding-api")) {
+        return Response.json({
+          results: [
+            {
+              admin1: "England",
+              country: "United Kingdom",
+              country_code: "GB",
+              latitude: 53.96,
+              longitude: -1.08,
+              name: "York",
+            },
+          ],
+        });
+      }
+      assert.equal(new URL(url).searchParams.get("forecast_days"), "7");
+      const slots = days * 24;
+      return Response.json({
+        current: { temperature_2m: 1, time: "2026-12-30T12:00" },
+        daily: {
+          precipitation_probability_max: dates.map(() => 5).slice(0, days),
+          temperature_2m_max: dates.map((_, day) => 10 + day).slice(0, days),
+          temperature_2m_min: dates.map((_, day) => day).slice(0, days),
+          time: dates.slice(0, days),
+          weather_code: dates.map(() => 0).slice(0, days),
+        },
+        hourly: {
+          precipitation_probability: perHour(() => 5).slice(0, slots),
+          temperature_2m: perHour((day) => 10 + day).slice(0, slots),
+          time: dates
+            .flatMap((date) =>
+              Array.from(
+                { length: 24 },
+                (_, hour) => `${date}T${String(hour).padStart(2, "0")}:00`,
+              ),
+            )
+            .slice(0, slots),
+          weather_code: perHour(() => 0).slice(0, slots),
+          wind_speed_10m: perHour(() => 5).slice(0, slots),
+        },
+      });
+    };
+  const ask = async (day: string, days = 7) => {
+    const [tool] = buildWeatherTools({ fetchImplementation: forecast(days) });
+    return tool!.execute({ day, location: "York" }, undefined);
+  };
+  const weekend = await ask("weekend");
+  assert.equal(weekend.status, "success");
+  // Saturday 2 January is the fourth day: 3 to 13 degrees.
+  assert.match(weekend.content, /"tempRangeC":"3–13°C"/u);
+  assert.match(weekend.content, /cover each remaining day of this weekend/u);
+  assert.match(weekend.content, /\n- [^\n]*Sun[^\n]*4°C–14°C/u);
+  assert.equal((await ask("saturday", 3)).status, "error");
 });

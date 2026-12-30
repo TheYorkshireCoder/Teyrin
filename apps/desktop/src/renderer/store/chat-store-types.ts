@@ -256,6 +256,7 @@ export interface RichChatMessage {
   readonly thinking?: string;
   /** The next step while the model is still writing it out. */
   readonly draft?: RichToolDraft;
+  readonly earlyCards?: readonly string[];
   readonly toolSteps?: readonly RichToolStep[];
   readonly citations?: readonly RichCitation[];
   readonly artifacts?: readonly RichArtifactRef[];
@@ -274,6 +275,8 @@ export interface RichChatMessage {
   readonly error?: RichMessageError;
   /** The owner pressed Stop before the reply finished. */
   readonly stopped?: boolean;
+  /** For a question asked again: how many questions back it follows. */
+  readonly turnsBack?: number;
   readonly runId?: string;
   readonly verificationStatus?: VerificationStatusKind;
   readonly verificationReason?: string;
@@ -308,6 +311,8 @@ export interface ActiveConversationStream {
   readonly content: string;
   readonly thinking: string;
   readonly draft?: RichToolDraft;
+  /** Photos and weather that arrived before the answer was finished. */
+  readonly earlyCards?: readonly string[];
   readonly toolSteps: readonly RichToolStep[];
   readonly citations: readonly RichCitation[];
   readonly artifacts: readonly RichArtifactRef[];
@@ -382,6 +387,11 @@ export type ChatStreamEventInput =
   | {
       readonly type: "thinking_delta";
       readonly delta: string;
+      readonly seq?: number;
+    }
+  | {
+      readonly type: "early_card";
+      readonly card: string;
       readonly seq?: number;
     }
   | {

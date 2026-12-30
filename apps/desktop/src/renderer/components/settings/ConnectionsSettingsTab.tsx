@@ -12,6 +12,7 @@ import {
 } from "./CalendarAccountDrawer";
 import {
   CloudConnectorOptInSwitch,
+  ShareAllConnectionsSwitch,
   getCloudConnectorsBridge,
   resolveCloudPromotionTarget,
   type CloudConnectorsListStateView,
@@ -1160,9 +1161,9 @@ export function ConnectionsSettingsTab({
                 {isPromotedToCloud && (
                   <span
                     className="conn-account-chip"
-                    title="Also works on phone when PC is off (Via Teyrin Cloud)"
+                    title="Your phone can use this while this computer is off"
                   >
-                    Via Teyrin Cloud
+                    On your phone
                   </span>
                 )}
 
@@ -1667,9 +1668,9 @@ export function ConnectionsSettingsTab({
             {isCustomPromotedToCloud && (
               <span
                 className="conn-account-chip"
-                title="Also works on phone when PC is off (Via Teyrin Cloud)"
+                title="Your phone can use this while this computer is off"
               >
-                Via Teyrin Cloud
+                On your phone
               </span>
             )}
             <button
@@ -1781,7 +1782,7 @@ export function ConnectionsSettingsTab({
           style={{ display: "flex", gap: "8px", alignItems: "center" }}
         >
           <button
-            className="secondary-btn"
+            className="conn-pill-btn"
             onClick={() => {
               setPrefillConnector(null);
               setCustomConnectorOpen(true);
@@ -1902,7 +1903,7 @@ export function ConnectionsSettingsTab({
             its address.
           </p>
           <button
-            className="secondary-btn"
+            className="conn-pill-btn"
             onClick={() => {
               setPrefillConnector(null);
               setCustomConnectorOpen(true);
@@ -1917,6 +1918,11 @@ export function ConnectionsSettingsTab({
           {(activeEntries.length > 0 || activeCustomMcpServers.length > 0) && (
             <section aria-label="Active connections" className="conn-section">
               <div className="conn-section__label">Connected</div>
+              <ShareAllConnectionsSwitch
+                cloudState={cloudConnectorsState}
+                onChanged={refreshAll}
+                onStatusMessage={setStatus}
+              />
               <div className="conn-list">
                 {activeCustomMcpServers.map((server) =>
                   renderCustomMcpRow(server),

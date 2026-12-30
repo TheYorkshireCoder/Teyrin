@@ -323,6 +323,76 @@ test("mermaid parser lays out flowcharts and sequence diagrams safely", () => {
   }
 });
 
+test("diagram words fit their boxes and arrows go round, not through", () => {
+  const flow = parseMermaidDiagram(
+    [
+      "flowchart TD",
+      '  A["Set a budget and get a mortgage agreement in principle"] --> B["Offer<br/>accepted (sale agreed)"]',
+      "  B --> C{Survey fine?} & D[[Searches]]",
+      '  C -->|"no, low-price offer"| B',
+      "  C -- yes, go on --> E([Exchange]):::done",
+      "  D --> E",
+      "  A --> E",
+    ].join("\n"),
+  );
+  assert.equal(flow.kind, "flowchart");
+  if (flow.kind !== "flowchart") return;
+  assert.deepEqual(flow.nodes.map((node) => node.id).sort(), [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+  ]);
+  assert.equal(flow.edges.length, 7);
+  const byId = new Map(flow.nodes.map((node) => [node.id, node]));
+  assert.deepEqual(byId.get("B")!.lines, ["Offer", "accepted (sale agreed)"]);
+  assert.ok(byId.get("A")!.lines.length > 1);
+  assert.equal(
+    flow.edges.find((edge) => edge.from === "C" && edge.to === "B")!.label,
+    "no, low-price offer",
+  );
+  for (const node of flow.nodes) {
+    const longest = Math.max(...node.lines.map((line) => line.length));
+    assert.ok(node.width >= longest * 6.8, node.id);
+    assert.ok(node.height >= node.lines.length * 16, node.id);
+    assert.ok(
+      node.x >= flow.left && node.x + node.width <= flow.left + flow.width,
+      node.id,
+    );
+    assert.ok(node.y >= 0 && node.y + node.height <= flow.height, node.id);
+    for (const other of flow.nodes) {
+      if (other === node) continue;
+      assert.ok(
+        node.x + node.width <= other.x ||
+          other.x + other.width <= node.x ||
+          node.y + node.height <= other.y ||
+          other.y + other.height <= node.y,
+        `${node.id} overlaps ${other.id}`,
+      );
+    }
+  }
+  // Back to an earlier step, and past other steps, both take the outside lane.
+  for (const [from, to] of [
+    ["C", "B"],
+    ["A", "E"],
+  ]) {
+    const edge = flow.edges.find((e) => e.from === from && e.to === to)!;
+    assert.match(edge.path, / H .* V .* H /u);
+  }
+});
+
+test("a long sideways diagram runs down the page, and a loop still draws", () => {
+  const long = parseMermaidDiagram(
+    `flowchart LR\n${Array.from({ length: 9 }, (_, i) => `  S${i}[Step number ${i}] --> S${i + 1}[Step number ${i + 1}]`).join("\n")}`,
+  );
+  assert.equal(long.kind === "flowchart" && long.direction, "TD");
+  const loop = parseMermaidDiagram(
+    "flowchart LR\n  A --> B\n  B --> A\n  B --> B",
+  );
+  assert.equal(loop.kind === "flowchart" && loop.edges.length, 3);
+});
+
 test("repeated citations of one source collapse to a single chip", () => {
   const labels: Record<string, string> = {
     "1": "[1]",

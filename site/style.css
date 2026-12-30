@@ -394,6 +394,7 @@ img {
   display: inline-flex;
   align-items: center;
   line-height: 0;
+  margin: -11px -8px;
   border-radius: 8px;
   text-decoration: none;
   transition:
@@ -408,7 +409,7 @@ img {
 
 .play-badge-link img {
   display: block;
-  height: 46px;
+  height: 68px;
   width: auto;
 }
 

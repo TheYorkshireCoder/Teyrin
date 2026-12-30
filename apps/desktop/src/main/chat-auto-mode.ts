@@ -4,6 +4,28 @@ export type ChatModeKind = "ask" | "build" | "orchestrate" | "plan";
 
 export const PLAN_REQUEST =
   /^(?:(?:please|first|just|only)\s+)*(?:plan\b|make (?:me )?a plan\b|(?:draft|write|outline|propose|create|prepare|build|give me)\s+(?:an?\s+)?(?:[\w-]+\s+){0,3}plan\b)|\b(?:plan first|plan only|just plan\b|show me (?:a|the|your) plan before|wait for (?:my )?approval before (?:editing|changing|implementing))\b/iu;
+const PLAN_GATE_REQUEST =
+  /\b(?:plan first|plan only|just plan\b|show me (?:a|the|your) plan before|wait for (?:my )?approval before)\b/iu;
+const SOFTWARE_WORK_CUE =
+  /(?:\b(?:apis?|apps?|architecture|auth(?:entication)?|backend|branch|bugs?|build|ci|code(?:base)?|coding|commit|components?|database|deploy(?:ment)?|endpoints?|features?|files?|frontend|functions?|git(?:hub)?|implement(?:ation|ing)?|integration|librar(?:y|ies)|migrat(?:e|ion)|modules?|packages?|pipeline|plugin|pull request|readme|refactor(?:ing)?|release|repo(?:sitory)?|rewrite|schema|script|sdk|servers?|services?|software|sql|test suite|unit tests?|typescript|javascript|python|ui|website|worktree)\b|[\w-]+\/[\w./-]+\.\w+|\b[\w-]+\.(?:[cm]?[jt]sx?|py|rs|go|java|kt|swift|css|html|sql|json|ya?ml)\b)/iu;
+const EVERYDAY_PLAN_SUBJECT =
+  /\b(?:trips?|holidays?|vacation|weekend|day out|days? in|itinerary|visit|honeymoon|city break|road trip|camping|walks?|hike|meals?|menu|dinner|lunch|bbq|barbecue|recipes?|shopping|party|birthday|wedding|christening|anniversary|christmas|easter|workouts?|exercise|training|running|diet|fitness|garden|allotment|budget|savings?|revision|study|homework|lessons?|house move|moving house|decorating|bedtime|routine|chores)\b/iu;
+
+/**
+ * Only software work gets the "approve this plan before building" treatment.
+ * A trip, a week of meals or a birthday is an ordinary answer.
+ */
+export function isCodingPlanRequest(
+  prompt: string,
+  hasProjectFolder: boolean,
+): boolean {
+  if (!PLAN_REQUEST.test(prompt)) return false;
+  if (PLAN_GATE_REQUEST.test(prompt) || SOFTWARE_WORK_CUE.test(prompt)) {
+    return true;
+  }
+  return hasProjectFolder && !EVERYDAY_PLAN_SUBJECT.test(prompt);
+}
+
 export const REVIEW_REQUEST =
   /^(?:please\s+)?(?:review|inspect|audit|explain|analyse|analyze|summari[sz]e|show|compare|what(?:'?s)?|where(?:'?s)?|who(?:'?s)?|when(?:'?s)?|why|how(?:'?s)?|which|tell\s+me|are\s+you|is\s+(?:this|that|there|it)\b|can you explain)\b|\b(?:read[- ]only|review only|no edits(?!\s+(?:outside|except|beyond)\b)|without (?:making )?changes(?!\s+(?:outside|except|beyond)\b))\b/iu;
 export const REVIEW_VERB_PHRASE =
@@ -412,7 +434,7 @@ export function resolveUnifiedAutoIntentV1(
   }
 
   // Planning stays strictly distinct from writing/editing and stays read-only.
-  if (PLAN_REQUEST.test(text)) {
+  if (isCodingPlanRequest(text, hasProjectFolder)) {
     return {
       intent: "plan",
       needsClarification: false,

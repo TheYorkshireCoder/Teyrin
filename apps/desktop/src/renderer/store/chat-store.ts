@@ -1,3 +1,4 @@
+import type { ChosenTurn } from "../services/chat-versions";
 import { useMemo, useSyncExternalStore } from "react";
 
 import {
@@ -61,12 +62,15 @@ export interface ChatStoreState {
   readonly pendingApprovals: readonly PendingApprovalItem[];
   readonly drawer: SplitPaneDrawerState;
   readonly commandPaletteOpen: boolean;
+  /** Chats where an earlier version of a question or reply is on show. */
+  readonly shownTurns: Readonly<Record<string, ChosenTurn>>;
 }
 
 export interface ChatStore {
   readonly getState: () => ChatStoreState;
   readonly subscribe: (listener: () => void) => () => void;
   readonly setActiveConversation: (conversationId: string | null) => void;
+  readonly showTurn: (conversationId: string, chosen: ChosenTurn) => void;
   readonly hydrateConversation: (
     conversationId: string,
     messages: readonly RichChatMessage[],
@@ -133,6 +137,7 @@ function createInitialState(
     pendingApprovals: [],
     drawer: DEFAULT_DRAWER,
     commandPaletteOpen: false,
+    shownTurns: {},
     ...overrides,
   };
 }
@@ -333,6 +338,9 @@ function syncStreamToMessage(
         : {}),
     ...(stream.thinking ? { thinking: stream.thinking } : {}),
     ...(stream.draft ? { draft: stream.draft } : {}),
+    ...(stream.earlyCards && stream.status === "streaming"
+      ? { earlyCards: stream.earlyCards }
+      : {}),
     ...(stream.toolSteps.length > 0
       ? { toolSteps: stream.toolSteps }
       : base?.toolSteps
@@ -533,6 +541,14 @@ export function createChatStore(
           toolSteps: upsertToolStep(existing.toolSteps, event.step),
           pendingRoundBreak: true,
         };
+        break;
+      case "early_card":
+        if (!existing.earlyCards?.includes(event.card)) {
+          nextStream = {
+            ...nextStream,
+            earlyCards: [...(existing.earlyCards ?? []), event.card],
+          };
+        }
         break;
       case "tool_draft":
         nextStream = { ...nextStream, draft: event.draft };
@@ -981,6 +997,12 @@ export function createChatStore(
     setCommandPaletteOpen: (open) => {
       if (state.commandPaletteOpen === open) return;
       emit({ ...state, commandPaletteOpen: open });
+    },
+    showTurn: (conversationId, chosen) => {
+      emit({
+        ...state,
+        shownTurns: { ...state.shownTurns, [conversationId]: chosen },
+      });
     },
     toggleCommandPalette: () => {
       emit({ ...state, commandPaletteOpen: !state.commandPaletteOpen });

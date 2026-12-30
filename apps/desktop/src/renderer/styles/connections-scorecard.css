@@ -1616,6 +1616,18 @@
   line-height: var(--teyrin-leading-snug);
 }
 
+.conn-share-all {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+}
+.conn-share-all .conn-drawer__hint {
+  flex: 1 1 260px;
+  margin: 0;
+}
+
 .conn-claude-cli-toggle {
   position: relative;
   display: inline-flex;

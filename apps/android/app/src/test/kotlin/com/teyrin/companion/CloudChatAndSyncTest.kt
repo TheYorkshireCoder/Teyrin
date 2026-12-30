@@ -482,7 +482,7 @@ class CloudChatAndSyncTest {
         val store = InMemoryCloudCredentialStore().apply { saveCredentials(creds) }
         val cache = InMemoryCloudCacheStore()
         val fakeApi = object : NoOpCompanionApi() {
-            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials): CloudSyncHandoffResponseDto =
+            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials, automatic: Boolean): CloudSyncHandoffResponseDto =
                 CloudSyncHandoffResponseDto(
                     activationCode = "ACT-CODE-1234",
                     billingUrl = "https://billing.teyrin.app",
@@ -562,30 +562,17 @@ class CloudChatAndSyncTest {
             cloudSyncApi = fakeSync,
         )
 
-        // Import from computer whose key sync is ON -> phone MUST keep key sync OFF and ask separately!
+        // The owner has key sync on at the computer, so this phone gets the keys as well.
         repo.importCloudFromPairedComputer()
         appScope.advanceUntilIdle()
         assertTrue(repo.uiState.value.conversations.any { it.id == "conv_handoff_1" })
-        assertFalse("Key sync must NOT be inherited without explicit phone consent", repo.uiState.value.cloudSyncProviderKeys)
-        assertTrue("Zero keys imported before phone consent", repo.uiState.value.configuredDirectProviders.isEmpty())
-        assertTrue("Separate phone consent prompt must be shown", repo.uiState.value.pendingKeySyncConsentFromImport)
-
-        // Decline -> remains OFF with zero keys imported.
-        repo.resolveImportedKeySyncConsent(accept = false)
-        appScope.advanceUntilIdle()
-        assertFalse(repo.uiState.value.pendingKeySyncConsentFromImport)
-        assertFalse(repo.uiState.value.cloudSyncProviderKeys)
-        assertTrue(repo.uiState.value.configuredDirectProviders.isEmpty())
-
-        // Re-import & Accept -> now imports keys explicitly!
-        repo.importCloudFromPairedComputer()
-        appScope.advanceUntilIdle()
-        assertTrue(repo.uiState.value.pendingKeySyncConsentFromImport)
-        repo.resolveImportedKeySyncConsent(accept = true)
-        appScope.advanceUntilIdle()
-        assertFalse(repo.uiState.value.pendingKeySyncConsentFromImport)
         assertTrue(repo.uiState.value.cloudSyncProviderKeys)
         assertEquals(listOf("openai"), repo.uiState.value.configuredDirectProviders)
+
+        // Turning it off on this phone is still one press, and stays off.
+        repo.setCloudSyncProviderKeys(false)
+        appScope.advanceUntilIdle()
+        assertFalse(repo.uiState.value.cloudSyncProviderKeys)
     }
 
     @Test
@@ -1440,7 +1427,7 @@ class CloudChatAndSyncTest {
                     updatedAt = "2026-12-27T10:30:00Z",
                     messages = listOf(ChatMessageDto(id = "m_mac", role = "user", content = "From Office Mac", createdAt = "2026-12-27T10:30:00Z")),
                 )
-            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials): CloudSyncHandoffResponseDto =
+            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials, automatic: Boolean): CloudSyncHandoffResponseDto =
                 CloudSyncHandoffResponseDto(
                     activationCode = "HANDOFF-AND",
                     billingUrl = "https://billing.teyrin.app",
@@ -1688,7 +1675,7 @@ class CloudChatAndSyncTest {
                     messages = listOf(ChatMessageDto(id = "m_mac", role = "user", content = "CONFIRMED_MAC_ONLY_MESSAGE", createdAt = "2026-12-27T10:30:00Z")),
                 )
             }
-            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials): CloudSyncHandoffResponseDto =
+            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials, automatic: Boolean): CloudSyncHandoffResponseDto =
                 CloudSyncHandoffResponseDto(
                     activationCode = "HANDOFF-B",
                     billingUrl = "https://billing.teyrin.app",
@@ -2011,7 +1998,7 @@ class CloudChatAndSyncTest {
                     ),
                 )
             }
-            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials): CloudSyncHandoffResponseDto =
+            override suspend fun requestCloudSyncHandoff(creds: CompanionCredentials, automatic: Boolean): CloudSyncHandoffResponseDto =
                 CloudSyncHandoffResponseDto(
                     activationCode = "HANDOFF-R5-B",
                     billingUrl = "https://billing.teyrin.app",

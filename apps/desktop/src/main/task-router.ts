@@ -17,8 +17,8 @@ import {
   NO_EDIT_REQUEST,
   OFFICE_REQUEST,
   ORCHESTRATE_REQUEST,
-  PLAN_REQUEST,
   RESEARCH_MULTI_ANGLE_REQUEST,
+  isCodingPlanRequest,
   isMultiArtifactOfficeRequest,
   resolveUnifiedAutoIntentV1,
   stripAutoModeLeadIn,
@@ -734,7 +734,7 @@ export async function resolveTaskRouteV1(
       unifiedIntent.readOnlyCeiling ||
       input?.readOnlyReviewTurn === true ||
       input?.scheduledReadOnly === true ||
-      PLAN_REQUEST.test(normalizedPrompt) ||
+      isCodingPlanRequest(normalizedPrompt, hasProjectFolder) ||
       NO_EDIT_REQUEST.test(normalizedPrompt);
 
     const requestedMode = input?.requestedMode;

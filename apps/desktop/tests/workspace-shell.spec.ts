@@ -326,6 +326,9 @@ test("streams rich markdown, thinking, tool steps, citations, copy, steer, stop 
   await page.getByRole("button", { name: "Send message" }).click();
 
   await expect(page.getByText("Thought process")).toBeVisible();
+  // A finished reply folds its steps away until they are asked for.
+  await expect(page.getByText("Searched project files")).toBeHidden();
+  await page.locator(".tool-steps-group__summary").click();
   await expect(page.getByText("Searched project files")).toBeVisible();
   await expect(page.locator("table.md-table")).toContainText("Ready");
   await expect(
@@ -1581,6 +1584,7 @@ test("dismisses slash menu on Escape without mutating input, renders clean web c
     "in Leeds.",
   );
   await expect(page.getByText(/web_bf41/i)).toHaveCount(0);
+  await page.locator(".tool-steps-group__summary").click();
   await expect(page.getByText("Searched public sources")).toBeVisible();
   await page.locator(".md-cite-chip").click();
   await expect(

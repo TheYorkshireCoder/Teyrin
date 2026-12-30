@@ -76,6 +76,7 @@ function describePhase(
 
 /** Past this, the line shows how long the current step alone has taken. */
 const STEP_CLOCK_AFTER_MS = 3_000;
+const PAUSED_WORDS_AFTER_MS = 2_500;
 
 /**
  * The one line that always says what is happening. It names the current step
@@ -100,7 +101,17 @@ export function WorkingStatusLine({
   const running = message.toolSteps?.findLast(
     (step) => step.status === "running",
   );
-  const phase = describePhase(message, running, modelLabel);
+  // Words that stopped arriving are not "being written".
+  const lastWords = useRef({ at: Date.now(), length: 0 });
+  if (lastWords.current.length !== message.content.length) {
+    lastWords.current = { at: Date.now(), length: message.content.length };
+  }
+  const described = describePhase(message, running, modelLabel);
+  const phase =
+    described === "Writing the reply" &&
+    now - lastWords.current.at > PAUSED_WORDS_AFTER_MS
+      ? "Working out the next part"
+      : described;
   // The clock belongs to the step, not to its wording: test counts change the
   // text every moment without starting anything new.
   const phaseKey = running?.id ?? (message.draft ? "draft" : phase);
@@ -226,6 +237,8 @@ export interface ResultCardProps {
   readonly editedFileCount: number;
   readonly needsVerification: boolean;
   readonly onReview?: () => void;
+  /** Shows the web page this reply made. */
+  readonly onSeePage?: () => void;
   readonly stopped: boolean;
 }
 
@@ -236,6 +249,7 @@ export function ResultCard({
   editedFileCount,
   needsVerification,
   onReview,
+  onSeePage,
   stopped,
 }: ResultCardProps) {
   const files = `${editedFileCount} file${editedFileCount === 1 ? "" : "s"}`;
@@ -271,6 +285,11 @@ export function ResultCard({
           </span>
         )}
       </div>
+      {onSeePage && (
+        <button className="primary-button" onClick={onSeePage} type="button">
+          See the page
+        </button>
+      )}
       {onReview && (
         <button
           className="secondary-button"

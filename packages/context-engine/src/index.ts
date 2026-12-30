@@ -25,6 +25,7 @@ import {
 
 import { estimateTokens } from "./tokens.js";
 
+export * from "./conversation-path.js";
 export * from "./conversation-window.js";
 export { estimateTokens, truncateToTokenBudget } from "./tokens.js";
 

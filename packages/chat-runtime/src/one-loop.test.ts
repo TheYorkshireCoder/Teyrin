@@ -432,6 +432,7 @@ async function routedRun(
   suffix: string,
   failFirst: (request: ModelRequest) => AsyncGenerator<ModelEvent>,
   modelRoute = "stub-model",
+  hasBackup = true,
 ) {
   const directory = mkdtempSync(join(tmpdir(), `teyrin-fallback-${suffix}-`));
   const key = randomBytes(32);
@@ -477,9 +478,9 @@ async function routedRun(
     },
     resolveModelRoute: (_requirements, options) => {
       exclusions.push(options?.excludedRoutes ?? []);
-      return options?.excludedRoutes.length
-        ? route("backup-model")
-        : route("fast-model");
+      if (!options?.excludedRoutes.length) return route("fast-model");
+      if (!hasBackup) throw new TypeError("No other model is available.");
+      return route("backup-model");
     },
     taskEvents,
   });
@@ -503,33 +504,58 @@ async function routedRun(
   return { exclusions, failure, ledger, models, run, streamed };
 }
 
-test("Auto switches routes after an empty terminal reply", async () => {
-  const result = await routedRun(
-    "autoempty",
+async function* emptyReply(request: ModelRequest): AsyncGenerator<ModelEvent> {
+  yield {
+    model: request.model,
+    occurredAt: NOW,
+    provider: "stub",
+    requestId: request.id,
+    type: "response.started",
+  };
+  yield {
+    model: request.model,
+    occurredAt: NOW,
+    provider: "stub",
+    requestId: request.id,
+    type: "response.completed",
+    content: [{ type: "text", text: " " }],
+    finishReason: "stop",
+    usage: { completionTokens: 1, promptTokens: 4, totalTokens: 5 },
+  };
+}
+
+for (const modelRoute of ["auto", "auto:economy", "auto:maximum"]) {
+  test(`${modelRoute} switches routes after an empty terminal reply`, async () => {
+    const result = await routedRun(
+      `empty_${modelRoute.replace(":", "_")}`,
+      emptyReply,
+      modelRoute,
+    );
+    assert.equal(result.failure, undefined);
+    assert.deepEqual(result.models, ["fast-model", "backup-model"]);
+    assert.equal(result.run?.status, "completed");
+  });
+}
+
+test("Auto asks its only model once more, with lighter thinking, after an empty reply", async () => {
+  const efforts: (string | undefined)[] = [];
+  const answered = await routedRun(
+    "emptyonly",
     async function* (request) {
-      yield {
-        model: request.model,
-        occurredAt: NOW,
-        provider: "stub",
-        requestId: request.id,
-        type: "response.started",
-      };
-      yield {
-        model: request.model,
-        occurredAt: NOW,
-        provider: "stub",
-        requestId: request.id,
-        type: "response.completed",
-        content: [{ type: "text", text: " " }],
-        finishReason: "stop",
-        usage: { completionTokens: 1, promptTokens: 4, totalTokens: 5 },
-      };
+      efforts.push(request.reasoningEffort);
+      if (efforts.length === 1) yield* emptyReply(request);
+      else yield* events(request, 2, "second time");
     },
-    "auto",
+    "auto:economy",
+    false,
   );
-  assert.equal(result.failure, undefined);
-  assert.deepEqual(result.models, ["fast-model", "backup-model"]);
-  assert.equal(result.run?.status, "completed");
+  assert.equal(answered.failure, undefined);
+  assert.equal(answered.run?.status, "completed");
+  assert.deepEqual(efforts, [undefined, "low"]);
+
+  const never = await routedRun("emptynever", emptyReply, "auto", false);
+  assert.deepEqual(never.models, ["fast-model", "fast-model"]);
+  assert.match(String(never.failure), /without a final response/u);
 });
 
 test("a rate-limited route falls back to the next one, and the stream says which answered", async () => {

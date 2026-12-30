@@ -1030,6 +1030,7 @@ test("Phase B: Desktop Connections UI shows opt-in cloud switch for Microsoft 36
       revoke: [],
     };
     (window as unknown as Record<string, unknown>).__cloudConnCalls = calls;
+    let sharesAll = false;
 
     Object.defineProperty(window, "teyrin", {
       configurable: true,
@@ -1041,7 +1042,25 @@ test("Phase B: Desktop Connections UI shows opt-in cloud switch for Microsoft 36
             connectors: [...promoted],
             googleCloudConnectorsEnabled: false,
             hasPaidPlan: true,
+            sharesAll,
           }),
+          shareAllConnections: async (enabled: boolean) => {
+            sharesAll = enabled;
+            promoted.length = 0;
+            if (enabled) {
+              promoted.push({
+                connectorId: "microsoft_365",
+                displayName: "Microsoft 365 (Owner)",
+                enabled: true,
+                executionBadge: "Via Teyrin Cloud",
+                hasSecret: true,
+                providerKind: "microsoft_365",
+                updatedAt: "2026-12-29T16:00:00.000Z",
+                zdrRequired: false,
+              });
+            }
+            return { failed: [] };
+          },
           promoteConnector: async (input: {
             connectorId: string;
             displayName?: string;
@@ -1129,13 +1148,13 @@ test("Phase B: Desktop Connections UI shows opt-in cloud switch for Microsoft 36
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "Connections" }).click();
 
-  // Open Microsoft 365 manage drawer and toggle "Also works on phone when PC is off (Via Teyrin Cloud)"
+  // Open Microsoft 365 manage drawer and toggle "Use when this computer is off"
   const msRow = page.locator('article[data-connector-id="microsoft"]');
   await expect(msRow).toBeVisible();
   await msRow.getByRole("button", { name: "Manage" }).click();
 
   const msSwitch = msRow.getByRole("switch", {
-    name: "Also works on phone when PC is off (Via Teyrin Cloud)",
+    name: "Use when this computer is off",
   });
   await expect(msSwitch).toBeVisible();
   await expect(msSwitch).toBeEnabled();
@@ -1143,7 +1162,7 @@ test("Phase B: Desktop Connections UI shows opt-in cloud switch for Microsoft 36
 
   await msSwitch.click();
   await expect(msSwitch).toBeChecked();
-  await expect(msRow).toContainText("Via Teyrin Cloud");
+  await expect(msRow).toContainText("Your phone can use this on its own.");
 
   await msSwitch.click();
   await expect(msSwitch).not.toBeChecked();
@@ -1175,11 +1194,22 @@ test("Phase B: Desktop Connections UI shows opt-in cloud switch for Microsoft 36
   const googleRow = page.locator('article[data-connector-id="google_drive"]');
   await googleRow.getByRole("button", { name: "Manage" }).click();
   const googleSwitch = googleRow.getByRole("switch", {
-    name: "Also works on phone when PC is off (Via Teyrin Cloud)",
+    name: "Use when this computer is off",
   });
   await expect(googleSwitch).toBeVisible();
   await expect(googleSwitch).toBeDisabled();
-  await expect(googleRow).toContainText("Desktop only");
+  await expect(googleRow).toContainText("Google needs this computer to be on");
+
+  // One switch covers everything, so nobody has to do that one at a time.
+  const all = page.getByTestId("share-all-connections");
+  await all.getByRole("switch").click();
+  await expect(all.getByRole("switch")).toBeChecked();
+  await expect(all).toContainText("On your phone: Microsoft 365.");
+  await expect(
+    page.getByText("Your phone can now use your connections on its own."),
+  ).toBeVisible();
+  await all.getByRole("switch").click();
+  await expect(all.getByRole("switch")).not.toBeChecked();
 });
 
 test("Finding 2: Cloud connector opt-in switch requires Cloud Sync to be enabled before toggling on", async ({
@@ -1256,11 +1286,9 @@ test("Finding 2: Cloud connector opt-in switch requires Cloud Sync to be enabled
   await msRow.getByRole("button", { name: "Manage" }).click();
 
   const msSwitch = msRow.getByRole("switch", {
-    name: "Also works on phone when PC is off (Via Teyrin Cloud)",
+    name: "Use when this computer is off",
   });
   await expect(msSwitch).toBeVisible();
   await expect(msSwitch).toBeDisabled();
-  await expect(msRow).toContainText(
-    "Turn on Cloud Sync first so your phone shares your encrypted key.",
-  );
+  await expect(msRow).toContainText("Turn on Cloud Sync first.");
 });

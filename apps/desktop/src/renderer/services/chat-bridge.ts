@@ -85,6 +85,7 @@ interface IncomingChatPayload {
         readonly versionId?: string;
       };
     };
+    readonly card?: string;
     readonly content?: string;
     readonly memorySaved?: readonly MemorySavedTelemetryView[];
     readonly memoryUsed?: readonly MemoryUsedTelemetryView[];
@@ -829,6 +830,8 @@ export interface StartChatTurnOptions {
   readonly retryRunId?: string;
   readonly excludedFileIds?: readonly string[];
   readonly excludeMemory?: boolean;
+  /** For Regenerate and Edit: how many questions back this one follows. */
+  readonly turnsBack?: number;
   readonly incognitoLocalOnly?: boolean;
   readonly privacyMode?: ChatPrivacyMode;
   readonly onConversationsChanged: (
@@ -918,6 +921,7 @@ export async function startChatTurn(
       role: "user",
       content: prompt,
       createdAt: startedAt,
+      ...(options.turnsBack ? { turnsBack: options.turnsBack } : {}),
     });
   }
 
@@ -1222,6 +1226,11 @@ export async function startChatTurn(
         type: "thinking_delta",
         delta: ev.content,
       });
+    } else if (ev.type === "chat.early_card" && typeof ev.card === "string") {
+      chatStore.applyStreamEvent(resolvedConversationId, resolvedRunId, {
+        card: ev.card,
+        type: "early_card",
+      });
     } else if (ev.type === "chat.tool_draft" && ev.draft) {
       chatStore.applyStreamEvent(resolvedConversationId, resolvedRunId, {
         draft: ev.draft,
@@ -1405,6 +1414,7 @@ export async function startChatTurn(
         ? { excludedFileIds: options.excludedFileIds }
         : {}),
       ...(options.excludeMemory ? { excludeMemory: true } : {}),
+      ...(options.turnsBack ? { turnsBack: options.turnsBack } : {}),
       ...(pace === "normal" ? {} : { pace }),
       ...(options.privacyMode && options.privacyMode !== "standard"
         ? { privacyMode: options.privacyMode }

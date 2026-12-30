@@ -485,6 +485,8 @@ export interface FounderChatInput {
   readonly researchProviderId?: "auto" | ResearchProviderKind;
   readonly runUntilComplete?: boolean;
   readonly sensitivity?: "confidential" | "internal" | "restricted";
+  /** For Regenerate and Edit: how many questions back this one follows. */
+  readonly turnsBack?: number;
 }
 
 export type ChatStartInput = FounderChatInput;
@@ -586,6 +588,17 @@ export type FounderChatStreamEventV1 =
   | {
       readonly contractVersion: DesktopChatStreamEventV2["contractVersion"];
       readonly conversationId: string;
+      /** A checked photo or weather card, shown before the answer is done. */
+      readonly card: string;
+      readonly occurredAt: string;
+      readonly requestId: string;
+      readonly sequence: number;
+      readonly taskId: string;
+      readonly type: "chat.early_card";
+    }
+  | {
+      readonly contractVersion: DesktopChatStreamEventV2["contractVersion"];
+      readonly conversationId: string;
       readonly memorySaved: readonly FounderStateModule.PersistedMemorySavedV1[];
       readonly occurredAt: string;
       readonly requestId: string;
@@ -670,7 +683,10 @@ export interface FounderConversationView {
   readonly messages: readonly {
     readonly content: string;
     readonly id?: string;
+    /** An earlier version, since regenerated or edited. */
+    readonly replaced?: true;
     readonly role: "assistant" | "user";
+    readonly turnsBack?: number;
   }[];
   readonly pinned: boolean;
   readonly runs: readonly {

@@ -93,6 +93,7 @@ export interface ConversationSummary {
     readonly orchestration?: OrchestrationSummaryViewV1;
     readonly parentMessageId?: string;
     readonly role: "assistant" | "user";
+    readonly turnsBack?: number;
     readonly routeDecision?: TaskRouteDecisionViewV1;
     readonly runId?: string;
     readonly verificationReason?: string;
@@ -487,6 +488,7 @@ export function hydrateConversationMessages(
         id: explicitMsgId ?? `${conversation.id}-msg-${idx}`,
         role: "user",
         content: msg.content,
+        ...(msg.turnsBack ? { turnsBack: msg.turnsBack } : {}),
         createdAt: conversation.updatedAt,
       };
     }
@@ -585,6 +587,91 @@ export function hydrateConversationMessages(
     };
   });
 
+  const unfinishedReply = (
+    run: FounderConversationRunView,
+  ): RichChatMessage => {
+    const toolSteps = mapPersistedToolSteps(run.toolSteps);
+    const artifacts = mapPersistedArtifacts(run.artifacts);
+    const citations = mapPersistedCitations(run.citations);
+    const memorySaved = mapPersistedMemorySaved(run.memorySaved);
+    const memoryUsed = mapPersistedMemoryUsed(run.memoryUsed);
+    const route = mapPersistedRoute(run.route);
+    const routeDecision = run.routeDecision;
+    const usage = mapPersistedUsage(run.usage);
+    const orchestration = run.orchestration;
+    const chatMode =
+      normalizePersistedChatMode(run.chatMode) ??
+      routeDecision?.resolvedMode ??
+      (orchestration ? "orchestrate" : undefined);
+    const isPrerequisiteBlocked =
+      orchestration !== undefined &&
+      (orchestration.currentStage.toLowerCase() === "prerequisite" ||
+        Boolean(orchestration.prerequisiteMissing));
+    const stoppedByOwner = run.safeErrorCode === "cancelled";
+    const shouldShowError =
+      (run.status === "retryable" || Boolean(run.errorMessage)) &&
+      !isPrerequisiteBlocked &&
+      // Stop is the owner's choice, not a failure: label it, don't warn.
+      !(stoppedByOwner && run.partialText.length > 0);
+    return {
+      id: `${conversation.id}-run-${run.runId}`,
+      role: "assistant",
+      content: run.partialText,
+      ...(chatMode ? { chatMode } : {}),
+      ...(run.thinking ? { thinking: run.thinking } : {}),
+      ...(toolSteps ? { toolSteps } : {}),
+      ...(artifacts ? { artifacts } : {}),
+      ...(citations ? { citations } : {}),
+      ...(memorySaved ? { memorySaved } : {}),
+      ...(memoryUsed ? { memoryUsed } : {}),
+      ...(route ? { route } : {}),
+      ...(routeDecision ? { routeDecision } : {}),
+      ...(usage ? { usage } : {}),
+      ...(run.verificationStatus
+        ? { verificationStatus: run.verificationStatus }
+        : {}),
+      ...(run.verificationReason
+        ? { verificationReason: run.verificationReason }
+        : {}),
+      ...(orchestration ? { orchestration } : {}),
+      runId: run.runId,
+      ...(stoppedByOwner ? { stopped: true } : {}),
+      streaming: run.status === "active",
+      ...(shouldShowError
+        ? {
+            error: {
+              ...(run.safeErrorCode ? { code: run.safeErrorCode } : {}),
+              message: formatPersistedRunError(
+                run.safeErrorCode,
+                Boolean(run.partialText),
+                run.errorMessage,
+                route?.displayName ?? route?.model,
+              ),
+              retryable: true,
+            },
+          }
+        : {}),
+      createdAt: conversation.updatedAt,
+    };
+  };
+
+  // A reply stopped part-way is not in the saved messages, so it is put back
+  // under its question, wherever that is in the chat.
+  for (const run of conversation.runs.slice(0, -1)) {
+    if (
+      usedRunIds.has(run.runId) ||
+      run.safeErrorCode !== "cancelled" ||
+      !run.partialText
+    )
+      continue;
+    const asked = result.findIndex(
+      ({ id, role }) =>
+        role === "user" && (id === run.userMessageId || id === run.userEventId),
+    );
+    if (asked >= 0 && result[asked + 1]?.role !== "assistant")
+      result.splice(asked + 1, 0, unfinishedReply(run));
+  }
+
   const latestRun = conversation.runs.at(-1);
   if (
     latestRun &&
@@ -597,71 +684,7 @@ export function hydrateConversationMessages(
       Boolean(latestRun.orchestration) ||
       Boolean(latestRun.errorMessage))
   ) {
-    const toolSteps = mapPersistedToolSteps(latestRun.toolSteps);
-    const artifacts = mapPersistedArtifacts(latestRun.artifacts);
-    const citations = mapPersistedCitations(latestRun.citations);
-    const memorySaved = mapPersistedMemorySaved(latestRun.memorySaved);
-    const memoryUsed = mapPersistedMemoryUsed(latestRun.memoryUsed);
-    const route = mapPersistedRoute(latestRun.route);
-    const routeDecision = latestRun.routeDecision;
-    const usage = mapPersistedUsage(latestRun.usage);
-    const orchestration = latestRun.orchestration;
-    const chatMode =
-      normalizePersistedChatMode(latestRun.chatMode) ??
-      routeDecision?.resolvedMode ??
-      (orchestration ? "orchestrate" : undefined);
-    const isPrerequisiteBlocked =
-      orchestration !== undefined &&
-      (orchestration.currentStage.toLowerCase() === "prerequisite" ||
-        Boolean(orchestration.prerequisiteMissing));
-    const stoppedByOwner = latestRun.safeErrorCode === "cancelled";
-    const shouldShowError =
-      (latestRun.status === "retryable" || Boolean(latestRun.errorMessage)) &&
-      !isPrerequisiteBlocked &&
-      // Stop is the owner's choice, not a failure: label it, don't warn.
-      !(stoppedByOwner && latestRun.partialText.length > 0);
-    result.push({
-      id: `${conversation.id}-run-${latestRun.runId}`,
-      role: "assistant",
-      content: latestRun.partialText,
-      ...(chatMode ? { chatMode } : {}),
-      ...(latestRun.thinking ? { thinking: latestRun.thinking } : {}),
-      ...(toolSteps ? { toolSteps } : {}),
-      ...(artifacts ? { artifacts } : {}),
-      ...(citations ? { citations } : {}),
-      ...(memorySaved ? { memorySaved } : {}),
-      ...(memoryUsed ? { memoryUsed } : {}),
-      ...(route ? { route } : {}),
-      ...(routeDecision ? { routeDecision } : {}),
-      ...(usage ? { usage } : {}),
-      ...(latestRun.verificationStatus
-        ? { verificationStatus: latestRun.verificationStatus }
-        : {}),
-      ...(latestRun.verificationReason
-        ? { verificationReason: latestRun.verificationReason }
-        : {}),
-      ...(orchestration ? { orchestration } : {}),
-      runId: latestRun.runId,
-      ...(stoppedByOwner ? { stopped: true } : {}),
-      streaming: latestRun.status === "active",
-      ...(shouldShowError
-        ? {
-            error: {
-              ...(latestRun.safeErrorCode
-                ? { code: latestRun.safeErrorCode }
-                : {}),
-              message: formatPersistedRunError(
-                latestRun.safeErrorCode,
-                Boolean(latestRun.partialText),
-                latestRun.errorMessage,
-                route?.displayName ?? route?.model,
-              ),
-              retryable: true,
-            },
-          }
-        : {}),
-      createdAt: conversation.updatedAt,
-    });
+    result.push(unfinishedReply(latestRun));
   }
 
   return result;
@@ -716,7 +739,6 @@ export const FALLBACK_LOCAL_CLI_MODELS: Readonly<
     { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", tier: "flagship" },
     { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", tier: "strong" },
     { id: "gpt-6-luna", label: "GPT-6 Luna", tier: "fast" },
-    { id: "gpt-5.6-sol", label: "GPT-5.6 Sol", tier: "strong" },
     {
       id: "codex-cli-default",
       label: "Codex Default",
@@ -806,7 +828,8 @@ const EFFECTIVE_PRESET_LABELS: Readonly<Record<string, string>> = {
   maximum: "Best quality",
   maximum_quality: "Best quality",
   speed: "Speed priority",
-  subscription_first: "Subscription first",
+  // Short enough to be read in full beside the Send button.
+  subscription_first: "Your plans",
 };
 
 function formatComposerDefaultAutoLabel(preset?: string): string {
@@ -927,6 +950,8 @@ export function buildModelOptions(
       if (profile.id in LOCAL_CLI_GROUP_LABELS) {
         if (!profile.configured) continue;
         const detected = cliById.get(profile.id as LocalCliDetectionView["id"]);
+        // Left out on the welcome screen, so Teyrin will not use it.
+        if (detected?.disabled) continue;
         pushCliOptions(
           profile.id,
           profile.provider,

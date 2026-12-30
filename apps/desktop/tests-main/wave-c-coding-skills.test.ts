@@ -962,3 +962,42 @@ test("QuickCaptureManager persists config, handles shortcut conflicts gracefully
     reloaded.dispose();
   });
 });
+
+test("Quick Capture quietly uses a free shortcut when another app has the usual one, but never replaces one the owner chose", async () => {
+  await withTempDir("teyrin-qc-free-", async (userDataDir) => {
+    const taken = new Set(["Option+Space"]);
+    const held: string[] = [];
+    const make = () =>
+      new QuickCaptureManager({
+        electron: {
+          createWindow: () => {
+            throw new Error("No window is needed to choose a shortcut.");
+          },
+          getCursorWorkArea: () => ({ height: 900, width: 1440, x: 0, y: 0 }),
+          registerShortcut: (shortcut: string) => {
+            if (taken.has(shortcut)) return false;
+            held.push(shortcut);
+            return true;
+          },
+          unregisterShortcut: () => undefined,
+        } as unknown as QuickCaptureElectronAdapterV1,
+        onCapture: () => undefined,
+        platform: "darwin",
+        preloadPath: join(userDataDir, "preload.js"),
+        userDataDir,
+      });
+
+    const fresh = make().start();
+    assert.equal(fresh.conflict, false);
+    assert.equal(fresh.registered, true);
+    assert.equal(held.length, 1);
+    assert.equal(fresh.shortcut, held[0]);
+    assert.notEqual(fresh.shortcut, "Option+Space");
+
+    // Their own choice is kept, and they are told that it is taken.
+    make().updateConfig({ shortcut: "Option+Space" });
+    const chosen = make().start();
+    assert.equal(chosen.conflict, true);
+    assert.equal(chosen.shortcut, "Option+Space");
+  });
+});

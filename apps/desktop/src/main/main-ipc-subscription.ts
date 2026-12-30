@@ -1,11 +1,17 @@
-import { app, safeStorage, shell } from "electron";
+import { app, clipboard, safeStorage, shell } from "electron";
 import { join } from "node:path";
 
-import { publishComputerCloudStatus } from "./main-ipc-cloud-sync.js";
+import { readPlanCodeV1, writePlanCodeV1 } from "./cloud-plan.js";
+import {
+  getCloudSyncRuntime,
+  publishComputerCloudStatus,
+  startCloudPlan,
+} from "./main-ipc-cloud-sync.js";
 import type { MainIpcContext } from "./main-context.js";
 import { readBillingChannel, SubscriptionRuntime } from "./subscription.js";
 
 const DAY_MS = 24 * 60 * 60_000;
+const FORGET_COPIED_CODE_MS = 10 * 60_000;
 
 let opened: Promise<SubscriptionRuntime> | undefined;
 
@@ -41,6 +47,8 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
   const notifyCloudChanged = () => {
     void publishComputerCloudStatus(getCompanionServer, getPrimaryWindow);
   };
+  /** The plan screen shows the result, so nobody waits for a first sync. */
+  const startInBackground = () => void startCloudPlan().catch(() => undefined);
   if (readBillingChannel(app.getAppPath())) {
     // Contacts the billing service only if this computer has a plan.
     const renew = () =>
@@ -48,11 +56,8 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
         .then(async (runtime) => {
           const before = await runtime.status().catch(() => undefined);
           const after = await runtime.refresh();
-          if (before?.state === "waiting" && isPaidState(after.state)) {
-            notifyCloudChanged();
-          } else if (isPaidState(before?.state) !== isPaidState(after.state)) {
-            notifyCloudChanged();
-          }
+          if (isPaidState(after.state)) startInBackground();
+          else if (isPaidState(before?.state)) notifyCloudChanged();
         })
         .catch(() => undefined);
     setTimeout(renew, 60_000).unref();
@@ -72,11 +77,8 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
       const runtime = await loading;
       const before = await runtime.status().catch(() => undefined);
       const next = await wakeModels(await runtime.refresh(true));
-      if (!isPaidState(before?.state) && isPaidState(next.state)) {
-        notifyCloudChanged();
-      } else if (isPaidState(before?.state) !== isPaidState(next.state)) {
-        notifyCloudChanged();
-      }
+      if (isPaidState(next.state)) startInBackground();
+      else if (isPaidState(before?.state)) notifyCloudChanged();
       return next;
     },
   );
@@ -99,12 +101,18 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
         seats?: unknown;
         startFresh?: unknown;
       };
-      return (await loading).subscribe({
+      const next = await (
+        await loading
+      ).subscribe({
         interval: input.interval,
         plan: input.plan,
         seats: input.seats,
         ...(input.startFresh === true ? { startFresh: true } : {}),
       });
+      // The plan's features are described beside the button. Nothing starts
+      // until the payment arrives.
+      await (await getCloudSyncRuntime())?.agreeToPlan();
+      return next;
     },
   );
   secureHandle("teyrin:subscription:top-up", "workspace.configure", async () =>
@@ -136,18 +144,67 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
   secureHandle(
     "teyrin:subscription:activate",
     "workspace.configure",
-    async (code) => {
-      const next = await wakeModels(
-        await (await loading).activateWithCode(code),
-      );
-      notifyCloudChanged();
+    async (raw) => {
+      const { activationCode, recoveryKey } = readPlanCodeV1(raw);
+      const runtime = await loading;
+      const hasPlan = isPaidState((await runtime.status()).state);
+      if (!activationCode && !hasPlan) {
+        throw new Error(
+          "That code opens your synced chats but has no plan in it. Choose Add a computer on your other computer and paste the code it copies.",
+        );
+      }
+      const next =
+        activationCode && !hasPlan
+          ? await wakeModels(await runtime.activateWithCode(activationCode))
+          : await runtime.status();
+      if (recoveryKey) {
+        try {
+          await startCloudPlan({ agreed: true, recoveryKey });
+        } catch (error) {
+          throw new Error(
+            `Your plan is on, but your chats could not be linked yet. ${
+              error instanceof Error ? error.message : "Try the code again."
+            }`,
+            { cause: error },
+          );
+        }
+      } else {
+        await (await getCloudSyncRuntime())?.agreeToPlan();
+        startInBackground();
+      }
       return next;
     },
   );
   secureHandle(
     "teyrin:subscription:add-computer",
     "workspace.configure",
-    async () => (await loading).addComputer(),
+    async (raw) => {
+      const runtime = await loading;
+      const { planId } = await runtime.status();
+      // A colleague's code must not open the owner's own chats.
+      const forTeammate =
+        planId === "business" &&
+        (raw as { mine?: unknown } | undefined)?.mine !== true;
+      const recoveryKey = forTeammate
+        ? undefined
+        : (await (await getCloudSyncRuntime())?.exportPhoneHandoffData())
+            ?.recoveryKey;
+      if (recoveryKey) {
+        await requireNativeConfirmation(
+          "Copy a code for your other computer?",
+          "Paste it into Teyrin there, in Settings, Plan. It adds your plan and opens your synced chats, so only use it on a computer that is yours. The plan part works once, for 24 hours.",
+        );
+      }
+      const { code, expiresAt } = await runtime.addComputer();
+      if (!recoveryKey) return { code, expiresAt };
+      // Copied from here, so the window never holds the key.
+      const text = writePlanCodeV1(code, recoveryKey);
+      clipboard.writeText(text);
+      setTimeout(() => {
+        if (clipboard.readText() === text) clipboard.clear();
+      }, FORGET_COPIED_CODE_MS).unref();
+      return { copied: true, expiresAt };
+    },
   );
   secureHandle("teyrin:subscription:billing", "workspace.configure", async () =>
     (await loading).openBilling(),

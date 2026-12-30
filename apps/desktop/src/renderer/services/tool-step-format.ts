@@ -366,12 +366,44 @@ export function formatToolStepLabel(
 export function countEditedFilesFromSteps(
   steps: readonly RichToolStep[] | undefined,
 ): number {
-  if (!steps || steps.length === 0) return 0;
-  const completedEdits = steps.filter(
+  const { edits, paths } = editedPathsFromSteps(steps);
+  return paths.size > 0 ? paths.size : edits;
+}
+
+/**
+ * The web page a coding reply made or changed, when it can be shown just as it
+ * is. A project that has to be built first has its own way to run.
+ */
+export function pageToSeeFromSteps(
+  steps: readonly RichToolStep[] | undefined,
+): string | undefined {
+  const kept = steps?.filter((step) => step.name !== "code.delete");
+  const paths = [...editedPathsFromSteps(kept).paths];
+  if (
+    paths.some((path) =>
+      /(?:^|\/)package\.json$|\.(?:[jt]sx|vue|svelte|astro|php|erb)$/iu.test(
+        path,
+      ),
+    )
+  ) {
+    return undefined;
+  }
+  const pages = paths.filter(
+    (path) => /\.html?$/iu.test(path) && !/^(?:\/|[a-z]:)/iu.test(path),
+  );
+  return (
+    pages.find((path) => /^(?:.*\/)?index\.html?$/iu.test(path)) ?? pages.at(-1)
+  );
+}
+
+function editedPathsFromSteps(steps: readonly RichToolStep[] | undefined): {
+  readonly edits: number;
+  readonly paths: ReadonlySet<string>;
+} {
+  const completedEdits = (steps ?? []).filter(
     (step) =>
       step.status === "completed" && CODE_EDIT_TOOL_NAMES.has(step.name),
   );
-  if (completedEdits.length === 0) return 0;
   const uniquePaths = new Set<string>();
   for (const step of completedEdits) {
     const args = parseStepArgs(step);
@@ -387,7 +419,7 @@ export function countEditedFilesFromSteps(
       uniquePaths.add(path.replace(/\\/gu, "/"));
     }
   }
-  return uniquePaths.size > 0 ? uniquePaths.size : completedEdits.length;
+  return { edits: completedEdits.length, paths: uniquePaths };
 }
 
 const COMMAND_ACTIVITIES: readonly (readonly [RegExp, string])[] = [

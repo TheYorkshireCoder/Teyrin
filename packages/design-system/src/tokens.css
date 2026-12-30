@@ -131,6 +131,26 @@
   --teyrin-warning-soft: #fdf4e3;
   --teyrin-warning-border: #ecd3a1;
   --teyrin-danger: #a83232;
+  /* Chart series, in fixed order. Checked for colour-blind separation. */
+  --teyrin-chart-1: #0e8fb8;
+  --teyrin-chart-2: #f47230;
+  --teyrin-chart-3: #6a4ce2;
+  --teyrin-chart-4: #f2a600;
+  --teyrin-chart-5: #ee7fac;
+  --teyrin-chart-6: #008a17;
+  /* The map in an answer. */
+  --teyrin-map-land: #f6f4ef;
+  --teyrin-map-water: #a9d3e6;
+  --teyrin-map-green: #d3e8cd;
+  --teyrin-map-sand: #f3e8c8;
+  --teyrin-map-building: #e6e1d8;
+  --teyrin-map-road: #ffffff;
+  --teyrin-map-road-edge: #d6cfc3;
+  --teyrin-map-road-major: #fbd58c;
+  --teyrin-map-rail: #b3aca1;
+  --teyrin-map-border: #9a8fa8;
+  --teyrin-map-label: #2b2f36;
+  --teyrin-map-quiet-label: #5b616b;
   --teyrin-danger-soft: #fbecec;
   --teyrin-danger-border: #ebbdbd;
 
@@ -393,6 +413,26 @@
   --teyrin-warning-soft: #2b2313;
   --teyrin-warning-border: #55421e;
   --teyrin-danger: #f08a8a;
+  /* Chart series, in fixed order. Checked for colour-blind separation. */
+  --teyrin-chart-1: #2f9fc8;
+  --teyrin-chart-2: #e76624;
+  --teyrin-chart-3: #9887ef;
+  --teyrin-chart-4: #d28e05;
+  --teyrin-chart-5: #e24d8b;
+  --teyrin-chart-6: #0aac23;
+  /* The map in an answer. */
+  --teyrin-map-land: #1b1f27;
+  --teyrin-map-water: #16384a;
+  --teyrin-map-green: #1f3329;
+  --teyrin-map-sand: #37321f;
+  --teyrin-map-building: #2a2f39;
+  --teyrin-map-road: #454c59;
+  --teyrin-map-road-edge: #2c323d;
+  --teyrin-map-road-major: #7a6436;
+  --teyrin-map-rail: #5b6270;
+  --teyrin-map-border: #81779a;
+  --teyrin-map-label: #eceef2;
+  --teyrin-map-quiet-label: #aab1bd;
   --teyrin-danger-soft: #2e1719;
   --teyrin-danger-border: #5c2a2e;
 

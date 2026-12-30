@@ -21,6 +21,21 @@ export interface GalleryImageItemV1 {
   readonly url: string;
 }
 
+export interface MapCardPlaceV1 {
+  readonly description?: string;
+  readonly imageUrl?: string;
+  readonly lat: number;
+  readonly lon: number;
+  readonly name: string;
+  readonly url?: string;
+}
+
+export interface MapCardPayloadV1 {
+  readonly places: readonly MapCardPlaceV1[];
+  readonly schemaVersion: 1;
+  readonly title?: string;
+}
+
 export interface GalleryCardPayloadV1 {
   readonly images: readonly GalleryImageItemV1[];
   readonly schemaVersion: 1;
@@ -103,6 +118,12 @@ export type ValidatedRichCardV1 =
       readonly dedupeKey: string;
       readonly kind: "teyrin-gallery";
       readonly payload: GalleryCardPayloadV1;
+    }
+  | {
+      readonly blockText: string;
+      readonly dedupeKey: string;
+      readonly kind: "teyrin-map";
+      readonly payload: MapCardPayloadV1;
     };
 
 function isSafeHttpsUrl(value: unknown): value is string {
@@ -257,12 +278,124 @@ export function validateGalleryCardPayload(
   };
 }
 
+export function validateMapCardPayload(raw: unknown): MapCardPayloadV1 | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj["places"])) return null;
+  const places: MapCardPlaceV1[] = [];
+  for (const entry of obj["places"].slice(0, 12)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    const { lat, lon, name } = item;
+    if (
+      typeof name !== "string" ||
+      !name.trim() ||
+      typeof lat !== "number" ||
+      typeof lon !== "number" ||
+      !(Math.abs(lat) <= 85) ||
+      !(Math.abs(lon) <= 180)
+    ) {
+      continue;
+    }
+    places.push({
+      ...(typeof item["description"] === "string" && item["description"].trim()
+        ? { description: item["description"].trim().slice(0, 160) }
+        : {}),
+      ...(isAllowedGalleryImageUrl(item["imageUrl"])
+        ? { imageUrl: item["imageUrl"].trim() }
+        : {}),
+      lat,
+      lon,
+      name: name.trim().slice(0, 100),
+      ...(isSafeHttpsUrl(item["url"]) ? { url: item["url"].trim() } : {}),
+    });
+  }
+  if (places.length < 2) return null;
+  return {
+    places,
+    schemaVersion: 1,
+    ...(typeof obj["title"] === "string" && obj["title"].trim()
+      ? { title: obj["title"].trim().slice(0, 120) }
+      : {}),
+  };
+}
+
+function tableCell(value: unknown): string {
+  return typeof value === "string" || typeof value === "number"
+    ? String(value).replace(/\s+/gu, " ").replace(/\|/gu, "\\|").trim()
+    : "–";
+}
+
+/**
+ * Phones cannot draw the chart and map cards yet, so they get the same facts
+ * as an ordinary table and list instead of a block of code.
+ */
+export function phoneReadableAnswerV1(content: string): string {
+  if (!/```teyrin-(?:chart|map)\b/u.test(content)) return content;
+  return content
+    .replace(
+      /```teyrin-(chart|map)[^\n]*\n([\s\S]*?)(?:```|$)/gu,
+      (_block, kind: string, body: string) => {
+        let raw: unknown;
+        try {
+          raw = JSON.parse(body.trim());
+        } catch {
+          // Still being written, or not usable: leave it out.
+          return "";
+        }
+        if (kind === "map") {
+          const map = validateMapCardPayload(raw);
+          if (!map) return "";
+          return [
+            ...(map.title ? [`**${map.title}**`, ""] : []),
+            ...map.places.map((place, index) => {
+              const name = place.url
+                ? `[${place.name}](${place.url})`
+                : place.name;
+              return `${index + 1}. ${name}${place.description ? ` – ${place.description}` : ""}`;
+            }),
+          ].join("\n");
+        }
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
+        const chart = raw as Record<string, unknown>;
+        const labels = chart["labels"];
+        const series = chart["series"];
+        if (!Array.isArray(labels) || !Array.isArray(series)) return "";
+        const columns = series.flatMap((entry) => {
+          const item = entry as Record<string, unknown> | null;
+          return item && Array.isArray(item["values"])
+            ? [{ name: tableCell(item["name"]), values: item["values"] }]
+            : [];
+        });
+        if (columns.length === 0) return "";
+        const unit = tableCell(chart["unit"]);
+        const title = tableCell(chart["title"]);
+        return [
+          ...(title === "–"
+            ? []
+            : [`**${title}**${unit === "–" ? "" : ` (${unit})`}`, ""]),
+          `| | ${columns.map((column) => column.name).join(" | ")} |`,
+          `| --- |${" ---: |".repeat(columns.length)}`,
+          ...labels.map(
+            (label, index) =>
+              `| ${tableCell(label)} | ${columns.map((column) => tableCell(column.values[index])).join(" | ")} |`,
+          ),
+          ...(tableCell(chart["note"]) === "–"
+            ? []
+            : ["", tableCell(chart["note"])]),
+        ].join("\n");
+      },
+    )
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
 export function formatRichCardBlock(card: ValidatedRichCardV1): string {
   return `\`\`\`${card.kind}\n${JSON.stringify(card.payload)}\n\`\`\``;
 }
 
 const FENCED_RICH_BLOCK_RE =
-  /```(teyrin-weather|teyrin-gallery)\s*\n([\s\S]*?)```/gu;
+  /```(teyrin-weather|teyrin-gallery|teyrin-map)\s*\n([\s\S]*?)```/gu;
 const FENCED_GALLERY_BLOCK_RE = /```teyrin-gallery[^\S\n]*\r?\n([\s\S]*?)```/gu;
 const UNCLOSED_GALLERY_BLOCK_RE =
   /```teyrin-gallery[^\S\n]*\r?\n(?:(?!```)[\s\S])*$/u;
@@ -397,9 +530,8 @@ export function mergeValidatedRichCardsIntoReply(
 ): string {
   const trimmed = replyText.trim();
   if (!trimmed) return replyText;
-  const hasRichFence = /```(?:teyrin-weather|teyrin-gallery)\b/u.test(
-    replyText,
-  );
+  const hasRichFence =
+    /```(?:teyrin-weather|teyrin-gallery|teyrin-map)\b/u.test(replyText);
   if (validatedCards.length === 0 && !hasRichFence) return replyText;
 
   const validKindsAlreadyPresent = new Set<ValidatedRichCardV1["kind"]>();
@@ -427,18 +559,16 @@ export function mergeValidatedRichCardsIntoReply(
           }
           return "";
         }
-        if (kind === "teyrin-gallery") {
-          const authoritative = validatedCards.find(
-            (c) => c.kind === "teyrin-gallery",
-          );
+        if (kind === "teyrin-gallery" || kind === "teyrin-map") {
+          const authoritative = validatedCards.find((c) => c.kind === kind);
           if (!authoritative) {
-            // Untrusted model-authored gallery -> always strip.
+            // Untrusted model-authored gallery or map -> always strip.
             return "";
           }
-          if (validKindsAlreadyPresent.has("teyrin-gallery")) {
+          if (validKindsAlreadyPresent.has(kind)) {
             return "";
           }
-          validKindsAlreadyPresent.add("teyrin-gallery");
+          validKindsAlreadyPresent.add(kind);
           return authoritative.blockText;
         }
       } catch {
@@ -452,24 +582,33 @@ export function mergeValidatedRichCardsIntoReply(
   // closing ``` anywhere after its opening marker), preserving all closed
   // cards and any prose that follows them.
   cleaned = cleaned.replace(
-    /```(?:teyrin-weather|teyrin-gallery|teyrin-bars)(?:(?!```)[\s\S])*$/u,
+    /```(?:teyrin-weather|teyrin-gallery|teyrin-map|teyrin-bars|teyrin-chart)(?:(?!```)[\s\S])*$/u,
     "",
   );
 
   // Gallery first, then weather (matching a clean top-of-answer visual rhythm).
   const missingCards = validatedCards
-    .filter((card) => !validKindsAlreadyPresent.has(card.kind))
+    .filter(
+      (card) =>
+        card.kind !== "teyrin-map" && !validKindsAlreadyPresent.has(card.kind),
+    )
     .sort((a, b) => {
       if (a.kind === b.kind) return 0;
       return a.kind === "teyrin-gallery" ? -1 : 1;
     });
 
-  if (missingCards.length === 0) {
-    return cleaned.replace(/\n{3,}/gu, "\n\n").trim();
-  }
+  // The map goes last: it arrives when the answer is finished, and must not
+  // push along the words someone is already reading.
+  const mapCard = validKindsAlreadyPresent.has("teyrin-map")
+    ? undefined
+    : validatedCards.find((card) => card.kind === "teyrin-map");
+  const normalized = [
+    cleaned.replace(/\n{3,}/gu, "\n\n").trim(),
+    ...(mapCard ? [mapCard.blockText] : []),
+  ].join("\n\n");
+  if (missingCards.length === 0) return normalized;
 
   const cardBlock = missingCards.map((c) => c.blockText).join("\n\n");
-  const normalized = cleaned.replace(/\n{3,}/gu, "\n\n").trim();
 
   // Insert right after the opening verdict paragraph (before the first heading
   // or second block) so the visuals sit naturally near the top of the reply.

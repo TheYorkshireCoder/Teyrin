@@ -14,6 +14,7 @@ import {
   isDirectStrongCloudCodingModel,
   isFreeAggregatorVariant,
   isSmallLocalModel,
+  lastResortModelsLast,
   namePriorWeight,
   orderCandidates,
   parseCampaignPinnedRoutes,
@@ -46,6 +47,7 @@ import {
 } from "../src/main/provider-profiles.js";
 import type { FounderRuntimeContext } from "../src/main/founder-runtime-types.js";
 import type { RuntimeProviderDefinition } from "../src/main/local-cli-providers.js";
+import { classifyNaturalLanguageTaskV1 } from "../src/main/task-classifier.js";
 import { ModelScorecardStoreV1 } from "../src/main/model-scorecard.js";
 import { selectOrchestrationRoutes } from "../src/main/orchestrator/route-selection.js";
 import {
@@ -4989,7 +4991,32 @@ test("Teyrin plan models classify into distinct tiers so Auto picks DeepSeek eve
   const quick = orderCandidates("quick", planModels, {}, [], {
     preset: "balanced",
   });
-  assert.equal(quick[0]?.model, "nemotron-3.5-lightning-free");
+  // The free model is the plan's overflow: it answers once the rest cannot.
+  for (const preset of [
+    "balanced",
+    "cheapest_verified",
+    "maximum_quality",
+    "speed",
+  ] as const) {
+    const order = orderCandidates("quick", planModels, {}, [], { preset });
+    assert.ok(!order[0]?.model.endsWith("-free"), preset);
+    const spent = orderCandidates("quick", planModels, {}, [], {
+      cooldownKeys: new Set(
+        planModels
+          .filter(({ model }) => !model.endsWith("-free"))
+          .map(({ model }) => `teyrin::${model}`),
+      ),
+      preset,
+    });
+    assert.ok(spent[0]?.model.endsWith("-free"), preset);
+  }
+  assert.ok(!quick[0]?.model.endsWith("-free"));
+  const free = planModels.filter(({ model }) => model.endsWith("-free"));
+  assert.equal(orderCandidates("quick", free, {})[0]?.providerId, "teyrin");
+  const pinned = orderCandidates("quick", planModels, {
+    quick: { model: "nemotron-3.5-lightning-free", providerId: "teyrin" },
+  });
+  assert.equal(pinned[0]?.model, "nemotron-3.5-lightning-free");
 
   const reasoning = orderCandidates("reasoning", planModels, {}, [], {
     preset: "balanced",
@@ -5003,4 +5030,95 @@ test("Teyrin plan models classify into distinct tiers so Auto picks DeepSeek eve
     preset: "balanced",
   });
   assert.equal(vision[0]?.model, "deepseek-v4.1-flash");
+});
+
+test("a small on-device model never answers everyday chat ahead of a connected cloud model", async () => {
+  const chat = classifyNaturalLanguageTaskV1({
+    hasProjectFolder: false,
+    prompt: "What is there to do in Hexham",
+  });
+  const order = async (
+    preset: "balanced" | "cheapest_verified" | "local_only" | "maximum_quality",
+    localOnly = false,
+  ) => {
+    const ctx = createRoutingRegressionContext({
+      loadedLocalModels: new Set(["qwen3:8b"]),
+      preset,
+      scorecard: createMemoryScorecard(),
+    });
+    Object.assign(ctx.state.founderState, {
+      loadRoutingPolicyV2: () => ({
+        approach: "auto",
+        customFallbacks: [],
+        customRoles: {},
+        manualFallbackAllowed: false,
+        preset: "balanced",
+        qualificationRecords: [],
+        shadowModeEnabled: false,
+      }),
+    });
+    const { candidates } = await rtOrderedAutoCandidates(
+      ctx,
+      "quick",
+      [makeDeepSeekWithFlash(), createOllamaProviderDefinition(["qwen3:8b"])],
+      [],
+      new Set(),
+      {
+        dataClassifications: ["internal"],
+        ...(localOnly ? { localOnly: true } : {}),
+        taskClassification: chat,
+      },
+    );
+    return candidates.map(({ providerId }) => providerId);
+  };
+  for (const preset of ["balanced", "maximum_quality"] as const) {
+    const providers = await order(preset);
+    assert.equal(providers[0], "deepseek", preset);
+    assert.equal(providers.at(-1), "ollama", preset);
+  }
+  // Private, on-device chat still stays on the device.
+  assert.deepEqual([...new Set(await order("local_only", true))], ["ollama"]);
+
+  const local = { isLocal: true, model: "qwen3:8b", providerId: "ollama" };
+  const metered = {
+    completionPerMillionTokens: 1,
+    model: "deepseek-chat",
+    promptPerMillionTokens: 0.3,
+    providerId: "deepseek",
+  };
+  const claude = {
+    isSubscription: true,
+    model: "haiku",
+    providerId: "claude-cli",
+  };
+  const free = {
+    model: "nemotron-3.5-lightning-free",
+    providerId: "teyrin",
+  };
+  const first = (
+    models: readonly AvailableModelV1[],
+    options: Parameters<typeof lastResortModelsLast>[1],
+  ) => lastResortModelsLast(models, options).map(({ model }) => model);
+  // Economy keeps free local answers ahead of paid ones, not of a subscription.
+  assert.deepEqual(first([local, metered], { economy: true }), [
+    "qwen3:8b",
+    "deepseek-chat",
+  ]);
+  assert.deepEqual(first([local, claude], { economy: true }), [
+    "haiku",
+    "qwen3:8b",
+  ]);
+  assert.deepEqual(first([local, free, claude], { economy: false }), [
+    "haiku",
+    "nemotron-3.5-lightning-free",
+    "qwen3:8b",
+  ]);
+  // Nothing healthy in the cloud: the local model still answers.
+  assert.equal(
+    first([local, metered], {
+      cooldownKeys: new Set(["deepseek"]),
+      economy: false,
+    })[0],
+    "qwen3:8b",
+  );
 });

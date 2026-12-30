@@ -468,6 +468,10 @@ export function requestsBrowserFollowUp(
 const PICTURE_RE =
   /\b(?:media\.generate_image|(?:draw|paint|sketch|illustrate)\s+(?:me\s+)?(?:an?|the|my|some)\b|(?:generate|create|make|design|produce|edit|change|retouch|restyle|improve|turn)\b[^.!?\n]{0,60}\b(?:images?|pictures?|photos?|illustrations?|artwork|logos?|posters?|icons?|drawings?|portraits?))\b/iu;
 
+/** "Make the background dark green", "bigger", "now without the hat". */
+const PICTURE_CHANGE_RE =
+  /^(?:(?:and|now|also|please|can you|could you|ok|okay|yes|great|nice|lovely|perfect|love it|thanks)\b[\s,.!]*)*(?:make|change|add|remove|take|put|use|try|turn|give|swap|replace|redo|move|crop|another|one more|again|bigger|smaller|darker|lighter|brighter|more|less|without|with|same|different|instead)\b/iu;
+
 /** Asks for a picture to be made or changed, now or in a short follow-up. */
 export function requestsPicture(
   prompt: string,
@@ -475,7 +479,12 @@ export function requestsPicture(
 ): boolean {
   return (
     PICTURE_RE.test(prompt) ||
-    matchesRecentFollowUp(prompt, recentMessages, PICTURE_RE)
+    matchesRecentFollowUp(prompt, recentMessages, PICTURE_RE) ||
+    (prompt.length <= 240 &&
+      PICTURE_CHANGE_RE.test(prompt.trim()) &&
+      (recentMessages ?? [])
+        .slice(-10)
+        .some((entry) => PICTURE_RE.test(entry.content)))
   );
 }
 

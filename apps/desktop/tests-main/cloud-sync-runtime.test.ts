@@ -864,9 +864,19 @@ test("autoSetupOnFirstSubscription enables sync once, tracks recovery reminder, 
       now: () => nowMs,
       platform: "macos",
     });
+    // Someone who has not been told what the plan covers is left alone.
+    const early = await pc1.autoSetupOnFirstSubscription();
+    assert.equal(early.autoEnabled, false);
+    assert.equal(early.status.planAgreed, false);
+    await pc1.agreeToPlan();
+
     const first = await pc1.autoSetupOnFirstSubscription();
     assert.equal(first.autoEnabled, true);
     assert.equal(first.status.enabled, true);
+    assert.equal(first.status.planAgreed, true);
+    // Subscribing is the yes for model keys and connections too.
+    assert.equal(first.status.syncProviderKeys, true);
+    assert.equal((await pc1.readConnectionSharing()).all, true);
     assert.equal(first.status.recoveryKeyBackupPending, true);
 
     // Calling again is a no-op.
@@ -898,9 +908,12 @@ test("autoSetupOnFirstSubscription enables sync once, tracks recovery reminder, 
       now: () => nowMs + 1_000,
       platform: "macos",
     });
+    await pc2.agreeToPlan();
     const pc2Result = await pc2.autoSetupOnFirstSubscription();
     assert.equal(pc2Result.autoEnabled, false);
     assert.equal(pc2Result.status.enabled, false);
+    // So the plan screen can ask for the other device's code.
+    assert.equal(pc2Result.status.chatsOnAnotherDevice, true);
 
     // Review Finding 2: a 0.10.29-shaped saved file with enabled: false and no
     // manuallyDisabled field MUST be treated as opted out and stay off on renewal.
@@ -936,9 +949,101 @@ test("autoSetupOnFirstSubscription enables sync once, tracks recovery reminder, 
       const afterRenewal = await legacyRuntime.autoSetupOnFirstSubscription();
       assert.equal(afterRenewal.autoEnabled, false);
       assert.equal(afterRenewal.status.enabled, false);
+      // Until they say yes to everything the plan covers now.
+      await legacyRuntime.agreeToPlan({ everything: true });
+      assert.equal((await legacyRuntime.status()).manuallyDisabled, undefined);
     } finally {
       rmSync(legacyDir, { force: true, recursive: true });
     }
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("a no is remembered after subscribing, and a paired phone links itself once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-cloud-plan-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const server = makeFakeSyncServer(publicKey);
+  const nowMs = Date.UTC(2026, 11, 30, 12, 0, 0);
+  const encryption = makeFakeEncryption();
+  const licence = (
+    deviceId: string,
+    planId: CloudSyncPaidLicenceV1["planId"],
+  ): CloudSyncPaidLicenceV1 => ({
+    deviceId,
+    planId,
+    planName: "Plan",
+    state: "active",
+    token: signLicence(
+      {
+        deviceId,
+        expiresAt: nowMs + 30 * 86_400_000,
+        issuedAt: nowMs,
+        paidThrough: nowMs + 30 * 86_400_000,
+        plan: planId,
+        seats: planId === "business" ? 3 : 1,
+        subscriptionId: `sub_${planId}`,
+        v: 1,
+      },
+      privateKey,
+    ),
+  });
+  const open = (
+    name: string,
+    paid: () => CloudSyncPaidLicenceV1 | undefined,
+  ): Promise<CloudSyncRuntime> =>
+    CloudSyncRuntime.create({
+      channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+      dataBridge: makeFakeDataBridge().bridge,
+      deviceName: name,
+      encryption,
+      fetcher: server.fetcher,
+      file: join(dir, `${name}.enc`),
+      getPaidLicence: async () => paid(),
+      now: () => nowMs,
+      platform: "macos",
+    });
+  const dev1 = "11111111-1111-4111-8111-111111111111";
+  const dev2 = "22222222-2222-4222-8222-222222222222";
+  try {
+    // Something saved before there was a plan must not read as "turned off".
+    let paid: CloudSyncPaidLicenceV1 | undefined = undefined;
+    await (await open("mac", () => paid)).getCloudOwnerId();
+    const mac = await open("mac", () => paid);
+    assert.equal((await mac.status()).manuallyDisabled, undefined);
+    assert.equal(await mac.linkPhoneOnce("phone-1"), false);
+
+    // They press Subscribe, then the payment arrives.
+    await mac.agreeToPlan();
+    paid = licence(dev1, "pro");
+    assert.equal((await mac.autoSetupOnFirstSubscription()).autoEnabled, true);
+    assert.equal(await mac.linkPhoneOnce("phone-1"), true);
+    assert.equal(await mac.linkPhoneOnce("phone-1"), false);
+    assert.equal(await mac.linkPhoneOnce("phone-2"), true);
+
+    // Turned off by hand, then the app restarts and the plan renews.
+    await mac.setSyncProviderKeys(false);
+    await mac.saveConnectionSharing({ all: false, except: [], toDelete: [] });
+    await mac.syncNow();
+    const restarted = await open("mac", () => paid);
+    await restarted.agreeToPlan();
+    await restarted.autoSetupOnFirstSubscription();
+    assert.equal((await restarted.status()).syncProviderKeys, false);
+    assert.equal((await restarted.readConnectionSharing()).all, false);
+    assert.equal(await restarted.linkPhoneOnce("phone-1"), false);
+
+    // On a team, the other devices are colleagues', so theirs still starts.
+    const boss = await open("boss", () => licence(dev1, "business"));
+    await boss.agreeToPlan();
+    assert.equal((await boss.autoSetupOnFirstSubscription()).autoEnabled, true);
+    const colleague = await open("colleague", () => licence(dev2, "business"));
+    await colleague.agreeToPlan();
+    const theirs = await colleague.autoSetupOnFirstSubscription();
+    assert.equal(theirs.autoEnabled, true);
+    assert.notEqual(
+      await colleague.getCloudOwnerId(),
+      await boss.getCloudOwnerId(),
+    );
   } finally {
     rmSync(dir, { force: true, recursive: true });
   }

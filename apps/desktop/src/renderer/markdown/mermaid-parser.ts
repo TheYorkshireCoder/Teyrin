@@ -4,6 +4,8 @@ export type MermaidNodeShape =
 export interface MermaidFlowNode {
   readonly id: string;
   readonly label: string;
+  /** The label as it is drawn, already wrapped to fit the box. */
+  readonly lines: readonly string[];
   readonly shape: MermaidNodeShape;
   readonly x: number;
   readonly y: number;
@@ -18,11 +20,22 @@ export interface MermaidFlowEdge {
   readonly dashed: boolean;
 }
 
+export interface MermaidRoutedEdge extends MermaidFlowEdge {
+  readonly labelLines: readonly string[];
+  readonly labelX: number;
+  readonly labelY: number;
+  /** SVG path from the edge of one box to the edge of the other. */
+  readonly path: string;
+}
+
 export interface MermaidFlowDiagram {
   readonly kind: "flowchart";
   readonly direction: "TD" | "LR";
   readonly nodes: readonly MermaidFlowNode[];
-  readonly edges: readonly MermaidFlowEdge[];
+  readonly edges: readonly MermaidRoutedEdge[];
+  /** Where the drawing starts; below zero when an arrow goes round that side. */
+  readonly left: number;
+  readonly top: number;
   readonly width: number;
   readonly height: number;
 }
@@ -37,12 +50,14 @@ export interface MermaidSequenceMessage {
   readonly from: string;
   readonly to: string;
   readonly label: string;
+  readonly labelLines: readonly string[];
   readonly dashed: boolean;
   readonly y: number;
 }
 
 export interface MermaidSequenceDiagram {
   readonly kind: "sequence";
+  readonly boxWidth: number;
   readonly participants: readonly MermaidSequenceParticipant[];
   readonly messages: readonly MermaidSequenceMessage[];
   readonly width: number;
@@ -84,26 +99,94 @@ interface RawNode {
   shape: MermaidNodeShape;
 }
 
+/** Label text as a person should read it: no quotes, tags or bold marks. */
+function cleanLabel(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^["'`]+|["'`]+$/gu, "")
+    .replace(/<br\s*\/?>|\\n/giu, "\n")
+    .replace(/<\/?[a-z][^>]*>/giu, "")
+    .replace(/#quot;|&quot;/gu, '"')
+    .replace(/&amp;/gu, "&")
+    .replace(/\*\*/gu, "")
+    .split("\n")
+    .map((line) => line.replace(/\s+/gu, " ").trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function wrapMermaidLabel(
+  label: string,
+  maxCharacters: number,
+): readonly string[] {
+  const lines: string[] = [];
+  for (const part of label.split("\n")) {
+    let line = "";
+    for (const word of part.split(" ")) {
+      if (line && line.length + 1 + word.length > maxCharacters) {
+        lines.push(line);
+        line = word;
+      } else {
+        line = line ? `${line} ${word}` : word;
+      }
+    }
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+// Longest opening first, so "([" is never read as "(".
+const NODE_SHAPES: readonly [string, string, MermaidNodeShape][] = [
+  ["([", "])", "stadium"],
+  ["((", "))", "circle"],
+  ["[[", "]]", "rect"],
+  ["[(", ")]", "rounded"],
+  ["[/", "/]", "rect"],
+  ["{{", "}}", "rounded"],
+  ["[", "]", "rect"],
+  ["(", ")", "rounded"],
+  ["{", "}", "diamond"],
+];
+
 function parseNodeToken(token: string): RawNode | null {
-  const trimmed = token.trim();
-  if (!trimmed) return null;
-  const shapes: readonly [RegExp, MermaidNodeShape][] = [
-    [/^([A-Za-z0-9_-]+)\(\[([^\]]+)\]\)$/u, "stadium"],
-    [/^([A-Za-z0-9_-]+)\(\(([^)]+)\)\)$/u, "circle"],
-    [/^([A-Za-z0-9_-]+)\{([^}]+)\}$/u, "diamond"],
-    [/^([A-Za-z0-9_-]+)\[([^\]]+)\]$/u, "rect"],
-    [/^([A-Za-z0-9_-]+)\(([^)]+)\)$/u, "rounded"],
-    [/^([A-Za-z0-9_-]+)$/u, "rect"],
-  ];
-  for (const [re, shape] of shapes) {
-    const m = re.exec(trimmed);
-    if (m) {
-      const id = m[1]!;
-      const rawLabel = (m[2] ?? id).replace(/^["']|["']$/gu, "").trim();
-      return { id, label: rawLabel || id, shape };
+  const trimmed = token.trim().replace(/:::[\w-]+$/u, "");
+  const id = /^[\p{L}\p{N}_-]+/u.exec(trimmed)?.[0];
+  if (!id) return null;
+  const rest = trimmed.slice(id.length).trim();
+  if (!rest) return { id, label: id, shape: "rect" };
+  for (const [open, close, shape] of NODE_SHAPES) {
+    if (
+      rest.length > open.length + close.length &&
+      rest.startsWith(open) &&
+      rest.endsWith(close)
+    ) {
+      const label = cleanLabel(rest.slice(open.length, -close.length));
+      return { id, label: label || id, shape };
     }
   }
   return null;
+}
+
+/** "A & B" stands for two boxes that share an arrow. */
+function parseNodeGroup(chunk: string): readonly RawNode[] | null {
+  const parts: string[] = [];
+  let depth = 0;
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i < chunk.length; i += 1) {
+    const ch = chunk[i]!;
+    if (ch === '"') quoted = !quoted;
+    else if (quoted) continue;
+    else if ("[({".includes(ch)) depth += 1;
+    else if ("])}".includes(ch)) depth -= 1;
+    else if (ch === "&" && depth === 0) {
+      parts.push(chunk.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(chunk.slice(start));
+  const nodes = parts.map(parseNodeToken);
+  return nodes.every((node) => node !== null) ? nodes : null;
 }
 
 interface RawArrow {
@@ -117,7 +200,7 @@ interface ParsedFlowChain {
 }
 
 const ARROW_AT_START_RE =
-  /^(?:--\s+([^->]+?)\s+-->|-\.\s+([^->]+?)\s+\.->|==\s+([^=>]+?)\s+==>|(-\.->|-\.-|-->|==>|===|---)(?:\s*\|([^|]+)\|)?)/u;
+  /^(?:--\s+([^>|]+?)\s+-->|-\.\s+([^>|]+?)\s+\.->|==\s+([^=>]+?)\s+==>|(-\.->|-\.-|-->|==>|===|---)(?:\s*\|([^|]+)\|)?)/u;
 
 export function splitFlowchartStatements(line: string): readonly string[] {
   const statements: string[] = [];
@@ -221,7 +304,7 @@ export function parseFlowchartChain(statement: string): ParsedFlowChain | null {
         if (leftChunk.length > 0) {
           nodeChunks.push(leftChunk);
           const rawArrow = m[0];
-          const rawLabel = (m[1] ?? m[2] ?? m[3] ?? m[5])?.trim();
+          const rawLabel = cleanLabel(m[1] ?? m[2] ?? m[3] ?? m[5] ?? "");
           arrows.push({
             ...(rawLabel ? { label: rawLabel } : {}),
             dashed: rawArrow.includes("."),
@@ -243,27 +326,321 @@ export function parseFlowchartChain(statement: string): ParsedFlowChain | null {
 
   if (nodeChunks.length !== arrows.length + 1) return null;
 
-  const parsedNodes: RawNode[] = [];
+  const groups: (readonly RawNode[])[] = [];
   for (const chunk of nodeChunks) {
-    const parsed = parseNodeToken(chunk);
-    if (!parsed) return null;
-    parsedNodes.push(parsed);
+    const group = parseNodeGroup(chunk);
+    if (!group) return null;
+    groups.push(group);
   }
 
   const parsedEdges: MermaidFlowEdge[] = [];
   for (let idx = 0; idx < arrows.length; idx += 1) {
-    const from = parsedNodes[idx]!;
-    const to = parsedNodes[idx + 1]!;
     const arrow = arrows[idx]!;
-    parsedEdges.push({
-      from: from.id,
-      to: to.id,
-      ...(arrow.label ? { label: arrow.label } : {}),
-      dashed: arrow.dashed,
-    });
+    for (const from of groups[idx]!) {
+      for (const to of groups[idx + 1]!) {
+        parsedEdges.push({
+          from: from.id,
+          to: to.id,
+          ...(arrow.label ? { label: arrow.label } : {}),
+          dashed: arrow.dashed,
+        });
+      }
+    }
   }
 
-  return { nodes: parsedNodes, edges: parsedEdges };
+  return { nodes: groups.flat(), edges: parsedEdges };
+}
+
+const CHARACTER_WIDTH = 6.8;
+const LINE_HEIGHT = 16;
+const NODE_LABEL_CHARACTERS = 26;
+const EDGE_LABEL_CHARACTERS = 18;
+const PADDING = 24;
+/** Wider than this and a left-to-right drawing is too small to read in chat. */
+const MAX_SIDEWAYS_WIDTH = 860;
+
+interface SizedNode extends RawNode {
+  readonly height: number;
+  readonly lines: readonly string[];
+  readonly width: number;
+}
+
+function sizeNode(node: RawNode): SizedNode {
+  const lines = wrapMermaidLabel(node.label, NODE_LABEL_CHARACTERS);
+  const longest = Math.max(...lines.map((line) => line.length));
+  // Words in a diamond only have its middle to sit in.
+  const roomy = node.shape === "diamond" ? 1.5 : 1;
+  return {
+    ...node,
+    height: Math.round((lines.length * LINE_HEIGHT + 22) * roomy),
+    lines,
+    width: Math.round(Math.max(92, (longest * CHARACTER_WIDTH + 28) * roomy)),
+  };
+}
+
+/** Which row each box sits in, and which arrows lead back up. */
+function layerNodes(
+  ids: readonly string[],
+  edges: readonly MermaidFlowEdge[],
+): ReadonlyMap<string, number> {
+  const next = new Map<string, string[]>(ids.map((id) => [id, []]));
+  for (const edge of edges) {
+    if (edge.from !== edge.to) next.get(edge.from)?.push(edge.to);
+  }
+  const state = new Map<string, "open" | "done">();
+  const order: string[] = [];
+  const forward = new Map<string, string[]>(ids.map((id) => [id, []]));
+  // Written without recursion: a very long diagram must not run out of stack.
+  for (const root of ids) {
+    if (state.has(root)) continue;
+    const stack = [{ at: 0, id: root }];
+    state.set(root, "open");
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      const target = next.get(top.id)![top.at];
+      top.at += 1;
+      if (target === undefined) {
+        state.set(top.id, "done");
+        order.push(top.id);
+        stack.pop();
+      } else if (state.get(target) !== "open") {
+        forward.get(top.id)!.push(target);
+        if (!state.has(target)) {
+          state.set(target, "open");
+          stack.push({ at: 0, id: target });
+        }
+      }
+    }
+  }
+  const layers = new Map<string, number>(ids.map((id) => [id, 0]));
+  for (const id of order.reverse()) {
+    for (const target of forward.get(id)!) {
+      layers.set(target, Math.max(layers.get(target)!, layers.get(id)! + 1));
+    }
+  }
+  return layers;
+}
+
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+function curvePoint(a: Point, b: Point, c: Point, d: Point, t: number): Point {
+  const u = 1 - t;
+  const mix = (p: number, q: number, r: number, s: number) =>
+    u * u * u * p + 3 * u * u * t * q + 3 * u * t * t * r + t * t * t * s;
+  return { x: mix(a.x, b.x, c.x, d.x), y: mix(a.y, b.y, c.y, d.y) };
+}
+
+function layoutFlowchart(
+  nodes: readonly RawNode[],
+  edges: readonly MermaidFlowEdge[],
+  direction: "TD" | "LR",
+): MermaidFlowDiagram {
+  const down = direction === "TD";
+  const layerById = layerNodes(
+    nodes.map((node) => node.id),
+    edges,
+  );
+  const rows: SizedNode[][] = [];
+  for (const node of nodes) {
+    (rows[layerById.get(node.id)!] ??= []).push(sizeNode(node));
+  }
+  // Put each box near the ones that lead to it, so fewer arrows cross.
+  const place = new Map<string, number>();
+  for (const row of rows) {
+    const pull = new Map(
+      row.map((node, index) => {
+        const parents = edges.flatMap((edge) =>
+          edge.to === node.id && place.has(edge.from)
+            ? [place.get(edge.from)!]
+            : [],
+        );
+        return [
+          node.id,
+          parents.length > 0
+            ? parents.reduce((sum, value) => sum + value, 0) / parents.length
+            : index / Math.max(1, row.length - 1),
+        ];
+      }),
+    );
+    row.sort((a, b) => pull.get(a.id)! - pull.get(b.id)!);
+    row.forEach((node, index) =>
+      place.set(node.id, row.length === 1 ? 0.5 : index / (row.length - 1)),
+    );
+  }
+
+  // "Along" runs with the arrows and "across" runs along a row, so one layout
+  // serves both directions.
+  const along = (node: SizedNode) => (down ? node.height : node.width);
+  const across = (node: SizedNode) => (down ? node.width : node.height);
+  const labels = edges.map((edge) =>
+    edge.label ? wrapMermaidLabel(edge.label, EDGE_LABEL_CHARACTERS) : [],
+  );
+  const labelRoom = Math.max(
+    0,
+    ...labels.map((lines) =>
+      lines.length === 0
+        ? 0
+        : down
+          ? lines.length * LINE_HEIGHT + 26
+          : Math.max(...lines.map((line) => line.length)) * CHARACTER_WIDTH +
+            30,
+    ),
+  );
+  const rowGap = Math.max(down ? 42 : 56, labelRoom);
+  const nodeGap = 30;
+  const rowSpan = rows.map(
+    (row) =>
+      row.reduce((sum, node) => sum + across(node), 0) +
+      nodeGap * (row.length - 1),
+  );
+  const widest = Math.max(...rowSpan);
+  const positioned: MermaidFlowNode[] = [];
+  let cursor = PADDING;
+  rows.forEach((row, index) => {
+    const thickness = Math.max(...row.map(along));
+    let offset = PADDING + (widest - rowSpan[index]!) / 2;
+    for (const node of row) {
+      const start = cursor + (thickness - along(node)) / 2;
+      positioned.push({
+        height: node.height,
+        id: node.id,
+        label: node.label.replace(/\n/gu, " "),
+        lines: node.lines,
+        shape: node.shape,
+        width: node.width,
+        x: Math.round(down ? offset : start),
+        y: Math.round(down ? start : offset),
+      });
+      offset += across(node) + nodeGap;
+    }
+    cursor += thickness + rowGap;
+  });
+  const byId = new Map(positioned.map((node) => [node.id, node]));
+
+  let sideways = PADDING + widest;
+  let backwards = PADDING;
+  const routed: MermaidRoutedEdge[] = [];
+  edges.forEach((edge, index) => {
+    const from = byId.get(edge.from);
+    const to = byId.get(edge.to);
+    if (!from || !to) return;
+    const fromMiddle = {
+      x: from.x + from.width / 2,
+      y: from.y + from.height / 2,
+    };
+    const toMiddle = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+    const start = down
+      ? { x: fromMiddle.x, y: from.y + from.height }
+      : { x: from.x + from.width, y: fromMiddle.y };
+    const end = down ? { x: toMiddle.x, y: to.y } : { x: to.x, y: toMiddle.y };
+    const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+    const pullStart = down
+      ? { x: start.x, y: middle.y }
+      : { x: middle.x, y: start.y };
+    const pullEnd = down
+      ? { x: end.x, y: middle.y }
+      : { x: middle.x, y: end.y };
+    const forwards = layerById.get(edge.to)! > layerById.get(edge.from)!;
+    const blocked =
+      !forwards ||
+      positioned.some((node) => {
+        if (node === from || node === to) return false;
+        for (let step = 1; step < 20; step += 1) {
+          const point = curvePoint(start, pullStart, pullEnd, end, step / 20);
+          if (
+            point.x > node.x - 4 &&
+            point.x < node.x + node.width + 4 &&
+            point.y > node.y - 4 &&
+            point.y < node.y + node.height + 4
+          ) {
+            return true;
+          }
+        }
+        return false;
+      });
+    const labelLines = labels[index]!;
+    if (!blocked) {
+      routed.push({
+        ...edge,
+        labelLines,
+        labelX: Math.round(middle.x),
+        labelY: Math.round(middle.y),
+        path: `M ${start.x} ${start.y} C ${pullStart.x} ${pullStart.y}, ${pullEnd.x} ${pullEnd.y}, ${end.x} ${end.y}`,
+      });
+      return;
+    }
+    // Go round the outside rather than through another box.
+    const labelSpace =
+      labelLines.length === 0
+        ? 0
+        : down
+          ? (Math.max(...labelLines.map((line) => line.length)) *
+              CHARACTER_WIDTH) /
+              2 +
+            6
+          : (labelLines.length * LINE_HEIGHT) / 2 + 4;
+    const near = (node: MermaidFlowNode) =>
+      down
+        ? { end: node.x + node.width, start: node.x }
+        : { end: node.y + node.height, start: node.y };
+    const clear = (side: "after" | "before") =>
+      [from, to].every((node) =>
+        positioned.every(
+          (other) =>
+            other === node ||
+            layerById.get(other.id) !== layerById.get(node.id) ||
+            (side === "after"
+              ? near(other).start < near(node).start
+              : near(other).start > near(node).start),
+        ),
+      );
+    const after = clear("after") || !clear("before");
+    const lane = after
+      ? sideways + 22 + labelSpace
+      : backwards - 22 - labelSpace;
+    if (after) sideways = lane + labelSpace;
+    else backwards = lane - labelSpace;
+    const out = after ? 1 : -1;
+    const exit = after ? near(from).end : near(from).start;
+    const enter = after ? near(to).end : near(to).start;
+    const bend = 8;
+    if (down) {
+      const turn = toMiddle.y > fromMiddle.y ? bend : -bend;
+      routed.push({
+        ...edge,
+        labelLines,
+        labelX: Math.round(lane),
+        labelY: Math.round((fromMiddle.y + toMiddle.y) / 2),
+        path: `M ${exit} ${fromMiddle.y} H ${lane - out * bend} Q ${lane} ${fromMiddle.y} ${lane} ${fromMiddle.y + turn} V ${toMiddle.y - turn} Q ${lane} ${toMiddle.y} ${lane - out * bend} ${toMiddle.y} H ${enter}`,
+      });
+    } else {
+      const turn = toMiddle.x > fromMiddle.x ? bend : -bend;
+      routed.push({
+        ...edge,
+        labelLines,
+        labelX: Math.round((fromMiddle.x + toMiddle.x) / 2),
+        labelY: Math.round(lane),
+        path: `M ${fromMiddle.x} ${exit} V ${lane - out * bend} Q ${fromMiddle.x} ${lane} ${fromMiddle.x + turn} ${lane} H ${toMiddle.x - turn} Q ${toMiddle.x} ${lane} ${toMiddle.x} ${lane - out * bend} V ${enter}`,
+      });
+    }
+  });
+
+  const length = cursor - rowGap + PADDING;
+  const before = Math.round(Math.min(0, backwards - PADDING));
+  const breadth = sideways + PADDING - before;
+  return {
+    kind: "flowchart",
+    direction,
+    nodes: positioned,
+    edges: routed,
+    left: down ? before : 0,
+    top: down ? 0 : before,
+    width: Math.round(Math.max(240, down ? breadth : length)),
+    height: Math.round(Math.max(90, down ? length : breadth)),
+  };
 }
 
 function parseFlowchart(
@@ -305,95 +682,12 @@ function parseFlowchart(
     return { kind: "unsupported", header: "flowchart" };
   }
 
-  // Topological BFS layering
-  const ids = [...nodeMap.keys()];
-  const inDegree = new Map<string, number>(ids.map((id) => [id, 0]));
-  const adj = new Map<string, string[]>(ids.map((id) => [id, []]));
-  for (const e of edges) {
-    adj.get(e.from)?.push(e.to);
-    inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
-  }
-
-  const layerById = new Map<string, number>();
-  const queue = ids.filter((id) => (inDegree.get(id) ?? 0) === 0);
-  if (queue.length === 0 && ids.length > 0) queue.push(ids[0]!);
-  for (const root of queue) layerById.set(root, 0);
-
-  let cursor = 0;
-  while (cursor < queue.length) {
-    const id = queue[cursor++]!;
-    const layer = layerById.get(id) ?? 0;
-    for (const next of adj.get(id) ?? []) {
-      const prev = layerById.get(next);
-      if (prev === undefined) {
-        layerById.set(next, layer + 1);
-        queue.push(next);
-      }
-    }
-  }
-  for (const id of ids) {
-    if (!layerById.has(id)) layerById.set(id, 0);
-  }
-
-  const layers = new Map<number, RawNode[]>();
-  for (const id of ids) {
-    const l = layerById.get(id) ?? 0;
-    const bucket = layers.get(l) ?? [];
-    bucket.push(nodeMap.get(id)!);
-    layers.set(l, bucket);
-  }
-
-  const pad = 28;
-  const nodeH = 40;
-  const gapX = direction === "LR" ? 68 : 34;
-  const gapY = direction === "LR" ? 28 : 56;
-  const sortedLayerNums = [...layers.keys()].sort((a, b) => a - b);
-
-  const positioned: MermaidFlowNode[] = [];
-  let maxX = 0;
-  let maxY = 0;
-
-  if (direction === "TD") {
-    for (let li = 0; li < sortedLayerNums.length; li += 1) {
-      const bucket = layers.get(sortedLayerNums[li]!)!;
-      let cursorX = pad;
-      const y = pad + li * (nodeH + gapY);
-      for (const n of bucket) {
-        const w = Math.max(92, Math.min(200, n.label.length * 8 + 28));
-        positioned.push({ ...n, x: cursorX, y, width: w, height: nodeH });
-        cursorX += w + gapX;
-        maxX = Math.max(maxX, cursorX - gapX + pad);
-        maxY = Math.max(maxY, y + nodeH + pad);
-      }
-    }
-  } else {
-    let cursorX = pad;
-    for (const ln of sortedLayerNums) {
-      const bucket = layers.get(ln)!;
-      const colW = Math.max(
-        ...bucket.map((n) =>
-          Math.max(92, Math.min(180, n.label.length * 8 + 28)),
-        ),
-      );
-      for (let bi = 0; bi < bucket.length; bi += 1) {
-        const n = bucket[bi]!;
-        const y = pad + bi * (nodeH + gapY);
-        positioned.push({ ...n, x: cursorX, y, width: colW, height: nodeH });
-        maxY = Math.max(maxY, y + nodeH + pad);
-      }
-      cursorX += colW + gapX;
-      maxX = Math.max(maxX, cursorX - gapX + pad);
-    }
-  }
-
-  return {
-    kind: "flowchart",
-    direction,
-    nodes: positioned,
-    edges,
-    width: Math.max(240, maxX),
-    height: Math.max(120, maxY),
-  };
+  const nodes = [...nodeMap.values()];
+  const drawing = layoutFlowchart(nodes, edges, direction);
+  // A long row shrinks until nobody can read it, so it runs down instead.
+  return direction === "LR" && drawing.width > MAX_SIDEWAYS_WIDTH
+    ? layoutFlowchart(nodes, edges, "TD")
+    : drawing;
 }
 
 function parseSequence(lines: readonly string[]): MermaidDiagram {
@@ -421,7 +715,10 @@ function parseSequence(lines: readonly string[]): MermaidDiagram {
         line,
       );
     if (partMatch) {
-      ensurePart(partMatch[1]!, partMatch[2]?.trim());
+      ensurePart(
+        partMatch[1]!,
+        partMatch[2] ? cleanLabel(partMatch[2]) : undefined,
+      );
       continue;
     }
     const msgMatch =
@@ -432,7 +729,7 @@ function parseSequence(lines: readonly string[]): MermaidDiagram {
       const from = msgMatch[1]!;
       const arrow = msgMatch[2]!;
       const to = msgMatch[3]!;
-      const label = msgMatch[4]!.trim();
+      const label = cleanLabel(msgMatch[4]!);
       ensurePart(from);
       ensurePart(to);
       rawMsgs.push({ from, to, label, dashed: arrow.startsWith("--") });
@@ -443,8 +740,20 @@ function parseSequence(lines: readonly string[]): MermaidDiagram {
     return { kind: "unsupported", header: "sequenceDiagram" };
   }
 
-  const colSpacing = 152;
-  const padX = 84;
+  const boxWidth = Math.max(
+    112,
+    ...partOrder.map((id) => partLabels.get(id)!.length * CHARACTER_WIDTH + 24),
+  );
+  const wrapped = rawMsgs.map((message) =>
+    wrapMermaidLabel(message.label, NODE_LABEL_CHARACTERS),
+  );
+  const longest = Math.max(0, ...wrapped.flat().map((line) => line.length));
+  const colSpacing = Math.max(
+    152,
+    boxWidth + 24,
+    longest * CHARACTER_WIDTH + 24,
+  );
+  const padX = boxWidth / 2 + 28;
   const participants: MermaidSequenceParticipant[] = partOrder.map(
     (id, idx) => ({
       id,
@@ -453,21 +762,26 @@ function parseSequence(lines: readonly string[]): MermaidDiagram {
     }),
   );
 
-  const topY = 76;
-  const rowStep = 44;
-  const messages: MermaidSequenceMessage[] = rawMsgs.map((m, idx) => ({
-    ...m,
-    y: topY + idx * rowStep,
-  }));
+  let y = 54;
+  const messages: MermaidSequenceMessage[] = rawMsgs.map((m, idx) => {
+    y += wrapped[idx]!.length * LINE_HEIGHT + 20;
+    const placed = { ...m, label: m.label.replace(/\n/gu, " "), y };
+    // An arrow back to the same place hangs below its line.
+    if (m.from === m.to) y += 18;
+    return { ...placed, labelLines: wrapped[idx]! };
+  });
 
   return {
     kind: "sequence",
+    boxWidth,
     participants,
     messages,
     width: Math.max(
       260,
-      padX * 2 + Math.max(0, participants.length - 1) * colSpacing,
+      padX * 2 +
+        Math.max(0, participants.length - 1) * colSpacing +
+        (rawMsgs.some((m) => m.from === m.to) ? longest * CHARACTER_WIDTH : 0),
     ),
-    height: Math.max(140, topY + messages.length * rowStep + 34),
+    height: Math.max(140, y + 40),
   };
 }

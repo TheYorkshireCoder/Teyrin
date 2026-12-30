@@ -118,6 +118,7 @@ import type {
   RoutingPresetV1,
   ScorecardChampionRouteV1,
 } from "./model-routes.js";
+import { isAutoRoute } from "./model-routes.js";
 import type { ModelScorecardBucketV1 } from "./model-scorecard.js";
 import { SeatbeltCodeSandbox } from "./seatbelt-code-sandbox.js";
 import type { FounderProviderId } from "./provider-profiles.js";
@@ -4597,8 +4598,9 @@ export async function* rtStreamOrchestrateChat(
     options?.scheduledReadOnly === true,
   );
   const localOnly =
-    (!chat.routeId || chat.routeId === "auto") &&
-    ctx.state.founderState.loadRoutingPreset() === "local_only";
+    chat.routeId === "auto:local" ||
+    (isAutoRoute(chat.routeId) &&
+      ctx.state.founderState.loadRoutingPreset() === "local_only");
   const configured = localOnly
     ? providers.configured.filter(isLocalRuntimeProvider)
     : providers.configured;
@@ -4610,8 +4612,10 @@ export async function* rtStreamOrchestrateChat(
     throw new TypeError(LOCAL_ONLY_ROUTE_UNAVAILABLE);
   }
   const savedRoutes = ctx.state.founderState.loadOrchestrationRoutes();
-  const routingPreset = ctx.state.founderState.loadRoutingPreset();
-  const pinnedWorker = Boolean(chat.routeId && chat.routeId !== "auto");
+  const routingPreset = localOnly
+    ? "local_only"
+    : ctx.state.founderState.loadRoutingPreset();
+  const pinnedWorker = !isAutoRoute(chat.routeId);
   const cooldowns = rtActiveCooldownKeys(ctx);
   const available = configured.filter(({ id }) => !cooldowns.has(id));
   const candidateProviders =
@@ -4641,7 +4645,7 @@ export async function* rtStreamOrchestrateChat(
     ...(isPrivate
       ? {}
       : { verifiedHistory: ctx.state.modelScorecard?.load().buckets ?? [] }),
-    ...(chat.routeId && chat.routeId !== "auto"
+    ...(chat.routeId && !isAutoRoute(chat.routeId)
       ? {
           requiredWorkerRoute: {
             providerId: chat.routeId,

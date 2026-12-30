@@ -2471,6 +2471,46 @@ test("self-heals when provider emits an unavailable tool name mid-stream and com
   state.close();
 });
 
+test("a model that asks for a tool after they are all withdrawn is asked to answer instead", async () => {
+  const { founderState, state, taskEvents } = createTestStore("tool_withdrawn");
+  const policy = createFixtureChatLoopPolicyV1({
+    configuration: {
+      lookup: { ok: { classification: "internal", content: "OK" } },
+    },
+    localState: state,
+  });
+  let attempt = 0;
+  const runtime = new DesktopChatRuntime({
+    chatLoopPolicy: policy,
+    founderState,
+    now: () => NOW,
+    providerFabric: {
+      async *stream(request) {
+        attempt += 1;
+        if (attempt === 1) {
+          yield startedEvent(request);
+          throw new Error(
+            "Provider emitted a tool call without an offered manifest.",
+          );
+        }
+        for (const ev of finalTextEvents(request, "Here is the answer.")) {
+          yield ev;
+        }
+      },
+    },
+    resolveModelRoute: () => routeFor(),
+    taskEvents,
+  });
+  let visible = "";
+  for await (const ev of runtime.stream(makeInput("tool_withdrawn"))) {
+    if (ev.type === "chat.response_reset") visible = "";
+    if (ev.type === "chat.delta") visible += ev.content;
+  }
+  assert.equal(visible, "Here is the answer.");
+  assert.equal(attempt, 2);
+  state.close();
+});
+
 test("bounds same-route tool-protocol retries when provider keeps failing", async () => {
   const { founderState, state, taskEvents } = createTestStore("tool_proto_cap");
   const policy = createFixtureChatLoopPolicyV1({

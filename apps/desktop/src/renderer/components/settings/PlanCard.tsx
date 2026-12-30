@@ -7,6 +7,7 @@ import {
   useRegionalPreferences,
 } from "../../utils/regional";
 import { Choice } from "../Choice";
+import { PLAN_COVERS, PlanExtrasNotice, STAYS_HERE } from "./PlanExtrasNotice";
 import { PlanUsageRow } from "./PlanUsageRow";
 import { SettingRow } from "./SettingRow";
 
@@ -43,8 +44,10 @@ interface PlanCatalog {
 
 interface PlanBridge {
   readonly activate: (code: string) => Promise<PlanView>;
-  readonly addComputer: () => Promise<{
-    readonly code: string;
+  /** `copied` when the code is on the clipboard, as it opens synced chats. */
+  readonly addComputer: (options?: { readonly mine?: boolean }) => Promise<{
+    readonly code?: string;
+    readonly copied?: boolean;
     readonly expiresAt: number;
   }>;
   readonly billing: () => Promise<unknown>;
@@ -114,18 +117,18 @@ function planBridge(): PlanBridge | undefined {
     ?.subscription;
 }
 
+interface PlanCloudSyncStatus {
+  readonly chatsOnAnotherDevice?: boolean;
+  readonly enabled: boolean;
+  readonly manuallyDisabled?: boolean;
+  readonly planAgreed?: boolean;
+  readonly syncProviderKeys?: boolean;
+}
+
 interface PlanCloudSyncBridge {
   readonly onUpdated?: (listener: () => void) => () => void;
-  readonly setupNew?: () => Promise<{
-    readonly status: {
-      readonly enabled: boolean;
-      readonly recoveryKeyBackupPending?: boolean;
-    };
-  }>;
-  readonly status: () => Promise<{
-    readonly enabled: boolean;
-    readonly recoveryKeyBackupPending?: boolean;
-  }>;
+  readonly setupNew?: () => Promise<{ readonly status: PlanCloudSyncStatus }>;
+  readonly status: () => Promise<PlanCloudSyncStatus>;
 }
 
 function cloudSyncBridge(): PlanCloudSyncBridge | undefined {
@@ -154,6 +157,16 @@ function describe(view: PlanView): string {
   }
 }
 
+function syncDetail(status: PlanCloudSyncStatus | null): string {
+  if (!status) return "Checking…";
+  if (status.enabled) {
+    return `On. Your chats, projects and memories are kept in step and backed up every day.${status.syncProviderKeys ? " Your AI model keys work on all your devices." : ""}`;
+  }
+  return status.manuallyDisabled
+    ? "Off on this computer, because you turned it off."
+    : "Getting your devices in step. This usually takes a few seconds.";
+}
+
 /** Shown only in a build that has a billing service. */
 export function PlanCard({
   autoLoadPlans = false,
@@ -172,6 +185,7 @@ export function PlanCard({
   const [interval, setInterval] = useState<BillingInterval>("monthly");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [noticeIsGood, setNoticeIsGood] = useState(false);
   const [freshSubscribeOffer, setFreshSubscribeOffer] = useState<{
     readonly interval?: BillingInterval;
     readonly plan: PaidPlanId;
@@ -185,10 +199,8 @@ export function PlanCard({
     readonly consentId: string;
     readonly expiresAt: number;
   } | null>(null);
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<{
-    readonly enabled: boolean;
-    readonly recoveryKeyBackupPending?: boolean;
-  } | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] =
+    useState<PlanCloudSyncStatus | null>(null);
 
   const loadCloudSyncStatus = useCallback(() => {
     const cs = cloudSyncBridge();
@@ -278,10 +290,13 @@ export function PlanCard({
     ) => {
       setBusy(true);
       setNotice(null);
+      setNoticeIsGood(false);
       try {
         const result = await work();
-        if (typeof result === "string") setNotice(result || null);
-        else setView(result);
+        if (typeof result === "string") {
+          setNotice(result || null);
+          setNoticeIsGood(true);
+        } else setView(result);
         if (refreshProviders) onPlanChanged?.();
       } catch (error: unknown) {
         setNotice(errorMessage(error, "That didn't work. Try again."));
@@ -316,6 +331,60 @@ export function PlanCard({
     typeof bridge.setFreeModels === "function" &&
     (catalog === null || catalog.freeModelsAvailable === true);
   const showPlans = plansRequested || shouldLoadCatalog || catalog !== null;
+  const isTeam = view.planId === "business";
+  const needsOtherDevice = cloudSyncStatus?.chatsOnAnotherDevice === true;
+  const addComputer = (mine: boolean) =>
+    void run(async () => {
+      const next = await bridge.addComputer({ mine });
+      return next.copied
+        ? "Copied. On your other computer, open Teyrin, then Settings, Plans & Usage, and paste it there."
+        : `Code: ${next.code}`;
+    });
+  const codeRow = (
+    <SettingRow
+      detail={
+        needsOtherDevice
+          ? "Your chats are on another of your devices. On that one, choose Add a computer, then paste the code here. If you no longer have it, choose Turn on in Backup & Data to start again here."
+          : "On the device that has your plan, choose Add a computer, then paste the code here. It brings your chats too, so only use a code from a device of your own."
+      }
+      title={
+        needsOtherDevice ? "Bring your chats here" : "Already have a plan?"
+      }
+    >
+      <input
+        aria-label="Code from your other device"
+        className="amount-input amount-input--code"
+        autoComplete="off"
+        maxLength={400}
+        onChange={(event) => setCode(event.target.value)}
+        placeholder="Paste the code"
+        spellCheck={false}
+        value={code}
+      />
+      <button
+        className="secondary-button"
+        disabled={busy || !code.trim()}
+        onClick={() =>
+          void run(async () => {
+            const pasted = code;
+            setCode("");
+            try {
+              return await bridge.activate(pasted);
+            } catch (error) {
+              // The plan may be on even when the chats could not be linked.
+              setView(await bridge.status());
+              throw error;
+            } finally {
+              loadCloudSyncStatus();
+            }
+          }, true)
+        }
+        type="button"
+      >
+        Use code
+      </button>
+    </SettingRow>
+  );
 
   return (
     <section aria-labelledby="plan-heading" className="state-card">
@@ -363,71 +432,59 @@ export function PlanCard({
       {paid ? (
         <>
           <PlanUsageRow />
-          {onOpenCloudSync && (
-            <SettingRow
-              detail={
-                cloudSyncStatus?.enabled
-                  ? "On — chats, projects, skills, safe memories and region settings sync end-to-end encrypted with automatic daily backups."
-                  : "Turn on end-to-end encrypted multi-device sync, create or restore cloud backups, and manage synced devices."
-              }
-              title="Cloud Sync & Encrypted Backups"
-            >
-              <div className="action-row">
-                {cloudSyncStatus?.enabled &&
-                  cloudSyncStatus.recoveryKeyBackupPending && (
+          {cloudSyncStatus?.planAgreed === false && (
+            <PlanExtrasNotice onAnswered={loadCloudSyncStatus} />
+          )}
+          {cloudSyncStatus && !cloudSyncStatus.enabled && needsOtherDevice
+            ? codeRow
+            : onOpenCloudSync && (
+                <SettingRow
+                  detail={syncDetail(cloudSyncStatus)}
+                  title="On all your devices"
+                >
+                  <div className="action-row">
+                    {cloudSyncStatus && !cloudSyncStatus.enabled && (
+                      <button
+                        className="primary-button"
+                        data-testid="plan-turn-on-cloud-sync"
+                        disabled={busy}
+                        onClick={() => {
+                          const cs = cloudSyncBridge();
+                          if (!cs?.setupNew) {
+                            onOpenCloudSync();
+                            return;
+                          }
+                          setBusy(true);
+                          setNotice(null);
+                          void cs
+                            .setupNew()
+                            .then((result) => setCloudSyncStatus(result.status))
+                            .catch((err: unknown) => {
+                              setNotice(
+                                errorMessage(
+                                  err,
+                                  "Could not turn on Cloud Sync.",
+                                ),
+                              );
+                            })
+                            .finally(() => setBusy(false));
+                        }}
+                        type="button"
+                      >
+                        Turn on
+                      </button>
+                    )}
                     <button
-                      className="primary-button"
-                      data-testid="plan-save-recovery-key"
+                      className="secondary-button"
+                      data-testid="plan-open-cloud-sync"
                       onClick={onOpenCloudSync}
                       type="button"
                     >
-                      Save recovery key
+                      Manage
                     </button>
-                  )}
-                {cloudSyncStatus && !cloudSyncStatus.enabled && (
-                  <button
-                    className="primary-button"
-                    data-testid="plan-turn-on-cloud-sync"
-                    disabled={busy}
-                    onClick={() => {
-                      const cs = cloudSyncBridge();
-                      if (!cs?.setupNew) {
-                        onOpenCloudSync();
-                        return;
-                      }
-                      setBusy(true);
-                      setNotice(null);
-                      void cs
-                        .setupNew()
-                        .then((result) => {
-                          setCloudSyncStatus(result.status);
-                          setNotice(
-                            "Cloud Sync is now on. Save your recovery key in Backup & Data.",
-                          );
-                        })
-                        .catch((err: unknown) => {
-                          setNotice(
-                            errorMessage(err, "Could not turn on Cloud Sync."),
-                          );
-                        })
-                        .finally(() => setBusy(false));
-                    }}
-                    type="button"
-                  >
-                    Turn on Cloud Sync
-                  </button>
-                )}
-                <button
-                  className="secondary-button"
-                  data-testid="plan-open-cloud-sync"
-                  onClick={onOpenCloudSync}
-                  type="button"
-                >
-                  Manage Cloud Sync
-                </button>
-              </div>
-            </SettingRow>
-          )}
+                  </div>
+                </SettingRow>
+              )}
           {catalog?.topUpAvailable &&
             view.planId !== "cloud_sync" &&
             typeof bridge.topUp === "function" && (
@@ -514,22 +571,33 @@ export function PlanCard({
               </SettingRow>
             )}
           <SettingRow
-            detail="Creates a code to enter in Teyrin on the other computer. It works once, for 24 hours."
+            detail={
+              isTeam
+                ? "A code for a colleague adds only the plan. A code for your own computer also brings your chats. Each works once, for 24 hours."
+                : `Copies one code to paste into Teyrin there. It brings your plan${cloudSyncStatus?.enabled ? " and your chats" : ""}. It works once, for 24 hours.`
+            }
             title="Add a computer"
           >
-            <button
-              className="secondary-button"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  const next = await bridge.addComputer();
-                  return `Activation code: ${next.code}`;
-                })
-              }
-              type="button"
-            >
-              Create code
-            </button>
+            <div className="action-row">
+              {isTeam && (
+                <button
+                  className="secondary-button"
+                  disabled={busy}
+                  onClick={() => addComputer(false)}
+                  type="button"
+                >
+                  For a colleague
+                </button>
+              )}
+              <button
+                className="secondary-button"
+                disabled={busy}
+                onClick={() => addComputer(true)}
+                type="button"
+              >
+                {isTeam ? "For me" : "Copy code"}
+              </button>
+            </div>
           </SettingRow>
           <SettingRow
             detail="Frees a place on the plan. It does not cancel the subscription."
@@ -768,6 +836,11 @@ export function PlanCard({
                   );
                 })}
               </div>
+              <p className="plan-covers" data-testid="plan-covers">
+                <strong>Nothing to set up.</strong> Subscribing turns all of
+                this on. {PLAN_COVERS} {STAYS_HERE} You can turn any of it off
+                in Settings.
+              </p>
               <p
                 className="muted"
                 style={{ fontSize: "0.8rem", margin: "0.15rem 0 0.35rem" }}
@@ -775,46 +848,20 @@ export function PlanCard({
                 When your monthly allowance is used, you can keep chatting on
                 the included daily free model (fair-use daily limit), connect
                 your own API keys or local models, or add an optional Extra AI
-                Credit pack. Encrypted sync covers ordinary chats, projects,
-                custom skills, safe personal memories and region settings — not
-                local files, automations or Local-only chats. If a plan ends,
-                online synced data is deleted automatically after 30 days (or
-                immediately from Settings → Backup &amp; Data).
+                Credit pack. If a plan ends, online synced data is deleted
+                automatically after 30 days (or immediately from Settings →
+                Backup &amp; Data).
               </p>
             </>
           )}
-          <SettingRow
-            detail="From Settings → Plans & Usage on a computer that already has the plan."
-            title="Activation code"
-          >
-            <input
-              aria-label="Activation code"
-              className="amount-input amount-input--code"
-              autoComplete="off"
-              maxLength={60}
-              onChange={(event) => setCode(event.target.value)}
-              spellCheck={false}
-              value={code}
-            />
-            <button
-              className="secondary-button"
-              disabled={busy || !code.trim()}
-              onClick={() =>
-                void run(async () => {
-                  const next = await bridge.activate(code);
-                  setCode("");
-                  return next;
-                }, true)
-              }
-              type="button"
-            >
-              Activate
-            </button>
-          </SettingRow>
+          {codeRow}
         </>
       )}
       {notice && (
-        <div className="notice" role="status">
+        <div
+          className={noticeIsGood ? "notice notice--good" : "notice"}
+          role="status"
+        >
           <p style={{ margin: 0 }}>{notice}</p>
           {freshSubscribeOffer && (
             <div style={{ marginTop: "0.5rem" }}>

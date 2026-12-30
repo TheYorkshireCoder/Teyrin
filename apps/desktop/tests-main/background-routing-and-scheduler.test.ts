@@ -269,6 +269,18 @@ test("orderBackgroundRouteCandidates prefers owner quick route, then lowest-pric
     quickOverride.map((entry) => entry.model),
     ["gemini-3.7-flash", "qwen3:latest", "deepseek-v4-flash", "claude-opus-5"],
   );
+  // Background jobs use the plan's free model, not its paid allowance.
+  assert.equal(
+    orderBackgroundRouteCandidates(
+      [
+        { model: "deepseek-v4.1-flash", providerId: "teyrin" },
+        { model: "nemotron-3.5-lightning-free", providerId: "teyrin" },
+      ],
+      [],
+      {},
+    )[0]?.model,
+    "nemotron-3.5-lightning-free",
+  );
 });
 
 test("#completeInBackground picks cheapest eligible route, honours owner quick route, and logs tokens + USD cost to UsageLog", async () => {

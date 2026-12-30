@@ -3,12 +3,13 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import type * as ChatRuntimeModule from "@teyrin/chat-runtime" with {
   "resolution-mode": "import",
@@ -2161,6 +2162,56 @@ function isInsideRoot(rootReal: string, targetPath: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
+/** A plain folder is read whole, so it has its own, larger, file limit. */
+const PLAIN_FOLDER_MAX_FILES = 1_000;
+
+/** Installed packages and caches; Git would normally be told to ignore them. */
+const PLAIN_FOLDER_SKIPPED = new Set([
+  ".cache",
+  ".DS_Store",
+  ".mypy_cache",
+  ".next",
+  ".pytest_cache",
+  ".venv",
+  "__pycache__",
+  "coverage",
+  "node_modules",
+  "venv",
+]);
+
+function isInGitRepository(directory: string): boolean {
+  for (let at = directory; ; at = dirname(at)) {
+    if (existsSync(join(at, ".git"))) return true;
+    if (dirname(at) === at) return false;
+  }
+}
+
+/**
+ * Every file of a folder that does not use Git, written as Git writes new
+ * ones, or undefined when there are more than `maxFiles`. Links are listed but
+ * never followed.
+ */
+function listPlainFolder(
+  root: string,
+  maxFiles: number,
+): readonly string[] | undefined {
+  const found: string[] = [];
+  const waiting = [""];
+  while (waiting.length > 0) {
+    const parent = waiting.pop()!;
+    for (const entry of readdirSync(join(root, parent), {
+      withFileTypes: true,
+    })) {
+      if (PLAIN_FOLDER_SKIPPED.has(entry.name)) continue;
+      const path = parent ? `${parent}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) waiting.push(path);
+      else found.push(`?? ${path}`);
+      if (found.length + waiting.length > maxFiles) return undefined;
+    }
+  }
+  return found.sort();
+}
+
 export type WorkspaceFingerprintUnavailableReasonV1 =
   | "byte_limit_exceeded"
   | "diff_failed"
@@ -2186,16 +2237,16 @@ export type WorkspaceFingerprintInspectionV1 =
     };
 
 /**
- * Inspects a Git workspace and produces a bounded, symlink-safe SHA-256
+ * Inspects a workspace and produces a bounded, symlink-safe SHA-256
  * fingerprint, explicitly distinguishing unavailable proof (limits, Git
- * failures, non-Git directories, symlink escapes, unreadable files) from a
- * valid fingerprint.
+ * failures, symlink escapes, unreadable files) from a valid fingerprint. A
+ * folder that does not use Git is fingerprinted by the files in it.
  */
 export function inspectWorkspaceContentFingerprint(
   workspaceRoot: string,
   options?: WorkspaceFingerprintOptionsV1,
 ): WorkspaceFingerprintInspectionV1 {
-  const maxFiles = options?.maxFiles ?? DEFAULT_FINGERPRINT_MAX_FILES;
+  let maxFiles = options?.maxFiles ?? DEFAULT_FINGERPRINT_MAX_FILES;
   const maxBytes = options?.maxBytes ?? DEFAULT_FINGERPRINT_MAX_BYTES;
   let rootReal: string;
   try {
@@ -2220,23 +2271,49 @@ export function inspectWorkspaceContentFingerprint(
     }
   };
 
-  const statusBuf = runGit([
+  let statusBuf = runGit([
     "status",
     "--porcelain=v1",
     "-z",
     "-uall",
     "--no-renames",
   ]);
+  // Most people's folders do not use Git. Their files are read instead, so a
+  // check that passed there counts just the same.
+  const plainFolder = !statusBuf && !isInGitRepository(rootReal);
+  if (plainFolder) {
+    maxFiles = options?.maxFiles ?? PLAIN_FOLDER_MAX_FILES;
+    let files: readonly string[] | undefined;
+    try {
+      files = listPlainFolder(rootReal, maxFiles);
+    } catch {
+      return {
+        detail: "folder could not be read",
+        reason: "file_unreadable",
+        status: "unavailable",
+      };
+    }
+    if (!files) {
+      return {
+        detail: `folder has more than ${maxFiles} files`,
+        reason: "file_limit_exceeded",
+        status: "unavailable",
+      };
+    }
+    statusBuf = Buffer.from(files.join("\0"), "utf8");
+  }
   if (!statusBuf) {
     return {
-      detail: "Git status failed or workspace is not a Git repository",
+      detail: "Git status failed",
       reason: "git_unavailable",
       status: "unavailable",
     };
   }
 
   let headText = "UNBORN";
-  const headBuf = runGit(["rev-parse", "--verify", "HEAD"]);
+  const headBuf = plainFolder
+    ? undefined
+    : runGit(["rev-parse", "--verify", "HEAD"]);
   if (headBuf) {
     headText = headBuf.toString("utf8").trim();
   }
@@ -2268,8 +2345,12 @@ export function inspectWorkspaceContentFingerprint(
     skipped.length > 0
       ? ["--", ":/", ...skipped.map((path) => `:(top,exclude,literal)${path}`)]
       : [];
-  const stagedDiff = runGit(["diff", "--cached", "--binary", ...pathspec]);
-  const unstagedDiff = runGit(["diff", "--binary", ...pathspec]);
+  const stagedDiff = plainFolder
+    ? Buffer.alloc(0)
+    : runGit(["diff", "--cached", "--binary", ...pathspec]);
+  const unstagedDiff = plainFolder
+    ? Buffer.alloc(0)
+    : runGit(["diff", "--binary", ...pathspec]);
   if (!stagedDiff || !unstagedDiff) {
     return {
       detail: "Git diff failed or exceeded buffer limit",
@@ -2391,7 +2472,7 @@ export function inspectWorkspaceContentFingerprint(
  * Computes a bounded, symlink-safe SHA-256 fingerprint of a Git workspace's
  * effective verification inputs (HEAD, staged diff, unstaged diff, dirty/untracked
  * file bytes, executable mode bits, and safe symlink identity). Returns
- * `undefined` when non-Git, oversized, unreadable, or containing an unsafe
+ * `undefined` when oversized, unreadable, or containing an unsafe
  * symlink escape so callers fail closed to re-verification.
  */
 export function computeWorkspaceContentFingerprint(

@@ -497,6 +497,16 @@ export async function codeParsedDiff(
   return rtCodeWorkspaces(ctx).parsedDiff(codeId(id));
 }
 
+/** The folder on this computer behind a workspace, for showing its pages. */
+export function codeFolderOnThisComputer(
+  ctx: FounderRuntimeContext,
+  id: unknown,
+): string {
+  const root = rtCodeWorkspaces(ctx).hostReadableRoot(codeId(id));
+  if (!root) throw new TypeError("That folder is not on this computer.");
+  return root;
+}
+
 export async function codeRevertFile(
   ctx: FounderRuntimeContext,
   id: unknown,

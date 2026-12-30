@@ -969,3 +969,44 @@ test("Phase 3 PDF blocks and first-class XML create/read/edit in DocumentAuthori
     /id="INV-1"/u,
   );
 });
+
+test("pictures come from the ChatGPT plan first, then a key, and with neither the owner is told where to connect one", async () => {
+  const fakePng = new Uint8Array(makeFakePng(64, 64));
+  let keyCalls = 0;
+  const make = (options: {
+    readonly key?: string;
+    readonly plan?: () => Promise<Uint8Array>;
+  }) =>
+    buildMediaTools({
+      ...(options.plan ? { createPlanPicture: options.plan } : {}),
+      fetchImplementation: async () => {
+        keyCalls += 1;
+        return new Response(
+          JSON.stringify({
+            data: [{ b64_json: Buffer.from(fakePng).toString("base64") }],
+          }),
+          { headers: { "content-type": "application/json" }, status: 200 },
+        );
+      },
+      getOpenAiApiKey: () => options.key,
+      saveImageArtifact: async (img) => ({
+        artifactId: "artifact_plan_picture",
+        fileName: img.fileName,
+      }),
+    })[0]!.execute({ prompt: "A sleeping cat" }, undefined);
+  const limit = async (): Promise<Uint8Array> => {
+    throw new Error("ChatGPT did not make the picture: usage limit.");
+  };
+
+  assert.equal(
+    (await make({ key: "k", plan: async () => fakePng })).status,
+    "success",
+  );
+  assert.equal(keyCalls, 0, "a plan already paid for costs nothing more");
+  assert.equal((await make({ key: "k", plan: limit })).status, "success");
+  assert.equal(keyCalls, 1);
+  const failed = await make({ plan: limit });
+  assert.equal(failed.status, "error");
+  assert.match(failed.content, /usage limit/u);
+  assert.match((await make({})).content, /Settings → Models & Keys/u);
+});

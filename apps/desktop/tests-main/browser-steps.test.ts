@@ -22,7 +22,10 @@ import {
   type CdpTabV1,
   createCdpBrowserDriver,
 } from "../src/main/browser-cdp-driver.js";
-import { buildBrowserTools } from "../src/main/browser-tools.js";
+import {
+  classifyPageContent,
+  buildBrowserTools,
+} from "../src/main/browser-tools.js";
 import {
   guardPrivateDetails,
   type PrivateDetailV1,
@@ -39,6 +42,14 @@ const HOME = `<!doctype html><title>Home</title>
   <label>Town <select name="town"><option>Leeds</option><option>York</option></select></label>
   <label>Notes <textarea name="notes"></textarea></label>
   <button type="submit">Save details</button>
+</form>
+<form id="visit" action="/saved" method="post">
+  <label>Pet <input name="pet"></label>
+  <label><input type="checkbox" name="first" value="yes"> First visit</label>
+  <label><input type="checkbox" name="news" value="yes" checked> Send me news</label>
+  <label><input type="radio" name="size" value="s"> Small</label>
+  <label><input type="radio" name="size" value="l"> Large</label>
+  <button type="submit">Book visit</button>
 </form>
 <form id="find" action="/found"><input type="search" name="q" aria-label="Find"></form>
 <button id="load" type="button">Load prices</button><p id="prices"></p>
@@ -75,6 +86,14 @@ const NESTED = `<!doctype html><title>Nested</title>
   root.firstChild.onclick = () => (document.getElementById("pressed").textContent = "Shadow pressed");
   document.getElementById("ask").onclick = () => (document.getElementById("answer").textContent = "Answered " + confirm("Sure?"));
   document.getElementById("date").onchange = (event) => (document.getElementById("chosen").textContent = "Date " + event.target.value);
+</script>`;
+
+const COVERED = `<!doctype html><title>Covered</title>
+<input id="search" aria-label="Search"><button id="go" type="button">Go</button><p id="done"></p>
+<div id="banner" style="position:fixed;inset:0;background:#fff">Please donate</div>
+<script>
+  document.getElementById("go").onclick = () => (document.getElementById("done").textContent = "Searched " + document.getElementById("search").value);
+  document.getElementById("banner").onclick = () => (document.getElementById("done").textContent = "Banner pressed");
 </script>`;
 
 /** A plain Chromium driven over the protocol, as the pane in Teyrin is. */
@@ -237,7 +256,8 @@ async function withSite(
       html(response, `<title>Found</title><p>Results ${request.url}</p>`);
     } else if (request.url === "/second") {
       html(response, "<title>Second</title><p>Second page</p>");
-    } else if (request.url === "/nested") html(response, NESTED);
+    } else if (request.url === "/covered") html(response, COVERED);
+    else if (request.url === "/nested") html(response, NESTED);
     else if (request.url === "/inner") html(response, INNER);
     else if (request.url === "/escape") {
       response.writeHead(302, { location: "http://169.254.169.254/latest" });
@@ -262,6 +282,7 @@ async function withSite(
   const tools = guardPrivateDetails(
     buildBrowserTools({
       downloadDirectory: dir,
+      readDownload: (path) => readFile(path, "utf8"),
       gate,
       manager,
       maxResultBytes: 16_000,
@@ -401,6 +422,88 @@ for (const [name, driver] of Object.entries(DRIVERS)) {
     );
   });
 
+  test(`a page says what each box holds, but only words the model typed (${name})`, async (context) => {
+    await withSite(
+      driver,
+      async ({ origin, tool }) => {
+        const opened = await tool("browser.open", { url: `${origin}/` });
+        // Not name="name" dressed up as what is in the box.
+        assert.match(opened.content, /<input label="Name" empty> selector=/u);
+        // Nor the choices in a dropdown's own label.
+        assert.match(opened.content, /<select label="Town" options=/u);
+        const typed = await tool("browser.type", {
+          selector: 'input[name="name"]',
+          text: "Biscuit",
+        });
+        assert.match(
+          typed.content,
+          /<input label="Name" contains="Biscuit"> selector=/u,
+        );
+      },
+      (reason) => context.skip(reason),
+    );
+  });
+
+  test(`a form's tick boxes can be set, and ones left out are named (${name})`, async (context) => {
+    await withSite(
+      driver,
+      async ({ origin, requests, tool }) => {
+        await tool("browser.open", { url: `${origin}/` });
+        const partial = await tool("browser.fill_form", {
+          fields: [
+            { selector: 'input[name="pet"]', text: "Biscuit" },
+            { selector: 'input[value="l"]', text: "Large" },
+          ],
+          submit_selector: "#visit",
+          summary: "Book a visit",
+        });
+        assert.equal(partial.status, "success", partial.content);
+        // The owner sees what was missed before saying yes; the model after.
+        const left = requests[0]!.fields.find(
+          ({ label }) => label === "Left as they are",
+        );
+        assert.equal(left?.value, "First visit (not ticked)");
+        assert.match(
+          partial.content,
+          /Left as they were: First visit \(not ticked\)/u,
+        );
+        assert.match(partial.content, /size=l/u);
+        assert.doesNotMatch(partial.content, /first=yes/u);
+
+        await tool("browser.open", { url: `${origin}/` });
+        const full = await tool("browser.fill_form", {
+          fields: [
+            { selector: 'input[name="pet"]', text: "Biscuit" },
+            { selector: 'input[name="first"]', text: "yes" },
+            { selector: 'input[name="news"]', text: "no" },
+            { selector: 'input[value="s"]', text: "yes" },
+          ],
+          submit_selector: "#visit",
+          summary: "Book a visit",
+        });
+        assert.equal(full.status, "success", full.content);
+        assert.match(full.content, /first=yes/u);
+        assert.doesNotMatch(full.content, /news=yes/u);
+        assert.match(
+          JSON.stringify(requests[1]!.fields),
+          /First visit","value":"Ticked"/u,
+        );
+        assert.match(
+          JSON.stringify(requests[1]!.fields),
+          /Send me news","value":"Not ticked"/u,
+        );
+
+        await tool("browser.open", { url: `${origin}/` });
+        const unclear = await tool("browser.fill_form", {
+          fields: [{ selector: 'input[name="first"]', text: "perhaps" }],
+        });
+        assert.equal(unclear.status, "error");
+        assert.match(unclear.content, /tick box: use yes or no/u);
+      },
+      (reason) => context.skip(reason),
+    );
+  });
+
   test(`a private detail reaches the form but never the model (${name})`, async (context) => {
     await withSite(
       driver,
@@ -441,7 +544,8 @@ for (const [name, driver] of Object.entries(DRIVERS)) {
           text: "{{private:passport_number}}",
         });
         assert.equal(typed.status, "success", typed.content);
-        assert.doesNotMatch(typed.content, /9482/u);
+        assert.doesNotMatch(typed.content, /9482|94-82/u);
+        assert.match(typed.content, /<input label="Name" filled in>/u);
         assert.equal(requests.length, 2);
         assert.equal(requests[1]!.safetyFloor, "unverified");
 
@@ -501,7 +605,16 @@ for (const [name, driver] of Object.entries(DRIVERS)) {
           await readFile(join(dir, "report.csv"), "utf8"),
           "a,b\n1,2\n",
         );
-        await tool("browser.download", { selector: "#file" });
+        // Saved is not the same as read: the model asks for that, and so does
+        // the approval card.
+        assert.doesNotMatch(report.content, /1,2/u);
+        assert.doesNotMatch(JSON.stringify(requests[1]), /Read it/u);
+        const read = await tool("browser.download", {
+          read: true,
+          selector: "#file",
+        });
+        assert.match(read.content, /What the file says:[^]*a,b\n1,2/u);
+        assert.match(JSON.stringify(requests[2]!.fields), /Read it/u);
         assert.equal(
           await readFile(join(dir, "report (1).csv"), "utf8"),
           "a,b\n1,2\n",
@@ -545,6 +658,20 @@ for (const [name, driver] of Object.entries(DRIVERS)) {
   });
 }
 
+test("a box and a button behind a banner still work, and the banner is not pressed", async (context) => {
+  await withSite(
+    DRIVERS["the pane's driver"],
+    async ({ origin, tool }) => {
+      await tool("browser.open", { url: `${origin}/covered` });
+      await tool("browser.type", { selector: "#search", text: "walls" });
+      const went = await tool("browser.click", { selector: "#go" });
+      assert.match(went.content, /Searched walls/u);
+      assert.doesNotMatch(went.content, /Banner pressed/u);
+    },
+    (reason) => context.skip(reason),
+  );
+});
+
 test("keys that reach the clipboard or the browser itself are refused", () => {
   for (const key of ["Enter", "Shift+Tab", "Control+K", "a", "ArrowDown"]) {
     assert.equal(assertBrowserKey(key), key);
@@ -565,4 +692,14 @@ test("a suggested file name cannot leave the folder or overwrite", () => {
     ),
     join("/tmp/d", "a (1).pdf"),
   );
+});
+
+test("a long public page is not treated as private, but one in the owner's own browser is", () => {
+  const long = Array.from(
+    { length: 400 },
+    (_, line) => `Line ${line} of an ordinary encyclopaedia page.`,
+  ).join("\n");
+  assert.equal(classifyPageContent(long, false, false), "internal");
+  assert.equal(classifyPageContent(long, false, true), "confidential");
+  assert.equal(classifyPageContent("Hello", true, false), "confidential");
 });
