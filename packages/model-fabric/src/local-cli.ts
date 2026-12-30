@@ -202,6 +202,12 @@ export interface DetectLocalClisOptions {
 }
 
 export interface LocalCliAdapterOptions {
+  /**
+   * Decides, for one request, whether the signed-in account may use its own
+   * web search. Only Claude and Codex support it. Left out, or false, the
+   * request can only search through Teyrin's own `web.search` tool.
+   */
+  readonly allowNativeWebSearch?: (request: ModelRequest) => boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly fileExists?: (filePath: string) => boolean;
   readonly platform?: NodeJS.Platform;
@@ -221,6 +227,42 @@ interface LocalCliSpec {
   readonly id: LocalCliProviderId;
   readonly installHint: string;
   readonly loginHint: string;
+}
+
+/** Signed-in accounts whose CLI can search the web on the provider's side. */
+const NATIVE_WEB_SEARCH_PROVIDERS: ReadonlySet<LocalCliProviderId> = new Set([
+  "claude-cli",
+  "codex-cli",
+]);
+/**
+ * Tools whose results are already public. Any other tool result (mail, files,
+ * memory, code) may be private, so a search written by the provider's own
+ * tool, which Teyrin cannot check first, is not allowed after one.
+ */
+const PUBLIC_RESULT_TOOLS: ReadonlySet<string> = new Set([
+  "weather.forecast",
+  "web.fetch",
+  "web.search",
+]);
+
+/**
+ * Whether a request's own shape permits the provider's web search: Teyrin has
+ * already allowed searching (it offers `web.search`), and nothing private has
+ * been read or attached. The caller still applies its own privacy checks.
+ */
+export function requestPermitsNativeWebSearch(request: ModelRequest): boolean {
+  if (request.toolChoice === "none" || typeof request.toolChoice === "object") {
+    return false;
+  }
+  if (!request.tools?.some((tool) => tool.name === "web.search")) return false;
+  return request.messages.every((message) =>
+    message.content.every(
+      (block) =>
+        block.type === "text" ||
+        block.type === "tool_call" ||
+        (block.type === "tool_result" && PUBLIC_RESULT_TOOLS.has(block.name)),
+    ),
+  );
 }
 
 const DEFAULT_CLI_TIMEOUT_MS = 360_000;
@@ -1755,9 +1797,80 @@ function serializeMessageText(
   return { hasToolResult, text: parts.join("\n").trim() };
 }
 
+const PLAIN_PROPERTY_NAME = /^[A-Za-z_$][\w$]*$/u;
+
+function schemaRange(
+  schema: Record<string, unknown>,
+  lowKey: string,
+  highKey: string,
+): string {
+  const low = schema[lowKey];
+  const high = schema[highKey];
+  if (typeof high === "number") {
+    return typeof low === "number" ? `${low}..${high}` : `max ${high}`;
+  }
+  return typeof low === "number" ? `min ${low}` : "";
+}
+
+/**
+ * Writes a tool's JSON Schema as a short type signature. It says the same to a
+ * model in a third of the text; the host still checks every call against the
+ * full schema. Text length limits are left out because calls rarely reach them.
+ */
+export function describeToolSchema(schema: unknown, depth = 0): string {
+  if (!isPlainRecord(schema) || depth > 12) return "any";
+  const note =
+    typeof schema["description"] === "string"
+      ? ` /* ${schema["description"].replace(/\s+/gu, " ").replaceAll("*/", "* /").trim()} */`
+      : "";
+  if (Array.isArray(schema["enum"])) {
+    return `${schema["enum"].map((value) => JSON.stringify(value)).join("|")}${note}`;
+  }
+  if ("const" in schema) return `${JSON.stringify(schema["const"])}${note}`;
+  for (const key of ["anyOf", "oneOf"]) {
+    const options = schema[key];
+    if (Array.isArray(options)) {
+      return `(${options.map((option) => describeToolSchema(option, depth + 1)).join(" | ")})${note}`;
+    }
+  }
+  const type = schema["type"];
+  if (type === "array") {
+    const range = schemaRange(schema, "minItems", "maxItems");
+    return `[${describeToolSchema(schema["items"], depth + 1)}]${range ? `(${range} items)` : ""}${note}`;
+  }
+  if (type === "object" || isPlainRecord(schema["properties"])) {
+    const properties = isPlainRecord(schema["properties"])
+      ? schema["properties"]
+      : {};
+    const required = new Set(
+      Array.isArray(schema["required"]) ? schema["required"] : [],
+    );
+    const fields = Object.entries(properties).map(
+      ([name, value]) =>
+        `${PLAIN_PROPERTY_NAME.test(name) ? name : JSON.stringify(name)}${required.has(name) ? "" : "?"}: ${describeToolSchema(value, depth + 1)}`,
+    );
+    if (schema["additionalProperties"] !== false && fields.length === 0) {
+      return `object${note}`;
+    }
+    return `{${fields.join(", ")}}${note}`;
+  }
+  if (type === "number" || type === "integer") {
+    const range = schemaRange(schema, "minimum", "maximum");
+    return `${type}${range ? `(${range})` : ""}${note}`;
+  }
+  if (type === "string") {
+    const pattern =
+      typeof schema["pattern"] === "string" ? `(/${schema["pattern"]}/)` : "";
+    return `string${pattern}${note}`;
+  }
+  if (Array.isArray(type)) return `${type.join("|")}${note}`;
+  return typeof type === "string" ? `${type}${note}` : `any${note}`;
+}
+
 function formatToolProtocolSection(
   request: ModelRequest,
   tags: ToolCallTags,
+  nativeWebSearch = false,
 ): string | undefined {
   if (
     !request.tools ||
@@ -1770,8 +1883,11 @@ function formatToolProtocolSection(
   const lines: string[] = [
     "Teyrin Tool Calling Protocol:",
     "You have access to Teyrin's host-managed tools listed below via this text tag protocol (even if your CLI's own built-in tools are disabled): when you emit a tool-call tag block as plain text, Teyrin's host intercepts it, executes the tool against the user's real workspace, and returns the result on the next turn.",
-    "- NEVER invoke your CLI's own built-in shell, exec, tool_search, file, browser, or web tools (they run in an empty scratch directory and cannot see the workspace), and NEVER claim a listed Teyrin tool is missing from your CLI session — simply emit the tag block directly as plain text.",
-    "- Whenever external, current, or workspace information is needed (such as live weather, news, prices, web search, web pages, files, email, calendar, code, documents, or connected services), DO NOT guess and DO NOT say you lack tools or internet access — invoke the appropriate Teyrin tool.",
+    nativeWebSearch
+      ? "- Your own built-in web search is ON for this turn. For current or public facts (opening hours, prices, news, releases, sports, anything that may have changed), use it first, straight away and without announcing it. One or two searches are usually enough; answer as soon as you can. Name each page you relied on with an ordinary Markdown link, [site name](https://full.address), next to the fact it supports: any other citation mark is invisible to the person. Do not add a separate list of sources as well. Judge whether a page is current for the date asked about, and prefer the official site. Never put private details, personal names or file contents in a search. For a weather forecast, prefer `weather.forecast` when it is listed. Use Teyrin's `web.search` only if your own search is unavailable or finds nothing useful."
+      : "",
+    `- NEVER invoke your CLI's own built-in shell, exec, tool_search, file, ${nativeWebSearch ? "or browser" : "browser, or web"} tools (they run in an empty scratch directory and cannot see the workspace), and NEVER claim a listed Teyrin tool is missing from your CLI session — simply emit the tag block directly as plain text.`,
+    "- Whenever external, current, or workspace information is needed (such as live weather, news, prices, web search, web pages, files, email, calendar, code, documents, or connected services), DO NOT guess and DO NOT say you lack tools or internet access — invoke the appropriate tool.",
     `- To call one or more tools, output ONLY ${tags.openTag} blocks in this exact format and NOTHING else outside the blocks:`,
     tags.openTag,
     '{"name":"web.search","arguments":{"query":"Leeds weather today"}}',
@@ -1779,7 +1895,7 @@ function formatToolProtocolSection(
     '- Each block must contain a single valid JSON object with "name" (exact tool name from the list below) and "arguments" (a JSON object matching that tool\'s parameters).',
     `- When you have enough information to answer the user (or no tool is needed), reply directly in normal Markdown without any ${tags.openTag} tags.`,
     `- ${UNTRUSTED_TOOL_RESULT_RULE}`,
-  ];
+  ].filter((line) => line.length > 0);
 
   const hasCodingTools = request.tools.some((tool) =>
     tool.name.startsWith("code."),
@@ -1820,10 +1936,16 @@ function formatToolProtocolSection(
     lines.push("- Invoke at most ONE tool in this turn.");
   }
 
-  lines.push("", "Available Teyrin tools:");
+  lines.push(
+    "",
+    'Available Teyrin tools (parameters are written as types; "?" marks an optional one; send plain JSON and no other keys):',
+  );
   for (const tool of request.tools) {
-    const compactDescription = tool.description.replace(/\s+/gu, " ").trim();
-    const compactSchema = JSON.stringify(tool.inputSchema);
+    const compactDescription =
+      nativeWebSearch && tool.name === "web.search"
+        ? "Backup web search. Use only if your own built-in web search is unavailable or finds nothing useful."
+        : tool.description.replace(/\s+/gu, " ").trim();
+    const compactSchema = describeToolSchema(tool.inputSchema);
     lines.push(
       `- ${tool.name}: ${compactDescription} | parameters: ${compactSchema}`,
     );
@@ -1854,6 +1976,7 @@ export function formatModelRequestAsCliPrompt(
   request: ModelRequest,
   options?: {
     readonly imagePlan?: CliPromptImagePlanV1;
+    readonly nativeWebSearch?: boolean;
     readonly toolCallNonce?: string;
   },
 ): string {
@@ -1881,7 +2004,11 @@ export function formatModelRequestAsCliPrompt(
     }
   }
 
-  const toolProtocol = formatToolProtocolSection(request, tags);
+  const toolProtocol = formatToolProtocolSection(
+    request,
+    tags,
+    options?.nativeWebSearch === true,
+  );
   if (toolProtocol) {
     systemSections.push(toolProtocol);
   } else if (sawToolResult) {
@@ -1911,7 +2038,9 @@ export function formatModelRequestAsCliPrompt(
     const sampleTool = request.tools?.[0]?.name ?? "web.search";
     sections.push(
       [
-        "[Teyrin host bridge active: your CLI has no native tools, so ALL listed Teyrin tools run through this text bridge. When you need to inspect files, code, git, or external data, reply with ONLY blocks in this exact format:",
+        options?.nativeWebSearch === true
+          ? "[Teyrin host bridge active: use your own web search for public facts; every listed Teyrin tool runs through this text bridge. To use a Teyrin tool, reply with ONLY blocks in this exact format:"
+          : "[Teyrin host bridge active: your CLI has no native tools, so ALL listed Teyrin tools run through this text bridge. When you need to inspect files, code, git, or external data, reply with ONLY blocks in this exact format:",
         tags.openTag,
         `{"name":"${sampleTool}","arguments":{}}`,
         tags.closeTag,
@@ -2157,6 +2286,7 @@ function buildStaticCliArgs(
   model: string,
   options?: {
     readonly imagePaths?: readonly string[];
+    readonly nativeWebSearch?: boolean;
     readonly persistSession?: boolean;
     readonly reasoningEffort?: ModelRequest["reasoningEffort"];
     readonly resumeSessionId?: string;
@@ -2194,8 +2324,12 @@ function buildStaticCliArgs(
       "--verbose",
       "--include-partial-messages",
       ...(options?.streamJsonInput ? ["--input-format", "stream-json"] : []),
-      "--tools",
-      "",
+      // `WebSearch` runs on the provider's side. `WebFetch` stays off because
+      // it opens addresses from this computer; Teyrin's guarded `web.fetch`
+      // does that job.
+      ...(options?.nativeWebSearch
+        ? ["--tools", "WebSearch", "--allowedTools", "WebSearch"]
+        : ["--tools", ""]),
       "--setting-sources",
       "",
       "--strict-mcp-config",
@@ -2232,7 +2366,7 @@ function buildStaticCliArgs(
       "-c",
       "mcp_servers={}",
       "-c",
-      "web_search=disabled",
+      options?.nativeWebSearch ? "web_search=live" : "web_search=disabled",
       "--ephemeral",
       "--color",
       "never",
@@ -2286,10 +2420,17 @@ interface ParsedCliUsage {
 interface CliStreamState {
   codexWebSearchQueries?: string[];
   completedCodexItemIds?: Set<string>;
+  /** Text already emitted for the current streamed Claude assistant message. */
+  currentClaudeMessageText?: string;
   emittedText: string;
   emittedThinking: string;
   errorMessage?: string;
+  /** A finished Codex message held until it is known not to be a preamble. */
+  heldCodexMessage?: string;
   interceptCodexWebSearch?: boolean;
+  nativeWebSearch?: boolean;
+  /** A new assistant message began after text: start it as a new paragraph. */
+  needsParagraphBreak?: boolean;
   sawExplicitResultSuccess?: boolean;
   sessionId?: string;
   usage: ParsedCliUsage;
@@ -2401,7 +2542,7 @@ export function classifyCliErrorMessage(rawMessage: string): string {
     return "Provider authentication required.";
   }
   if (
-    /rate.?limit|\b429\b|too many requests|quota exceeded|usage.?limit|hit your limit|weekly limit|daily limit|limit reached|out of (?:usage )?credits/iu.test(
+    /rate.?limit|\b429\b|too many requests|quota exceeded|usage.?limit|hit your limit|weekly limit|daily limit|limit reached|out of (?:usage )?credits|credits? balance is too low|insufficient (?:credits|balance|quota)|resource.?exhausted/iu.test(
       rawMessage,
     )
   ) {
@@ -2473,7 +2614,10 @@ function parseClaudeLine(
         typeof delta["text"] === "string" &&
         delta["text"].length > 0
       ) {
-        return { textDelta: delta["text"] };
+        state.currentClaudeMessageText = `${state.currentClaudeMessageText ?? ""}${delta["text"]}`;
+        const separator = state.needsParagraphBreak ? "\n\n" : "";
+        state.needsParagraphBreak = false;
+        return { textDelta: `${separator}${delta["text"]}` };
       }
       if (
         delta["type"] === "thinking_delta" &&
@@ -2484,6 +2628,10 @@ function parseClaudeLine(
       }
     }
     if (ev["type"] === "message_start" && isPlainRecord(ev["message"])) {
+      state.currentClaudeMessageText = "";
+      if (state.nativeWebSearch && state.emittedText.trim().length > 0) {
+        state.needsParagraphBreak = true;
+      }
       mergeUsageFromObject(state.usage, ev["message"]["usage"]);
     } else if (ev["type"] === "message_delta") {
       mergeUsageFromObject(state.usage, ev["usage"]);
@@ -2518,14 +2666,51 @@ function parseClaudeLine(
         if (block["type"] === "text" && typeof block["text"] === "string") {
           fullText += block["text"];
         } else if (
+          state.nativeWebSearch &&
+          block["type"] === "tool_use" &&
+          block["name"] === "WebSearch" &&
+          isPlainRecord(block["input"]) &&
+          typeof block["input"]["query"] === "string"
+        ) {
+          fullThinking += searchActivityText(block["input"]["query"]);
+        } else if (
           block["type"] === "thinking" &&
           typeof block["thinking"] === "string"
         ) {
           fullThinking += block["thinking"];
         }
       }
-      const textDelta = unseenSuffix(fullText, state.emittedText);
-      const thinkingDelta = unseenSuffix(fullThinking, state.emittedThinking);
+      const isDistinctNonStreamedMessage =
+        state.nativeWebSearch &&
+        state.currentClaudeMessageText === undefined &&
+        fullText.length > 0 &&
+        state.emittedText.length > 0 &&
+        !state.emittedText.endsWith(fullText) &&
+        !fullText.startsWith(state.emittedText);
+      const seenInCurrent =
+        state.currentClaudeMessageText !== undefined
+          ? state.currentClaudeMessageText
+          : state.emittedText;
+      const rawDelta = isDistinctNonStreamedMessage
+        ? fullText
+        : unseenSuffix(fullText, seenInCurrent);
+      let textDelta = "";
+      if (rawDelta) {
+        const separator =
+          state.needsParagraphBreak || isDistinctNonStreamedMessage
+            ? "\n\n"
+            : "";
+        state.needsParagraphBreak = false;
+        if (state.currentClaudeMessageText !== undefined) {
+          state.currentClaudeMessageText = `${state.currentClaudeMessageText}${rawDelta}`;
+        }
+        textDelta = `${separator}${rawDelta}`;
+      }
+      const thinkingDelta =
+        unseenSuffix(fullThinking, state.emittedThinking) ||
+        (state.nativeWebSearch && !state.emittedThinking.includes(fullThinking)
+          ? fullThinking
+          : "");
       return {
         ...(textDelta ? { textDelta } : {}),
         ...(thinkingDelta ? { thinkingDelta } : {}),
@@ -2558,7 +2743,27 @@ function parseClaudeLine(
   return {};
 }
 
+/** Codex's private citation marks, which mean nothing outside its own app. */
+const CODEX_CITATION_MARK = /[ \t]*\uE200[^\uE201]*\uE201/gu;
+
+function searchActivityText(query: string): string {
+  return `Searching the web: ${query.replace(/\s+/gu, " ").trim().slice(0, 200)}\n`;
+}
+
+/** Releases a held Codex message as answer text. */
+function releaseHeldCodexMessage(state: CliStreamState): ParsedCliLine {
+  const held = state.heldCodexMessage;
+  if (held === undefined) return {};
+  delete state.heldCodexMessage;
+  const separator = state.emittedText.trim().length > 0 ? "\n\n" : "";
+  return { textDelta: `${separator}${held}` };
+}
+
 function extractCodexItemText(item: Record<string, unknown>): string {
+  return rawCodexItemText(item).replace(CODEX_CITATION_MARK, "");
+}
+
+function rawCodexItemText(item: Record<string, unknown>): string {
   if (typeof item["text"] === "string") return item["text"];
   if (Array.isArray(item["content"])) {
     let combined = "";
@@ -2607,6 +2812,15 @@ function parseCodexLine(
     const itemType = item["type"];
     if (itemType === "web_search" || itemType === "web_search_call") {
       const query = extractCodexWebSearchQuery(item);
+      if (state.nativeWebSearch) {
+        // Anything said before a search ("I'll check…") is not the answer.
+        const preamble = state.heldCodexMessage;
+        delete state.heldCodexMessage;
+        const activity =
+          type === "item.completed" && query ? searchActivityText(query) : "";
+        const thinkingDelta = `${preamble ? `${preamble}\n` : ""}${activity}`;
+        return thinkingDelta ? { thinkingDelta } : {};
+      }
       if (query) {
         state.codexWebSearchQueries ??= [];
         if (!state.codexWebSearchQueries.includes(query)) {
@@ -2675,6 +2889,11 @@ function parseCodexLine(
         if (state.completedCodexItemIds.has(itemId)) return {};
         state.completedCodexItemIds.add(itemId);
       }
+      if (state.nativeWebSearch && !state.emittedText.endsWith(fullText)) {
+        const released = releaseHeldCodexMessage(state);
+        state.heldCodexMessage = fullText;
+        return released;
+      }
       const suffix = unseenSuffix(fullText, state.emittedText);
       if (suffix) return { textDelta: suffix };
       if (
@@ -2692,7 +2911,7 @@ function parseCodexLine(
   if (type === "turn.completed") {
     mergeUsageFromObject(state.usage, payload["usage"]);
     state.sawExplicitResultSuccess = true;
-    return {};
+    return releaseHeldCodexMessage(state);
   }
 
   if (type === "turn.failed" || type === "error") {
@@ -3502,8 +3721,15 @@ export function createLocalCliAdapter(
           (providerId === "claude-cli" || providerId === "antigravity-cli") &&
           toolsEnabled &&
           request.requirements.zeroRetention !== true;
+        const nativeWebSearch =
+          toolsEnabled &&
+          NATIVE_WEB_SEARCH_PROVIDERS.has(providerId) &&
+          requestPermitsNativeWebSearch(request) &&
+          options.allowNativeWebSearch?.(request) === true;
+        // A resumed session keeps its first instructions, so one that was told
+        // it can search is never reused for a turn where it cannot.
         const sessionCacheKey = persistSession
-          ? computeClaudeSessionCacheKey(providerId, request)
+          ? `${computeClaudeSessionCacheKey(providerId, request)}${nativeWebSearch ? ":web" : ""}`
           : undefined;
         const resumableSession = sessionCacheKey
           ? lookupResumableClaudeSession(
@@ -3550,6 +3776,7 @@ export function createLocalCliAdapter(
             ? writeCliPromptImages(imageDirectory, imagePlan?.images ?? [])
             : [];
           const cliArgs = buildStaticCliArgs(providerId, request.model, {
+            nativeWebSearch,
             persistSession,
             ...(request.reasoningEffort !== undefined
               ? { reasoningEffort: request.reasoningEffort }
@@ -3579,6 +3806,7 @@ export function createLocalCliAdapter(
               )
             : formatModelRequestAsCliPrompt(request, {
                 ...(attachImages ? { imagePlan } : {}),
+                nativeWebSearch,
                 toolCallNonce: turnNonce,
               });
 
@@ -3718,7 +3946,9 @@ export function createLocalCliAdapter(
           const state: CliStreamState = {
             emittedText: "",
             emittedThinking: "",
+            nativeWebSearch,
             interceptCodexWebSearch:
+              !nativeWebSearch &&
               providerId === "codex-cli" &&
               hasWebSearchTool &&
               !hasPriorWebSearchResult,
@@ -3747,7 +3977,7 @@ export function createLocalCliAdapter(
             }
             if (item.kind === "end") {
               exitCode = item.code;
-              break;
+              if (state.heldCodexMessage === undefined) break;
             }
             chunks += 1;
             if (chunks > effectiveLimits.maxChunks) {
@@ -3755,7 +3985,11 @@ export function createLocalCliAdapter(
               throw new Error("Provider stream exceeds approved limits.");
             }
 
-            const parsed = parseCliOutputLine(providerId, item.value, state);
+            // A held message with no closing event still reaches the person.
+            const parsed =
+              item.kind === "end"
+                ? releaseHeldCodexMessage(state)
+                : parseCliOutputLine(providerId, item.value, state);
             if (parsed.error) {
               if (
                 !state.errorMessage ||
@@ -3809,6 +4043,7 @@ export function createLocalCliAdapter(
                 yield deltaEvent;
               }
             }
+            if (item.kind === "end") break;
           }
 
           controller.signal.removeEventListener("abort", abortQueue);

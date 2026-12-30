@@ -68,6 +68,7 @@ import {
   findLocalRepositories,
   mentionsCodebaseWork,
 } from "./local-repo-finder.js";
+import { withLeanDocumentTools } from "./lean-document-tools.js";
 import { loadLocalReviewEvidence } from "./local-review-evidence.js";
 import { buildAutomationTools } from "./automation-tools.js";
 import { SkillsStudioService } from "./skills-studio.js";
@@ -2661,7 +2662,18 @@ export async function assembleChatTurnToolsAndContext(
         recentMessages: recentTurnMessages,
       })
     : baseTools;
-  const profileFilteredTools = (
+  const documentTurn = analyzeConversationTurnIntent({
+    codingSessionActive,
+    prompt: chat.prompt,
+    recentMessages: recentTurnMessages,
+  });
+  // Files, a project or any talk of documents brings the full options.
+  const needsFullDocumentTools =
+    conversationFiles.length > 0 ||
+    Boolean(ctx.state.projectId) ||
+    documentTurn.hasDocumentIntent ||
+    documentTurn.hasFileWriteIntent;
+  const offeredTools = (
     isUnifiedToolLoop
       ? baseTools
       : isActiveCodingWorkspaceTurn &&
@@ -2679,6 +2691,9 @@ export async function assembleChatTurnToolsAndContext(
             recentMessages: recentTurnMessages,
           })
   ) as ChatRuntimeModule.TrustedChatToolV1[];
+  const profileFilteredTools = needsFullDocumentTools
+    ? offeredTools
+    : withLeanDocumentTools(offeredTools);
   const explicitInjectedTools = (
     options?.scheduledReadOnly
       ? (options.tools ?? []).filter((tool) => tool.effectClass === "read")

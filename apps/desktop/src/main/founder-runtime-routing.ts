@@ -3983,6 +3983,7 @@ export async function rtPeekToolProfileRouteHint(
   readonly isLocalModel: boolean;
   readonly isLowerTrustCloud?: boolean;
   readonly modelTier?: ToolProfileModelTierV1;
+  readonly providerId?: string;
 }> {
   const allowedLowerTrustProviders =
     rtLoadMemoryAllowedLowerTrustProviders(ctx);
@@ -4072,6 +4073,7 @@ export async function rtPeekToolProfileRouteHint(
     return {
       isLocalModel,
       isLowerTrustCloud,
+      providerId: providerRouteId,
       ...(chat.modelId
         ? {
             modelTier: inferModelTier({
@@ -4130,6 +4132,7 @@ export async function rtPeekToolProfileRouteHint(
         isLocalModel: top.isLocal === true,
         isLowerTrustCloud,
         modelTier: top.tier ?? inferModelTier(top),
+        providerId: top.providerId,
       };
     }
   } catch {

@@ -1055,7 +1055,7 @@ const LOCAL_PATH_SIGNAL =
  * A confidential run may only send text that is public on its own. Returns
  * why the text is unsafe to send, or undefined when it looks public.
  */
-function outboundSensitivityBlock(text: string): string | undefined {
+export function outboundSensitivityBlock(text: string): string | undefined {
   const classification = classifyUserPrompt(text).classification;
   if (classification === "confidential" || classification === "restricted") {
     return "it contains confidential or restricted wording";

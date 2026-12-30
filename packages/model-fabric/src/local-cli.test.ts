@@ -30,7 +30,9 @@ import {
   type LocalCliChildProcess,
   type LocalCliProviderId,
   type LocalCliSpawnImplementation,
+  requestPermitsNativeWebSearch,
 } from "./index.js";
+import { describeToolSchema } from "./local-cli.js";
 
 class MockChildProcess extends EventEmitter implements LocalCliChildProcess {
   readonly stdin = new PassThrough();
@@ -3081,5 +3083,232 @@ test("antigravity-cli and claude-cli forward --effort flags and antigravity-cli 
       claudeCall.indexOf("--effort") + 2,
     ),
     ["--effort", "high"],
+  );
+});
+
+const nativeSearchTool = {
+  description: "Search the public web.",
+  inputSchema: {
+    additionalProperties: false,
+    properties: { query: { maxLength: 200, type: "string" } },
+    required: ["query"],
+    type: "object" as const,
+  },
+  name: "web.search",
+};
+
+function searchableRequest(
+  model: string,
+  overrides: Partial<ModelRequest> = {},
+): ModelRequest {
+  return {
+    ...makeRequest(model, "Is Tatton Park open tomorrow?"),
+    parallelToolCalls: true,
+    requirements: {
+      dataClassifications: ["internal"],
+      effectiveDataClassification: "internal",
+      jsonSchema: true,
+      minContextTokens: 1,
+      toolCalling: true,
+    },
+    toolChoice: "auto",
+    tools: [nativeSearchTool],
+    ...overrides,
+  };
+}
+
+async function runNativeSearch(
+  providerId: "claude-cli" | "codex-cli",
+  lines: readonly object[],
+  options: {
+    readonly allow?: boolean;
+    readonly request?: Partial<ModelRequest>;
+  } = {},
+) {
+  const model = `${providerId}-default`;
+  let args: readonly string[] = [];
+  const adapter = createLocalCliAdapter({
+    ...(options.allow === undefined
+      ? {}
+      : { allowNativeWebSearch: () => options.allow === true }),
+    platform: "win32",
+    policy: makePolicy(
+      providerId,
+      providerId === "codex-cli" ? "https://chatgpt.com" : "https://claude.ai",
+      [model],
+    ),
+    providerId,
+    resolveCommand: async () => "C:\\bin\\cli.exe",
+    spawnImplementation: (_command, spawned) => {
+      args = [...spawned];
+      const child = new MockChildProcess();
+      child.stdin.on("finish", () => {
+        for (const line of lines)
+          child.stdout.write(`${JSON.stringify(line)}\n`);
+        child.stdout.end();
+        child.emit("close", 0, null);
+      });
+      return child;
+    },
+  });
+  const events: ModelEvent[] = [];
+  for await (const event of adapter.stream(
+    searchableRequest(model, options.request),
+    { apiKey: "" },
+  )) {
+    events.push(event);
+  }
+  const text = events
+    .flatMap((event) =>
+      event.type === "response.delta" && event.delta.type === "text"
+        ? [event.delta.text]
+        : [],
+    )
+    .join("");
+  return { args, events, text };
+}
+
+const codexAnswer = [
+  {
+    item: { id: "m1", text: "I'll check the site.", type: "agent_message" },
+    type: "item.completed",
+  },
+  {
+    item: { id: "s1", query: "Tatton Park opening times", type: "web_search" },
+    type: "item.completed",
+  },
+  {
+    item: {
+      id: "m2",
+      text: "Yes, the parkland is open. \uE200cite\uE202turn0search0\uE201",
+      type: "agent_message",
+    },
+    type: "item.completed",
+  },
+];
+const codexDone = {
+  type: "turn.completed",
+  usage: { input_tokens: 40, output_tokens: 15 },
+};
+
+test("a ChatGPT account searches for itself and only its answer is shown", async () => {
+  const { args, events, text } = await runNativeSearch(
+    "codex-cli",
+    [...codexAnswer, codexDone],
+    { allow: true },
+  );
+  assert.ok(args.includes("web_search=live"));
+  assert.ok(!args.includes("web_search=disabled"));
+  assert.equal(text.trim(), "Yes, the parkland is open.");
+  assert.ok(events.some((event) => event.type === "response.completed"));
+});
+
+test("a ChatGPT answer still arrives when the closing event is missing", async () => {
+  const { text } = await runNativeSearch("codex-cli", codexAnswer, {
+    allow: true,
+  });
+  assert.equal(text.trim(), "Yes, the parkland is open.");
+});
+
+test("a Claude account gets its own web search but never its page fetcher", async () => {
+  const lines = [
+    {
+      message: { content: [{ text: "Open.", type: "text" }] },
+      type: "assistant",
+    },
+    { result: "Open.", subtype: "success", type: "result" },
+  ];
+  const on = await runNativeSearch("claude-cli", lines, { allow: true });
+  assert.equal(on.args[on.args.indexOf("--tools") + 1], "WebSearch");
+  assert.ok(!on.args.some((arg) => arg.includes("WebFetch")));
+  const off = await runNativeSearch("claude-cli", lines);
+  assert.equal(off.args[off.args.indexOf("--tools") + 1], "");
+  assert.ok(!off.args.includes("--allowedTools"));
+});
+
+test("a Claude account keeps both messages around a native WebSearch when stream deltas are absent", async () => {
+  const lines = [
+    {
+      message: {
+        content: [
+          { text: "Let me check.", type: "text" },
+          {
+            input: { query: "Cragside opening times" },
+            name: "WebSearch",
+            type: "tool_use",
+          },
+        ],
+      },
+      type: "assistant",
+    },
+    {
+      message: {
+        content: [{ text: "Yes, Cragside is open.", type: "text" }],
+      },
+      type: "assistant",
+    },
+    { result: "Yes, Cragside is open.", subtype: "success", type: "result" },
+  ];
+  const { text } = await runNativeSearch("claude-cli", lines, { allow: true });
+  assert.equal(text, "Let me check.\n\nYes, Cragside is open.");
+});
+
+test("an account may not search once anything private is in the request", () => {
+  const model = "codex-cli-default";
+  assert.equal(requestPermitsNativeWebSearch(searchableRequest(model)), true);
+  assert.equal(
+    requestPermitsNativeWebSearch(searchableRequest(model, { tools: [] })),
+    false,
+  );
+  assert.equal(
+    requestPermitsNativeWebSearch(
+      searchableRequest(model, { toolChoice: "none" }),
+    ),
+    false,
+  );
+  const withResult = (name: string) => {
+    const base = searchableRequest(model);
+    return {
+      ...base,
+      messages: [
+        ...base.messages,
+        {
+          content: [
+            {
+              content: "result",
+              name,
+              toolCallId: "call_1",
+              type: "tool_result",
+            },
+          ],
+          role: "tool",
+        },
+      ],
+    } as unknown as ModelRequest;
+  };
+  assert.equal(requestPermitsNativeWebSearch(withResult("web.fetch")), true);
+  for (const name of ["gmail.search", "files.read", "memory.search"]) {
+    assert.equal(requestPermitsNativeWebSearch(withResult(name)), false, name);
+  }
+});
+
+test("describeToolSchema keeps names, choices, limits and what is required", () => {
+  assert.equal(
+    describeToolSchema({
+      additionalProperties: false,
+      properties: {
+        count: { maximum: 5, minimum: 1, type: "integer" },
+        kind: { enum: ["docx", "pdf"], type: "string" },
+        rows: {
+          items: { items: { type: "string" }, type: "array" },
+          maxItems: 9,
+          type: "array",
+        },
+        "x-note": { description: "Why  */ it matters", type: "string" },
+      },
+      required: ["kind"],
+      type: "object",
+    }),
+    '{count?: integer(1..5), kind: "docx"|"pdf", rows?: [[string]](max 9 items), "x-note"?: string /* Why * / it matters */}',
   );
 });

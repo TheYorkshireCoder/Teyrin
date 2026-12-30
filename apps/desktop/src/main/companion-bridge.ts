@@ -2386,6 +2386,39 @@ function toCompanionToolStep(step: {
   };
 }
 
+/** Says on the phone why a question has no finished answer. */
+function unfinishedAnswer(
+  view: FounderConversationView,
+): CompanionChatMessageDtoV1 | undefined {
+  const run = view.runs.at(-1);
+  if (run?.status !== "retryable" || view.messages.at(-1)?.role !== "user") {
+    return undefined;
+  }
+  const outcome =
+    run.safeErrorCode === "cancelled"
+      ? "stopped"
+      : run.safeErrorCode === "restart_interrupted"
+        ? "interrupted"
+        : "failed";
+  const note =
+    outcome === "stopped"
+      ? "You stopped this answer."
+      : outcome === "interrupted"
+        ? "Teyrin closed on your computer before this answer finished."
+        : run.errorMessage?.trim() || "This answer couldn't be finished.";
+  return {
+    id: `${view.id}-run-${run.runId}`,
+    role: "assistant",
+    content: [run.partialText.trim(), note].filter(Boolean).join("\n\n"),
+    createdAt: view.updatedAt,
+    outcome,
+    ...(run.route?.displayName ? { modelLabel: run.route.displayName } : {}),
+    ...(run.toolSteps?.length
+      ? { toolSteps: run.toolSteps.map(toCompanionToolStep) }
+      : {}),
+  };
+}
+
 export function toCompanionConversationDetail(
   view: FounderConversationView,
 ): CompanionConversationDetailV1 {
@@ -2491,6 +2524,9 @@ export function toCompanionConversationDetail(
         : {}),
     });
   }
+
+  const unfinished = activeRun ? undefined : unfinishedAnswer(view);
+  if (unfinished) messages.push(unfinished);
 
   return {
     ...(view.archived === true ? { archived: true } : {}),

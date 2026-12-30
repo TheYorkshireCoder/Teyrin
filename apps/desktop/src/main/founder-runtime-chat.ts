@@ -68,6 +68,11 @@ import {
   isCandidateCooledDown,
 } from "./model-routes.js";
 import {
+  accountHasNativeWebSearch,
+  requestTextAllowsNativeWebSearch,
+  turnAllowsNativeWebSearch,
+} from "./native-web-search.js";
+import {
   type ModelScorecardEventInputV1,
   type ModelScorecardOutcomeV1,
   isVerifiedScorecardTaskKind,
@@ -669,6 +674,8 @@ async function* streamTimedChat(
     ? (activeCodeWorkspaceRoot ??
       (chatFolder === undefined ? ctx.state.grantedProjectRoot : undefined))
     : undefined;
+  // Set once this turn's files, classification and web consent are known.
+  let nativeWebSearchTurnAllowed: () => boolean = () => false;
   const localCliAdapters = new Map<string, ModelFabricModule.ProviderAdapter>();
   const getLocalCliAdapter = (
     providerId: ModelFabricModule.LocalCliProviderId,
@@ -677,7 +684,13 @@ async function* streamTimedChat(
     const key = `${providerId}:${policy.endpointProfile.id}:${policy.endpointProfile.permittedModels.join(",")}:${policy.limits.maxPromptTokens}:${policy.limits.maxCompletionTokens}:${policy.limits.timeoutMs}:${policy.dataPolicy.zeroRetentionRequired}`;
     let adapter = localCliAdapters.get(key);
     if (!adapter) {
-      adapter = createLocalCliAdapter({ policy, providerId });
+      adapter = createLocalCliAdapter({
+        allowNativeWebSearch: (request) =>
+          nativeWebSearchTurnAllowed() &&
+          requestTextAllowsNativeWebSearch(request),
+        policy,
+        providerId,
+      });
       localCliAdapters.set(key, adapter);
     }
     return adapter;
@@ -1396,6 +1409,25 @@ async function* streamTimedChat(
           options?.scheduledReadOnly !== true,
           { isCodingSession: codingSessionActive },
         );
+  const earlierToolNames = ctx.state.founderState
+    .listChatRuns(resolvedConversationId)
+    .flatMap(
+      (run) =>
+        ctx.state.founderState.loadChatRunMetadata(run.runId)?.toolSteps ?? [],
+    )
+    .map((step) => step.name);
+  nativeWebSearchTurnAllowed = () =>
+    turnAllowsNativeWebSearch({
+      attachmentCount: conversationFiles.length + attachedImages.length,
+      codingSessionActive,
+      earlierToolNames,
+      googleWorkspaceIsolated: turnState.googleWorkspaceIsolated === true,
+      hasProjectContext: Boolean(ctx.state.projectId),
+      ...(chat.intent ? { intent: chat.intent } : {}),
+      isPrivate,
+      webAllowedWithoutAsking:
+        webSession?.isActive() === true && webSession.hasInitialConsent(),
+    });
   // Tools are offered only when a tool-capable route exists for this data;
   // otherwise the request is an ordinary answer.
   const rawToolsAvailable = await rtRouteExists(ctx, chat, runClassification, {
@@ -1684,8 +1716,14 @@ async function* streamTimedChat(
     webSession.hasInitialConsent()
       ? planQuickWeatherFastPathV1(prefetchGuardInput)
       : undefined;
+  // An account that searches for itself decides what to look up; guessing a
+  // search for it first only adds a wait.
+  const accountSearchesForItself =
+    accountHasNativeWebSearch(precomputedRouteHint.providerId) &&
+    nativeWebSearchTurnAllowed();
   const quickPrefetchPlan =
     !quickWeatherPlan &&
+    !accountSearchesForItself &&
     quickPrefetchAutoQuickEligible &&
     toolsAvailable &&
     webSession &&

@@ -16,6 +16,7 @@ import {
   CHAT_STREAM_GENESIS_DIGEST_V1,
   createChatStreamEnvelopeV1,
 } from "./chat-stream-integrity.js";
+import { waitForCompanionAnswer } from "./companion-answer-wait.js";
 import { connectedServices } from "./connected-services.js";
 import type { ToolWriteRequestV1 } from "./connector-tools.js";
 import { withMainConversationId } from "./conversation-id.js";
@@ -498,7 +499,8 @@ export function createChatOperations(
       flushDelta();
       flushThinkingDelta();
     } catch (error) {
-      recordChatFailure("stream", error, failureContext);
+      // Pressing Stop is a choice, not a fault worth logging.
+      if (!signal.aborted) recordChatFailure("stream", error, failureContext);
       const runtime = deps.requireFounderRuntime();
       const artifacts = runtime.artifactsForTask(execution.taskId);
       // After Stop, whatever the interrupted step threw (often a model
@@ -1040,6 +1042,12 @@ export function registerChatAndFilesIpc(ctx: MainIpcContext): void {
     "teyrin:chat:start",
     "chat.stream",
     async (event, input: unknown) => {
+      await waitForCompanionAnswer({
+        completions: activeChatCompletions,
+        conversationId: (input as { conversationId?: unknown } | null)
+          ?.conversationId,
+        operations: activeChatOperations,
+      });
       const runtime = requireFounderRuntime();
       if (
         input &&

@@ -456,6 +456,8 @@ test("Wave A Bug #2: Codex CLI live web query populates tool progress, [1] citat
         createLocalCliAdapter: (opts) =>
           createLocalCliAdapter({
             ...opts,
+            // Teyrin's own search, for turns where the account may not search.
+            allowNativeWebSearch: () => false,
             platform: "win32",
             resolveCommand: async () => "C:\\bin\\codex.exe",
             spawnImplementation: (_command, args) => {

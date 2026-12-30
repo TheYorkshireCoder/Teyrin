@@ -10,6 +10,7 @@ import {
 import {
   parseOrchestrationSummary,
   subscribeApprovals,
+  isConversationStarting,
 } from "../services/chat-bridge";
 import {
   resolveThemePreference,
@@ -18,6 +19,7 @@ import {
 import { chatStore } from "../store/chat-store";
 import {
   hydrateConversationMessages,
+  unsavedFailedMessages,
   type AppearancePreference,
   type ChatPrivacyMode,
   type ConversationSummary,
@@ -395,6 +397,7 @@ export function useWorkspaceBootstrap(input: UseWorkspaceBootstrapInput) {
         .then(setArtifacts)
         .catch(() => undefined);
     });
+    let syncHydrateSeq = 0;
     const refreshChangedConversations = () => {
       const api = window.teyrin?.chat;
       void refreshConversations();
@@ -405,19 +408,32 @@ export function useWorkspaceBootstrap(input: UseWorkspaceBootstrapInput) {
         privacyModeRef.current !== "standard" ||
         !id ||
         state.streamsByConversationId[id] ||
-        !state.messagesByConversationId[id]?.at(-1)?.streaming
+        isConversationStarting(id)
       ) {
+        // An answer being written here reloads the whole chat when it ends.
         return;
       }
+      const seq = ++syncHydrateSeq;
       void api
         .getConversation(id)
         .then((fresh) => {
-          if (fresh && !chatStore.getState().streamsByConversationId[id]) {
-            chatStore.hydrateConversation(
-              id,
-              hydrateConversationMessages(fresh),
-            );
+          if (seq !== syncHydrateSeq) return;
+          const current = chatStore.getState();
+          if (
+            !fresh ||
+            current.streamsByConversationId[id] ||
+            isConversationStarting(id)
+          ) {
+            return;
           }
+          const saved = hydrateConversationMessages(fresh);
+          chatStore.hydrateConversation(id, [
+            ...saved,
+            ...unsavedFailedMessages(
+              current.messagesByConversationId[id] ?? [],
+              saved,
+            ),
+          ]);
         })
         .catch(() => undefined);
     };
@@ -456,6 +472,7 @@ export function useWorkspaceBootstrap(input: UseWorkspaceBootstrapInput) {
       },
     );
     return () => {
+      syncHydrateSeq += 1;
       stopApprovals();
       stopProactive?.();
       stopProjects?.();

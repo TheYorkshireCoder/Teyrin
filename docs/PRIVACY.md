@@ -83,7 +83,14 @@ analytics, no advertising and no automatic crash reports.
   Cloud Chat, the AI model decides when public web facts are needed and
   constructs short, public search queries — Teyrin never puts your saved
   memories or private history into outgoing web or weather queries, and skips
-  public search for Incognito or Local-only chats. On desktop, fast public venue
+  public search for Incognito or Local-only chats. When you chat on desktop
+  through your own signed-in Claude or ChatGPT account, that account may
+  search the web itself, under its provider's own privacy terms; Teyrin tells
+  it not to put private details, names or file contents in a search, but
+  cannot check each query first, so this is switched off for coding, Project,
+  Google Workspace isolated, Incognito and Private Vault chats, whenever files
+  or pictures are attached, once private results such as email have been read,
+  and when your message contains sensitive data. On desktop, fast public venue
   and weather shortcuts filter out personal phrasing, private and sensitive
   topics (including crisis and support venues), two-word names ending in
   common surname-like place words (unless on our known landmarks list), and bare

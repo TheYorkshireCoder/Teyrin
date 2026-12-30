@@ -94,6 +94,12 @@ import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** The question to send again when [reply] is the latest message and ended early. */
+internal fun questionToTryAgain(messages: List<ChatMessageDto>, reply: ChatMessageDto): String? {
+    if (reply.outcome == null || messages.lastOrNull()?.id != reply.id) return null
+    return messages.lastOrNull { it.role == "user" }?.content?.takeIf { it.isNotBlank() }
+}
+
 @Composable
 fun ConversationScreen(
     state: CompanionUiState,
@@ -560,6 +566,9 @@ fun ConversationScreen(
                                     isWaitingForApproval = relevantApprovals.isNotEmpty(),
                                     canRegenerate = canEditOrRegenerate && msg.id == lastAssistantMsgId && lastUserMsgId != null,
                                     onRegenerate = onRegenerateLastAssistant,
+                                    onTryAgain = questionToTryAgain(state.activeMessages, msg)
+                                        ?.takeIf { state.activeRunId == null }
+                                        ?.let { question -> { onSend(question) } },
                                     onOpenAsDocument = { artifact ->
                                         activeDocumentViewer = artifact to msg.citations
                                     },

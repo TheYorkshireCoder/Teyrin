@@ -42,6 +42,11 @@ import {
 const activeControls = new Map<string, ChatStreamControlV1>();
 const pendingTempToReal = new Map<string, string>();
 const startingConversations = new Set<string>();
+
+/** True from pressing Send until the main process accepts the message. */
+export function isConversationStarting(conversationId: string): boolean {
+  return startingConversations.has(conversationId);
+}
 const cancelledBeforeStart = new Set<string>();
 
 type RouteIdParam = NonNullable<

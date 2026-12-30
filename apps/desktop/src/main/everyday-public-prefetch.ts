@@ -186,7 +186,9 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "bamburgh beach",
   "bamburgh castle",
   "barnard castle",
+  "barry island",
   "bath",
+  "battersea park",
   "beamish",
   "beaulieu",
   "bedford",
@@ -196,12 +198,15 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "belsay house",
   "berwick",
   "berwick upon tweed",
+  "bethnal green",
   "betws y coed",
+  "biggin hill",
   "birmingham",
   "bishop auckland",
   "blackpool",
   "blanchland",
   "blenheim",
+  "blickling hall",
   "blyth",
   "bodiam",
   "bodnant",
@@ -209,6 +214,7 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "borrowdale",
   "bournemouth",
   "bowness",
+  "box hill",
   "brecon",
   "brecon beacons",
   "bridlington",
@@ -217,17 +223,27 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "bristol",
   "broadstairs",
   "bude",
+  "burgess hill",
   "burghley",
+  "burghley house",
+  "burnham market",
+  "bushy park",
   "buxton",
   "caernarfon",
   "cairngorms",
+  "camber sands",
   "cambridge",
+  "canary wharf",
+  "cannon hall",
   "canterbury",
+  "canvey island",
+  "cape town",
   "cardiff",
   "carlisle",
   "cartmel",
   "castle howard",
   "castleton",
+  "charing cross",
   "chatsworth",
   "chatsworth house",
   "cheddar",
@@ -239,9 +255,11 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "chichester",
   "chillingham",
   "cirencester",
+  "clifton bridge",
   "cliveden",
   "clovelly",
   "colchester",
+  "colwyn bay",
   "coniston",
   "consett",
   "conwy",
@@ -267,7 +285,9 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "dorking",
   "dorset",
   "dover",
+  "drayton manor",
   "druridge",
+  "druridge bay",
   "dundee",
   "dunstanburgh",
   "durham",
@@ -281,72 +301,93 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "exmouth",
   "falmouth",
   "farne islands",
+  "felbrigg hall",
   "filey",
   "flamingo land",
   "folkestone",
   "forbidden corner",
+  "forest hill",
   "formby",
+  "formby beach",
   "fort william",
   "fountains abbey",
   "fowey",
   "gateshead",
+  "gerrards cross",
   "giant's causeway",
   "giants causeway",
   "gibside",
   "glasgow",
   "glastonbury",
   "gloucester",
+  "golders green",
   "grasmere",
+  "greenwich park",
   "guildford",
+  "hackfall woods",
   "haddon",
+  "haddon hall",
   "hadrian's wall",
   "hadrians wall",
   "halifax",
   "hampton court",
   "hamsterley",
   "hardwick",
+  "hardwick hall",
   "hardwick park",
   "harewood",
+  "harewood house",
   "harlech",
   "harrogate",
   "hartlepool",
   "hastings",
   "hawes",
   "haworth",
+  "hayling island",
+  "heaton park",
   "hebden bridge",
   "heligan",
   "helmsley",
   "henley",
   "hereford",
+  "herne bay",
   "hexham",
   "highlands",
   "holkham",
+  "holkham hall",
+  "holland park",
   "holy island",
   "housesteads",
   "hull",
+  "hyde park",
   "ilfracombe",
   "ilkley",
   "ingleton",
   "inverness",
   "ipswich",
   "ironbridge",
+  "ironbridge gorge",
   "isle of skye",
   "isle of wight",
   "jedburgh",
   "jesmond dene",
+  "kedleston hall",
   "kelso",
   "kendal",
   "kenilworth",
   "kenwood",
   "keswick",
   "kew",
+  "kew gardens",
   "kielder",
+  "kielder water",
   "king's lynn",
   "king's park",
+  "kings cross",
   "kings lynn",
   "kings park",
-  "knole",
   "knaresborough",
+  "knole",
   "lacock",
   "lake district",
   "lancaster",
@@ -363,6 +404,7 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "llandudno",
   "llangollen",
   "london",
+  "long beach",
   "longleat",
   "looe",
   "lord's cricket ground",
@@ -370,8 +412,10 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "lowther",
   "ludlow",
   "lyme",
+  "lyme park",
   "lyme regis",
   "malham",
+  "malham cove",
   "malton",
   "malvern",
   "manchester",
@@ -379,14 +423,18 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "matlock",
   "melrose",
   "mevagissey",
+  "miami beach",
   "middlesbrough",
   "milton keynes",
   "minehead",
   "monmouth",
   "morecambe",
+  "morecambe bay",
   "morpeth",
   "muncaster",
+  "muswell hill",
   "national trust",
+  "new cross",
   "new forest",
   "newbiggin",
   "newcastle",
@@ -400,12 +448,19 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "northumberland",
   "norwich",
   "nostell",
+  "nostell priory",
+  "notting hill",
   "nottingham",
   "oban",
+  "ormesby hall",
   "osborne",
+  "osborne house",
   "oxford",
   "padstow",
   "paignton",
+  "palm springs",
+  "palmers green",
+  "parliament hill",
   "paultons park",
   "peak district",
   "pembroke",
@@ -417,29 +472,38 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "petworth",
   "pickering",
   "pitlochry",
+  "plessey woods",
   "plymouth",
   "polperro",
   "poole",
   "port isaac",
   "portmeirion",
-  "portsmouth",
+  "portobello beach",
   "portrush",
+  "portsmouth",
+  "potters bar",
   "powis",
   "preston",
+  "primrose hill",
   "prudhoe",
   "quarry bank",
   "raby",
   "ramsgate",
   "reading",
   "redcar",
+  "regents park",
   "richmond",
+  "richmond park",
   "rievaulx",
   "ripon",
   "robin hood's bay",
   "robin hoods bay",
   "rochester",
   "rothbury",
+  "roundhay park",
   "rowlands gill",
+  "runswick bay",
+  "rutland water",
   "rye",
   "salcombe",
   "salisbury",
@@ -452,9 +516,11 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "seahouses",
   "seaton delaval",
   "seaton delaval hall",
+  "sefton park",
   "settle",
   "seven sisters",
   "sheffield",
+  "shepherds bush",
   "sheringham",
   "shrewsbury",
   "sidmouth",
@@ -465,11 +531,14 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "skye",
   "snowdon",
   "snowdonia",
+  "somerset house",
   "south shields",
   "southampton",
   "southend",
   "southport",
   "southwold",
+  "sowerby bridge",
+  "speke hall",
   "st abbs",
   "st aidan's",
   "st aidans",
@@ -499,6 +568,7 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "st pauls",
   "staithes",
   "stamford",
+  "stamford bridge",
   "stanhope",
   "stanley",
   "stanley park",
@@ -515,15 +585,19 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "swanage",
   "swansea",
   "tatton",
+  "tatton park",
   "taunton",
   "tenby",
   "tewkesbury",
   "thirsk",
+  "thornton heath",
   "thorpe park",
   "tintagel",
   "tintern",
   "torquay",
   "totnes",
+  "tower bridge",
+  "tower hill",
   "tower of london",
   "truro",
   "tunbridge wells",
@@ -532,6 +606,7 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "ulverston",
   "vindolanda",
   "waddesdon",
+  "waddesdon manor",
   "wakefield",
   "wakehurst",
   "wallington",
@@ -551,6 +626,7 @@ const KNOWN_PUBLIC_DESTINATIONS_GAZETTEER = new Set([
   "windsor",
   "wisley",
   "wolsingham",
+  "wood green",
   "woodstock",
   "wookey hole",
   "wooler",
@@ -2340,6 +2416,71 @@ function isDateWithinCrossMonthSpan(
 }
 
 /**
+ * True when the words before a reopening date say the closure only begins after
+ * `date` ("closed 5-20 January, reopens 21 January" says nothing about 30
+ * December).
+ */
+function closureStartsAfterDate(
+  beforeReopening: string,
+  date: { readonly day: number; readonly month: number },
+): boolean {
+  const closure = /\b(?:closed|closes|closing|shut|shuts)\b(.*)$/isu.exec(
+    beforeReopening,
+  )?.[1];
+  if (!closure) return false;
+  const named = new RegExp(
+    `\\b(?:(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*(?:-|–|—|to)\\s*\\d{1,2}(?:st|nd|rd|th)?)?\\s+(?:of\\s+)?(${MONTH_TOKEN_PATTERN})|(${MONTH_TOKEN_PATTERN})(?:\\s+(\\d{1,2}))?)\\b`,
+    "iu",
+  ).exec(closure);
+  const startMonth = named
+    ? MONTH_NAME_TO_NUMBER[(named[2] ?? named[3] ?? "").toLowerCase()]
+    : /\b(?:for|over)\s+christmas\b/iu.test(closure)
+      ? 12
+      : undefined;
+  if (!startMonth) return false;
+  const startDay = named ? Number(named[1] ?? named[4] ?? 1) : 24;
+  const daysAhead =
+    ((startMonth - date.month + 12) % 12) * 31 + startDay - date.day;
+  return daysAhead > 0 && daysAhead <= 186;
+}
+
+const NAMED_HOLIDAYS: readonly (readonly [RegExp, string])[] = [
+  [/\b(?:christmas|xmas)\s+eve\b/giu, "24 december"],
+  [/\b(?:christmas|xmas)(?:\s+day)?\b/giu, "25 december"],
+  [/\bboxing\s+day\b/giu, "26 december"],
+  [/\bnew\s+year'?s\s+eve\b/giu, "31 december"],
+  [/\bnew\s+year(?:'?s)?(?:\s+day)?\b/giu, "1 january"],
+];
+
+/** Whether "except …" names `date`, by weekday, holiday or calendar date. */
+function exceptionNamesDate(
+  exception: string,
+  date: {
+    readonly day: number;
+    readonly month: number;
+    readonly year?: number;
+  },
+): boolean {
+  let text = exception.toLowerCase().replace(/[’]/gu, "'");
+  for (const [pattern, day] of NAMED_HOLIDAYS) {
+    text = text.replace(pattern, day);
+  }
+  const weekday = new Date(
+    Date.UTC(
+      date.year ?? new Date().getUTCFullYear(),
+      date.month - 1,
+      date.day,
+    ),
+  ).toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "long" });
+  if (new RegExp(`\\b${weekday}s?\\b`, "iu").test(text)) return true;
+  const namesCalendarDate = new RegExp(
+    `\\b(?:${MONTH_TOKEN_PATTERN})\\b`,
+    "iu",
+  ).test(text);
+  return namesCalendarDate && !isClauseExplicitlyScopedAwayFromDate(text, date);
+}
+
+/**
  * Checks whether an opening OR closure clause explicitly scopes its hours/closure
  * to specific calendar dates, month ranges, explicit months, or seasons that do
  * NOT cover `requestedDate` (Codex Wave 7 Finding 3 + Wave 9 Finding 4).
@@ -2374,6 +2515,13 @@ function isClauseExplicitlyScopedAwayFromDate(
   const reopenMonthFirst = !reopenDayFirst
     ? reopenMonthFirstRe.exec(lowerText)
     : null;
+  const reopenIndex = (reopenDayFirst ?? reopenMonthFirst)?.index;
+  if (
+    reopenIndex !== undefined &&
+    closureStartsAfterDate(lowerText.slice(0, reopenIndex), requestedDate)
+  ) {
+    return true;
+  }
   if (reopenDayFirst || reopenMonthFirst) {
     const reopenDay = Number.parseInt(
       (reopenDayFirst ? reopenDayFirst[1] : reopenMonthFirst?.[2]) ?? "",
@@ -2413,6 +2561,14 @@ function isClauseExplicitlyScopedAwayFromDate(
   );
   const reopenMonthOnly = reopenMonthOnlyRe.exec(lowerText);
   if (reopenMonthOnly) {
+    if (
+      closureStartsAfterDate(
+        lowerText.slice(0, reopenMonthOnly.index),
+        requestedDate,
+      )
+    ) {
+      return true;
+    }
     const reopenMonth =
       MONTH_NAME_TO_NUMBER[(reopenMonthOnly[1] ?? "").toLowerCase()];
     const reopenYear = reopenMonthOnly[2]
@@ -2437,14 +2593,12 @@ function isClauseExplicitlyScopedAwayFromDate(
     /(?:,?\s*\b(?:except(?:\s+on)?|excluding|apart\s+from)\b\s*([^.;)]+))/iu.exec(
       lowerText,
     );
-  if (exceptionMatch?.[1] && !/\b(?:closed|shut)\b/iu.test(lowerText)) {
-    const exceptionText = exceptionMatch[1].trim();
-    if (
-      exceptionText.length > 0 &&
-      !isClauseExplicitlyScopedAwayFromDate(exceptionText, requestedDate)
-    ) {
-      return true;
-    }
+  if (
+    exceptionMatch?.[1] &&
+    !/\b(?:closed|shut)\b/iu.test(lowerText.slice(0, exceptionMatch.index))
+  ) {
+    // An exception that names the day answers the question: it is closed.
+    if (exceptionNamesDate(exceptionMatch[1], requestedDate)) return false;
     mainClauseText = lowerText.replace(exceptionMatch[0], " ").trim();
   }
 

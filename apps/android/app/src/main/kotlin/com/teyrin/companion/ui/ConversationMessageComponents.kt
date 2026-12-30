@@ -50,6 +50,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -207,6 +208,7 @@ internal fun AssistantMessageBlock(
     isWaitingForApproval: Boolean = false,
     canRegenerate: Boolean = false,
     onRegenerate: () -> Unit = {},
+    onTryAgain: (() -> Unit)? = null,
     onOpenAsDocument: (DetectedMobileArtifact) -> Unit = {},
     onArtifactClick: (ArtifactRefDto) -> Unit,
     onReport: SendReplyReport,
@@ -377,6 +379,12 @@ internal fun AssistantMessageBlock(
                     { showActivity = true }
                 },
             )
+        } else if (message.outcome != null) {
+            if (onTryAgain != null) {
+                TextButton(onClick = onTryAgain, modifier = Modifier.offset(x = (-12).dp)) {
+                    Text("Try again")
+                }
+            }
         } else if (message.content.isNotBlank()) {
             ReplyFooter(
                 message = message,

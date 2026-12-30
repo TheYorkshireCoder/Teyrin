@@ -446,6 +446,8 @@ export interface CompanionChatMessageDtoV1 {
   readonly modelLabel?: string;
   readonly routeReason?: string;
   readonly costUsd?: number;
+  /** Set when the answer ended early. `content` already says so in words. */
+  readonly outcome?: "failed" | "interrupted" | "stopped";
   readonly orchestration?: CompanionOrchestrationSummaryV1;
   readonly toolSteps?: readonly {
     readonly id: string;

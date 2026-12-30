@@ -383,6 +383,36 @@ function normalizePersistedChatMode(value: unknown): ChatModeKind | undefined {
     : undefined;
 }
 
+/**
+ * Messages that were refused before they were saved, with their error. A
+ * reload from history would otherwise drop the words the person typed.
+ */
+export function unsavedFailedMessages(
+  shown: readonly RichChatMessage[],
+  saved: readonly RichChatMessage[],
+): readonly RichChatMessage[] {
+  const savedPrompts = new Map<string, number>();
+  for (const message of saved) {
+    if (message.role !== "user") continue;
+    savedPrompts.set(
+      message.content,
+      (savedPrompts.get(message.content) ?? 0) + 1,
+    );
+  }
+  const kept: RichChatMessage[] = [];
+  shown.forEach((message, index) => {
+    if (message.role !== "user") return;
+    const matches = savedPrompts.get(message.content) ?? 0;
+    if (matches > 0) {
+      savedPrompts.set(message.content, matches - 1);
+      return;
+    }
+    const reply = shown[index + 1];
+    if (reply?.role === "assistant" && reply.error) kept.push(message, reply);
+  });
+  return kept;
+}
+
 export function hydrateConversationMessages(
   conversation: ConversationSummary,
 ): readonly RichChatMessage[] {

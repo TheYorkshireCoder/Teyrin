@@ -164,6 +164,7 @@ export {
   buildMacOsAugmentedPath,
   buildSafeCliEnv,
   createLocalCliAdapter,
+  requestPermitsNativeWebSearch,
   detectInstalledLocalClis,
   detectOpenCodeCli,
   findOpenCodeCliPath,

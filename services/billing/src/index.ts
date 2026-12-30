@@ -130,6 +130,8 @@ import {
   isSupplierConfigured,
   orderRoutes,
   runWithFailover,
+  SUPPLIER_START_TIMEOUT_MS,
+  SupplierTimeoutError,
   isSupplierKind,
   type SupplierKind,
   type SupplierRoute,
@@ -199,6 +201,8 @@ export interface BillingOptions {
   readonly mobileStores?: MobileStoresConfigV1;
   /** Multi-provider zero-retention supplier configuration. */
   readonly suppliers?: UpstreamSuppliers;
+  /** Optional override for how long to wait for a supplier to begin answering. */
+  readonly supplierStartTimeoutMs?: number;
   readonly testMode: boolean;
 }
 
@@ -1257,10 +1261,27 @@ export function createBillingHandler(
         sha256(`${sessionPrefix}:${prepared.session}`),
         suppliers,
         runFetch,
+        options.supplierStartTimeoutMs ?? SUPPLIER_START_TIMEOUT_MS,
       );
     } catch (error) {
       await onSettle(0, false);
-      throw error;
+      if (error instanceof Refusal) throw error;
+      if (error instanceof SupplierTimeoutError) {
+        throw new Refusal(
+          504,
+          "supplier_timeout",
+          "The AI model took too long to start answering. Please try again.",
+        );
+      }
+      console.error(
+        "model supplier failed:",
+        error instanceof Error ? error.message : "unknown error",
+      );
+      throw new Refusal(
+        502,
+        "supplier_unavailable",
+        "The AI model provider could not be reached. Please try again.",
+      );
     }
 
     const { response: answer, route } = failoverResult;

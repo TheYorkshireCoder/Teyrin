@@ -596,7 +596,7 @@ test("Finding 1: UK-accurate weather geocoding resolves Newcastle, Cornwall, Dur
   );
   assert.equal(foreignOnly, undefined);
 
-  // Verify weather.forecast tool sends count=10 and picks Newcastle upon Tyne (GB) over Newcastle (AU)
+  // Verify weather.forecast tool asks for enough namesakes and picks Newcastle upon Tyne (GB) over Newcastle (AU)
   let seenGeoUrl = "";
   const fetchImpl: typeof fetch = async (input) => {
     const url = String(input);
@@ -653,7 +653,7 @@ test("Finding 1: UK-accurate weather geocoding resolves Newcastle, Cornwall, Dur
     undefined,
   );
   assert.equal(res.status, "success");
-  assert.match(seenGeoUrl, /[?&]count=10(?:&|$)/u);
+  assert.match(seenGeoUrl, /[?&]count=100(?:&|$)/u);
   assert.ok(
     res.content.includes("Newcastle upon Tyne, England"),
     `Expected UK Newcastle upon Tyne, got: ${res.content}`,

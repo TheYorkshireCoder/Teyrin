@@ -253,6 +253,9 @@ const CA_PROVINCE_TO_NAME: Readonly<Record<string, string>> = {
   sk: "saskatchewan",
 };
 
+/** Local namesakes often sit well below ten bigger places abroad. */
+const PLACE_LOOKUP_COUNT = "100";
+
 const UK_AMBIGUOUS_GLOBAL_NAMESAKES = new Set(["boston", "kingston", "perth"]);
 
 const STANDALONE_UK_NATION_AND_CROWN_NAMES = new Set([
@@ -1059,6 +1062,171 @@ const VERIFIED_UK_BROAD_REGION_WEATHER_FALLBACKS_V1: Readonly<
     countryCode: "GB",
     lookupName: "Skipton",
   },
+  bedfordshire: {
+    cardLocation: "Bedfordshire (Bedford forecast)",
+    countryCode: "GB",
+    lookupName: "Bedford",
+  },
+  berkshire: {
+    cardLocation: "Berkshire (Reading forecast)",
+    countryCode: "GB",
+    lookupName: "Reading",
+  },
+  buckinghamshire: {
+    cardLocation: "Buckinghamshire (Aylesbury forecast)",
+    countryCode: "GB",
+    lookupName: "Aylesbury",
+  },
+  cambridgeshire: {
+    cardLocation: "Cambridgeshire (Cambridge forecast)",
+    countryCode: "GB",
+    lookupName: "Cambridge",
+  },
+  cheshire: {
+    cardLocation: "Cheshire (Chester forecast)",
+    countryCode: "GB",
+    lookupName: "Chester",
+  },
+  "county durham": {
+    cardLocation: "County Durham (Durham forecast)",
+    countryCode: "GB",
+    lookupName: "Durham",
+  },
+  derbyshire: {
+    cardLocation: "Derbyshire (Matlock forecast)",
+    countryCode: "GB",
+    lookupName: "Matlock",
+  },
+  dorset: {
+    cardLocation: "Dorset (Dorchester forecast)",
+    countryCode: "GB",
+    lookupName: "Dorchester",
+  },
+  "east sussex": {
+    cardLocation: "East Sussex (Lewes forecast)",
+    countryCode: "GB",
+    lookupName: "Lewes",
+  },
+  essex: {
+    cardLocation: "Essex (Chelmsford forecast)",
+    countryCode: "GB",
+    lookupName: "Chelmsford",
+  },
+  gloucestershire: {
+    cardLocation: "Gloucestershire (Gloucester forecast)",
+    countryCode: "GB",
+    lookupName: "Gloucester",
+  },
+  hampshire: {
+    cardLocation: "Hampshire (Winchester forecast)",
+    countryCode: "GB",
+    lookupName: "Winchester",
+  },
+  herefordshire: {
+    cardLocation: "Herefordshire (Hereford forecast)",
+    countryCode: "GB",
+    lookupName: "Hereford",
+  },
+  hertfordshire: {
+    cardLocation: "Hertfordshire (Hertford forecast)",
+    countryCode: "GB",
+    lookupName: "Hertford",
+  },
+  kent: {
+    cardLocation: "Kent (Maidstone forecast)",
+    countryCode: "GB",
+    lookupName: "Maidstone",
+  },
+  lancashire: {
+    cardLocation: "Lancashire (Preston forecast)",
+    countryCode: "GB",
+    lookupName: "Preston",
+  },
+  leicestershire: {
+    cardLocation: "Leicestershire (Leicester forecast)",
+    countryCode: "GB",
+    lookupName: "Leicester",
+  },
+  lincolnshire: {
+    cardLocation: "Lincolnshire (Lincoln forecast)",
+    countryCode: "GB",
+    lookupName: "Lincoln",
+  },
+  norfolk: {
+    cardLocation: "Norfolk (Norwich forecast)",
+    countryCode: "GB",
+    lookupName: "Norwich",
+  },
+  "north yorkshire": {
+    cardLocation: "North Yorkshire (Northallerton forecast)",
+    countryCode: "GB",
+    lookupName: "Northallerton",
+  },
+  northamptonshire: {
+    cardLocation: "Northamptonshire (Northampton forecast)",
+    countryCode: "GB",
+    lookupName: "Northampton",
+  },
+  nottinghamshire: {
+    cardLocation: "Nottinghamshire (Nottingham forecast)",
+    countryCode: "GB",
+    lookupName: "Nottingham",
+  },
+  oxfordshire: {
+    cardLocation: "Oxfordshire (Oxford forecast)",
+    countryCode: "GB",
+    lookupName: "Oxford",
+  },
+  shropshire: {
+    cardLocation: "Shropshire (Shrewsbury forecast)",
+    countryCode: "GB",
+    lookupName: "Shrewsbury",
+  },
+  somerset: {
+    cardLocation: "Somerset (Taunton forecast)",
+    countryCode: "GB",
+    lookupName: "Taunton",
+  },
+  staffordshire: {
+    cardLocation: "Staffordshire (Stafford forecast)",
+    countryCode: "GB",
+    lookupName: "Stafford",
+  },
+  suffolk: {
+    cardLocation: "Suffolk (Ipswich forecast)",
+    countryCode: "GB",
+    lookupName: "Ipswich",
+  },
+  surrey: {
+    cardLocation: "Surrey (Guildford forecast)",
+    countryCode: "GB",
+    lookupName: "Guildford",
+  },
+  sussex: {
+    cardLocation: "Sussex (Brighton forecast)",
+    countryCode: "GB",
+    lookupName: "Brighton",
+  },
+  warwickshire: {
+    cardLocation: "Warwickshire (Warwick forecast)",
+    countryCode: "GB",
+    lookupName: "Warwick",
+  },
+  "west sussex": {
+    cardLocation: "West Sussex (Chichester forecast)",
+    countryCode: "GB",
+    lookupName: "Chichester",
+  },
+  wiltshire: {
+    cardLocation: "Wiltshire (Salisbury forecast)",
+    countryCode: "GB",
+    lookupName: "Salisbury",
+  },
+  worcestershire: {
+    cardLocation: "Worcestershire (Worcester forecast)",
+    countryCode: "GB",
+    lookupName: "Worcester",
+  },
 };
 
 /**
@@ -1458,7 +1626,7 @@ export function buildWeatherTools(options?: {
             "https://geocoding-api.open-meteo.com/v1/search",
           );
           geoUrl.searchParams.set("name", searchName);
-          geoUrl.searchParams.set("count", "10");
+          geoUrl.searchParams.set("count", PLACE_LOOKUP_COUNT);
           geoUrl.searchParams.set("language", "en");
           geoUrl.searchParams.set("format", "json");
 
@@ -1501,7 +1669,7 @@ export function buildWeatherTools(options?: {
               "name",
               verifiedFallback.lookupName,
             );
-            fallbackGeoUrl.searchParams.set("count", "10");
+            fallbackGeoUrl.searchParams.set("count", PLACE_LOOKUP_COUNT);
             fallbackGeoUrl.searchParams.set("language", "en");
             fallbackGeoUrl.searchParams.set("format", "json");
             const fallbackGeoRes = await fetchImpl(fallbackGeoUrl.toString(), {
@@ -1538,6 +1706,45 @@ export function buildWeatherTools(options?: {
                 cardLocationOverride = verifiedFallback.cardLocation;
               }
             }
+          }
+        }
+        // "Lewisham, London": look up the first part, keep matches in the rest.
+        const [namedPlace = "", namedArea = ""] = rawLocation
+          .split(",")
+          .map((part) => part.trim());
+        const areaNorm = normalizePlaceTokenText(namedArea);
+        if (!place && namedPlace && areaNorm) {
+          const partUrl = new URL(
+            "https://geocoding-api.open-meteo.com/v1/search",
+          );
+          partUrl.searchParams.set("name", namedPlace);
+          partUrl.searchParams.set("count", PLACE_LOOKUP_COUNT);
+          partUrl.searchParams.set("language", "en");
+          partUrl.searchParams.set("format", "json");
+          const partRes = await fetchImpl(partUrl.toString(), {
+            headers: { accept: "application/json" },
+            method: "GET",
+            signal: combinedSignal,
+          });
+          if (partRes.ok) {
+            const partJson = (await partRes.json()) as {
+              readonly results?: readonly OpenMeteoGeocodingResultV1[];
+            };
+            place = selectOpenMeteoLocationCandidateV1(
+              namedPlace,
+              (partJson.results ?? []).filter((candidate) =>
+                [candidate.admin1, candidate.admin2, candidate.country].some(
+                  (area) =>
+                    ` ${normalizePlaceTokenText(area ?? "")} `.includes(
+                      ` ${areaNorm} `,
+                    ),
+                ),
+              ),
+              {
+                ...(preferredCountryCode ? { preferredCountryCode } : {}),
+                requireExactNameMatch: true,
+              },
+            );
           }
         }
         if (!place) {

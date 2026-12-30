@@ -27,7 +27,11 @@ import {
   routesForModel,
 } from "./models.js";
 import type { SqlDatabase, SqlStatement } from "./store.js";
-import { orderRoutes, type UpstreamSuppliers } from "./suppliers.js";
+import {
+  orderRoutes,
+  runWithFailover,
+  type UpstreamSuppliers,
+} from "./suppliers.js";
 
 const DAY = 24 * 60 * 60_000;
 const START = Date.parse("2027-02-01T00:00:00Z");
@@ -59,6 +63,7 @@ function setUp(options?: {
   readonly pricePlans?: Readonly<Record<string, string>>;
   readonly sandboxAccessKey?: string;
   readonly suppliers?: UpstreamSuppliers;
+  readonly supplierStartTimeoutMs?: number;
   readonly withFireworksMock?: boolean;
 }) {
   const db = new DatabaseSync(":memory:");
@@ -160,6 +165,9 @@ function setUp(options?: {
     isTooBusy: async () => state.busy,
     licencePrivateKey: privateKey,
     ...(suppliers ? { suppliers } : { models: cloudflareMock }),
+    ...(options?.supplierStartTimeoutMs !== undefined
+      ? { supplierStartTimeoutMs: options.supplierStartTimeoutMs }
+      : {}),
     now: () => state.now,
     pricePlans: options?.pricePlans ?? {},
     sandboxAccessKey: options?.sandboxAccessKey ?? SANDBOX_KEY,
@@ -373,7 +381,7 @@ test("a supplier on its own is asked once more when it is briefly busy", async (
     }) as unknown as typeof fetch,
     suppliers: { deepinfra: { apiKey: "di_test" }, preferred: "deepinfra" },
   });
-  assert.equal((await redirected.ask()).status, 500);
+  assert.equal((await redirected.ask()).status, 502);
   assert.equal(redirectAttempts, 1);
 
   // Finding 9: mixed HTTP 503 + transport failure (and reverse) MUST cap at 2 calls total, never 3!
@@ -387,7 +395,7 @@ test("a supplier on its own is asked once more when it is briefly busy", async (
     }) as unknown as typeof fetch,
     suppliers: { deepinfra: { apiKey: "di_test" }, preferred: "deepinfra" },
   });
-  assert.equal((await mixed1.ask()).status, 500);
+  assert.equal((await mixed1.ask()).status, 502);
   assert.equal(mixed1Attempts, 2);
 
   let mixed2Attempts = 0;
@@ -443,7 +451,7 @@ test("Fireworks uses manual redirects and rejects 3xx redirects without forwardi
     },
   });
   const answer = await ask({ ...hello, model: "nemotron-3.5-lightning-free" });
-  assert.equal(answer.status, 500);
+  assert.equal(answer.status, 502);
   assert.deepEqual(seenRedirects, ["manual"]);
   assert.equal(calls.length, 1);
   assert.equal(cancelled, true);
@@ -889,7 +897,7 @@ test("a failed request costs nothing and does not repeat the supplier's words", 
     assert.equal(used(), 0);
   }
   const broken = setUp({ answer: () => Promise.reject(new Error("no route")) });
-  assert.equal((await broken.ask()).status, 500);
+  assert.equal((await broken.ask()).status, 502);
   assert.equal(broken.used(), 0);
 });
 
@@ -1300,4 +1308,99 @@ test("POST /v1/chat/completions cleanly passes OpenAI tool-calling loops and vis
     model: FLASH,
   });
   assert.equal(emptyBase64Img.status, 400);
+});
+
+test("a supplier that never starts is given up on, and a slow stream is not", async () => {
+  const both: UpstreamSuppliers = {
+    deepinfra: { apiKey: "di_test", baseUrl: "https://deepinfra.test/" },
+    fireworks: { apiKey: "fw_test", baseUrl: "https://fireworks.test/" },
+  };
+  const routes = [
+    { supplier: "fireworks", upstream: "one" },
+    { supplier: "deepinfra", upstream: "two" },
+  ] as unknown as Parameters<typeof runWithFailover>[0];
+  let calls = 0;
+  let aborted = false;
+  const fetcher = (async (url: string, init: RequestInit) => {
+    calls += 1;
+    if (url.includes("fireworks")) {
+      init.signal?.addEventListener("abort", () => (aborted = true));
+      return new Promise<Response>(() => {});
+    }
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          setTimeout(() => {
+            controller.enqueue(new TextEncoder().encode("late words"));
+            controller.close();
+          }, 60);
+        },
+      }),
+    );
+  }) as unknown as typeof fetch;
+  const result = await runWithFailover(routes, {}, "s", both, fetcher, 20);
+  assert.equal(result.route.supplier, "deepinfra");
+  assert.equal(await result.response.text(), "late words");
+  assert.equal(aborted, true);
+
+  calls = 0;
+  await assert.rejects(
+    runWithFailover(
+      routes.slice(0, 1),
+      {},
+      "s",
+      { fireworks: both.fireworks! },
+      fetcher,
+      20,
+    ),
+    /timed out/u,
+  );
+  assert.equal(calls, 1);
+});
+
+test("POST /v1/chat/completions maps supplier timeout to 504 and transport error to 502 with reservation released", async () => {
+  const hanging = setUp({
+    fetcher: (async (_url: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(new Error("aborted")),
+        );
+      })) as unknown as typeof fetch,
+    suppliers: { deepinfra: { apiKey: "di_test" } },
+    supplierStartTimeoutMs: 20,
+  });
+  const timeoutRes = await hanging.ask(hello);
+  await hanging.settled();
+  assert.equal(timeoutRes.status, 504);
+  assert.equal(await hanging.refusal(timeoutRes), "supplier_timeout");
+  assert.equal(
+    (
+      hanging.db
+        .prepare("SELECT COUNT(*) AS count FROM model_reservations")
+        .get() as { count: number }
+    ).count,
+    0,
+  );
+  assert.equal(hanging.used(), 0);
+
+  const down = setUp({
+    fetcher: (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch,
+    suppliers: { deepinfra: { apiKey: "di_test" } },
+    supplierStartTimeoutMs: 20,
+  });
+  const downRes = await down.ask(hello);
+  await down.settled();
+  assert.equal(downRes.status, 502);
+  assert.equal(await down.refusal(downRes), "supplier_unavailable");
+  assert.equal(
+    (
+      down.db
+        .prepare("SELECT COUNT(*) AS count FROM model_reservations")
+        .get() as { count: number }
+    ).count,
+    0,
+  );
+  assert.equal(down.used(), 0);
 });

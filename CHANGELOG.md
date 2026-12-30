@@ -4,6 +4,28 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.28 (30 December 2026)
+
+### Added
+
+- **Account web search & lighter chat payloads (`packages/model-fabric`, `apps/desktop`):**
+  - Signed-in Claude and ChatGPT desktop accounts now use their own built-in web search first (with Teyrin's `web.search` / Brave Search as backup), while staying off for coding, Project, Google Workspace isolated, Incognito, Private Vault, attachment, sensitive-text, and post-private-tool chats. Updated `docs/PRIVACY.md` and `site/privacy.html` in lockstep.
+  - Added compact tool schema type signatures for CLI accounts and everyday lean document tool schemas when no files, project, or document talk are present (roughly halving prompt overhead for simple questions).
+- **Live Mac ↔ phone chat sync & unfinished-answer clarity (`packages/companion-protocol`, `apps/desktop`, Android `1.5.13`):**
+  - Open desktop chats now refresh live when messages arrive from a paired phone (guarded against out-of-order reloads), keep unsaved error drafts visible, and wait cleanly behind in-flight phone replies instead of refusing concurrent messages.
+  - Stopped, interrupted, and failed answers now explain what happened on Android with a **Try again** button, and Stop is no longer logged as an error.
+  - Marked Android microphone and location hardware features as `required="false"` so devices without them can install from Google Play.
+
+### Fixed
+
+- **Opening-hours exceptions, future closures & UK place lookups (`apps/desktop`):**
+  - Evaluated `"open daily except ..."` exceptions by the day named (including Christmas Day, Boxing Day, New Year's Day, and weekdays) and ignored closures inside `"closed <date> ... reopens <date>"` that have not started yet.
+  - Restored the quick route for well-known UK/global parks, halls, hills, bays, and towns while keeping two-word personal names private, added English county weather fallbacks (`Kent`, `Norfolk`, `Suffolk`, `Essex`, `Surrey`, `Sussex`, etc.), and supported `"place, area"` geocoding (`"Lewisham, London"`).
+- **Billing supplier start timeout & clean error codes (`services/billing`):**
+  - Added a 45-second supplier start timeout (`SUPPLIER_START_TIMEOUT_MS = 45_000`) with automatic failover on silent suppliers (started streams are untouched), mapping timeouts to HTTP `504 supplier_timeout` and transport/redirect errors to HTTP `502 supplier_unavailable` with reservations cleanly released.
+- **Pre-release review hardening (`packages/model-fabric`, `apps/desktop`):**
+  - Preserved distinct Claude assistant messages around non-streamed native `WebSearch` events without dropping follow-up text, scoped opening-hours exception checks before `"closed"`/`"shut"` only to the main clause, blocked native CLI search inside Project chats, and added monotonic sequencing on desktop companion hydration.
+
 ## 0.10.27 (29 December 2026)
 
 ### Added

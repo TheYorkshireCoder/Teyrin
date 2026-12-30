@@ -46,7 +46,7 @@ export interface UpstreamSuppliers {
   readonly preferred?: SupplierKind;
 }
 
-class SupplierRedirectError extends Error {}
+export class SupplierRedirectError extends Error {}
 
 class SupplierNotConfiguredError extends Error {}
 
@@ -60,6 +60,8 @@ const DEFAULT_ORDER: readonly SupplierKind[] = [
   "cloudflare",
 ];
 const RETRY_AFTER_MS = 750;
+/** Longest to wait for a supplier to begin answering, not to finish. */
+export const SUPPLIER_START_TIMEOUT_MS = 45_000;
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 export function isSupplierKind(value: string): value is SupplierKind {
@@ -93,12 +95,40 @@ export function orderRoutes(
     .sort((left, right) => rank(left.supplier) - rank(right.supplier));
 }
 
+export class SupplierTimeoutError extends Error {
+  public override readonly name = "SupplierTimeoutError";
+}
+
+/** Gives up on a supplier that never starts; a started stream is left alone. */
+async function startWithin(
+  supplier: SupplierKind,
+  timeoutMs: number,
+  start: (signal: AbortSignal) => Promise<Response>,
+): Promise<Response> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      start(controller.signal),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new SupplierTimeoutError(`Supplier ${supplier} timed out.`));
+          controller.abort();
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function callRoute(
   route: SupplierRoute,
   input: Record<string, unknown>,
   sessionHash: string,
   suppliers: UpstreamSuppliers,
   fetcher: typeof fetch,
+  timeoutMs: number,
 ): Promise<Response> {
   if (route.supplier === "cloudflare") {
     if (!suppliers.cloudflare) {
@@ -106,10 +136,13 @@ async function callRoute(
         "Cloudflare Workers AI supplier is not configured.",
       );
     }
-    return suppliers.cloudflare.run(route.upstream, input, {
-      extraHeaders: { "x-session-affinity": sessionHash },
-      returnRawResponse: true,
-    });
+    const { cloudflare } = suppliers;
+    return startWithin(route.supplier, timeoutMs, () =>
+      cloudflare.run(route.upstream, input, {
+        extraHeaders: { "x-session-affinity": sessionHash },
+        returnRawResponse: true,
+      }),
+    );
   }
 
   const config =
@@ -132,15 +165,18 @@ async function callRoute(
       ? { prompt_cache_key: sessionHash }
       : {}),
   };
-  const response = await fetcher(url, {
-    body: JSON.stringify(body),
-    headers: {
-      Authorization: `Bearer ${config.apiKey}`,
-      "Content-Type": "application/json",
-    },
-    method: "POST",
-    redirect: "manual",
-  });
+  const response = await startWithin(route.supplier, timeoutMs, (signal) =>
+    fetcher(url, {
+      body: JSON.stringify(body),
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      method: "POST",
+      redirect: "manual",
+      signal,
+    }),
+  );
   if (response.status >= 300 && response.status < 400) {
     await response.body?.cancel().catch(() => undefined);
     throw new SupplierRedirectError(
@@ -166,6 +202,7 @@ export async function runWithFailover(
   sessionHash: string,
   suppliers: UpstreamSuppliers,
   fetcher: typeof fetch,
+  timeoutMs = SUPPLIER_START_TIMEOUT_MS,
 ): Promise<FailoverResult> {
   const ordered = orderRoutes(routes, suppliers);
   if (ordered.length === 0) {
@@ -188,6 +225,7 @@ export async function runWithFailover(
         sessionHash,
         suppliers,
         fetcher,
+        timeoutMs,
       );
       if (response.ok && response.body) {
         return { response, route };
@@ -205,7 +243,9 @@ export async function runWithFailover(
       if (
         !hasNext ||
         error instanceof SupplierRedirectError ||
-        error instanceof SupplierNotConfiguredError
+        error instanceof SupplierNotConfiguredError ||
+        // Asking the same silent supplier again would double the wait.
+        (singleSupplier && error instanceof SupplierTimeoutError)
       ) {
         if (
           !singleSupplier &&

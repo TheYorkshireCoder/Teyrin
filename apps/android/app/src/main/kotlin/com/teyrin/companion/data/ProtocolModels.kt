@@ -311,6 +311,8 @@ data class ChatMessageDto(
     val pendingOffline: Boolean = false,
     /** Written while Teyrin was still working; it is sent when that run finishes. */
     val queuedForRun: Boolean = false,
+    /** "stopped", "interrupted" or "failed" when the answer ended early. */
+    val outcome: String? = null,
 )
 
 @Serializable
