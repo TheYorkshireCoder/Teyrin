@@ -4,6 +4,28 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.31 (30 December 2026)
+
+### Added
+
+- **Richer everyday answers with charts, styled worldwide maps & early photos (`apps/desktop`, `services/places`):**
+  - Added interactive line and bar charts (`teyrin-chart`) with tooltips, legend filters and table views for non-coding turns.
+  - Added styled worldwide maps (`teyrin-map`) with numbered place pins, photos and links for places named in answers, backed by a shared caching service at `places.teyrin.app` (with direct fallback until the map finishes copying).
+  - Photos and weather cards now appear as soon as they arrive, before the first word of the reply (`chat.early_card`); phones receive charts and maps as readable tables and lists.
+- **Non-destructive chat versions (`packages/context-engine`, `apps/desktop`):**
+  - Editing or regenerating a message keeps the previous version and shows `‹ 2 / 3 ›` navigation without deleting stored history.
+- **Automatic plan, sync & connection setup (`apps/desktop`, `docs/PRIVACY.md`, `site/privacy.html`):**
+  - Subscribing now automatically enables Cloud Sync, encrypted AI model key sync, and one-switch phone connection sharing; "Add a computer" issues a single setup code carrying the plan and chat key (while Business colleague codes never carry the owner's key). Existing subscribers see one explicit opt-in card. Updated privacy disclosures in lockstep.
+
+### Fixed
+
+- **Dependable Auto routing for everyday chat (`apps/desktop`, `services/billing`):**
+  - Preferred paid plan models and connected accounts over the free starter model for quick questions, raised the free starter output limit in `teyrin-billing` to `8,192` tokens, fixed empty-reply fallback across all `auto:*` levels (`auto:economy`, `auto:maximum`, etc.), ranked `<=14B` local models behind healthy cloud models on Auto, named the chosen Auto level in reply disclosures, and expanded `weather.forecast` to seven days including weekend names.
+- **Diagrams, browser forms, memory flush & everyday reliability (`apps/desktop`):**
+  - Rewrote Mermaid flowchart and sequence diagram layout so labels wrap cleanly without overflowing boxes or dropping loops.
+  - Fixed second Incognito messages, research tool-withdrawal errors, page-reading allowance exhaustion, holiday/meal plans misclassified as coding plans, and hidden-file diagram promises.
+  - Made browser form inspection/filling handle text boxes, checkboxes, radio buttons, and downloaded files (`read: true`) cleanly with clear approval cards, nudged replies that stop short with only promises, flushed memory immediately when switching chats, joined rules into numbered Word lists, improved quick-search ranking, excluded skipped welcome-screen plans from the model picker, and cleared cost on stopped replies.
+
 ## 0.10.30 (30 December 2026)
 
 ### Added
