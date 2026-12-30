@@ -4,12 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>
-      Compare Open-Source AI Workspaces · Teyrin vs OpenCode, Goose, Orca &amp;
-      More
+      Compare Open-Source AI Workspaces · Teyrin vs Open WebUI, LibreChat,
+      Cherry Studio, Jan &amp; More
     </title>
     <meta
       name="description"
-      content="Fair, dated side-by-side comparisons of Teyrin against seven open-source AI tools: OpenCode, Goose, Orca, OpenWork, OpenCowork, AnythingLLM and Cline &amp; Kilo Code."
+      content="Fair, dated side-by-side comparisons of Teyrin against twelve open-source AI tools: Open WebUI, LibreChat, Cherry Studio, Jan, AnythingLLM, OpenCode, Goose, Orca, OpenWork, OpenCowork, LobsterAI and Cline &amp; Kilo Code."
     />
     <link rel="canonical" href="https://teyrin.app/compare" />
     <link rel="icon" type="image/png" href="/img/icon.png" />
@@ -18,11 +18,11 @@
     <meta property="og:locale" content="en_GB" />
     <meta
       property="og:title"
-      content="Compare Open-Source AI Workspaces · Teyrin vs OpenCode, Goose, Orca &amp; More"
+      content="Compare Open-Source AI Workspaces · Teyrin vs Open WebUI, LibreChat, Cherry Studio, Jan &amp; More"
     />
     <meta
       property="og:description"
-      content="Fair, dated side-by-side comparisons of Teyrin against seven open-source AI tools: OpenCode, Goose, Orca, OpenWork, OpenCowork, AnythingLLM and Cline &amp; Kilo Code."
+      content="Fair, dated side-by-side comparisons of Teyrin against twelve open-source AI tools: Open WebUI, LibreChat, Cherry Studio, Jan, AnythingLLM, OpenCode, Goose, Orca, OpenWork, OpenCowork, LobsterAI and Cline &amp; Kilo Code."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://teyrin.app/compare" />
@@ -36,11 +36,11 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta
       name="twitter:title"
-      content="Compare Open-Source AI Workspaces · Teyrin vs OpenCode, Goose, Orca &amp; More"
+      content="Compare Open-Source AI Workspaces · Teyrin vs Open WebUI, LibreChat, Cherry Studio, Jan &amp; More"
     />
     <meta
       name="twitter:description"
-      content="Fair, dated side-by-side comparisons of Teyrin against seven open-source AI tools: OpenCode, Goose, Orca, OpenWork, OpenCowork, AnythingLLM and Cline &amp; Kilo Code."
+      content="Fair, dated side-by-side comparisons of Teyrin against twelve open-source AI tools: Open WebUI, LibreChat, Cherry Studio, Jan, AnythingLLM, OpenCode, Goose, Orca, OpenWork, OpenCowork, LobsterAI and Cline &amp; Kilo Code."
     />
     <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
     <meta name="theme-color" content="#0a0e14" />
@@ -150,11 +150,11 @@
           </nav>
           <h1>Teyrin vs the open-source AI competition</h1>
           <p class="lead">
-            The open-source AI ecosystem has great specialist tools — coding
-            agents, parallel agent fleets, cowork desktops and RAG apps. Here is
-            an honest side-by-side look at how Teyrin compares with OpenCode,
-            Goose, Orca, OpenWork, OpenCowork, AnythingLLM, Cline and Kilo Code
-            — reviewed on 26 December 2026.
+            The open-source AI ecosystem has strong specialist tools —
+            self-hosted chat servers, desktop multi-model clients, local model
+            runners, coding agents and cowork apps. Here is a fair, dated
+            side-by-side look at how Teyrin compares with twelve open-source
+            tools — reviewed on 30 December 2026.
           </p>
         </div>
       </section>
@@ -163,7 +163,7 @@
         <div class="wrap">
           <div class="section-head">
             <p class="eyebrow-plain">Open-source matrix</p>
-            <h2>Side-by-side feature comparison</h2>
+            <h2>Everyday AI chat &amp; desktop workspaces</h2>
             <p>
               Based on published documentation and licences as of December 2026.
               Open-source projects move quickly, so please check each project’s
@@ -176,12 +176,125 @@
                 <tr>
                   <th scope="col">Capability</th>
                   <th scope="col" class="col-teyrin">Teyrin</th>
+                  <th scope="col">Open WebUI</th>
+                  <th scope="col">LibreChat</th>
+                  <th scope="col">Cherry Studio</th>
+                  <th scope="col">Jan</th>
+                  <th scope="col">AnythingLLM</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Licence</th>
+                  <td class="cell-part">Apache-2.0</td>
+                  <td>Open WebUI License</td>
+                  <td>MIT</td>
+                  <td>AGPL-3.0</td>
+                  <td>Apache-2.0</td>
+                  <td>MIT</td>
+                </tr>
+                <tr>
+                  <th scope="row">Primary focus</th>
+                  <td class="cell-part">Full desktop &amp; mobile workspace</td>
+                  <td>Self-hosted web UI</td>
+                  <td>Enterprise web chat</td>
+                  <td>Desktop &amp; mobile chat</td>
+                  <td>Local GGUF runner</td>
+                  <td>Local RAG &amp; doc chat</td>
+                </tr>
+                <tr>
+                  <th scope="row">Setup &amp; deployment</th>
+                  <td class="cell-yes">Zero-setup installer</td>
+                  <td class="cell-part">Docker / Python</td>
+                  <td class="cell-part">Docker + MongoDB</td>
+                  <td class="cell-yes">Desktop installer</td>
+                  <td class="cell-yes">Desktop installer</td>
+                  <td class="cell-yes">Desktop or Docker</td>
+                </tr>
+                <tr>
+                  <th scope="row">Everyday chat &amp; web search</th>
+                  <td class="cell-yes">
+                    Cloud Search + native Claude/ChatGPT search
+                  </td>
+                  <td class="cell-yes">Configurable web RAG</td>
+                  <td class="cell-yes">Multi-provider + search</td>
+                  <td class="cell-yes">Broad catalogue &amp; tools</td>
+                  <td class="cell-part">Local-first + extensions</td>
+                  <td class="cell-part">Doc RAG + scraper</td>
+                </tr>
+                <tr>
+                  <th scope="row">Private memory controls</th>
+                  <td class="cell-yes">
+                    Auto-save, Undo, Remember this?, Used pills
+                  </td>
+                  <td class="cell-part">Manual memory list</td>
+                  <td class="cell-part">Server-stored memory</td>
+                  <td class="cell-part">Knowledge bases</td>
+                  <td class="cell-part">Thread history</td>
+                  <td class="cell-part">Vector DB workspace</td>
+                </tr>
+                <tr>
+                  <th scope="row">Native Office (.docx/.xlsx/.pptx)</th>
+                  <td class="cell-yes">Yes, zero setup + checks</td>
+                  <td class="cell-part">Via custom tools</td>
+                  <td class="cell-part">Via code tools</td>
+                  <td class="cell-part">Via agents / MCP</td>
+                  <td class="cell-no">No</td>
+                  <td class="cell-part">Via agents</td>
+                </tr>
+                <tr>
+                  <th scope="row">Parallel coding &amp; sandboxes</th>
+                  <td class="cell-yes">Git worktrees + sandboxes</td>
+                  <td class="cell-no">No</td>
+                  <td class="cell-no">No</td>
+                  <td class="cell-part">Local Agents</td>
+                  <td class="cell-no">No</td>
+                  <td class="cell-no">No</td>
+                </tr>
+                <tr>
+                  <th scope="row">Local storage encryption</th>
+                  <td class="cell-yes">AES-256-GCM + keychain</td>
+                  <td class="cell-part">Operator secured</td>
+                  <td class="cell-part">Operator secured</td>
+                  <td class="cell-part">Standard local storage</td>
+                  <td class="cell-part">Standard local files</td>
+                  <td class="cell-part">Local vector DB</td>
+                </tr>
+                <tr>
+                  <th scope="row">Mobile app &amp; sync</th>
+                  <td class="cell-yes">
+                    Standalone Android + encrypted Mac sync (iPhone in review)
+                  </td>
+                  <td class="cell-part">Browser / PWA</td>
+                  <td class="cell-part">Browser / PWA</td>
+                  <td class="cell-yes">iOS, Android + QR remote</td>
+                  <td class="cell-no">Desktop only</td>
+                  <td class="cell-no">Desktop / server</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Agent &amp; coding matrix</p>
+            <h2>Open-source coding &amp; desktop agents</h2>
+          </div>
+          <div class="compare-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Capability</th>
+                  <th scope="col" class="col-teyrin">Teyrin</th>
                   <th scope="col">OpenCode</th>
                   <th scope="col">Goose</th>
                   <th scope="col">Orca</th>
                   <th scope="col">OpenWork</th>
                   <th scope="col">OpenCowork</th>
-                  <th scope="col">AnythingLLM</th>
+                  <th scope="col">LobsterAI</th>
                   <th scope="col">Cline / Kilo</th>
                 </tr>
               </thead>
@@ -205,7 +318,7 @@
                   <td>Parallel CLI agent fleet</td>
                   <td>Cowork desktop + team hub</td>
                   <td>Cowork file workspace</td>
-                  <td>Local RAG &amp; doc chat</td>
+                  <td>IM-bot desktop agent</td>
                   <td>IDE coding extensions</td>
                 </tr>
                 <tr>
@@ -216,7 +329,7 @@
                   <td class="cell-no">No</td>
                   <td class="cell-yes">Yes, built in</td>
                   <td class="cell-part">Via skills / scripts</td>
-                  <td class="cell-part">Yes, through agents</td>
+                  <td class="cell-part">Via skills</td>
                   <td class="cell-no">No</td>
                 </tr>
                 <tr>
@@ -227,11 +340,11 @@
                   <td class="cell-yes">Yes (worktree fleet)</td>
                   <td class="cell-no">Task workflows</td>
                   <td class="cell-part">Single / skill loop</td>
-                  <td class="cell-part">Basic agents</td>
+                  <td class="cell-part">Task agent</td>
                   <td class="cell-part">Modes / sub-tasks</td>
                 </tr>
                 <tr>
-                  <th scope="row">Auto routing &amp; GBP/USD cost</th>
+                  <th scope="row">Auto routing &amp; Region/Units cost</th>
                   <td class="cell-yes">5 presets + per-reply card</td>
                   <td class="cell-part">Manual / config</td>
                   <td class="cell-part">Manual / config</td>
@@ -251,7 +364,7 @@
                   <td class="cell-yes">Browser + desktop apps</td>
                   <td class="cell-yes">Browser + Mac &amp; Windows apps</td>
                   <td class="cell-part">Varies by build</td>
-                  <td class="cell-part">Web scraper</td>
+                  <td class="cell-yes">Desktop &amp; IM bots</td>
                   <td class="cell-part">Browser tool (IDE)</td>
                 </tr>
                 <tr>
@@ -265,7 +378,7 @@
                   <td class="cell-part">Per-CLI MCP</td>
                   <td class="cell-yes">MCP gateway</td>
                   <td class="cell-part">MCP config</td>
-                  <td class="cell-part">MCP &amp; plugins</td>
+                  <td class="cell-part">IM channels + skills</td>
                   <td class="cell-yes">MCP marketplace</td>
                 </tr>
                 <tr>
@@ -276,7 +389,7 @@
                   <td class="cell-part">CLI defaults</td>
                   <td class="cell-part">Approval prompts</td>
                   <td class="cell-part">Directory rules</td>
-                  <td class="cell-part">Tool prompts</td>
+                  <td class="cell-part">Action prompts</td>
                   <td class="cell-part">Action prompts</td>
                 </tr>
                 <tr>
@@ -287,7 +400,7 @@
                   <td>Local storage</td>
                   <td>Local-first mode</td>
                   <td>Local files</td>
-                  <td>Local vector DB</td>
+                  <td>Local storage</td>
                   <td>IDE workspace</td>
                 </tr>
                 <tr>
@@ -301,7 +414,7 @@
                   <td class="cell-part">Run monitoring</td>
                   <td class="cell-part">Task workflows</td>
                   <td class="cell-no">No</td>
-                  <td class="cell-no">No</td>
+                  <td class="cell-part">IM notifications</td>
                   <td class="cell-no">No</td>
                 </tr>
                 <tr>
@@ -312,16 +425,16 @@
                   <td class="cell-yes">iOS &amp; Android</td>
                   <td class="cell-part">iOS app in its source</td>
                   <td class="cell-no">No</td>
-                  <td class="cell-no">Desktop / server</td>
+                  <td class="cell-part">IM chat control</td>
                   <td class="cell-no">IDE / CLI</td>
                 </tr>
               </tbody>
             </table>
           </div>
           <p class="meta-note">
-            Last reviewed: 26 December 2026, against OpenCode 2.6.7 (now built
-            on Rune, a native Rust desktop UI framework instead of Electron),
-            Goose 1.64.0, Orca 1.4.322, OpenWork 0.18.83, OpenCowork 3.3.1,
+            Last reviewed: 30 December 2026. Coding/agent snapshots reflect
+            published docs against OpenCode 2.6.7 (Rune native Rust UI), Goose
+            1.64.0, Orca 1.4.322, OpenWork 0.18.83, OpenCowork 3.3.1,
             AnythingLLM 1.21.0, Cline 4.1.30 and Kilo Code 7.11.3. Looking
             specifically at software engineering? See
             <a href="/developers">Teyrin for Developers</a>. Every project
@@ -337,6 +450,50 @@
             <h2>Read each comparison in full</h2>
           </div>
           <ul class="compare-grid">
+            <li>
+              <a class="compare-card" href="/teyrin-vs-open-webui">
+                <h3>Teyrin vs Open WebUI</h3>
+                <p>
+                  Self-hosted multi-user Docker UI for Ollama and APIs vs
+                  zero-setup native desktop and Android apps with Office files,
+                  parallel coding and Undo memory.
+                </p>
+                <span class="section-link">Read comparison</span>
+              </a>
+            </li>
+            <li>
+              <a class="compare-card" href="/teyrin-vs-librechat">
+                <h3>Teyrin vs LibreChat</h3>
+                <p>
+                  MIT-licensed enterprise web chat platform with SSO and MongoDB
+                  vs an encrypted personal desktop and phone workspace with zero
+                  server ops.
+                </p>
+                <span class="section-link">Read comparison</span>
+              </a>
+            </li>
+            <li>
+              <a class="compare-card" href="/teyrin-vs-cherry-studio">
+                <h3>Teyrin vs Cherry Studio</h3>
+                <p>
+                  AGPL-3.0 multi-model desktop and mobile client vs Apache-2.0
+                  native Office deliverables, Git worktree verification, AES-256
+                  DB encryption and Undo memory.
+                </p>
+                <span class="section-link">Read comparison</span>
+              </a>
+            </li>
+            <li>
+              <a class="compare-card" href="/teyrin-vs-jan">
+                <h3>Teyrin vs Jan</h3>
+                <p>
+                  Lightweight Apache-2.0 local GGUF runner vs a full workspace
+                  that auto-detects Jan and adds Office files, cited search, 48
+                  connections and Android sync.
+                </p>
+                <span class="section-link">Read comparison</span>
+              </a>
+            </li>
             <li>
               <a class="compare-card" href="/teyrin-vs-opencode">
                 <h3>Teyrin vs OpenCode</h3>
@@ -443,9 +600,20 @@
               <a class="button-secondary" href="/download#linux"
                 >Download for Linux</a
               >
-              <a class="button-secondary" href="/compare"
-                >Compare open-source tools</a
+              <a
+                class="play-badge-link"
+                href="https://play.google.com/store/apps/details?id=com.teyrin.companion"
+                rel="noopener noreferrer"
+                target="_blank"
+                aria-label="Get Teyrin on Google Play"
               >
+                <img
+                  src="/img/google-play-badge.svg"
+                  alt="Get it on Google Play"
+                  width="156"
+                  height="46"
+                />
+              </a>
             </div>
           </div>
         </div>
@@ -486,18 +654,17 @@
             <h2>Compare</h2>
             <ul>
               <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-open-webui">Teyrin vs Open WebUI</a></li>
+              <li><a href="/teyrin-vs-librechat">Teyrin vs LibreChat</a></li>
+              <li>
+                <a href="/teyrin-vs-cherry-studio">Teyrin vs Cherry Studio</a>
+              </li>
+              <li><a href="/teyrin-vs-jan">Teyrin vs Jan</a></li>
               <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
               <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
               <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
-              <li><a href="/teyrin-vs-openwork">Teyrin vs OpenWork</a></li>
-              <li><a href="/teyrin-vs-opencowork">Teyrin vs OpenCowork</a></li>
               <li>
                 <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
-              </li>
-              <li>
-                <a href="/teyrin-vs-cline-kilo"
-                  >Teyrin vs Cline &amp; Kilo Code</a
-                >
               </li>
             </ul>
           </nav>
@@ -526,10 +693,10 @@
             <a href="/refunds">Refund Policy</a></span
           >
           <span
-            >Claude, ChatGPT, Gemini, OpenCode, Goose, Orca, OpenWork,
-            OpenCowork, AnythingLLM, Cline and Kilo Code belong to their
-            respective owners and projects, who are not affiliated with
-            Teyrin.</span
+            >Claude, ChatGPT, Gemini, Open WebUI, LibreChat, Cherry Studio, Jan,
+            OpenCode, Goose, Orca, OpenWork, OpenCowork, AnythingLLM, Cline and
+            Kilo Code belong to their respective owners and projects, who are
+            not affiliated with Teyrin.</span
           >
         </div>
       </div>

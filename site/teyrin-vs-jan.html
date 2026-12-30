@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Teyrin vs Jan (2026) · Open-Source AI Workspace Comparison</title>
+    <meta
+      name="description"
+      content="Compare Teyrin and Jan: a clean Apache-2.0 offline-first local model chat app vs a full Apache-2.0 workspace that auto-detects Jan and adds native Office creation, cited web search, 48 integrations, parallel verified coding, private memory with Undo and Android sync."
+    />
+    <link rel="canonical" href="https://teyrin.app/teyrin-vs-jan" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Teyrin vs Jan (2026) · Open-Source AI Workspace Comparison"
+    />
+    <meta
+      property="og:description"
+      content="Compare Teyrin and Jan: a clean Apache-2.0 offline-first local model chat app vs a full Apache-2.0 workspace that auto-detects Jan and adds native Office creation, cited web search, 48 integrations, parallel verified coding, private memory with Undo and Android sync."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/teyrin-vs-jan" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Teyrin vs Jan (2026) · Open-Source AI Workspace Comparison"
+    />
+    <meta
+      name="twitter:description"
+      content="Compare Teyrin and Jan: a clean Apache-2.0 offline-first local model chat app vs a full Apache-2.0 workspace that auto-detects Jan and adds native Office creation, cited web search, 48 integrations, parallel verified coding, private memory with Undo and Android sync."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Compare",
+                "item": "https://teyrin.app/compare"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Teyrin vs Jan",
+                "item": "https://teyrin.app/teyrin-vs-jan"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Can Teyrin run models downloaded in Jan?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. You do not even have to replace Jan: Teyrin automatically discovers Jan's local server (alongside Ollama, LM Studio, MLX-LM and llama.cpp), so you can keep downloading and managing GGUF models in Jan while running documents, research, coding and encrypted Android sync through Teyrin."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "When should I use Jan on its own instead of Teyrin?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "If all you want is a minimal, lightweight offline-first desktop chat window dedicated to downloading and running GGUF models locally across macOS, Windows and Linux, Jan does that exceptionally well. Choose Teyrin when you want those local models working alongside Word/Excel/PowerPoint creation, cited web search, 48 app connections, parallel coding teams and Android sync."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/connections">Connections</a>
+          <a href="/developers">Developers</a>
+          <a href="/industries">Industries</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare" aria-current="page">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/connections">Connections</a>
+              <a href="/developers">Developers</a>
+              <a href="/industries">Industries</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare" aria-current="page">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <a href="/compare">Compare</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Teyrin vs Jan</span>
+          </nav>
+          <h1>Teyrin vs Jan</h1>
+          <p class="lead">
+            Jan is a clean, lightweight Apache-2.0 desktop app built to make
+            downloading and running local GGUF models straightforward and
+            offline-first. They work nicely together: Teyrin automatically
+            detects Jan’s local server alongside Ollama, LM Studio, MLX-LM and
+            llama.cpp, then adds the full execution workspace around it — native
+            Word, Excel and PowerPoint creation, cited web search, 48 app
+            connections, parallel verified coding teams, transparent private
+            memory with Undo and encrypted Android sync.
+          </p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="verdict-grid">
+            <div class="verdict-card verdict-card-primary">
+              <h3>Choose Teyrin when you want…</h3>
+              <ul>
+                <li>
+                  To put your local models (including Jan’s server) to work on
+                  editable Word, Excel (live formulas), PowerPoint and PDF
+                  deliverables.
+                </li>
+                <li>
+                  Cited live web search, signed-in Claude/ChatGPT search,
+                  deterministic VAT/delivery quote comparisons and worldwide
+                  Region &amp; Units.
+                </li>
+                <li>
+                  48 built-in integrations plus MCP Registry, browser and app
+                  control with a visible Stop pill and a quiet Chief of Staff
+                  daily brief.
+                </li>
+                <li>
+                  Parallel coding teams in isolated Git worktrees with OS
+                  sandboxes and independent verification before merge.
+                </li>
+                <li>
+                  Automatic private memory with <strong>Saved · Undo</strong>,
+                  <strong>Removed · Undo</strong>, in-memory
+                  <strong>Remember this?</strong> prompts and standalone +
+                  paired Android on Google Play.
+                </li>
+              </ul>
+            </div>
+            <div class="verdict-card">
+              <h3>Choose Jan when you want…</h3>
+              <ul>
+                <li>
+                  A minimal, focused desktop chat app with built-in GGUF model
+                  discovery and one-click local downloads.
+                </li>
+                <li>
+                  Purely offline-first local inference with a small footprint
+                  and low interface complexity.
+                </li>
+                <li>
+                  An established open-source local model runner and local
+                  OpenAI-compatible server on macOS, Windows and Linux.
+                </li>
+              </ul>
+            </div>
+          </div>
+          <p class="meta-note">
+            Reviewed 30 December 2026. Jan is Apache-2.0 licensed and is not
+            affiliated with Teyrin.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Side by side</p>
+            <h2>Key differences at a glance</h2>
+          </div>
+          <div class="compare-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Area</th>
+                  <th scope="col" class="col-teyrin">Teyrin</th>
+                  <th scope="col">Jan</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Licence</th>
+                  <td>Apache-2.0</td>
+                  <td>Apache-2.0</td>
+                </tr>
+                <tr>
+                  <th scope="row">Primary strength</th>
+                  <td>Full workspace for docs, research, code &amp; mobile</td>
+                  <td>Clean offline-first local GGUF runner &amp; chat</td>
+                </tr>
+                <tr>
+                  <th scope="row">Local model management</th>
+                  <td class="cell-yes">
+                    Auto-detects Ollama, LM Studio, MLX-LM, llama.cpp &amp; Jan
+                  </td>
+                  <td class="cell-yes">
+                    Core strength (built-in GGUF browser &amp; downloads)
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Web search &amp; subscriptions</th>
+                  <td class="cell-yes">
+                    Cloud Search, weather/photo cards &amp; signed-in
+                    Claude/ChatGPT native search
+                  </td>
+                  <td class="cell-part">
+                    Remote API keys; optional extensions
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Private memory controls</th>
+                  <td class="cell-yes">
+                    20s batched auto-save, Saved · Undo, Removed · Undo,
+                    in-memory Remember this?, Used source pills, secrets refused
+                  </td>
+                  <td class="cell-part">
+                    Local thread history &amp; assistants
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Native .docx/.xlsx/.pptx creation</th>
+                  <td class="cell-yes">
+                    Built in with live formulas &amp; quality checks
+                  </td>
+                  <td class="cell-no">Chat output only</td>
+                </tr>
+                <tr>
+                  <th scope="row">App connections &amp; MCP</th>
+                  <td class="cell-yes">
+                    <a href="/connections">48 integrations + MCP Registry</a>
+                  </td>
+                  <td class="cell-part">MCP extensions</td>
+                </tr>
+                <tr>
+                  <th scope="row">Parallel Git coding &amp; sandboxes</th>
+                  <td class="cell-yes">
+                    Git worktrees, Seatbelt/bubblewrap/WSL &amp; independent
+                    verification
+                  </td>
+                  <td class="cell-no">No coding workspace</td>
+                </tr>
+                <tr>
+                  <th scope="row">Browser &amp; desktop control</th>
+                  <td class="cell-yes">
+                    Isolated browser, Chrome extension &amp; desktop apps with
+                    Stop pill
+                  </td>
+                  <td class="cell-no">No</td>
+                </tr>
+                <tr>
+                  <th scope="row">Mobile app &amp; sync</th>
+                  <td class="cell-yes">
+                    Standalone Android (Google Play) + direct encrypted
+                    Mac-to-phone memory sync; iPhone in review
+                  </td>
+                  <td class="cell-no">Desktop only</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="meta-note">
+            Explore
+            <a href="/open-source">why Teyrin stands apart under Apache-2.0</a>
+            or browse
+            <a href="/compare">all twelve open-source comparisons</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Common questions</h2>
+            <p>Practical answers for comparing Teyrin and Jan.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span>Can Teyrin run models downloaded in Jan?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. You do not even have to replace Jan: Teyrin automatically
+                discovers Jan’s local server (alongside Ollama, LM Studio,
+                MLX-LM and llama.cpp), so you can keep downloading and managing
+                GGUF models in Jan while running documents, research, coding and
+                encrypted Android sync through Teyrin.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>When should I use Jan on its own instead of Teyrin?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                If all you want is a minimal, lightweight offline-first desktop
+                chat window dedicated to downloading and running GGUF models
+                locally across macOS, Windows and Linux, Jan does that
+                exceptionally well. Choose Teyrin when you want those local
+                models working alongside Word/Excel/PowerPoint creation, cited
+                web search, 48 app connections, parallel coding teams and
+                Android sync.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Apache-2.0 licensed</p>
+            <h2>Pair your local models with a complete workspace</h2>
+            <p>
+              Keep running Jan, Ollama or LM Studio on your computer — and add
+              documents, cited search, coding and encrypted Android sync free.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a
+                class="play-badge-link"
+                href="https://play.google.com/store/apps/details?id=com.teyrin.companion"
+                rel="noopener noreferrer"
+                target="_blank"
+                aria-label="Get Teyrin on Google Play"
+              >
+                <img
+                  src="/img/google-play-badge.svg"
+                  alt="Get it on Google Play"
+                  width="156"
+                  height="46"
+                />
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/connections">Connections</a></li>
+              <li><a href="/developers">Developers</a></li>
+              <li><a href="/industries">Industries</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-open-webui">Teyrin vs Open WebUI</a></li>
+              <li><a href="/teyrin-vs-librechat">Teyrin vs LibreChat</a></li>
+              <li>
+                <a href="/teyrin-vs-cherry-studio">Teyrin vs Cherry Studio</a>
+              </li>
+              <li><a href="/teyrin-vs-jan">Teyrin vs Jan</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Open WebUI, LibreChat, Cherry Studio, Jan, OpenCode, Goose, Orca,
+            OpenWork, OpenCowork, AnythingLLM, Cline and Kilo Code belong to
+            their respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

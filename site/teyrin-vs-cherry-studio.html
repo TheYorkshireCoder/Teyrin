@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Teyrin vs Cherry Studio (2026) · Open-Source AI Workspace Comparison
+    </title>
+    <meta
+      name="description"
+      content="Compare Teyrin and Cherry Studio: an AGPL-3.0 desktop and mobile multi-model chat client vs a permissive Apache-2.0 workspace with native Office files, parallel verified coding teams, AES-256 local encryption, hard approval floors and transparent memory with Undo."
+    />
+    <link rel="canonical" href="https://teyrin.app/teyrin-vs-cherry-studio" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Teyrin vs Cherry Studio (2026) · Open-Source AI Workspace Comparison"
+    />
+    <meta
+      property="og:description"
+      content="Compare Teyrin and Cherry Studio: an AGPL-3.0 desktop and mobile multi-model chat client vs a permissive Apache-2.0 workspace with native Office files, parallel verified coding teams, AES-256 local encryption, hard approval floors and transparent memory with Undo."
+    />
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:url"
+      content="https://teyrin.app/teyrin-vs-cherry-studio"
+    />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Teyrin vs Cherry Studio (2026) · Open-Source AI Workspace Comparison"
+    />
+    <meta
+      name="twitter:description"
+      content="Compare Teyrin and Cherry Studio: an AGPL-3.0 desktop and mobile multi-model chat client vs a permissive Apache-2.0 workspace with native Office files, parallel verified coding teams, AES-256 local encryption, hard approval floors and transparent memory with Undo."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Compare",
+                "item": "https://teyrin.app/compare"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Teyrin vs Cherry Studio",
+                "item": "https://teyrin.app/teyrin-vs-cherry-studio"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is the practical difference between Apache-2.0 and AGPL-3.0 here?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Both let individuals use the software free of charge. Apache-2.0 lets organisations and developers inspect, adapt, self-host or build internally on Teyrin without copyleft source-disclosure requirements, whereas AGPL-3.0 typically requires modified network services to release source code or purchase a separate commercial licence."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do Cherry Studio and Teyrin differ on memory and everyday privacy?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Teyrin stores conversations and memory inside an AES-256-GCM encrypted local database and keeps API keys in the OS keychain. Automatic memory learns only from your own words with Saved · Undo, Removed · Undo, in-memory Remember this? approval for sensitive facts, secret/PIN/bank/ID blocking everywhere, expandable Used source pills and direct encrypted Mac-to-phone memory sync."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/connections">Connections</a>
+          <a href="/developers">Developers</a>
+          <a href="/industries">Industries</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare" aria-current="page">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/connections">Connections</a>
+              <a href="/developers">Developers</a>
+              <a href="/industries">Industries</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare" aria-current="page">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <a href="/compare">Compare</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Teyrin vs Cherry Studio</span>
+          </nav>
+          <h1>Teyrin vs Cherry Studio</h1>
+          <p class="lead">
+            Cherry Studio is one of the closest open-source desktop rivals for
+            everyday multi-model chat — with a mature Windows installer, broad
+            provider presets, translation tools, image generation, local
+            knowledge bases, Local Agents and standalone iOS and Android apps
+            with QR phone pairing. Teyrin focuses on permissive Apache-2.0
+            licensing and going further past chat: native Word, Excel and
+            PowerPoint deliverables, parallel verified Git worktree coding,
+            AES-256 local encryption, hard approval floors and transparent
+            private memory with Undo synced directly between Mac and phone.
+          </p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="verdict-grid">
+            <div class="verdict-card verdict-card-primary">
+              <h3>Choose Teyrin when you want…</h3>
+              <ul>
+                <li>
+                  Permissive Apache-2.0 licensing with zero copyleft
+                  restrictions for personal or commercial internal use.
+                </li>
+                <li>
+                  Native editable Word (tracked changes), Excel (live formulas,
+                  deterministic VAT/delivery quote comparisons), PowerPoint and
+                  PDF outputs with pre-share checks.
+                </li>
+                <li>
+                  Parallel coding teams in isolated Git worktrees, OS sandboxes
+                  (Seatbelt, bubblewrap, WSL) and independent build/test
+                  verification before merge.
+                </li>
+                <li>
+                  AES-256-GCM encrypted local storage, OS-keychain secret
+                  isolation, and a hard approval floor for payments, deletion
+                  and destructive commands.
+                </li>
+                <li>
+                  Automatic private memory with <strong>Saved · Undo</strong>,
+                  <strong>Removed · Undo</strong>, in-memory
+                  <strong>Remember this?</strong> prompts, expandable
+                  <strong>Used</strong> source pills and a quiet Chief of Staff
+                  daily brief.
+                </li>
+              </ul>
+            </div>
+            <div class="verdict-card">
+              <h3>Choose Cherry Studio when you want…</h3>
+              <ul>
+                <li>
+                  A mature Windows-first multi-model client with very wide
+                  provider presets and fast community release cadence.
+                </li>
+                <li>
+                  Dedicated built-in translation workflows, image tools and
+                  personal knowledge-base tabs inside a single desktop shell.
+                </li>
+                <li>
+                  Both standalone iOS and Android apps available today alongside
+                  QR-paired Phone Remote controls for Local Agents.
+                </li>
+                <li>
+                  Optional Flash bundled-model subscription alongside an
+                  established AGPL community ecosystem.
+                </li>
+              </ul>
+            </div>
+          </div>
+          <p class="meta-note">
+            Reviewed 30 December 2026. Cherry Studio is AGPL-3.0 licensed (with
+            commercial licensing options) and is not affiliated with Teyrin.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Side by side</p>
+            <h2>Key differences at a glance</h2>
+          </div>
+          <div class="compare-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Area</th>
+                  <th scope="col" class="col-teyrin">Teyrin</th>
+                  <th scope="col">Cherry Studio</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Licence</th>
+                  <td>Apache-2.0</td>
+                  <td>
+                    AGPL-3.0 (commercial licensing &amp; optional Flash plan)
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Desktop platforms</th>
+                  <td class="cell-part">
+                    macOS (Apple silicon) &amp; Linux Preview; Windows beta on
+                    request
+                  </td>
+                  <td class="cell-yes">
+                    Windows, macOS &amp; Linux (very mature Windows build)
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Mobile &amp; remote pairing</th>
+                  <td class="cell-yes">
+                    Android (Google Play, standalone + direct encrypted memory
+                    sync); iPhone awaiting App Store review
+                  </td>
+                  <td class="cell-yes">
+                    iOS &amp; Android apps + Phone Remote QR pairing
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Everyday chat, search &amp; translation</th>
+                  <td class="cell-yes">
+                    Built-in Cloud Search, Claude/ChatGPT native search, weather
+                    &amp; landmark cards, Region &amp; Units
+                  </td>
+                  <td class="cell-yes">
+                    Broad model catalogue, translation &amp; image tools
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Private memory controls</th>
+                  <td class="cell-yes">
+                    20s batched auto-save, Saved · Undo, Removed · Undo,
+                    in-memory Remember this?, Used source pills, secrets refused
+                  </td>
+                  <td class="cell-part">
+                    Knowledge bases &amp; assistant instructions
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Native .docx/.xlsx/.pptx creation</th>
+                  <td class="cell-yes">
+                    Built in with tracked changes, live formulas &amp; quality
+                    checks
+                  </td>
+                  <td class="cell-part">Via agents / MCP extensions</td>
+                </tr>
+                <tr>
+                  <th scope="row">Parallel Git coding &amp; sandboxes</th>
+                  <td class="cell-yes">
+                    Git worktrees, Seatbelt/bubblewrap/WSL &amp; independent
+                    verification
+                  </td>
+                  <td class="cell-part">Local Agents &amp; approval prompts</td>
+                </tr>
+                <tr>
+                  <th scope="row">Local DB encryption &amp; approval floor</th>
+                  <td class="cell-yes">
+                    AES-256-GCM DB + hard payment/delete floor
+                  </td>
+                  <td class="cell-part">
+                    Standard local profile storage + approval prompts
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Quiet Chief of Staff daily brief</th>
+                  <td class="cell-yes">
+                    On-demand briefs, read-only specialists &amp; source
+                    coverage notes
+                  </td>
+                  <td class="cell-no">No</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="meta-note">
+            Explore
+            <a href="/open-source">why Teyrin stands apart under Apache-2.0</a>
+            or browse
+            <a href="/compare">all twelve open-source comparisons</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Common questions</h2>
+            <p>Practical answers for comparing Teyrin and Cherry Studio.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span
+                  >What is the practical difference between Apache-2.0 and
+                  AGPL-3.0 here?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Both let individuals use the software free of charge. Apache-2.0
+                lets organisations and developers inspect, adapt, self-host or
+                build internally on Teyrin without copyleft source-disclosure
+                requirements, whereas AGPL-3.0 typically requires modified
+                network services to release source code or purchase a separate
+                commercial licence.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >How do Cherry Studio and Teyrin differ on memory and everyday
+                  privacy?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Teyrin stores conversations and memory inside an AES-256-GCM
+                encrypted local database and keeps API keys in the OS keychain.
+                Automatic memory learns only from your own words with Saved ·
+                Undo, Removed · Undo, in-memory Remember this? approval for
+                sensitive facts, secret/PIN/bank/ID blocking everywhere,
+                expandable Used source pills and direct encrypted Mac-to-phone
+                memory sync.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Apache-2.0 licensed</p>
+            <h2>Go beyond multi-model chat with verifiable execution</h2>
+            <p>
+              Free with your own keys or local models on macOS, Linux Preview
+              and standalone Android — no account required.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a
+                class="play-badge-link"
+                href="https://play.google.com/store/apps/details?id=com.teyrin.companion"
+                rel="noopener noreferrer"
+                target="_blank"
+                aria-label="Get Teyrin on Google Play"
+              >
+                <img
+                  src="/img/google-play-badge.svg"
+                  alt="Get it on Google Play"
+                  width="156"
+                  height="46"
+                />
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/connections">Connections</a></li>
+              <li><a href="/developers">Developers</a></li>
+              <li><a href="/industries">Industries</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-open-webui">Teyrin vs Open WebUI</a></li>
+              <li><a href="/teyrin-vs-librechat">Teyrin vs LibreChat</a></li>
+              <li>
+                <a href="/teyrin-vs-cherry-studio">Teyrin vs Cherry Studio</a>
+              </li>
+              <li><a href="/teyrin-vs-jan">Teyrin vs Jan</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Open WebUI, LibreChat, Cherry Studio, Jan, OpenCode, Goose, Orca,
+            OpenWork, OpenCowork, AnythingLLM, Cline and Kilo Code belong to
+            their respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

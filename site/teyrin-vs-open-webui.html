@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>
+      Teyrin vs Open WebUI (2026) · Open-Source AI Workspace Comparison
+    </title>
+    <meta
+      name="description"
+      content="Compare Teyrin and Open WebUI: a self-hosted multi-user Docker web interface for Ollama and APIs vs a zero-setup Apache-2.0 desktop and Android workspace with native Office files, parallel verified coding teams, private memory with Undo and encrypted phone sync."
+    />
+    <link rel="canonical" href="https://teyrin.app/teyrin-vs-open-webui" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="apple-touch-icon" href="/img/icon-180.png" />
+    <meta property="og:site_name" content="Teyrin" />
+    <meta property="og:locale" content="en_GB" />
+    <meta
+      property="og:title"
+      content="Teyrin vs Open WebUI (2026) · Open-Source AI Workspace Comparison"
+    />
+    <meta
+      property="og:description"
+      content="Compare Teyrin and Open WebUI: a self-hosted multi-user Docker web interface for Ollama and APIs vs a zero-setup Apache-2.0 desktop and Android workspace with native Office files, parallel verified coding teams, private memory with Undo and encrypted phone sync."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://teyrin.app/teyrin-vs-open-webui" />
+    <meta property="og:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Teyrin — Apache-2.0 desktop AI workspace for documents, research and code"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="Teyrin vs Open WebUI (2026) · Open-Source AI Workspace Comparison"
+    />
+    <meta
+      name="twitter:description"
+      content="Compare Teyrin and Open WebUI: a self-hosted multi-user Docker web interface for Ollama and APIs vs a zero-setup Apache-2.0 desktop and Android workspace with native Office files, parallel verified coding teams, private memory with Undo and encrypted phone sync."
+    />
+    <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
+    <meta name="theme-color" content="#0a0e14" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://teyrin.app/#organization",
+            "name": "FIELDRADAR LTD",
+            "url": "https://teyrin.app/",
+            "email": "hello@teyrin.app",
+            "logo": "https://teyrin.app/img/icon-180.png"
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://teyrin.app/#website",
+            "name": "Teyrin",
+            "url": "https://teyrin.app/",
+            "inLanguage": "en-GB",
+            "publisher": { "@id": "https://teyrin.app/#organization" }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Home",
+                "item": "https://teyrin.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "Compare",
+                "item": "https://teyrin.app/compare"
+              },
+              {
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Teyrin vs Open WebUI",
+                "item": "https://teyrin.app/teyrin-vs-open-webui"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Should I self-host Open WebUI or install Teyrin?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "If you want a browser-based server shared across a team or homelab with Docker, SSO, role-based access control and Pipelines extensions, Open WebUI is built specifically for that job. If you want a native desktop and Android workspace with zero server maintenance that creates finished Word, Excel and PowerPoint files, edits local repositories in parallel, operates apps with a Stop pill and syncs memory directly between your computer and phone, Teyrin fits better."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can Teyrin use the same local Ollama models as Open WebUI?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Teyrin automatically discovers Ollama, LM Studio, MLX-LM, llama.cpp and Jan running on your computer. You can keep using your existing local models alongside API keys or signed-in Claude and ChatGPT accounts with no extra configuration."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/img/icon-180.png" alt="" width="30" height="30" />
+          Teyrin
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="/features">Features</a>
+          <a href="/connections">Connections</a>
+          <a href="/developers">Developers</a>
+          <a href="/industries">Industries</a>
+          <a href="/open-source">Open Source</a>
+          <a href="/security">Security</a>
+          <a href="/models">Models</a>
+          <a href="/pricing">Pricing</a>
+          <a href="/compare" aria-current="page">Compare</a>
+        </nav>
+        <div class="header-actions">
+          <details class="mobile-nav">
+            <summary aria-label="Open navigation menu">Menu</summary>
+            <nav class="mobile-nav-panel" aria-label="Mobile navigation">
+              <a href="/features">Features</a>
+              <a href="/connections">Connections</a>
+              <a href="/developers">Developers</a>
+              <a href="/industries">Industries</a>
+              <a href="/open-source">Open Source</a>
+              <a href="/security">Security</a>
+              <a href="/models">Models</a>
+              <a href="/pricing">Pricing</a>
+              <a href="/compare" aria-current="page">Compare</a>
+              <a href="/download">Download</a>
+            </nav>
+          </details>
+          <a class="button button-sm" href="/download">Download</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="page-hero">
+        <div class="wrap">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <a href="/">Home</a><span aria-hidden="true">/</span>
+            <a href="/compare">Compare</a><span aria-hidden="true">/</span>
+            <span aria-current="page">Teyrin vs Open WebUI</span>
+          </nav>
+          <h1>Teyrin vs Open WebUI</h1>
+          <p class="lead">
+            Open WebUI is one of the strongest self-hosted web interfaces for
+            Ollama and OpenAI-compatible APIs — widely used in homelabs and
+            organisations that want a shared browser platform with Docker,
+            Pipelines and role-based administration. Teyrin is built around a
+            different model: a zero-setup native desktop and Android workspace
+            under Apache-2.0 that works directly on local files, Office
+            documents, Git repositories, browsers and apps, with transparent
+            private memory and no server to maintain.
+          </p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="wrap">
+          <div class="verdict-grid">
+            <div class="verdict-card verdict-card-primary">
+              <h3>Choose Teyrin when you want…</h3>
+              <ul>
+                <li>
+                  Zero-setup native apps on Mac, Linux and standalone Android
+                  (Google Play) — no Docker, Python environment or reverse proxy
+                  to run.
+                </li>
+                <li>
+                  Finished editable Word (tracked changes), Excel (live
+                  formulas), PowerPoint and PDF files generated straight from a
+                  conversation.
+                </li>
+                <li>
+                  Parallel coding teams in isolated Git worktrees, OS sandboxes
+                  (Seatbelt, bubblewrap, WSL) and independent build/test checks
+                  before merge.
+                </li>
+                <li>
+                  Automatic private memory with <strong>Saved · Undo</strong>,
+                  <strong>Removed · Undo</strong>, in-memory
+                  <strong>Remember this?</strong> prompts for sensitive details
+                  and expandable <strong>Used</strong> pills linking back to the
+                  source chat.
+                </li>
+                <li>
+                  Browser and desktop app control with a visible Stop pill, 48
+                  built-in integrations plus MCP Registry, and permissive
+                  Apache-2.0 licensing.
+                </li>
+              </ul>
+            </div>
+            <div class="verdict-card">
+              <h3>Choose Open WebUI when you want…</h3>
+              <ul>
+                <li>
+                  A multi-user web platform hosted on your own server or homelab
+                  for anyone with a browser.
+                </li>
+                <li>
+                  Centralised admin controls including SSO, role-based access
+                  control, model sharing and team knowledge collections.
+                </li>
+                <li>
+                  Deep extensibility via Python-based Open WebUI Pipelines,
+                  Functions and Filters.
+                </li>
+                <li>
+                  A mature browser-first interface for managing Ollama model
+                  pulls, prompts and web RAG in one self-hosted stack.
+                </li>
+              </ul>
+            </div>
+          </div>
+          <p class="meta-note">
+            Reviewed 30 December 2026. Open WebUI is developed independently
+            under the Open WebUI License and is not affiliated with Teyrin.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">Side by side</p>
+            <h2>Key differences at a glance</h2>
+          </div>
+          <div class="compare-scroll">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">Area</th>
+                  <th scope="col" class="col-teyrin">Teyrin</th>
+                  <th scope="col">Open WebUI</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Licence</th>
+                  <td>Apache-2.0</td>
+                  <td>
+                    Open WebUI License (BSD-3-Clause with commercial/branding
+                    terms)
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Primary architecture</th>
+                  <td>Native desktop &amp; mobile workspace (zero setup)</td>
+                  <td>Self-hosted web server (Docker / Python)</td>
+                </tr>
+                <tr>
+                  <th scope="row">Multi-user team hosting &amp; SSO</th>
+                  <td class="cell-no">Personal-first (Team tier planned)</td>
+                  <td class="cell-yes">Core strength (RBAC, SSO, admin UI)</td>
+                </tr>
+                <tr>
+                  <th scope="row">Local models &amp; web search</th>
+                  <td class="cell-yes">
+                    Auto-detects Ollama, LM Studio, MLX-LM, llama.cpp &amp; Jan;
+                    built-in Cloud Search + Claude/ChatGPT native search
+                  </td>
+                  <td class="cell-yes">
+                    First-class Ollama &amp; OpenAI-compatible UI with
+                    configurable web RAG engines
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Private memory controls</th>
+                  <td class="cell-yes">
+                    20s batched auto-save, Saved · Undo, Removed · Undo,
+                    in-memory Remember this?, Used source pills, secrets refused
+                  </td>
+                  <td class="cell-part">
+                    Built-in memory list (edit/delete manually)
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Native .docx/.xlsx/.pptx creation</th>
+                  <td class="cell-yes">
+                    Built in with live formulas &amp; quality checks
+                  </td>
+                  <td class="cell-part">Via custom tools or Functions</td>
+                </tr>
+                <tr>
+                  <th scope="row">Parallel Git coding &amp; sandboxes</th>
+                  <td class="cell-yes">
+                    Git worktrees, Seatbelt/bubblewrap/WSL &amp; independent
+                    verification
+                  </td>
+                  <td class="cell-no">No local repo/sandbox workflow</td>
+                </tr>
+                <tr>
+                  <th scope="row">Browser &amp; desktop control</th>
+                  <td class="cell-yes">
+                    Isolated browser, Chrome extension &amp; desktop apps with
+                    Stop pill
+                  </td>
+                  <td class="cell-no">Browser server only</td>
+                </tr>
+                <tr>
+                  <th scope="row">Local encryption &amp; secrets</th>
+                  <td class="cell-yes">
+                    AES-256-GCM DB + OS keychain secret isolation
+                  </td>
+                  <td class="cell-part">
+                    Standard server DB (operator secured)
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Mobile app &amp; sync</th>
+                  <td class="cell-yes">
+                    Standalone Android (Google Play) + direct encrypted
+                    Mac-to-phone memory sync; iPhone in review
+                  </td>
+                  <td class="cell-part">
+                    Responsive web / PWA (no native app)
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="meta-note">
+            Explore
+            <a href="/open-source">why Teyrin stands apart under Apache-2.0</a>
+            or browse
+            <a href="/compare">all twelve open-source comparisons</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section band" id="questions">
+        <div class="wrap split top-align">
+          <div class="faq-intro">
+            <p class="eyebrow-plain">FAQ</p>
+            <h2>Common questions</h2>
+            <p>Practical answers for comparing Teyrin and Open WebUI.</p>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>
+                <span>Should I self-host Open WebUI or install Teyrin?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                If you want a browser-based server shared across a team or
+                homelab with Docker, SSO, role-based access control and
+                Pipelines extensions, Open WebUI is built specifically for that
+                job. If you want a native desktop and Android workspace with
+                zero server maintenance that creates finished Word, Excel and
+                PowerPoint files, edits local repositories in parallel, operates
+                apps with a Stop pill and syncs memory directly between your
+                computer and phone, Teyrin fits better.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span
+                  >Can Teyrin use the same local Ollama models as Open
+                  WebUI?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Teyrin automatically discovers Ollama, LM Studio, MLX-LM,
+                llama.cpp and Jan running on your computer. You can keep using
+                your existing local models alongside API keys or signed-in
+                Claude and ChatGPT accounts with no extra configuration.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="wrap">
+          <div class="cta-card">
+            <p class="eyebrow-plain">Apache-2.0 licensed</p>
+            <h2>Try a native desktop and mobile workspace with zero setup</h2>
+            <p>
+              Free with your own keys or local models on macOS, Linux Preview
+              and standalone Android — no Docker or account required.
+            </p>
+            <div class="hero-actions">
+              <a class="button" href="/download">Download for Mac</a>
+              <a class="button-secondary" href="/download#linux"
+                >Download for Linux</a
+              >
+              <a
+                class="play-badge-link"
+                href="https://play.google.com/store/apps/details?id=com.teyrin.companion"
+                rel="noopener noreferrer"
+                target="_blank"
+                aria-label="Get Teyrin on Google Play"
+              >
+                <img
+                  src="/img/google-play-badge.svg"
+                  alt="Get it on Google Play"
+                  width="156"
+                  height="46"
+                />
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-top-grid">
+          <div class="footer-brand">
+            <a class="brand" href="/">
+              <img src="/img/icon-180.png" alt="" width="28" height="28" />
+              Teyrin
+            </a>
+            <p>
+              Apache-2.0 desktop AI workspace for documents, research and code.
+            </p>
+            <div class="theme-switch" role="group" aria-label="Appearance">
+              <label for="theme-dark">Dark</label>
+              <label for="theme-light">Light</label>
+            </div>
+          </div>
+          <nav class="footer-col" aria-label="Product">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features">Features</a></li>
+              <li><a href="/connections">Connections</a></li>
+              <li><a href="/developers">Developers</a></li>
+              <li><a href="/industries">Industries</a></li>
+              <li><a href="/open-source">Open Source</a></li>
+              <li><a href="/security">Security</a></li>
+              <li><a href="/models">Models</a></li>
+              <li><a href="/pricing">Pricing</a></li>
+              <li><a href="/download">Download</a></li>
+            </ul>
+          </nav>
+          <nav class="footer-col" aria-label="Open-source comparisons">
+            <h2>Compare</h2>
+            <ul>
+              <li><a href="/compare">All open-source comparisons</a></li>
+              <li><a href="/teyrin-vs-open-webui">Teyrin vs Open WebUI</a></li>
+              <li><a href="/teyrin-vs-librechat">Teyrin vs LibreChat</a></li>
+              <li>
+                <a href="/teyrin-vs-cherry-studio">Teyrin vs Cherry Studio</a>
+              </li>
+              <li><a href="/teyrin-vs-jan">Teyrin vs Jan</a></li>
+              <li><a href="/teyrin-vs-opencode">Teyrin vs OpenCode</a></li>
+              <li><a href="/teyrin-vs-goose">Teyrin vs Goose</a></li>
+              <li><a href="/teyrin-vs-orca">Teyrin vs Orca</a></li>
+              <li>
+                <a href="/teyrin-vs-anythingllm">Teyrin vs AnythingLLM</a>
+              </li>
+            </ul>
+          </nav>
+          <nav
+            class="footer-col footer-col-legal"
+            aria-label="Company and legal"
+          >
+            <h2>Company</h2>
+            <ul>
+              <li><a href="/#questions">FAQ</a></li>
+              <li><a href="/privacy">Privacy Policy</a></li>
+              <li><a href="/terms">Terms of Service</a></li>
+              <li><a href="/refunds">Refund Policy</a></li>
+              <li>
+                <a href="https://github.com/TheYorkshireCoder/Teyrin">GitHub</a>
+              </li>
+              <li><a href="mailto:hello@teyrin.app">Contact</a></li>
+            </ul>
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span
+            >© 2026 FIELDRADAR LTD, registered in England and Wales, number
+            17347198. <a href="/privacy">Privacy Policy</a> ·
+            <a href="/terms">Terms</a> ·
+            <a href="/refunds">Refund Policy</a></span
+          >
+          <span
+            >Open WebUI, LibreChat, Cherry Studio, Jan, OpenCode, Goose, Orca,
+            OpenWork, OpenCowork, AnythingLLM, Cline and Kilo Code belong to
+            their respective owners and projects, who are not affiliated with
+            Teyrin.</span
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

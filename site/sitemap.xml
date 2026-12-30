@@ -2,7 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://teyrin.app/</loc>
-    <lastmod>2026-12-26</lastmod>
+    <lastmod>2026-12-30</lastmod>
   </url>
   <url>
     <loc>https://teyrin.app/features</loc>
@@ -38,7 +38,23 @@
   </url>
   <url>
     <loc>https://teyrin.app/compare</loc>
-    <lastmod>2026-12-26</lastmod>
+    <lastmod>2026-12-30</lastmod>
+  </url>
+  <url>
+    <loc>https://teyrin.app/teyrin-vs-open-webui</loc>
+    <lastmod>2026-12-30</lastmod>
+  </url>
+  <url>
+    <loc>https://teyrin.app/teyrin-vs-librechat</loc>
+    <lastmod>2026-12-30</lastmod>
+  </url>
+  <url>
+    <loc>https://teyrin.app/teyrin-vs-cherry-studio</loc>
+    <lastmod>2026-12-30</lastmod>
+  </url>
+  <url>
+    <loc>https://teyrin.app/teyrin-vs-jan</loc>
+    <lastmod>2026-12-30</lastmod>
   </url>
   <url>
     <loc>https://teyrin.app/teyrin-vs-opencode</loc>
@@ -74,11 +90,11 @@
   </url>
   <url>
     <loc>https://teyrin.app/download</loc>
-    <lastmod>2026-12-26</lastmod>
+    <lastmod>2026-12-30</lastmod>
   </url>
   <url>
     <loc>https://teyrin.app/privacy</loc>
-    <lastmod>2026-12-26</lastmod>
+    <lastmod>2026-12-30</lastmod>
   </url>
   <url>
     <loc>https://teyrin.app/terms</loc>
