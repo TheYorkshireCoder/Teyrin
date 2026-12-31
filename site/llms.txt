@@ -1,0 +1,29 @@
+# Teyrin
+
+> Teyrin is an Apache-2.0 desktop AI workspace for documents, research, everyday administration and parallel coding teams. It runs on your own computer with the AI models you choose: your own API keys, an existing Claude, ChatGPT or Gemini plan, or local models. It is free, and no Teyrin account is needed. Optional paid plans add encrypted sync and included models.
+
+Teyrin is young: it is a 0.x public beta from a small developer (FIELDRADAR LTD), first released in December 2026, and releases are frequent. The download page always has the current version. Older changelog entries describe what was missing at the time, not today.
+
+## What works where
+
+- macOS on Apple silicon: public beta, signed and notarised by Apple, with every feature.
+- Linux x64 and ARM64: preview, as .deb and .rpm. Since 0.10.5 it includes the coding sandbox, Claude Code, Codex and Gemini CLI as coding engines, control of other apps, and speech recognition with whisper.cpp.
+- Windows x64: private beta. Claude Code, Codex and Gemini CLI can't be used as coding engines on Windows yet.
+- Android: on Google Play. iPhone: waiting for App Store review.
+
+## Limits worth knowing
+
+- Teyrin is not a model. Messages go to the AI service you pick, under that service's own rules, or nowhere if you use a local model.
+- Payments, purchases and deleting data always ask first.
+
+## Pages
+
+- [Download](https://teyrin.app/download): current version, checksums and requirements
+- [Features](https://teyrin.app/features): full list, with a table for each operating system
+- [Connections](https://teyrin.app/connections): 48 built-in connections, plus any MCP server
+- [Security](https://teyrin.app/security): approvals, sandboxing and encryption
+- [Privacy](https://teyrin.app/privacy)
+- [Pricing](https://teyrin.app/pricing)
+- [Compare](https://teyrin.app/compare): how it differs from other open-source tools
+- [Source code](https://github.com/TheYorkshireCoder/Teyrin)
+- [Changelog](https://github.com/TheYorkshireCoder/Teyrin/blob/main/CHANGELOG.md)

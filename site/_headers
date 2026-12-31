@@ -14,3 +14,9 @@
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src wss://link.teyrin.app; img-src 'self' blob: data:; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Robots-Tag: noindex
+
+# A trial of passkeys. Not linked from anywhere, and it may contact nothing.
+/passkey-test/*
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Robots-Tag: noindex

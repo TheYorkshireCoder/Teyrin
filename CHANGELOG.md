@@ -848,7 +848,8 @@ client"`) while recognising non-English discounts (`"Rabatt"`, `"Special offer,
 
 - Linux packages (`.deb` and `.rpm`, x64 and ARM64). The coding sandbox, Claude
   Code, Codex or Gemini CLI as the coding engine, control of other applications
-  and on-device speech recognition are not on Linux yet.
+  and on-device speech recognition are not on Linux yet. (All of these came to
+  Linux in 0.10.5.)
 - Groundwork for paid plans, switched off in normal builds.
 - The Mac disk image is signed and notarised as well as the app inside it, and
   the app includes the Electron and Chromium licence notices.

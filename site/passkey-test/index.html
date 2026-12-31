@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Passkey test · Teyrin</title>
+    <meta name="robots" content="noindex,nofollow" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/passkey-test/passkey-test.js"></script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+    <main class="wrap policy-shell">
+      <article class="policy">
+        <h1>Passkey test</h1>
+        <p>
+          This checks that one passkey unlocks the same thing on every device.
+          It has no connection to your Teyrin plan or chats, and nothing is sent
+          anywhere.
+        </p>
+        <ol>
+          <li>On your iPhone, press “Make a test passkey”.</li>
+          <li>
+            On your Windows PC, open this page and press “Use my passkey”.
+            Choose to use a phone, then scan the code with your iPhone.
+          </li>
+          <li>Both devices should show the same two codes.</li>
+        </ol>
+        <div class="policy-actions">
+          <button class="button" id="make" type="button">
+            Make a test passkey
+          </button>
+          <button class="button button-secondary" id="use" type="button">
+            Use my passkey
+          </button>
+        </div>
+        <p id="message" role="status"></p>
+        <div id="result" hidden>
+          <h2>Unlock code: <span id="code"></span></h2>
+          <p>Passkey: <span id="passkey"></span></p>
+          <p>Passkey came from: <span id="from"></span></p>
+          <p>
+            If the passkey matches but the unlock code does not, the two devices
+            can’t share a lock this way, and that is what we need to know.
+          </p>
+        </div>
+        <p>Afterwards, delete “Teyrin passkey test” from your passwords app.</p>
+      </article>
+    </main>
+  </body>
+</html>

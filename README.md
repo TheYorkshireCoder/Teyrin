@@ -52,6 +52,21 @@ Most AI tools force you to split your work across a terminal coding agent, a doc
 
 ---
 
+## What works where
+
+| Capability                                          | macOS (Apple silicon) | Linux (x64, ARM64)    | Windows (x64)                  |
+| --------------------------------------------------- | --------------------- | --------------------- | ------------------------------ |
+| Status                                              | Public beta           | Preview               | Private beta, Store build next |
+| Documents, research, connections, automations       | Yes                   | Yes                   | Yes                            |
+| Coding in local repositories, parallel coding teams | Yes                   | Yes                   | Yes                            |
+| Isolated coding sandbox                             | Yes (Seatbelt)        | Yes (bubblewrap)      | With WSL                       |
+| Claude Code, Codex or Gemini CLI as coding engine   | Yes                   | Yes                   | Not yet                        |
+| Browser control and control of other apps           | Yes                   | Yes                   | Yes                            |
+| On-device speech recognition                        | With whisper.cpp      | With whisper.cpp      | Yes                            |
+| App updates                                         | Installed for you     | Notice, then download | Sent to testers                |
+
+---
+
 ## Quick start (end users)
 
 1. **Install Teyrin** using the terminal command, Homebrew, or a direct download from **[teyrin.app/download](https://teyrin.app/download)**.
