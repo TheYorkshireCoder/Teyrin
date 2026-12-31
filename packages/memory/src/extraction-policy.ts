@@ -408,6 +408,45 @@ const CARD_NUMBER_CANDIDATE_RE = /\b(?:\d[ -]?){13,19}\b/gu;
 const EXPLICIT_REMEMBER_PROMPT_RE =
   /^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:remember(?:\s+(?:that|this|i\b|i['’]m\b|i['’]ve\b|my\b|our\b|we\b|we['’]re\b))|don['’]t\s+forget(?:\s+that)?|keep\s+in\s+mind\s+that|make\s+a\s+note\s+that)\b/iu;
 
+/**
+ * Everyday phrases that hold a word from the rules below, such as an office at
+ * home. They are taken out before looking for sensitive words. The phones hold
+ * the same list.
+ */
+const HARMLESS_PHRASES: readonly RegExp[] = [
+  // Capitals matter: "Home Office" is the government department.
+  /(?<!\b(?:from|with|to|by) the )\b[Hh]ome\s+office\b(?!\s+(?:\w+\s+){0,3}(?:decision|application|letter|interview|appeal\w*|case\w*|refus\w*|reject\w*|approv\w*|granted|denied|fee|ruling|passport)\b)/gu,
+  /\b(?:all\s+the|hard|manual|skilled|unskilled|your\s+own|my\s+own|materials?\s+and|including|excluding)\s+labour\b/giu,
+  /\blabour\s+(?:costs?|charges?|rates?|only|hours?|prices?|intensive|and\s+materials?)\b/giu,
+  /\bpoorly\s+(?:insulated|built|designed|made|lit|written|documented|fitted|laid|ventilated)\b/giu,
+  /\bdoctor\s+who\b/giu,
+  /\bprescriptive\b/giu,
+  /\bspecialist\s+(?:\w+\s+)?(?:shop|joiner|builder|supplier|contractor|subcontractor|tool|trade|firm|company|paint|equipment|software|retailer|installer)s?\b/giu,
+  /\bbreakdown\s+(?:cover|service|truck|recovery|van)\b/giu,
+  /\b(?:cost|price|quote|budget|time|detailed|itemised|weekly|monthly)\s+breakdown\b/giu,
+  /\b(?:play|plays|played|playing)\s+(?:on\s+the\s+)?(?:left|right)[- ]wing\b/giu,
+  /\b(?:left|right)[- ]wing\s+(?:back|mirror)\b/giu,
+  /\b(?:marketing|advertising|ad|ads|email|sales|crowdfunding|kickstarter|dragons|d&d|rpg)\s+campaigns?\b/giu,
+  /\b(?:roller|roman|venetian|vertical|blackout|window)\s+blind\b/giu,
+  /\bblind\s+(?:spot|corner|bend|tasting)s?\b/giu,
+  /\bheritage\s+(?:railway|paint|colour|site|trail|brick|coast|centre)s?\b/giu,
+  /\bdescent\s+(?:into|down)\b/giu,
+  /\b(?:swimming|two|four|2|4)[- ]stroke\b/giu,
+  /\bstroke\s+(?:width|colou?r)\b/giu,
+  /\b(?:comma|tab)[- ]separated\b/giu,
+  /\bseparated\s+(?:by|into)\b/giu,
+  /\b(?:heat|light|case|time|pressure|touch|moisture)[- ]sensitive\b/giu,
+  /\bprison\s+break\b/giu,
+  /\bbonus\s+(?:room|track|level|feature|episode)s?\b/giu,
+  /\btech(?:nical)?\s+debt\b/giu,
+  /\bconservative\s+(?:estimate|default|setting|approach|limit)s?\b/giu,
+  /\b(?:framework|platform|language|cloud|vendor|database|provider|model)[- ]agnostic\b/giu,
+  /\b(?:crud|bulk|batch|git|database|atomic|async|read|write)\s+operation\b/giu,
+  /\bhours\s+of\s+operation\b/giu,
+  /\bdisabled\s+by\s+default\b/giu,
+  /\b(?:telemetry|notifications?|javascript|cookies|tracking|analytics|autosave|animations?|button|feature|option|setting)\s+(?:is\s+|are\s+)?disabled\b/giu,
+];
+
 const SENSITIVE_RULES: readonly {
   readonly pattern: RegExp;
   readonly reason: string;
@@ -536,7 +575,27 @@ function neverSaveReason(text: string): string | undefined {
 }
 
 function sensitiveReason(text: string): string | undefined {
-  return SENSITIVE_RULES.find((rule) => rule.pattern.test(text))?.reason;
+  const plain = HARMLESS_PHRASES.reduce(
+    (rest, phrase) => rest.replace(phrase, " "),
+    text,
+  );
+  return SENSITIVE_RULES.find((rule) => rule.pattern.test(plain))?.reason;
+}
+
+function sentencesOf(text: string): string[] {
+  return normaliseSpaces(text)
+    .split(/(?<=[.!?;])\s+/u)
+    .filter((sentence) => sentence.trim().length > 0);
+}
+
+/** True when the fact comes only from sentences with nothing sensitive in them. */
+function comesFromPlainSentences(fact: string, message: string): boolean {
+  const plain: string[] = [];
+  for (const sentence of sentencesOf(message)) {
+    if (!sensitiveReason(sentence)) plain.push(sentence);
+    else if (sharesMemorySubject(fact, sentence)) return false;
+  }
+  return sharesMemorySubject(fact, plain.join(" "));
 }
 
 /** True when the text holds a secret or override that must never reach memory. */
@@ -550,9 +609,7 @@ export function containsNeverSaveContentV1(text: string): boolean {
  * HIV." is not a yes to the second sentence.
  */
 export function explicitRememberTextV1(prompt: string): string | undefined {
-  const sentences = normaliseSpaces(prompt)
-    .split(/(?<=[.!?;])\s+/u)
-    .filter((sentence) => sentence.trim().length > 0);
+  const sentences = sentencesOf(prompt);
   const kept: string[] = [];
   for (const [index, sentence] of sentences.entries()) {
     if (!EXPLICIT_REMEMBER_PROMPT_RE.test(sentence)) continue;
@@ -634,7 +691,10 @@ export function classifyMemorySavePolicyV1(
       pattern.test(candidate) || pattern.test(toFirstPerson(candidate)),
   );
   const promptSensitive = sensitiveReason(prompt);
-  if (promptSensitive && !(everyday && options.aiSensitive === false)) {
+  const unrelated =
+    options.aiSensitive === false &&
+    (everyday || comesFromPlainSentences(candidate, prompt));
+  if (promptSensitive && !unrelated) {
     return { policy: "ask_first", reason: promptSensitive };
   }
   if (everyday || options.aiSensitive === false) {

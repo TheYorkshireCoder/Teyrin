@@ -8,6 +8,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Rule
@@ -34,6 +35,12 @@ class ArtifactDownloadTest {
         val destination = File(folder.root, "file.pdf")
         api(digest).downloadArtifact(creds, "artifact", "version", destination)
         assertArrayEquals(bytes, destination.readBytes())
+    }
+
+    @Test fun `a saved document keeps the letters of its title`() {
+        assertEquals("Garden_Room_Build_Guide_8_10_ft", phoneFileName("Garden Room Build Guide — 8 × 10 ft"))
+        assertEquals("建築ガイド", phoneFileName("建築ガイド"))
+        assertEquals("teyrin_file", phoneFileName("../ 🏡 /.."))
     }
 
     @Test fun `mismatched or missing checksum removes partial file`() = runTest {

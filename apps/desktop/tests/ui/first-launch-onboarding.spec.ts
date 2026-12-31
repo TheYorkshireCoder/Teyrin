@@ -507,3 +507,44 @@ test("Settings offers buttons to connect a subscription, not commands", async ({
   await expect(page.getByLabel("Claude (Subscription) model")).toBeVisible();
   await expect(page.getByText("1 subscription ready to use.")).toBeVisible();
 });
+
+test("somebody with a plan signs in and goes straight to their chats", async ({
+  page,
+}) => {
+  await page.addInitScript(mockFirstLaunchOnboardingBridge);
+  await page.addInitScript(() => {
+    const { teyrin } = window as unknown as {
+      teyrin: {
+        onboarding: { getState: () => Promise<object> };
+        subscription?: unknown;
+      };
+    };
+    const before = teyrin.onboarding.getState;
+    teyrin.onboarding.getState = async () => ({
+      ...(await before()),
+      billingAvailable: true,
+      hasTeyrinPlan: false,
+    });
+    let tries = 0;
+    let stop: (() => void) | undefined;
+    teyrin.subscription = {
+      passkeyCancel: async () => stop?.(),
+      passkeySignIn: () =>
+        new Promise<void>((done, fail) => {
+          tries += 1;
+          if (tries === 2) done();
+          else stop = () => fail(new Error("The sign-in was cancelled."));
+        }),
+      status: async () => ({ available: true, state: "none" }),
+    };
+  });
+  await page.goto("/");
+  const dialog = page.getByRole("dialog");
+  const signIn = dialog.getByRole("button", { name: "Sign in with a passkey" });
+  await signIn.click();
+  await expect(dialog).toContainText("Finish in your browser");
+  await dialog.getByRole("button", { exact: true, name: "Cancel" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("cancelled");
+  await signIn.click();
+  await expect(dialog).toHaveCount(0);
+});

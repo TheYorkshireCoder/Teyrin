@@ -83,6 +83,7 @@ export function FirstLaunchOnboarding({
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [step, setStep] = useState<OnboardingStep>("ai");
+  const [signingIn, setSigningIn] = useState(false);
   const [browserPlace, setBrowserPlace] = useState<BrowserPlace>("pane");
   const [browserSaving, setBrowserSaving] = useState(false);
   /** The account being signed in to, or fetched, in another window. */
@@ -288,6 +289,41 @@ export function FirstLaunchOnboarding({
     (entry) =>
       approvedIds.includes(entry.id) && confidentialIds.includes(entry.id),
   ).length;
+
+  const passkeys = (
+    window.teyrin as
+      | {
+          readonly subscription?: {
+            readonly passkeyCancel?: () => Promise<unknown>;
+            readonly passkeySignIn?: () => Promise<unknown>;
+          };
+        }
+      | undefined
+  )?.subscription;
+
+  /** Somebody with a plan already gets it, and their chats, straight away. */
+  async function signInToPlan() {
+    if (!passkeys?.passkeySignIn) return;
+    setSubmitting(true);
+    setSigningIn(true);
+    setErrorText(null);
+    try {
+      await passkeys.passkeySignIn();
+      await window.teyrin?.onboarding?.complete?.({
+        approvedProviders: approvedIds,
+        confidentialCloudProviders: confidentialIds.filter((id) =>
+          approvedIds.includes(id),
+        ),
+        dismiss: false,
+      });
+      await onCompleted();
+    } catch (error) {
+      setErrorText(errorMessage(error, "Could not sign in. Try again."));
+    } finally {
+      setSigningIn(false);
+      setSubmitting(false);
+    }
+  }
 
   async function startWithFreeModels() {
     const sub = (
@@ -644,6 +680,37 @@ export function FirstLaunchOnboarding({
 
         {step === "ai" && (
           <>
+            {state.billingAvailable &&
+              !state.hasTeyrinPlan &&
+              passkeys?.passkeySignIn && (
+                <div
+                  style={{
+                    alignItems: "center",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: "0.75rem",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <span className="muted" style={{ fontSize: "0.86rem" }}>
+                    {signingIn
+                      ? "Finish in your browser. Teyrin carries on by itself."
+                      : "Already have a Teyrin plan? Your chats come too."}
+                  </span>
+                  <button
+                    className="secondary-button"
+                    disabled={submitting && !signingIn}
+                    onClick={() =>
+                      void (signingIn
+                        ? passkeys.passkeyCancel?.()
+                        : signInToPlan())
+                    }
+                    type="button"
+                  >
+                    {signingIn ? "Cancel" : "Sign in with a passkey"}
+                  </button>
+                </div>
+              )}
             <div className="onboarding-safety-note">
               Teyrin always asks before it buys anything or deletes your files.
               Background checks stay paused until you turn them on in

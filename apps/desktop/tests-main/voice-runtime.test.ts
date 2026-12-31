@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,6 +14,7 @@ import {
   validateWavBuffer,
   type VoicePowerShellRunnerV1,
 } from "../src/main/voice-runtime.js";
+import { replyMayUseNaturalVoiceV1 } from "../src/main/spoken-reply-privacy.js";
 
 function createTestWavBuffer(payloadBytes = 32): Buffer {
   const buffer = Buffer.alloc(44 + payloadBytes);
@@ -466,7 +467,7 @@ test("voice configuration persists cleanly to <userData>/voice-config.json with 
     );
     assert.equal(rawFile.includes("sk-must-never-be-saved-on-disk"), false);
     const parsed = JSON.parse(rawFile) as Record<string, unknown>;
-    assert.equal(parsed["version"], 1);
+    assert.equal(parsed["version"], 2);
     assert.equal(parsed["sttEngine"], "gemini");
 
     // Reloading from disk restores persisted config.
@@ -610,4 +611,133 @@ test("the best whisper.cpp model is found, never Homebrew's test one", () => {
     "/home/me/.cache/whisper.cpp/ggml-base.en.bin",
   );
   assert.equal(findWhisperModel(bin, "/home/other", list), undefined);
+});
+
+const PLAN = {
+  bearerToken: "plan-proof",
+  serviceUrl: "https://plan.example",
+};
+const ENGLISH_REPLY =
+  "The train leaves at nine and you will have time for breakfast before that.";
+
+async function planRuntime(
+  options: {
+    readonly localeTag?: string;
+    readonly plan?: typeof PLAN;
+    readonly status?: number;
+  } = {},
+) {
+  const calls: { body: Record<string, unknown>; url: string }[] = [];
+  const runtime = await DesktopVoiceRuntime.create({
+    fetchImpl: (async (url: unknown, init?: RequestInit) => {
+      calls.push({
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+        url: String(url),
+      });
+      return new Response(new Uint8Array([73, 68, 51]), {
+        status: options.status ?? 200,
+      });
+    }) as typeof fetch,
+    getPlanAccess: async () => ("plan" in options ? options.plan : PLAN),
+    localeTag: () => options.localeTag ?? "en-GB",
+    platform: "linux",
+  });
+  return { calls, runtime };
+}
+
+test("a paid plan reads replies in the natural voice without any setting", async () => {
+  const { calls, runtime } = await planRuntime();
+  const result = await runtime.synthesizeSpeech({ text: ENGLISH_REPLY }, true);
+  assert.equal(result.engine, "teyrin");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.url, "https://plan.example/v1/audio/speech");
+  assert.equal(calls[0]?.body["voice"], "bf_emma");
+
+  const american = await planRuntime({ localeTag: "en-US" });
+  await american.runtime.synthesizeSpeech({ text: ENGLISH_REPLY }, true);
+  assert.equal(american.calls[0]?.body["voice"], "af_heart");
+});
+
+test("private, foreign or secret replies keep the computer's own voice", async () => {
+  const { calls, runtime } = await planRuntime();
+  const secret = `The key you asked for is ${"sk-" + "a1b2c3d4e5f6g7h8"} and it will work.`;
+  for (const [request, allowed] of [
+    [{ text: ENGLISH_REPLY }, false],
+    [{ localOnly: true, text: ENGLISH_REPLY }, true],
+    [{ sensitivity: "restricted", text: ENGLISH_REPLY }, true],
+    [{ sensitivity: "confidential", text: ENGLISH_REPLY }, true],
+    [
+      { text: "Der Zug fährt um neun Uhr ab und du hast noch viel Zeit." },
+      true,
+    ],
+    [{ text: "列車は九時に出発しますので、朝食の時間があります。" }, true],
+    [{ text: secret }, true],
+  ] as const) {
+    const result = await runtime.synthesizeSpeech(request, allowed);
+    assert.equal(result.engine, "system", JSON.stringify(request).slice(0, 80));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("without a plan, or when the service fails, the computer's voice speaks", async () => {
+  const none = await planRuntime({ plan: undefined });
+  assert.equal(
+    (await none.runtime.synthesizeSpeech({ text: ENGLISH_REPLY }, true)).engine,
+    "system",
+  );
+  assert.equal(none.calls.length, 0);
+  const failing = await planRuntime({ status: 503 });
+  assert.equal(
+    (await failing.runtime.synthesizeSpeech({ text: ENGLISH_REPLY }, true))
+      .engine,
+    "system",
+  );
+  assert.equal(failing.calls.length, 1);
+});
+
+test("only a chat's newest answer from an online model may use the natural voice", () => {
+  const run = (
+    providerId: string,
+    classification?: "confidential" | "internal",
+  ) => ({
+    citations: classification
+      ? [{ classification, locator: "file", title: "File" }]
+      : [],
+    route: { displayName: "x", model: "x", providerId, reason: "x" },
+  });
+  const online = run("teyrin");
+  assert.equal(replyMayUseNaturalVoiceV1({ id: "c", runs: [online] }), true);
+  for (const view of [
+    { id: "c", runs: [] },
+    { id: "c", runs: [online, run("ollama")] },
+    { id: "c", runs: [run("teyrin", "confidential")] },
+    { id: "incog_1", runs: [online] },
+    { id: "vault_1", runs: [online] },
+    { googleWorkspaceIsolated: true, id: "c", runs: [online] },
+    { id: "c", runs: [{ citations: [] }] },
+  ]) {
+    assert.equal(replyMayUseNaturalVoiceV1(view), false, JSON.stringify(view));
+  }
+});
+
+test("a settings file from before the natural voice moves to automatic once", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "teyrin-voice-"));
+  const configPath = join(dir, "voice.json");
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      autoSpeakReplies: false,
+      speechRate: 1.2,
+      ttsEngine: "system",
+      version: 1,
+    }),
+  );
+  const before = await DesktopVoiceRuntime.create({ configPath });
+  assert.equal(before.getConfig().ttsEngine, "auto");
+  assert.equal(before.getConfig().autoSpeakReplies, true);
+  assert.equal(before.getConfig().speechRate, 1.2);
+  await before.updateConfig({ autoSpeakReplies: false, ttsEngine: "system" });
+  const after = await DesktopVoiceRuntime.create({ configPath });
+  assert.equal(after.getConfig().ttsEngine, "system");
+  assert.equal(after.getConfig().autoSpeakReplies, false);
 });

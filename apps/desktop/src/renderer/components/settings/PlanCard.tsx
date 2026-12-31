@@ -7,6 +7,7 @@ import {
   useRegionalPreferences,
 } from "../../utils/regional";
 import { Choice } from "../Choice";
+import { BrowserWait, PasskeyRows, type PasskeyBridge } from "./PasskeyRows";
 import { PLAN_COVERS, PlanExtrasNotice, STAYS_HERE } from "./PlanExtrasNotice";
 import { PlanUsageRow } from "./PlanUsageRow";
 import { SettingRow } from "./SettingRow";
@@ -42,7 +43,8 @@ interface PlanCatalog {
   readonly topUpAvailable: boolean;
 }
 
-interface PlanBridge {
+interface PlanBridge extends PasskeyBridge {
+  readonly passkeySignIn?: () => Promise<PlanView>;
   readonly activate: (code: string) => Promise<PlanView>;
   /** `copied` when the code is on the clipboard, as it opens synced chats. */
   readonly addComputer: (options?: { readonly mine?: boolean }) => Promise<{
@@ -184,6 +186,7 @@ export function PlanCard({
   const [plansRequested, setPlansRequested] = useState(autoLoadPlans);
   const [interval, setInterval] = useState<BillingInterval>("monthly");
   const [busy, setBusy] = useState(false);
+  const [inBrowser, setInBrowser] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [noticeIsGood, setNoticeIsGood] = useState(false);
   const [freshSubscribeOffer, setFreshSubscribeOffer] = useState<{
@@ -307,6 +310,15 @@ export function PlanCard({
     [onPlanChanged],
   );
 
+  const runInBrowser = async (
+    work: () => Promise<PlanView | string>,
+    refreshProviders = false,
+  ) => {
+    setInBrowser(true);
+    await run(work, refreshProviders);
+    setInBrowser(false);
+  };
+
   if (!bridge || !view?.available) {
     return (
       <section aria-labelledby="plan-heading" className="state-card">
@@ -340,6 +352,38 @@ export function PlanCard({
         ? "Copied. On your other computer, open Teyrin, then Settings, Plans & Usage, and paste it there."
         : `Code: ${next.code}`;
     });
+  const signInRows = (
+    <>
+      {bridge.passkeySignIn && (
+        <SettingRow
+          detail="Brings your plan and your chats to this computer. You add the passkey first, on a device that is already signed in."
+          title="Sign in with a passkey"
+        >
+          <button
+            className="secondary-button"
+            disabled={busy}
+            onClick={() =>
+              void runInBrowser(async () => {
+                try {
+                  return await bridge.passkeySignIn!();
+                } catch (error) {
+                  // The plan may be on even when the chats could not be linked.
+                  setView(await bridge.status());
+                  throw error;
+                } finally {
+                  loadCloudSyncStatus();
+                }
+              }, true)
+            }
+            type="button"
+          >
+            Sign in
+          </button>
+        </SettingRow>
+      )}
+      {inBrowser && <BrowserWait bridge={bridge} />}
+    </>
+  );
   const codeRow = (
     <SettingRow
       detail={
@@ -435,56 +479,61 @@ export function PlanCard({
           {cloudSyncStatus?.planAgreed === false && (
             <PlanExtrasNotice onAnswered={loadCloudSyncStatus} />
           )}
-          {cloudSyncStatus && !cloudSyncStatus.enabled && needsOtherDevice
-            ? codeRow
-            : onOpenCloudSync && (
-                <SettingRow
-                  detail={syncDetail(cloudSyncStatus)}
-                  title="On all your devices"
-                >
-                  <div className="action-row">
-                    {cloudSyncStatus && !cloudSyncStatus.enabled && (
-                      <button
-                        className="primary-button"
-                        data-testid="plan-turn-on-cloud-sync"
-                        disabled={busy}
-                        onClick={() => {
-                          const cs = cloudSyncBridge();
-                          if (!cs?.setupNew) {
-                            onOpenCloudSync();
-                            return;
-                          }
-                          setBusy(true);
-                          setNotice(null);
-                          void cs
-                            .setupNew()
-                            .then((result) => setCloudSyncStatus(result.status))
-                            .catch((err: unknown) => {
-                              setNotice(
-                                errorMessage(
-                                  err,
-                                  "Could not turn on Cloud Sync.",
-                                ),
-                              );
-                            })
-                            .finally(() => setBusy(false));
-                        }}
-                        type="button"
-                      >
-                        Turn on
-                      </button>
-                    )}
+          {cloudSyncStatus && !cloudSyncStatus.enabled && needsOtherDevice ? (
+            <>
+              {signInRows}
+              {codeRow}
+            </>
+          ) : (
+            onOpenCloudSync && (
+              <SettingRow
+                detail={syncDetail(cloudSyncStatus)}
+                title="On all your devices"
+              >
+                <div className="action-row">
+                  {cloudSyncStatus && !cloudSyncStatus.enabled && (
                     <button
-                      className="secondary-button"
-                      data-testid="plan-open-cloud-sync"
-                      onClick={onOpenCloudSync}
+                      className="primary-button"
+                      data-testid="plan-turn-on-cloud-sync"
+                      disabled={busy}
+                      onClick={() => {
+                        const cs = cloudSyncBridge();
+                        if (!cs?.setupNew) {
+                          onOpenCloudSync();
+                          return;
+                        }
+                        setBusy(true);
+                        setNotice(null);
+                        void cs
+                          .setupNew()
+                          .then((result) => setCloudSyncStatus(result.status))
+                          .catch((err: unknown) => {
+                            setNotice(
+                              errorMessage(
+                                err,
+                                "Could not turn on Cloud Sync.",
+                              ),
+                            );
+                          })
+                          .finally(() => setBusy(false));
+                      }}
                       type="button"
                     >
-                      Manage
+                      Turn on
                     </button>
-                  </div>
-                </SettingRow>
-              )}
+                  )}
+                  <button
+                    className="secondary-button"
+                    data-testid="plan-open-cloud-sync"
+                    onClick={onOpenCloudSync}
+                    type="button"
+                  >
+                    Manage
+                  </button>
+                </div>
+              </SettingRow>
+            )
+          )}
           {catalog?.topUpAvailable &&
             view.planId !== "cloud_sync" &&
             typeof bridge.topUp === "function" && (
@@ -570,6 +619,16 @@ export function PlanCard({
                 )}
               </SettingRow>
             )}
+          {cloudSyncStatus?.enabled && (
+            <PasskeyRows
+              bridge={bridge}
+              busy={busy}
+              onRun={(work, opensBrowser) =>
+                void (opensBrowser ? runInBrowser(work) : run(work))
+              }
+              waiting={inBrowser}
+            />
+          )}
           <SettingRow
             detail={
               isTeam
@@ -615,6 +674,7 @@ export function PlanCard({
         </>
       ) : (
         <>
+          {view.state !== "waiting" && signInRows}
           {freeModelsAvailable && (
             <SettingRow
               detail={

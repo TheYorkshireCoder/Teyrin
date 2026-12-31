@@ -8,7 +8,7 @@
     </title>
     <meta
       name="description"
-      content="Teyrin is an Apache-2.0 licensed desktop AI workspace for macOS and Linux (Windows coming soon) with parallel verified AI teams, smart Auto routing, private memory with Undo, native Word/Excel/PowerPoint Work Studio, local AI discovery and encrypted Mac-to-phone companion."
+      content="Open-source AI workspace for Mac, Linux and Android. Chat with any AI model, make real Word and Excel files, research the web and run coding teams. Chats, projects and memory sync, encrypted, to your computers and phone."
     />
     <link rel="canonical" href="https://teyrin.app/" />
     <link rel="icon" type="image/png" href="/img/icon.png" />
@@ -21,7 +21,7 @@
     />
     <meta
       property="og:description"
-      content="Apache-2.0 desktop AI workspace with parallel verified teams, native Office Work Studio, auto-detected local AI, strict approval controls and no account required."
+      content="Chat with any AI model, make real Office files, research the web and run coding teams, on your computer and your phone. Free and open source with your own keys or local models."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://teyrin.app/" />
@@ -39,7 +39,7 @@
     />
     <meta
       name="twitter:description"
-      content="Apache-2.0 desktop AI workspace with parallel verified teams, native Office Work Studio, auto-detected local AI, strict approval controls and no account required."
+      content="Chat with any AI model, make real Office files, research the web and run coding teams, on your computer and your phone. Free and open source with your own keys or local models."
     />
     <meta name="twitter:image" content="https://teyrin.app/img/og-teyrin.png" />
     <meta name="theme-color" content="#0a0e14" />
@@ -69,12 +69,12 @@
             "@id": "https://teyrin.app/#software",
             "name": "Teyrin",
             "applicationCategory": "BusinessApplication",
-            "operatingSystem": "macOS, Windows, Linux",
+            "operatingSystem": "macOS, Linux, Android",
             "license": "https://www.apache.org/licenses/LICENSE-2.0",
             "url": "https://teyrin.app/",
             "downloadUrl": "https://teyrin.app/download",
             "image": "https://teyrin.app/img/og-teyrin.png",
-            "description": "Apache-2.0 licensed desktop AI workspace for documents, research, browser automation and parallel verified coding teams. Free with your own API keys or local models, encrypted locally with AES-256, and no account required.",
+            "description": "Open-source (Apache-2.0) AI workspace for chat, documents, research, browser and app control, and parallel coding teams. Works on computers and phones. Free with your own API keys, supported subscriptions or local models, with no account required. Optional plans sync chats, projects, memories and AI model keys between devices, encrypted.",
             "publisher": { "@id": "https://teyrin.app/#organization" },
             "offers": [
               {
@@ -89,14 +89,14 @@
                 "name": "Cloud Sync",
                 "price": "7.00",
                 "priceCurrency": "GBP",
-                "description": "Optional monthly plan with end-to-end encrypted multi-computer sync, 30-day automatic daily backups (30 daily + 5 manual snapshots) and included daily free model (fair-use daily limit) on up to three computers (inc. VAT)."
+                "description": "Optional monthly plan that keeps chats, projects, memories, skills and AI model keys in step on your computers and phone, with 30-day automatic daily backups (30 daily + 5 manual snapshots) and included daily free model (fair-use daily limit) on up to three computers (inc. VAT)."
               },
               {
                 "@type": "Offer",
                 "name": "Plus",
                 "price": "12.00",
                 "priceCurrency": "GBP",
-                "description": "Optional monthly plan including everyday zero-retention AI, encrypted Cloud Sync, 30-day daily backups and included daily free overflow (fair-use daily limit) on up to three computers (inc. VAT)."
+                "description": "Optional monthly plan including everyday zero-retention AI, picture generation, natural voice, encrypted Cloud Sync, 30-day daily backups and included daily free overflow (fair-use daily limit) on up to three computers (inc. VAT)."
               },
               {
                 "@type": "Offer",
@@ -123,7 +123,7 @@
                 "name": "How is Teyrin priced?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Every desktop feature and companion app is free under Apache-2.0 with your own API keys, supported subscriptions or local models. Optional zero-retention plans (Cloud Sync £7/month, Plus £12/month and Pro £30/month, monthly-only at launch, and optional £10 Extra AI Credit top-up packs, all including VAT) plus an optional free starter model (fair-use daily limit) are available now inside Teyrin."
+                  "text": "Every desktop feature and companion app is free under Apache-2.0 with your own API keys, supported subscriptions or local models. Optional zero-retention plans (Cloud Sync £7/month, Plus £12/month and Pro £30/month, billed monthly, and optional £10 Extra AI Credit top-up packs, all including VAT) plus an optional free starter model (fair-use daily limit) are available now inside Teyrin."
                 }
               },
               {
@@ -131,7 +131,7 @@
                 "name": "Which files can it access?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Only the folders you select. Control of other applications is off by default. Once enabled, it covers the applications you allow."
+                  "text": "Only the folders you select. Teyrin works in other applications only when you ask it to, and asks before it acts in them unless you allow everyday ones in Settings. A Mac also needs your permission in System Settings first."
                 }
               },
               {
@@ -148,6 +148,30 @@
                 "acceptedAnswer": {
                   "@type": "Answer",
                   "text": "Yes. Teyrin for Android is live now on Google Play and works straight away on its own with free starter chat, web search, private memory and your own API keys — no computer required. It also pairs optionally with Teyrin on your computer over an end-to-end encrypted phone link. Teyrin for iPhone is awaiting Apple App Store review."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does everything sync between my computers and phone?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "With any paid plan, yes. Chats, projects, memories, skills and AI model keys appear on your other devices on their own, usually within half a minute while Teyrin is open. Apps you connect on a computer also work on your phone; a second computer needs its own sign-in to them. Private and Incognito chats never sync. Without a plan, a phone can still pair with your computer for free and share its memories."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What works while my computer is off?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "On your phone: synced chats, projects and memories, web search, Teyrin plan models, models from your main API keys, and GitHub, Notion, Linear, Stripe and Microsoft 365. Files on your computer, coding, local models, Claude and ChatGPT account sign-ins and Google Workspace need the computer on."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is Teyrin for Linux complete?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Since version 0.10.5 it has had the coding sandbox, Claude Code, Codex and Gemini CLI as coding engines, control of other apps and speech recognition. Older release notes describe what was missing at the time. New versions show a notice to download rather than installing themselves."
                 }
               },
               {
@@ -224,19 +248,18 @@
         <div class="hero wrap">
           <span class="eyebrow">
             <span class="status-dot" aria-hidden="true"></span>
-            Apache-2.0 · macOS, Linux &amp; Android (iPhone in review)
+            Open source · Mac, Linux and Android · iPhone in review
           </span>
           <h1>One AI workspace for documents, research and code</h1>
           <p class="lead">
-            Teyrin puts your choice of AI models, verifiable work, documents,
-            research, everyday administration and a quiet Chief of Staff into
-            one desktop workspace across your computer and phone — with approval
-            before sensitive actions.
+            Chat with the AI models you choose, get real Word and Excel files,
+            research the web, and hand coding to a team of agents. It works on
+            your computer and your phone, and asks before anything sensitive.
           </p>
           <div class="hero-actions">
             <a class="button" href="/download">Download for Mac</a>
             <a class="button-secondary" href="/download#linux"
-              >Linux (Preview)</a
+              >Download for Linux</a
             >
             <a
               class="play-badge-link"
@@ -254,12 +277,11 @@
             </a>
           </div>
           <p class="hero-note">
-            Apache-2.0 licensed · Free with your own keys or local models · No
-            account required · Works on Mac, Linux and standalone on Android (<a
-              href="/download"
+            Free with your own API keys, your Claude, ChatGPT or Gemini plan, or
+            models on your own computer. No account needed (<a href="/download"
               >setup</a
             >
-            · <a href="/download#phone">mobile apps</a>)
+            · <a href="/download#phone">phone apps</a>)
           </p>
         </div>
 
@@ -417,8 +439,9 @@
                 </div>
               </div>
               <figcaption>
-                Recurring tasks with defined schedules. Teyrin must be running
-                for a task to start. Sample data.
+                Jobs that run every few hours, daily or weekly while Teyrin is
+                open. With a plan, cloud briefings also run while your computer
+                is off. Sample data.
               </figcaption>
             </figure>
 
@@ -651,8 +674,8 @@
             <p class="eyebrow-plain">Capabilities</p>
             <h2>What Teyrin does</h2>
             <p>
-              Documents, web research and software development share the same
-              projects, context and approval controls.
+              Your documents, research and code share the same projects, memory
+              and approvals.
             </p>
           </div>
           <ul class="bento">
@@ -687,8 +710,9 @@
               </div>
               <h3>Documents</h3>
               <p>
-                Creates and edits Word, Excel and PowerPoint files, with tracked
-                changes, live formulas and editable charts, and exports to PDF.
+                Makes and edits real Word, Excel and PowerPoint files, with
+                tracked changes, live formulas and editable charts, and saves
+                PDFs. Nothing else to install.
               </p>
             </li>
 
@@ -735,10 +759,9 @@
               </div>
               <h3>Research and browser</h3>
               <p>
-                Cites its sources using signed-in Claude or ChatGPT web search
-                or Teyrin Cloud Search, runs deterministic VAT and delivery
-                quote comparisons, and operates a separate built-in browser when
-                a task has to be completed on a website.
+                Searches the web, shows its sources and compares prices with the
+                VAT and delivery worked out. It can also use a website for you
+                in its own browser or your Chrome.
               </p>
             </li>
 
@@ -765,8 +788,9 @@
               </div>
               <h3>Software development</h3>
               <p>
-                Plans, edits and tests code in the repositories you open, and
-                presents each change as a diff for review.
+                Plans, edits and tests code in the repositories you open, alone
+                or as a team of agents with a separate checker. You review every
+                change as a diff.
               </p>
             </li>
 
@@ -790,12 +814,11 @@
                   </div>
                 </div>
               </div>
-              <h3>Mobile &amp; standalone Cloud Chat</h3>
+              <h3>On your phone</h3>
               <p>
-                Chat free right on Android or iPhone even with your computer
-                off, or pair over Teyrin’s encrypted phone link to sync memories
-                directly without Cloud Sync, inspect work, render weather &amp;
-                landmark photo cards and approve sensitive actions on the move.
+                A full chat app of its own, with no computer needed. Pair it
+                with your computer, free, to reach your files and coding, follow
+                long jobs and approve actions while you are out.
                 <a
                   class="inline-store-link"
                   href="https://play.google.com/store/apps/details?id=com.teyrin.companion"
@@ -812,7 +835,7 @@
                   />
                   Get Android on Google Play
                 </a>
-                — no desktop app needed.
+                iPhone is waiting for App Store review.
               </p>
             </li>
           </ul>
@@ -823,95 +846,179 @@
       <section class="section" id="why-teyrin">
         <div class="wrap">
           <div class="section-head">
-            <p class="eyebrow-plain">Why Teyrin stands apart</p>
+            <p class="eyebrow-plain">Everything in one app</p>
             <h2>One workspace where others stop at a single role</h2>
             <p>
-              Instead of stitching together a coding loop, a document script, a
-              RAG chat box and a local launcher, Teyrin puts the whole job in
-              one encrypted, zero-setup desktop workspace.
+              You don’t need one app for chat, another for documents and a third
+              for code. These all come with Teyrin.
             </p>
           </div>
           <ul class="feature-grid">
             <li class="feature-card">
-              <h3>Parallel AI teams &amp; independent checking</h3>
+              <h3>Answers you can see</h3>
               <p>
-                Ask in one calm conversation. Simple jobs stay fast on a single
-                agent; complex work fans out across parallel specialist workers
-                with live milestones, mid-run steering, isolated Git worktrees
-                and independent verification before merge.
+                Charts, maps, photos, weather, diagrams and product cards appear
+                in the reply, with links to where the facts came from.
               </p>
             </li>
             <li class="feature-card">
-              <h3>Smart Auto routing &amp; exact cost disclosure</h3>
+              <h3>It remembers you</h3>
               <p>
-                Switch between five presets — Auto Economy, Auto Balanced, Auto
-                Maximum, Auto Local only and Manual lock — or assign Custom team
-                roles. Every reply explains why that model ran, how long it took
-                and exact spend, live weather and dates in your chosen currency
-                and units (Region &amp; Units).
+                Teyrin learns useful facts from what you write, in every chat
+                and project. Each one shows Saved and Undo, and sensitive
+                details ask first.
               </p>
             </li>
             <li class="feature-card">
-              <h3>Your daily brief, on desktop and phone</h3>
+              <h3>Any model, no lock-in</h3>
               <p>
-                Review what needs attention, ask a specialist to prepare a draft
-                and see the estimated cost before you approve. Choose your model
-                and turn on local follow-up tracking when it helps.
+                Use Claude, ChatGPT, Gemini, DeepSeek, Mistral, OpenRouter or
+                local models. Auto picks one for the job, and each reply shows
+                the model and the cost.
               </p>
             </li>
             <li class="feature-card">
-              <h3>Native Office Work Studio (zero setup)</h3>
+              <h3>Free models, clearly marked</h3>
               <p>
-                Generates editable Word, Excel (live formulas) and PowerPoint
-                (charts) files plus PDF, CSV, XML and Markdown on a fresh
-                install — with scanned-PDF text recognition and pre-share
-                quality checks. No Python, LibreOffice or VM needed.
+                A Free section in the model picker lists OpenRouter’s free
+                models with their daily limits. Star your favourites and search
+                the rest.
               </p>
             </li>
             <li class="feature-card">
-              <h3>Local AI, private memory &amp; Incognito</h3>
+              <h3>Teams of agents</h3>
               <p>
-                Automatically discovers Ollama, LM Studio, MLX-LM, llama.cpp and
-                Jan running on your computer. Private memory learns only from
-                your own messages with Saved · Undo, Removed · Undo, in-memory
-                Remember this? prompts for sensitive details and expandable Used
-                source pills — while Local-only Incognito stays strictly
-                on-device.
+                Bigger jobs split across several agents at once. A separate
+                checker reviews the work before you accept it.
               </p>
             </li>
             <li class="feature-card">
-              <h3>Background app &amp; browser control with Stop bar</h3>
+              <h3>Your daily brief</h3>
               <p>
-                Operate Teyrin’s isolated browser pane, your own Chrome tab via
-                the extension, or applications on macOS, Windows and Linux. On a
-                Mac it can work in the background while you carry on. A visible
-                Stop pill and global halt hotkey stay ready at all times.
+                A quiet Chief of Staff looks at your mail, calendar and GitHub,
+                tells you what needs attention and drafts the reply. You decide
+                what is sent.
               </p>
             </li>
             <li class="feature-card">
-              <h3>
-                Apache-2.0 licensed, free with your own keys &amp; phone link
-              </h3>
+              <h3>Work that runs itself</h3>
               <p>
-                Every desktop feature is free with your own keys or local
-                models, with no account and no telemetry. Pair Android (Google
-                Play) or iPhone free over Teyrin’s encrypted phone link for
-                direct memory sync, live tracking, biometric approvals and
-                offline message queuing.
+                Set jobs for every few hours, daily or weekly, with a spending
+                cap. With a plan, cloud briefings run while your computer is
+                off.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Uses your apps for you</h3>
+              <p>
+                Teyrin can click and type in its own browser, your Chrome, and
+                apps on Mac, Windows and Linux. Stop is always on screen.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Pictures and voice</h3>
+              <p>
+                Create and edit pictures, or talk instead of typing. Plus and
+                Pro include picture generation and a natural voice.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Bring your old chats</h3>
+              <p>
+                Import your ChatGPT or Claude export, up to 10,000 chats, with
+                the dates kept. You can bring what they remember about you too.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Share a project by link</h3>
+              <p>
+                Choose what guests see, whether they can message, and when the
+                link ends. Guests need no account and can’t run anything.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Private when you want it</h3>
+              <p>
+                Incognito chats, a locked Private Vault, and local models that
+                send nothing to an AI company. No adverts and no analytics.
               </p>
             </li>
           </ul>
-          <a class="section-link" href="/open-source"
-            >Why Teyrin under Apache-2.0</a
-          >
+          <a class="section-link" href="/features">See every feature</a>
           &nbsp;&nbsp;&nbsp;
           <a class="section-link" href="/compare"
-            >Compare vs OpenCode, Goose, Orca, OpenWork &amp; more</a
+            >Compare with LibreChat, Open WebUI, OpenCode &amp; more</a
           >
         </div>
       </section>
 
-      <section class="section band" id="connections">
+      <section class="section band" id="devices">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow-plain">All your devices</p>
+            <h2>Start on your computer, carry on with your phone</h2>
+            <p>
+              With any paid plan, your computers and phones stay in step on
+              their own. There is nothing to set up after you subscribe.
+            </p>
+          </div>
+          <ul class="feature-grid">
+            <li class="feature-card">
+              <h3>Everything is already there</h3>
+              <p>
+                Chats, projects, memories, skills and AI model keys appear on
+                each device. Apps you connect on a computer work on your phone
+                too.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Works with your computer off</h3>
+              <p>
+                Your phone keeps your synced chats, web search and models, plus
+                GitHub, Notion, Linear, Stripe and Microsoft 365.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Ready in a minute</h3>
+              <p>
+                Use one code to add a computer or phone. From version 0.10.34
+                you can sign in with a passkey instead.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Reaches your computer, free</h3>
+              <p>
+                Pairing a phone needs no plan. Open files, follow coding jobs
+                and approve actions over an encrypted link.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>Locked before it leaves</h3>
+              <p>
+                Chats, projects, memories and model keys are encrypted on your
+                device. Teyrin doesn’t hold the key, so we can’t read them.
+              </p>
+            </li>
+            <li class="feature-card">
+              <h3>You stay in charge</h3>
+              <p>
+                Private and Incognito chats never sync. You can turn off any
+                part of syncing in Settings.
+              </p>
+            </li>
+          </ul>
+          <p class="meta-note">
+            Some things still need your computer on: its files, coding, browser
+            and apps, local models, Claude and ChatGPT account sign-ins, and
+            Google Workspace. A second computer needs its own sign-in to each
+            connected app. For connected apps to work while your computer is
+            off, Teyrin Cloud keeps an encrypted copy of those sign-ins and uses
+            them for you. <a href="/privacy">Read exactly what is kept</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section" id="connections">
         <div class="wrap">
           <div class="section-head">
             <p class="eyebrow-plain">Connections &amp; MCP</p>
@@ -1140,30 +1247,27 @@
           </ul>
           <ul class="feature-grid">
             <li class="feature-card">
-              <h3>Browser sign-in, not config files</h3>
+              <h3>Sign in, don’t configure</h3>
               <p>
-                Connect Microsoft 365 (work &amp; school) and dozens of hosted
-                services straight from your browser, browse the official MCP
-                Registry with trust badges, or click
-                <strong>Add your own</strong>
-                for any custom remote or local server.
+                Connect Microsoft 365 (work and school) and many other services
+                in your browser. Search the official MCP Registry inside Teyrin,
+                or press <strong>Add your own</strong> for any other server.
               </p>
             </li>
             <li class="feature-card">
-              <h3>Selective tool loading &amp; strict approvals</h3>
+              <h3>Asks before it changes anything</h3>
               <p>
-                Teyrin supports up to 250 tools per server and loads only the
-                relevant ones for your current message so replies stay fast and
-                affordable. Writes, sends and deletions always ask for approval
-                first.
+                Sending, changing and deleting ask you first, with the exact
+                details. Teyrin loads only the tools a message needs, so replies
+                stay quick and cost less.
               </p>
             </li>
             <li class="feature-card">
-              <h3>Encrypted locally, manageable from your phone</h3>
+              <h3>Connect once, use on your phone</h3>
               <p>
-                OAuth tokens stay encrypted on your computer and never reach any
-                AI model. Browse, search, test or pause connections on the go
-                from the Android companion app.
+                Sign-ins are encrypted on your computer and never shown to an AI
+                model. With a plan, GitHub, Notion, Linear, Stripe and Microsoft
+                365 also work on your phone while your computer is off.
               </p>
             </li>
           </ul>
@@ -1452,8 +1556,9 @@
               </span>
               <dt>Provider choice</dt>
               <dd>
-                Connect your own API keys. Claude, ChatGPT and Gemini plans also
-                work through each company’s own software.
+                Use your own API keys, or your Claude, ChatGPT or Gemini plan
+                through each company’s own software. OpenRouter’s free models
+                have their own section.
               </dd>
             </div>
 
@@ -1499,7 +1604,8 @@
               <dt>Local storage</dt>
               <dd>
                 Conversations, memory and settings are held on your computer,
-                encrypted with AES-256. There is no analytics or advertising.
+                encrypted with AES-256. They leave it only if you choose to
+                sync. There is no analytics or advertising.
               </dd>
             </div>
 
@@ -1539,7 +1645,7 @@
         <div class="wrap">
           <div class="section-head">
             <p class="eyebrow-plain">Platforms</p>
-            <h2>macOS &amp; Linux today — Windows coming soon</h2>
+            <h2>Mac, Linux and Android today. Windows next.</h2>
             <p>
               The same application and projects on each. Where a feature depends
               on the operating system, the difference is listed here.
@@ -1562,7 +1668,7 @@
                   <td role="cell">
                     Private beta (on request, pending PC verification)
                   </td>
-                  <td role="cell">Preview</td>
+                  <td role="cell">Public beta</td>
                 </tr>
                 <tr role="row">
                   <th role="rowheader" scope="row">Processor</th>
@@ -1631,6 +1737,16 @@
               </tbody>
             </table>
           </div>
+          <p class="meta-note">
+            We test Linux on Ubuntu 24.04 with GNOME, on ARM64. The Fedora and
+            Intel/AMD packages are checked for installing and removing cleanly
+            but have had less everyday use, so please
+            <a href="mailto:hello@teyrin.app?subject=Teyrin%20on%20Linux"
+              >tell us</a
+            >
+            if something is wrong. Teyrin for Android is on Google Play. Teyrin
+            for iPhone is waiting for App Store review.
+          </p>
         </div>
       </section>
 
@@ -1641,8 +1757,8 @@
             <h2>Simple, optional plans</h2>
             <p>
               The desktop and phone apps are free with your own API keys,
-              supported subscriptions or local models. Optional plans add
-              included zero-retention AI models with no API key to manage.
+              supported subscriptions or local models. Plans add syncing between
+              your devices, or AI models with no key to manage.
             </p>
           </div>
           <ul class="pricing-grid" aria-label="Teyrin plans">
@@ -1662,11 +1778,10 @@
               <p class="pricing-price">£7<span>/month</span></p>
               <p class="pricing-cycle">Monthly plan · inc. VAT</p>
               <p>
-                End-to-end encrypted multi-computer sync for chats, projects and
-                custom skills, 30-day automatic daily backups (30 daily + 5
-                separate manual snapshots) and multi-PC phone link on up to
-                three computers, plus the included daily free model (fair-use
-                daily limit).
+                Your chats, projects, memories, skills and AI model keys on up
+                to three computers and your phone, with connected apps on your
+                phone too. Includes cloud briefings, 30 daily backups plus 5 of
+                your own, and a free daily model (fair-use limit).
               </p>
             </li>
             <li class="bento-card pricing-card pricing-featured">
@@ -1674,12 +1789,10 @@
               <p class="pricing-price">£12<span>/month</span></p>
               <p class="pricing-cycle">Monthly plan · inc. VAT</p>
               <p>
-                Everyday zero-retention AI allowance across DeepSeek V4.1 Flash,
-                GLM-5.3 and Kimi K3.1 Pro, plus encrypted Cloud Sync, 30-day
-                automatic daily backups (30 daily + 5 manual) and daily free
-                overflow (fair-use daily limit), on up to three computers.
-                Optional £10 top-up packs (inc. VAT) add extra AI usage that is
-                never spent automatically.
+                Everything in Cloud Sync, plus an everyday AI allowance across
+                DeepSeek V4.1 Flash, GLM-5.3 and Kimi K3.1 Pro with zero data
+                retention, picture generation and a natural voice. Optional £10
+                top-ups (inc. VAT) are never spent automatically.
               </p>
             </li>
             <li class="bento-card pricing-card">
@@ -1687,20 +1800,17 @@
               <p class="pricing-price">£30<span>/month</span></p>
               <p class="pricing-cycle">Monthly plan · inc. VAT</p>
               <p>
-                More than three times the monthly Plus AI allowance across the
-                same zero-retention models, plus encrypted Cloud Sync, 365-day
-                backups (30 daily + 12 monthly restore points + 10 separate
-                manual snapshots) and daily free overflow (fair-use daily
-                limit), on up to five computers. Optional £10 top-up packs (inc.
-                VAT) add extra AI usage that is never spent automatically.
+                Everything in Plus with more than three times the AI allowance,
+                on up to five computers, and backups that go back a year (30
+                daily, 12 monthly and 10 of your own). Optional £10 top-ups
+                (inc. VAT).
               </p>
             </li>
           </ul>
           <p class="pricing-note">
-            All paid plan prices include VAT. Paid plans launch monthly-only
-            first while real-world usage margins are confirmed; annual plans may
+            All paid plan prices include VAT and are monthly. Annual plans may
             follow later. Paid plans and the optional free starter model are
-            available now in Teyrin 0.10.33 (Settings → Plans &amp; Usage and
+            available now in Teyrin 0.10.34 (Settings → Plans &amp; Usage and
             Settings → Backup &amp; Data); Personal remains complete and free
             with your own keys or local models. Optional paid plans are sold
             through Onelink (Stripe Managed Payments) acting as Merchant of
@@ -1746,9 +1856,9 @@
                 supported subscriptions or local models. Optional plans (<a
                   href="#pricing"
                   >Cloud Sync £7/month, Plus £12/month and Pro £30/month</a
-                >, monthly-only at launch, and optional £10 Extra AI Credit
-                top-up packs, all including VAT) plus an optional free starter
-                model are available now inside Teyrin 0.10.33. See our
+                >, billed monthly, and optional £10 Extra AI Credit top-up
+                packs, all including VAT) plus an optional free starter model
+                are available now inside Teyrin 0.10.34. See our
                 <a href="/terms">Terms</a> and
                 <a href="/refunds">Refund policy</a>.
               </p>
@@ -1759,9 +1869,10 @@
                 ><span class="faq-plus" aria-hidden="true"></span>
               </summary>
               <p>
-                Only the folders you select. Control of other applications is
-                off by default. Once enabled, it covers the applications you
-                allow.
+                Only the folders you select. Teyrin works in other applications
+                only when you ask it to, and asks before it acts in them unless
+                you allow everyday ones in Settings. A Mac also needs your
+                permission in System Settings first.
               </p>
             </details>
             <details>
@@ -1801,6 +1912,47 @@
             </details>
             <details>
               <summary>
+                <span>Does everything sync between my computers and phone?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                With any paid plan, yes. Chats, projects, memories, skills and
+                AI model keys appear on your other devices on their own, usually
+                within half a minute while Teyrin is open. Apps you connect on a
+                computer also work on your phone; a second computer needs its
+                own sign-in to them. Private and Incognito chats never sync.
+                Without a plan, a phone can still pair with your computer for
+                free and share its memories.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>What works while my computer is off?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                On your phone: synced chats, projects and memories, web search,
+                Teyrin plan models, models from your main API keys, and GitHub,
+                Notion, Linear, Stripe and Microsoft 365. Files on your
+                computer, coding, local models, Claude and ChatGPT account
+                sign-ins and Google Workspace need the computer on.
+              </p>
+            </details>
+            <details>
+              <summary>
+                <span>Is Teyrin for Linux complete?</span
+                ><span class="faq-plus" aria-hidden="true"></span>
+              </summary>
+              <p>
+                Yes. Since version 0.10.5 it has had the coding sandbox, Claude
+                Code, Codex and Gemini CLI as coding engines, control of other
+                apps and speech recognition. Older release notes describe what
+                was missing at the time. New versions show a notice to download
+                rather than installing themselves.
+              </p>
+            </details>
+            <details>
+              <summary>
                 <span>Who develops Teyrin?</span
                 ><span class="faq-plus" aria-hidden="true"></span>
               </summary>
@@ -1816,12 +1968,12 @@
       <section class="cta-section">
         <div class="wrap">
           <div class="cta-card">
-            <p class="eyebrow-plain">Public beta &amp; Linux preview</p>
+            <p class="eyebrow-plain">Public beta</p>
             <h2>Download Teyrin</h2>
             <p>
-              Public beta for Macs with Apple silicon, preview packages for
-              Debian/Ubuntu and Fedora, and standalone Android on Google Play
-              with no computer needed. Windows is available on request.
+              For Macs with Apple silicon, for Debian, Ubuntu and Fedora, and
+              for Android on Google Play with no computer needed. Windows is
+              available on request.
             </p>
             <div class="hero-actions">
               <a class="button" href="/download">Download for Mac</a>

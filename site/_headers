@@ -20,3 +20,10 @@
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Robots-Tag: noindex
+
+# Signing in to a plan with a passkey. It may call the plan service and nothing else.
+/sign-in/*
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src https://billing.teyrin.app; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Cache-Control: no-store
+  X-Robots-Tag: noindex

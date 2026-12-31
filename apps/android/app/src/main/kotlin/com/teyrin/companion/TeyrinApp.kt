@@ -1,5 +1,7 @@
 package com.teyrin.companion
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -33,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teyrin.companion.data.ApprovalItemDto
@@ -51,8 +54,8 @@ import com.teyrin.companion.ui.ProjectsScreen
 import com.teyrin.companion.ui.SettingsScreen
 import com.teyrin.companion.ui.TeyrinNavBar
 import com.teyrin.companion.ui.computeAutomationsBadgeCount
-import com.teyrin.companion.ui.theme.TeyrinTheme
 import com.teyrin.companion.ui.theme.LocalTeyrinColors
+import com.teyrin.companion.ui.theme.TeyrinTheme
 
 enum class AppTab {
     CHATS,
@@ -112,6 +115,18 @@ fun TeyrinApp(
                 viewModel.refreshCloudBriefings(silent = true)
             }
         }
+    }
+
+    val context = LocalContext.current
+    LaunchedEffect(state.passkeyPageUrl) {
+        val page = state.passkeyPageUrl ?: return@LaunchedEffect
+        // The browser itself, so coming back lands on the screen left open here.
+        val opened = runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.isSuccess
+        viewModel.passkeyPageOpened(opened)
     }
 
     LaunchedEffect(showConnections, state.connectionState) {
@@ -210,6 +225,7 @@ fun TeyrinApp(
                     addingComputer = false
                     viewModel.activateCloudPlan(code)
                 },
+                onSignInWithPasskey = viewModel::signInWithPasskey,
                 onSaveDirectProviderKey = { providerId, apiKey ->
                     addingComputer = false
                     viewModel.saveDirectProviderKey(providerId, apiKey)
@@ -596,6 +612,10 @@ fun TeyrinApp(
                                     onUpdatePushPreferences = viewModel::updatePushNotificationPreferences,
                                     onStartFreeStarter = viewModel::startFreeStarter,
                                     onActivateCloudPlan = viewModel::activateCloudPlan,
+                                    onSignInWithPasskey = viewModel::signInWithPasskey,
+                                    onAddPasskey = viewModel::addPasskey,
+                                    onRefreshPasskeys = viewModel::refreshPasskeys,
+                                    onRemovePasskey = viewModel::removePasskey,
                                     onCompleteGooglePlayPurchase = viewModel::completeGooglePlayPurchase,
                                     onRestoreGooglePlayPurchases = viewModel::restoreGooglePlayPurchases,
                                     onReclaimPendingGooglePlayPurchase = viewModel::reclaimPendingGooglePlayPurchase,

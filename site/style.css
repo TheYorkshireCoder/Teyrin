@@ -331,6 +331,11 @@ img {
   color: var(--ink);
 }
 
+/* A button is laid out with flex, which would otherwise undo hidden. */
+[hidden] {
+  display: none !important;
+}
+
 .button {
   display: inline-flex;
   align-items: center;

@@ -998,15 +998,15 @@ struct ReviewHardeningTests {
         #expect(idleWithAutomations.errorMessage == nil)
         #expect(idleWithAutomations.mutedStatusMessage == nil)
 
-        // Verify AutomationsView & SettingsView do NOT conflate cloudBriefings into Computer Daily Brief idle state
+        // The brief lives in AutomationsView alone, and does not mistake cloud briefings for the computer's own.
         let iosRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let automationsSrc = try? String(contentsOf: iosRoot.appending(path: "Teyrin/AutomationsView.swift"), encoding: .utf8)
         let settingsSrc = try? String(contentsOf: iosRoot.appending(path: "Teyrin/SettingsView.swift"), encoding: .utf8)
         #expect(automationsSrc?.contains("hasAutomations: !store.automations.isEmpty") == true)
         #expect(automationsSrc?.contains("|| !store.cloudBriefings.isEmpty") == false)
-        #expect(settingsSrc?.contains("hasAutomations: !store.automations.isEmpty") == true)
-        #expect(settingsSrc?.contains("|| !store.cloudBriefings.isEmpty") == false)
+        #expect(settingsSrc?.contains("AutomationsView()") == true)
+        #expect(settingsSrc?.contains("chiefOfStaffBriefing") == false)
     }
 
     // MARK: - Verifier Regressions: Zero Incognito Cache Leak & Stale Account Guard on External Approval

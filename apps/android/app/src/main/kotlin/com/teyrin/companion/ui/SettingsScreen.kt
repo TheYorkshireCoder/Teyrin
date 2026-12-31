@@ -132,6 +132,10 @@ fun SettingsScreen(
     ) -> Unit = { _, _, _, _ -> },
     onStartFreeStarter: () -> Unit = {},
     onActivateCloudPlan: (String) -> Unit = {},
+    onSignInWithPasskey: () -> Unit = {},
+    onAddPasskey: () -> Unit = {},
+    onRefreshPasskeys: () -> Unit = {},
+    onRemovePasskey: (String) -> Unit = {},
     onCompleteGooglePlayPurchase: (String, String, String?) -> Unit = { _, _, _ -> },
     onRestoreGooglePlayPurchases: (List<Pair<String, String>>, String?) -> Unit = { _, _ -> },
     onReclaimPendingGooglePlayPurchase: () -> Unit = {},
@@ -1069,10 +1073,17 @@ fun SettingsScreen(
                         showChevron = true,
                         onClick = { showStorePlansDialog = true },
                     )
+                    PasskeyRows(
+                        state = state,
+                        onSignIn = onSignInWithPasskey,
+                        onAdd = onAddPasskey,
+                        onRefresh = onRefreshPasskeys,
+                        onRemove = onRemovePasskey,
+                    )
                     if (state.cloudPlanName == null && !state.freeStarterEnabled) {
                         GroupRow(
-                            title = "Enable Teyrin Free Starter",
-                            subtitle = "Free daily chat model — no card needed",
+                            title = "Turn on Free Starter",
+                            subtitle = "A free model to chat with every day. No card needed",
                             icon = Icons.Outlined.AutoAwesome,
                             showChevron = true,
                             onClick = onStartFreeStarter,
@@ -1093,21 +1104,21 @@ fun SettingsScreen(
                         )
                     }
                     SwitchRow(
-                        title = "Cloud Web Search",
-                        subtitle = "Live web citations when your computer is off",
+                        title = "Web search",
+                        subtitle = "Finds up-to-date answers when your computer is off",
                         icon = Icons.Outlined.Language,
                         checked = state.cloudWebSearchEnabled,
                         onCheckedChange = onCloudWebSearchChange,
                     )
                     SwitchRow(
-                        title = "Enhanced cloud voice",
+                        title = "Natural voice",
                         subtitle = if (state.enhancedCloudVoiceAvailable) {
-                            "Natural British voice in Voice mode"
+                            "Used in voice conversations, never in Incognito chats"
                         } else {
-                            "Included with Plus and Pro plans"
+                            "Included with Plus and Pro. Your phone's own voice is always free"
                         },
                         icon = Icons.Outlined.GraphicEq,
-                        checked = state.preferences.enhancedCloudVoiceEnabled && state.enhancedCloudVoiceAvailable,
+                        checked = state.preferences.naturalVoiceEnabled && state.enhancedCloudVoiceAvailable,
                         enabled = state.enhancedCloudVoiceAvailable,
                         onCheckedChange = onEnhancedCloudVoiceChange,
                     )
@@ -1116,7 +1127,7 @@ fun SettingsScreen(
                     ) {
                         SwitchRow(
                             title = "Prefer Cloud Chat",
-                            subtitle = "Chat in the cloud even when your computer is online",
+                            subtitle = "Chat without your computer, even when it is on",
                             icon = Icons.Outlined.Cloud,
                             checked = state.preferCloudChat,
                             onCheckedChange = onPreferCloudChatChange,
@@ -1125,9 +1136,9 @@ fun SettingsScreen(
                     SwitchRow(
                         title = "Automatic memory",
                         subtitle = if (state.preferences.automaticMemoryEnabled) {
-                            "Saves everyday facts with Undo; sensitive details ask first"
+                            "Saves everyday facts with Undo. Asks first about sensitive details"
                         } else {
-                            "Off · Only saves when you add facts manually"
+                            "Off. Only remembers what you add or ask it to"
                         },
                         icon = Icons.Outlined.AutoAwesome,
                         checked = state.preferences.automaticMemoryEnabled,
@@ -1227,7 +1238,7 @@ fun SettingsScreen(
                             )
                         }
                         GroupRow(
-                            title = "Own AI model API keys",
+                            title = "My own AI model API keys",
                             subtitle = if (state.configuredDirectProviders.isNotEmpty()) {
                                 "${state.configuredDirectProviders.size} saved (${state.configuredDirectProviders.joinToString(", ")})"
                             } else {
@@ -1469,9 +1480,9 @@ fun SettingsScreen(
                     SwitchRow(
                         title = if (showCloudPushControls) "Notifications" else "Computer connection alerts",
                         subtitle = if (showCloudPushControls) {
-                            "Zero-content alerts for approvals, 24/7 briefings, and finished tasks. Private text is never placed in notifications."
+                            "When a reply, brief or job is ready, or something needs your approval. They never show what it says."
                         } else {
-                            "Local connection alerts while connected to your paired computer."
+                            "Tells you about jobs and approvals while your computer is connected."
                         },
                         icon = Icons.Outlined.NotificationsNone,
                         checked = state.preferences.backgroundAlertsEnabled,
@@ -1498,13 +1509,9 @@ fun SettingsScreen(
                         subtitle = if (state.preferences.quietHoursEnabled) {
                             val start = state.preferences.quietHoursStartHour ?: 22
                             val end = state.preferences.quietHoursEndHour ?: 7
-                            "Silence cloud wake alerts from %02d:00 to %02d:00 (%s).".format(
-                                start,
-                                end,
-                                java.util.TimeZone.getDefault().id,
-                            )
+                            "No alerts from %02d:00 to %02d:00.".format(start, end)
                         } else {
-                            "Pause cloud push alerts overnight in your local timezone."
+                            "No alerts during the hours you choose."
                         },
                         icon = Icons.Outlined.Bedtime,
                         checked = state.preferences.quietHoursEnabled,
@@ -1558,10 +1565,10 @@ fun SettingsScreen(
                     title = "Share approximate location in chats",
                     subtitle = if (state.preferences.locationSharingEnabled) {
                         state.approximateLocationPreview?.let { place ->
-                            "Sharing approx. $place while the app is open (fixes older than 30 min are ignored; never used in Incognito or Local-only chats)."
-                        } ?: "On · waiting for a fresh approximate location fix (under 30 min old). Never used in Incognito or Local-only chats."
+                            "Sharing $place while the app is open. Never in Incognito or Local-only chats."
+                        } ?: "On. Finding roughly where you are. Never in Incognito or Local-only chats."
                     } else {
-                        "Optional, off by default. Uses approximate city-level location only while the app is open (never in Incognito or Local-only chats)."
+                        "Your town or city only, while the app is open. Never in Incognito or Local-only chats."
                     },
                     icon = Icons.Outlined.LocationOn,
                     checked = state.preferences.locationSharingEnabled,

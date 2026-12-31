@@ -3353,7 +3353,7 @@ test("cloud_sync plan activates on 3 computers, allows free model, blocks paid m
     assert.equal(mediaErr.error, "neural_voice_requires_paid_plan");
     assert.equal(
       mediaErr.message,
-      "Enhanced neural voice is included on Teyrin Plus, Pro, and Business plans.",
+      "Natural voice is included with Teyrin Plus, Pro and Business.",
     );
     assert.doesNotMatch(mediaErr.message, /Max, and Team/u);
   }

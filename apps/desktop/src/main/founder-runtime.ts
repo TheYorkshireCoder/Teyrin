@@ -3682,6 +3682,20 @@ export class FounderDesktopRuntime {
     this.#ctx.state.planModels = planModels;
   }
 
+  /** A paid plan's pictures and voice. The free models have neither. */
+  public async getPaidPlanAccess(): Promise<
+    { readonly bearerToken: string; readonly serviceUrl: string } | undefined
+  > {
+    const plan = this.#ctx.state.planModels;
+    const current = plan?.current();
+    if (!plan || !current?.models.some((model) => !model.endsWith("-free"))) {
+      return undefined;
+    }
+    const serviceUrl = new URL(current.endpoint).origin;
+    if (!serviceUrl.startsWith("https://")) return undefined;
+    return { bearerToken: await plan.licence(), serviceUrl };
+  }
+
   public setBrowsers(browsers: {
     readonly chrome: ChromeAccessV1;
     readonly pane: BrowserPaneAccessV1;

@@ -57,6 +57,7 @@ import { isFounderRouteProviderId } from "./local-cli-providers.js";
 import type { ApprovalBrokerV1 } from "./approval-broker.js";
 import { HIGH_RISK_ALWAYS_ALLOW_TOOLS_V1 } from "./autonomy-presets.js";
 import { isFreeCloudModel, routersFirst } from "./free-models.js";
+import { replyMayUseNaturalVoiceV1 } from "./spoken-reply-privacy.js";
 import { resolveTaskRouteV1, type TaskRouteDepsV1 } from "./task-router.js";
 import { canAlwaysAllowRuleKey } from "./tool-approval.js";
 import type { CodeWorkspaceV1 } from "./code-workspaces.js";
@@ -2738,6 +2739,7 @@ export function toCompanionConversationDetail(
       : {}),
     ...(activeRun ? { activeRunId: activeRun.runId } : {}),
     messages,
+    naturalVoiceAllowed: replyMayUseNaturalVoiceV1(view),
   };
 }
 

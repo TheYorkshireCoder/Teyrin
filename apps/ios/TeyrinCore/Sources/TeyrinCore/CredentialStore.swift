@@ -50,9 +50,9 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
     /// Conversations that have touched Google Workspace data are permanently locked to
     /// zero-retention Teyrin models (`providerId == "teyrin"` ONLY) and excluded from E2EE Cloud Sync pushes.
     public var googleWorkspaceIsolatedConversationIds: Set<String>
-    /// Paid-plan opt-in toggle for Kokoro neural TTS (`POST /v1/audio/speech`).
-    /// Strictly off on Free tier and automatically disabled in Incognito chats.
-    public var enhancedCloudVoiceEnabled: Bool
+    /// Replies read by the plan's natural voice (`POST /v1/audio/speech`). On unless
+    /// switched off, but it only works on a paid plan and never in private chats.
+    public var naturalVoiceEnabled: Bool
     /// Latest APNs device token hex captured by `AppDelegate` for zero-content push wakeups.
     public var apnsDeviceTokenHex: String?
     /// Persisted random 32-byte Keychain secret used to derive `X-Teyrin-Owner-Id`
@@ -107,7 +107,7 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
         confirmedConsumptionConsent: Bool? = nil,
         pendingConsumptionConsent: Bool? = nil,
         googleWorkspaceIsolatedConversationIds: Set<String> = [],
-        enhancedCloudVoiceEnabled: Bool = false,
+        naturalVoiceEnabled: Bool = true,
         apnsDeviceTokenHex: String? = nil,
         ownerSecretHex: String = CloudAccountVault.generateRandomSecretHex(),
         pinnedOwnerId: String? = nil,
@@ -142,7 +142,7 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
         self.confirmedConsumptionConsent = confirmedConsumptionConsent
         self.pendingConsumptionConsent = pendingConsumptionConsent
         self.googleWorkspaceIsolatedConversationIds = googleWorkspaceIsolatedConversationIds
-        self.enhancedCloudVoiceEnabled = enhancedCloudVoiceEnabled
+        self.naturalVoiceEnabled = naturalVoiceEnabled
         self.apnsDeviceTokenHex = apnsDeviceTokenHex
         self.ownerSecretHex = ownerSecretHex.isEmpty ? Self.generateRandomSecretHex() : ownerSecretHex
         let cleanPinned = pinnedOwnerId?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -183,7 +183,7 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
         confirmedConsumptionConsent = try c.decodeIfPresent(Bool.self, forKey: .confirmedConsumptionConsent)
         pendingConsumptionConsent = try c.decodeIfPresent(Bool.self, forKey: .pendingConsumptionConsent)
         googleWorkspaceIsolatedConversationIds = try c.decodeIfPresent(Set<String>.self, forKey: .googleWorkspaceIsolatedConversationIds) ?? []
-        enhancedCloudVoiceEnabled = try c.decodeIfPresent(Bool.self, forKey: .enhancedCloudVoiceEnabled) ?? false
+        naturalVoiceEnabled = try c.decodeIfPresent(Bool.self, forKey: .naturalVoiceEnabled) ?? true
         apnsDeviceTokenHex = try c.decodeIfPresent(String.self, forKey: .apnsDeviceTokenHex)
         let decodedOwnerSecret = try c.decodeIfPresent(String.self, forKey: .ownerSecretHex)?.trimmingCharacters(in: .whitespacesAndNewlines)
         ownerSecretHex = (decodedOwnerSecret?.isEmpty == false) ? decodedOwnerSecret! : Self.generateRandomSecretHex()

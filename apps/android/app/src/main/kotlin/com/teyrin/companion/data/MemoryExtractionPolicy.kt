@@ -233,7 +233,8 @@ If nothing durable should be changed, return {"operations":[]}."""
             it.containsMatchIn(candidate) || it.containsMatchIn(firstPerson)
         }
         val promptSensitive = sensitiveReason(prompt)
-        if (promptSensitive != null && !(everyday && aiSensitive == false)) {
+        val unrelated = aiSensitive == false && (everyday || comesFromPlainSentences(candidate, prompt))
+        if (promptSensitive != null && !unrelated) {
             return MemoryPolicyDecision(MemorySavePolicy.ASK_FIRST, promptSensitive)
         }
         if (everyday || aiSensitive == false) {
@@ -254,15 +255,26 @@ If nothing durable should be changed, return {"operations":[]}."""
         NEVER_SAVE_RULES.firstOrNull { it.pattern.containsMatchIn(text) }?.reason
             ?: "Payment card numbers are never saved to memory.".takeIf { hasLikelyPaymentCardDigits(text) }
 
-    private fun sensitiveReason(text: String): String? =
-        SENSITIVE_RULES.firstOrNull { it.pattern.containsMatchIn(text) }?.reason
+    private fun sensitiveReason(text: String): String? {
+        val plain = HARMLESS_PHRASES.fold(text) { rest, phrase -> phrase.replace(rest, " ") }
+        return SENSITIVE_RULES.firstOrNull { it.pattern.containsMatchIn(plain) }?.reason
+    }
+
+    private fun sentencesOf(text: String): List<String> =
+        normaliseSpaces(text).split(Regex("(?<=[.!?;])\\s+")).filter { it.isNotBlank() }
+
+    /** True when the fact comes only from sentences with nothing sensitive in them. */
+    private fun comesFromPlainSentences(fact: String, message: String): Boolean {
+        val (sensitive, plain) = sentencesOf(message).partition { sensitiveReason(it) != null }
+        return sensitive.none { sharesMemorySubject(fact, it) } && sharesMemorySubject(fact, plain.joinToString(" "))
+    }
 
     /** True when the text holds a secret or override that must never reach memory. */
     fun containsNeverSaveContent(text: String): Boolean = neverSaveReason(normaliseSpaces(text)) != null
 
     /** Only the sentence with the request counts as "yes, remember this". */
     fun explicitRememberText(prompt: String): String? {
-        val sentences = normaliseSpaces(prompt).split(Regex("(?<=[.!?;])\\s+")).filter { it.isNotBlank() }
+        val sentences = sentencesOf(prompt)
         val kept = mutableListOf<String>()
         for ((index, sentence) in sentences.withIndex()) {
             if (!EXPLICIT_REMEMBER_REGEX.containsMatchIn(sentence)) continue
@@ -678,6 +690,44 @@ If nothing durable should be changed, return {"operations":[]}."""
         rule("""\b(?:ssn|social\s+security(?:\s+(?:number|no\.?))?)\s*(?:is\b|=|:)?\s*\d{3}[- ]?\d{2}[- ]?\d{4}\b""", true, "Social Security numbers are never saved to memory."),
         rule("""\b\d{3}-\d{2}-\d{4}\b""", false, "Social Security numbers are never saved to memory."),
         rule("""\bdriv(?:ing|er'?s?)\s+licen[cs]e\s*(?:number|no\.?|#)?\s*(?:is\b|=|:)?\s*(?=[A-Z]*\d)[A-Z0-9]{6,20}\b""", true, "Driving licence numbers are never saved to memory."),
+    )
+
+    /**
+     * Everyday phrases that hold a word from the rules below, such as an office at
+     * home. They are taken out before looking for sensitive words.
+     */
+    private val HARMLESS_PHRASES = listOf(
+        // Capitals matter: "Home Office" is the government department.
+        Regex("""(?<!\b(?:from|with|to|by) the )\b[Hh]ome\s+office\b(?!\s+(?:\w+\s+){0,3}(?:decision|application|letter|interview|appeal\w*|case\w*|refus\w*|reject\w*|approv\w*|granted|denied|fee|ruling|passport)\b)"""),
+        Regex("""\b(?:all\s+the|hard|manual|skilled|unskilled|your\s+own|my\s+own|materials?\s+and|including|excluding)\s+labour\b""", RegexOption.IGNORE_CASE),
+        Regex("""\blabour\s+(?:costs?|charges?|rates?|only|hours?|prices?|intensive|and\s+materials?)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bpoorly\s+(?:insulated|built|designed|made|lit|written|documented|fitted|laid|ventilated)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bdoctor\s+who\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bprescriptive\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bspecialist\s+(?:\w+\s+)?(?:shop|joiner|builder|supplier|contractor|subcontractor|tool|trade|firm|company|paint|equipment|software|retailer|installer)s?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bbreakdown\s+(?:cover|service|truck|recovery|van)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:cost|price|quote|budget|time|detailed|itemised|weekly|monthly)\s+breakdown\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:play|plays|played|playing)\s+(?:on\s+the\s+)?(?:left|right)[- ]wing\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:left|right)[- ]wing\s+(?:back|mirror)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:marketing|advertising|ad|ads|email|sales|crowdfunding|kickstarter|dragons|d&d|rpg)\s+campaigns?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:roller|roman|venetian|vertical|blackout|window)\s+blind\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bblind\s+(?:spot|corner|bend|tasting)s?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bheritage\s+(?:railway|paint|colour|site|trail|brick|coast|centre)s?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bdescent\s+(?:into|down)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:swimming|two|four|2|4)[- ]stroke\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bstroke\s+(?:width|colou?r)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:comma|tab)[- ]separated\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bseparated\s+(?:by|into)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:heat|light|case|time|pressure|touch|moisture)[- ]sensitive\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bprison\s+break\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bbonus\s+(?:room|track|level|feature|episode)s?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\btech(?:nical)?\s+debt\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bconservative\s+(?:estimate|default|setting|approach|limit)s?\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:framework|platform|language|cloud|vendor|database|provider|model)[- ]agnostic\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:crud|bulk|batch|git|database|atomic|async|read|write)\s+operation\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bhours\s+of\s+operation\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bdisabled\s+by\s+default\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(?:telemetry|notifications?|javascript|cookies|tracking|analytics|autosave|animations?|button|feature|option|setting)\s+(?:is\s+|are\s+)?disabled\b""", RegexOption.IGNORE_CASE),
     )
 
     private val SENSITIVE_RULES = listOf(

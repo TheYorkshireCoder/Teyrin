@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,14 +89,17 @@ fun VoiceConversationSheet(
         )
     }
 
+    // The controller outlives many replies, so it must see the chat as it is now.
+    val currentState by rememberUpdatedState(state)
+    val currentSend by rememberUpdatedState(onSendVoicePrompt)
     val controller = remember(context) {
         MobileVoiceController.createAndroid(
             context = context,
             scope = scope,
             onUserUtterance = { spoken ->
-                awaitingReplyAfterMsgId = state.activeMessages.lastOrNull { it.role == "assistant" }?.id
+                awaitingReplyAfterMsgId = currentState.activeMessages.lastOrNull { it.role == "assistant" }?.id
                 sawActiveRunSinceSubmit = false
-                onSendVoicePrompt(spoken)
+                currentSend(spoken)
             },
             cloudSpeechEligibleProvider = isCloudVoiceEligible,
             cloudSpeechSynthesizer = { text, voice, format ->
@@ -232,7 +236,7 @@ fun VoiceConversationSheet(
                         )
                         Text(
                             text = if (voiceState.usingCloudVoice && !state.isIncognito) {
-                                "Enhanced cloud voice"
+                                "Natural voice"
                             } else {
                                 "On-device voice"
                             },

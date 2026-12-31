@@ -8,12 +8,14 @@ import {
   startCloudPlan,
 } from "./main-ipc-cloud-sync.js";
 import type { MainIpcContext } from "./main-context.js";
+import { PasskeySignInV1 } from "./passkey-sign-in.js";
 import { readBillingChannel, SubscriptionRuntime } from "./subscription.js";
 
 const DAY_MS = 24 * 60 * 60_000;
 const FORGET_COPIED_CODE_MS = 10 * 60_000;
 
 let opened: Promise<SubscriptionRuntime> | undefined;
+let passkeys: PasskeySignInV1 | undefined;
 
 /** The one plan on this computer, shared by the plan card and chats. */
 export function openSubscription(): Promise<SubscriptionRuntime> {
@@ -24,6 +26,16 @@ export function openSubscription(): Promise<SubscriptionRuntime> {
     openExternal: (url) => shell.openExternal(url),
   });
   return opened;
+}
+
+/** The one place this computer signs in from, so a new try ends the last. */
+export function openPasskeys(): PasskeySignInV1 {
+  passkeys ??= new PasskeySignInV1({
+    ask: async (action, body, withLicence) =>
+      (await openSubscription()).askPasskeys(action, body, withLicence),
+    openExternal: (url) => shell.openExternal(url),
+  });
+  return passkeys;
 }
 
 export function registerSubscriptionIpc(ctx: MainIpcContext): void {
@@ -141,39 +153,104 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
     "workspace.read",
     async () => (await loading).getTopUpConsent() ?? null,
   );
+  /** Puts this computer on the plan, with the chats when there is a key. */
+  const joinPlan = async ({
+    activationCode,
+    recoveryKey,
+  }: {
+    readonly activationCode?: string;
+    readonly recoveryKey?: string;
+  }) => {
+    const runtime = await loading;
+    const hasPlan = isPaidState((await runtime.status()).state);
+    if (!activationCode && !hasPlan) {
+      throw new Error(
+        "That code opens your synced chats but has no plan in it. Choose Add a computer on your other computer and paste the code it copies.",
+      );
+    }
+    const next =
+      activationCode && !hasPlan
+        ? await wakeModels(await runtime.activateWithCode(activationCode))
+        : await runtime.status();
+    if (recoveryKey) {
+      try {
+        await startCloudPlan({ agreed: true, recoveryKey });
+      } catch (error) {
+        throw new Error(
+          `Your plan is on, but your chats could not be linked yet. ${
+            error instanceof Error ? error.message : "Try again."
+          }`,
+          { cause: error },
+        );
+      }
+    } else {
+      await (await getCloudSyncRuntime())?.agreeToPlan();
+      startInBackground();
+    }
+    return next;
+  };
   secureHandle(
     "teyrin:subscription:activate",
     "workspace.configure",
-    async (raw) => {
-      const { activationCode, recoveryKey } = readPlanCodeV1(raw);
-      const runtime = await loading;
-      const hasPlan = isPaidState((await runtime.status()).state);
-      if (!activationCode && !hasPlan) {
+    async (raw) => joinPlan(readPlanCodeV1(raw)),
+  );
+  const chatsKey = async () =>
+    (await (await getCloudSyncRuntime())?.exportPhoneHandoffData())
+      ?.recoveryKey;
+  secureHandle(
+    "teyrin:subscription:passkey-sign-in",
+    "workspace.configure",
+    async () => {
+      const signedIn = await openPasskeys().signIn();
+      const next = await joinPlan(signedIn);
+      if (!signedIn.recoveryKey) {
         throw new Error(
-          "That code opens your synced chats but has no plan in it. Choose Add a computer on your other computer and paste the code it copies.",
+          "Your plan is on, but this passkey can't open your chats here. On the device that has them, choose Add a computer and paste the code it copies.",
         );
-      }
-      const next =
-        activationCode && !hasPlan
-          ? await wakeModels(await runtime.activateWithCode(activationCode))
-          : await runtime.status();
-      if (recoveryKey) {
-        try {
-          await startCloudPlan({ agreed: true, recoveryKey });
-        } catch (error) {
-          throw new Error(
-            `Your plan is on, but your chats could not be linked yet. ${
-              error instanceof Error ? error.message : "Try the code again."
-            }`,
-            { cause: error },
-          );
-        }
-      } else {
-        await (await getCloudSyncRuntime())?.agreeToPlan();
-        startInBackground();
       }
       return next;
     },
+  );
+  secureHandle(
+    "teyrin:subscription:passkey-add",
+    "workspace.configure",
+    async () => {
+      const recoveryKey = await chatsKey();
+      if (!recoveryKey) {
+        throw new Error("Turn on Cloud Sync in Backup & Data first.");
+      }
+      await openPasskeys().add(recoveryKey);
+      return openPasskeys().list(recoveryKey);
+    },
+  );
+  secureHandle(
+    "teyrin:subscription:passkey-list",
+    "workspace.read",
+    async () => {
+      const recoveryKey = await chatsKey();
+      return recoveryKey ? openPasskeys().list(recoveryKey) : [];
+    },
+  );
+  secureHandle(
+    "teyrin:subscription:passkey-remove",
+    "workspace.configure",
+    async (id) => {
+      const recoveryKey = await chatsKey();
+      if (typeof id !== "string" || !recoveryKey) {
+        throw new Error("Choose a passkey to remove.");
+      }
+      await requireNativeConfirmation(
+        "Remove this passkey?",
+        "It will no longer sign you in to Teyrin. Devices that are already signed in stay signed in. You can also delete it from your passwords app.",
+      );
+      await openPasskeys().remove(recoveryKey, id);
+      return openPasskeys().list(recoveryKey);
+    },
+  );
+  secureHandle(
+    "teyrin:subscription:passkey-cancel",
+    "workspace.configure",
+    async () => openPasskeys().cancel(),
   );
   secureHandle(
     "teyrin:subscription:add-computer",
@@ -185,10 +262,7 @@ export function registerSubscriptionIpc(ctx: MainIpcContext): void {
       const forTeammate =
         planId === "business" &&
         (raw as { mine?: unknown } | undefined)?.mine !== true;
-      const recoveryKey = forTeammate
-        ? undefined
-        : (await (await getCloudSyncRuntime())?.exportPhoneHandoffData())
-            ?.recoveryKey;
+      const recoveryKey = forTeammate ? undefined : await chatsKey();
       if (recoveryKey) {
         await requireNativeConfirmation(
           "Copy a code for your other computer?",

@@ -2575,6 +2575,8 @@ async function createVoiceRuntime(): Promise<DesktopVoiceRuntime | undefined> {
         founderRuntime?.isConfidentialCloudAllowedFor(
           credentialFor(providerId),
         ) ?? false,
+      getPlanAccess: async () => founderRuntime?.getPaidPlanAccess(),
+      localeTag: () => app.getLocale(),
       readProviderCredential: async (providerId) =>
         (await founderRuntime?.readVoiceProviderCredential(
           credentialFor(providerId),

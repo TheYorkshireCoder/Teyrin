@@ -376,11 +376,11 @@ class PhaseCDStandaloneParityTest {
 
     @Test
     fun `MobileVoiceController uses paid cloud voice when eligible and falls back seamlessly to on-device TTS on 403`() = runTest {
-        // Eligibility gates: off on Free, off in Incognito, on for opted-in paid plan
-        assertFalse(MobileVoiceController.isCloudVoiceEligible(true, "free", fakeLicence("free"), isIncognito = false))
-        assertFalse(MobileVoiceController.isCloudVoiceEligible(true, "pro", fakeLicence("pro"), isIncognito = true))
-        assertFalse(MobileVoiceController.isCloudVoiceEligible(false, "pro", fakeLicence("pro"), isIncognito = false))
-        assertTrue(MobileVoiceController.isCloudVoiceEligible(true, "pro", fakeLicence("pro"), isIncognito = false))
+        // Eligibility gates: off on Free, off in Incognito, off when switched off, on for a paid plan
+        assertFalse(MobileVoiceController.isCloudVoiceEligible(true, "free", fakeLicence("free"), isPrivate = false))
+        assertFalse(MobileVoiceController.isCloudVoiceEligible(true, "pro", fakeLicence("pro"), isPrivate = true))
+        assertFalse(MobileVoiceController.isCloudVoiceEligible(false, "pro", fakeLicence("pro"), isPrivate = false))
+        assertTrue(MobileVoiceController.isCloudVoiceEligible(true, "pro", fakeLicence("pro"), isPrivate = false))
 
         // 1. Happy path: cloud voice audio bytes played via MediaPlayer
         val rec1 = FakeSpeechRecognizer()

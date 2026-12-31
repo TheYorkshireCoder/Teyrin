@@ -631,7 +631,7 @@ public extension DirectAiGateway {
         voice: String = "bf_emma",
         format: String = "mp3"
     ) async throws -> Data {
-        throw PlainError("Enhanced cloud voice is unavailable.")
+        throw PlainError("Natural voice is unavailable.")
     }
 }
 
@@ -1484,15 +1484,17 @@ public final class URLSessionDirectAiClient: DirectAiGateway, Sendable {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+        // Past this, the phone's own voice is the better answer.
+        req.timeoutInterval = 8
         req.httpBody = try JSONSerialization.data(withJSONObject: [
             "text": String(trimmed.prefix(4_000)),
             "voice": voice.isEmpty ? "bf_emma" : voice,
             "format": safeFormat,
         ])
         let (data, response) = try await session.data(for: req)
-        try checkStatus(response, data, fallback: "Enhanced cloud voice failed.")
+        try checkStatus(response, data, fallback: "Natural voice failed.")
         guard !data.isEmpty else {
-            throw PlainError("Enhanced cloud voice returned empty audio.")
+            throw PlainError("Natural voice returned empty audio.")
         }
         return data
     }

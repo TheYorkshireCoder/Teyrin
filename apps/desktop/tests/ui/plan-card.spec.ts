@@ -20,6 +20,7 @@ async function openAbout(
       readonly summary: string;
     }[];
     readonly freeModelsAvailable?: boolean;
+    readonly passkeys?: "waits" | "works";
     readonly planId?: "business" | "pro" | "professional";
     readonly planName?: string;
     readonly topUpAvailable?: boolean;
@@ -49,6 +50,8 @@ async function openAbout(
       };
       let view: unknown = state === "active" ? active : none();
       let cloud: Record<string, unknown> | undefined = options?.cloud;
+      let passkeys: unknown[] = [];
+      let stopWaiting: (() => void) | undefined;
       Object.defineProperty(window, "teyrin", {
         configurable: true,
         value: {
@@ -115,6 +118,35 @@ async function openAbout(
               }
             : {}),
           subscription: {
+            ...(options?.passkeys
+              ? {
+                  passkeyAdd: async () => {
+                    calls.push("passkeyAdd");
+                    return (passkeys = [
+                      {
+                        addedAt: Date.UTC(2027, 0, 5, 12),
+                        id: "one",
+                        madeOn: "mac",
+                      },
+                    ]);
+                  },
+                  passkeyCancel: async () => stopWaiting?.(),
+                  passkeyList: async () => passkeys,
+                  passkeyRemove: async (id: string) => {
+                    calls.push({ passkeyRemove: id });
+                    return (passkeys = []);
+                  },
+                  passkeySignIn: async () => {
+                    calls.push("passkeySignIn");
+                    if (options.passkeys === "waits")
+                      await new Promise<void>((_done, fail) => {
+                        stopWaiting = () =>
+                          fail(new Error("The sign-in was cancelled."));
+                      });
+                    return (view = active);
+                  },
+                }
+              : {}),
             activate: async (code: string) => {
               calls.push(code);
               if (code !== "GOOD") throw new Error("The code is wrong.");
@@ -640,4 +672,53 @@ test("what a plan starts is said beside the Subscribe buttons", async ({
   const covers = page.getByTestId("plan-covers");
   await expect(covers).toContainText("Subscribing turns all of this on");
   await expect(covers).toContainText("those sign-ins to use for you");
+});
+
+test("a passkey signs this computer in to the plan", async ({ page }) => {
+  await openAbout(page, true, "none", 40, { passkeys: "works" });
+  const card = page.getByRole("region", { name: /^Plan/u });
+  await card.getByRole("button", { exact: true, name: "Sign in" }).click();
+  await expect(
+    page.getByRole("region", { name: "Plan: Business" }),
+  ).toBeVisible();
+});
+
+test("a sign-in left in the browser can be cancelled", async ({ page }) => {
+  await openAbout(page, true, "none", 40, { passkeys: "waits" });
+  const card = page.getByRole("region", { name: /^Plan/u });
+  const signIn = card.getByRole("button", { exact: true, name: "Sign in" });
+  await signIn.click();
+  await expect(card).toContainText("Finish in your browser");
+  await expect(signIn).toBeDisabled();
+  await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+  await expect(card).toContainText("The sign-in was cancelled.");
+  await expect(card).not.toContainText("Finish in your browser");
+  await expect(signIn).toBeEnabled();
+});
+
+test("passkeys are added and removed beside the plan", async ({ page }) => {
+  await openAbout(page, true, "active", 40, {
+    cloud: { enabled: true, planAgreed: true },
+    passkeys: "works",
+  });
+  const card = page.getByRole("region", { name: /^Plan/u });
+  await card.getByRole("button", { name: "Add a passkey" }).click();
+  await expect(card).toContainText("Passkey added.");
+  await expect(card).toContainText("Added 5 Jan 2027 on a Mac");
+  await expect(card.getByRole("button", { name: "Add another" })).toBeVisible();
+  await card.getByRole("button", { name: /^Remove the passkey/u }).click();
+  await expect(card).toContainText("Passkey removed.");
+  await expect(card).not.toContainText("Added 5 Jan 2027");
+});
+
+test("no passkey is offered until there are synced chats to open", async ({
+  page,
+}) => {
+  await openAbout(page, true, "active", 40, {
+    cloud: { enabled: false, planAgreed: true },
+    passkeys: "works",
+  });
+  const card = page.getByRole("region", { name: /^Plan/u });
+  await expect(card.getByText("Add a computer").first()).toBeVisible();
+  await expect(card.getByRole("button", { name: /passkey/iu })).toHaveCount(0);
 });

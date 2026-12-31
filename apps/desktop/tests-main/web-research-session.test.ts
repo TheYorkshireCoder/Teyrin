@@ -491,6 +491,17 @@ test("does not carry opaque result state across a new research session", async (
   );
 });
 
+test("an expired result tells the model to open the page by its address", async () => {
+  const guarded = attachWebSearchSessionGuardV1(makeSession().session);
+  const expired = await guarded.fetch(
+    asArguments({ resultId: "web_from_an_earlier_message" }),
+    undefined,
+    { toolCallId: "expired_result_fetch" },
+  );
+  assert.equal(expired.status, "error");
+  assert.match(expired.content, /earlier messages expire.*with url/u);
+});
+
 test("only exposes the web tools while the run is public or internal", () => {
   const fixture = makeSession();
   const registry = createWebResearchToolRegistryV1(fixture.session, 8_000);

@@ -69,6 +69,42 @@ enum MemoryWords {
         .init(#"\bdriv(?:ing|er'?s?)\s+licen[cs]e\s*(?:number|no\.?|#)?\s*(?:is\b|=|:)?\s*(?=[A-Z]*\d)[A-Z0-9]{6,20}\b"#, ignoringCase: true, "Driving licence numbers are never saved to memory."),
     ]
 
+    /// Everyday phrases that hold a word from the rules below, such as an office at
+    /// home. They are taken out before looking for sensitive words.
+    static let harmless: [TextPattern] = [
+        // Capitals matter: "Home Office" is the government department.
+        .init(#"(?<!\b(?:from|with|to|by) the )\b[Hh]ome\s+office\b(?!\s+(?:\w+\s+){0,3}(?:decision|application|letter|interview|appeal\w*|case\w*|refus\w*|reject\w*|approv\w*|granted|denied|fee|ruling|passport)\b)"#, ignoringCase: false),
+        .init(#"\b(?:all\s+the|hard|manual|skilled|unskilled|your\s+own|my\s+own|materials?\s+and|including|excluding)\s+labour\b"#),
+        .init(#"\blabour\s+(?:costs?|charges?|rates?|only|hours?|prices?|intensive|and\s+materials?)\b"#),
+        .init(#"\bpoorly\s+(?:insulated|built|designed|made|lit|written|documented|fitted|laid|ventilated)\b"#),
+        .init(#"\bdoctor\s+who\b"#),
+        .init(#"\bprescriptive\b"#),
+        .init(#"\bspecialist\s+(?:\w+\s+)?(?:shop|joiner|builder|supplier|contractor|subcontractor|tool|trade|firm|company|paint|equipment|software|retailer|installer)s?\b"#),
+        .init(#"\bbreakdown\s+(?:cover|service|truck|recovery|van)\b"#),
+        .init(#"\b(?:cost|price|quote|budget|time|detailed|itemised|weekly|monthly)\s+breakdown\b"#),
+        .init(#"\b(?:play|plays|played|playing)\s+(?:on\s+the\s+)?(?:left|right)[- ]wing\b"#),
+        .init(#"\b(?:left|right)[- ]wing\s+(?:back|mirror)\b"#),
+        .init(#"\b(?:marketing|advertising|ad|ads|email|sales|crowdfunding|kickstarter|dragons|d&d|rpg)\s+campaigns?\b"#),
+        .init(#"\b(?:roller|roman|venetian|vertical|blackout|window)\s+blind\b"#),
+        .init(#"\bblind\s+(?:spot|corner|bend|tasting)s?\b"#),
+        .init(#"\bheritage\s+(?:railway|paint|colour|site|trail|brick|coast|centre)s?\b"#),
+        .init(#"\bdescent\s+(?:into|down)\b"#),
+        .init(#"\b(?:swimming|two|four|2|4)[- ]stroke\b"#),
+        .init(#"\bstroke\s+(?:width|colou?r)\b"#),
+        .init(#"\b(?:comma|tab)[- ]separated\b"#),
+        .init(#"\bseparated\s+(?:by|into)\b"#),
+        .init(#"\b(?:heat|light|case|time|pressure|touch|moisture)[- ]sensitive\b"#),
+        .init(#"\bprison\s+break\b"#),
+        .init(#"\bbonus\s+(?:room|track|level|feature|episode)s?\b"#),
+        .init(#"\btech(?:nical)?\s+debt\b"#),
+        .init(#"\bconservative\s+(?:estimate|default|setting|approach|limit)s?\b"#),
+        .init(#"\b(?:framework|platform|language|cloud|vendor|database|provider|model)[- ]agnostic\b"#),
+        .init(#"\b(?:crud|bulk|batch|git|database|atomic|async|read|write)\s+operation\b"#),
+        .init(#"\bhours\s+of\s+operation\b"#),
+        .init(#"\bdisabled\s+by\s+default\b"#),
+        .init(#"\b(?:telemetry|notifications?|javascript|cookies|tracking|analytics|autosave|animations?|button|feature|option|setting)\s+(?:is\s+|are\s+)?disabled\b"#),
+    ]
+
     static let sensitive: [MemoryRule] = [
         .init(#"\b(?:allerg(?:y|ic|ies)|anaphylax\w*|epipen|intoleran(?:t|ce)|coeliac|celiac)\b"#, ignoringCase: true, "Allergies are health information, so Teyrin asks first."),
         .init(#"\b(?:diabet(?:ic|es)|insulin|asthma|epilep\w*|cancer|tumou?r|stroke|heart\s+(?:condition|attack|disease|failure)|migraine|arthritis|thyroid|surgery|operation|hospital|diagnos(?:ed|is)|prescri\w*|medicat\w*|medicine|meds|sertraline|fluoxetine|metformin|statin|inhaler|antidepressant|depression|depressed|anxiety|bipolar|schizophren\w*|ptsd|ocd|mental\s+health|therapy|therapist|psychiatr\w*|counsell?\w*|pregnant|pregnancy|miscarriage|ivf|fertility|dental|dentist|(?<!\ba )(?<!junior )(?<!senior )doctor|gp\b|clinic|specialist|blood\s+test|mri|x-ray|test\s+result|symptom|dementia|alzheimer\w*)\b"#, ignoringCase: true, "Health details are sensitive, so Teyrin asks first."),

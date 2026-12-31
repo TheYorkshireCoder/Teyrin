@@ -126,6 +126,62 @@ private final class Vault: CredentialStore, @unchecked Sendable {
         #expect(store.chat.messages.last?.content == "Hello")
     }
 
+    private final class PaidVault: CredentialStore, @unchecked Sendable {
+        var saved: Credentials?
+        var cloud: CloudAccountVault
+        init(_ saved: Credentials?, _ cloud: CloudAccountVault) { (self.saved, self.cloud) = (saved, cloud) }
+        func load() -> Credentials? { saved }
+        func save(_ credentials: Credentials) { saved = credentials }
+        func clear() { saved = nil }
+        func loadCloudAccount() -> CloudAccountVault { cloud }
+        func saveCloudAccount(_ account: CloudAccountVault) { cloud = account }
+        func clearCloudAccount() { cloud = CloudAccountVault() }
+    }
+
+    private final class Speaker: DirectAiGateway, @unchecked Sendable {
+        @Locked var spoken = 0
+        func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "" }
+        func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { "" }
+        func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
+        func streamReply(
+            providerId: String, modelId: String, messages: [DirectChatTurn], systemPrompt: String?, billingUrl: String,
+            authToken: String, onDelta: @escaping @Sendable (String) async -> Void
+        ) async throws -> String { "" }
+        func synthesizeSpeech(
+            billingUrl: String, authToken: String, text: String, voice: String, format: String
+        ) async throws -> Data {
+            spoken += 1
+            return Data([1])
+        }
+    }
+
+    @Test func aComputerChatIsReadInTheNaturalVoiceOnlyWhenTheComputerSaysItMay() async {
+        let raw = #"{"subscriptionId":"s","deviceId":"d","plan":"pro","paidThrough":2000000000000,"expiresAt":2000000000000}"#
+        let licence = "teyrin1.\(Data(raw.utf8).base64EncodedString()).fakesig"
+        let paid = PaidVault(vault.saved, CloudAccountVault(licenceToken: licence, planId: "pro", planName: "Pro"))
+        let computer = FakeComputer()
+        let speaker = Speaker()
+        let store = AppStore(
+            vault: paid, defaults: defaults(), appVersion: "1.0.0", connect: { _ in computer }, directAi: speaker
+        )
+        store.activate()
+        await until { store.connection == .connected && store.hasLoaded }
+        store.chat.draft = "Hi"
+        await store.send()
+        computer.emit(7, "chat.event", delta("Hello"))
+        await until { store.chat.messages.last?.content == "Hello" }
+        #expect(store.canUseEnhancedCloudVoiceForActiveChat)
+
+        // An older computer app says nothing, and a model on the computer says no.
+        for answer in [nil, false] as [Bool?] {
+            computer.detail.naturalVoiceAllowed = answer
+            #expect(await store.synthesizeCloudSpeech(text: "Hello", language: "en-GB") == nil)
+        }
+        #expect(speaker.spoken == 0)
+        computer.detail.naturalVoiceAllowed = true
+        #expect(await store.synthesizeCloudSpeech(text: "Hello", language: "en-GB") == Data([1]))
+    }
+
     @Test func tryingAgainCannotSendTwice() async {
         let (store, computer) = await connected()
         computer.startError = PlainError("Lost the connection.")

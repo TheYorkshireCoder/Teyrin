@@ -48,7 +48,7 @@ import {
 } from "./connection-sharing.js";
 import { getConnectorDirectory } from "./connector-directory.js";
 import type { MainIpcContext } from "./main-context.js";
-import { openSubscription } from "./main-ipc-subscription.js";
+import { openPasskeys, openSubscription } from "./main-ipc-subscription.js";
 
 const AUTO_SYNC_STARTUP_DELAY_MS = 15_000;
 const AUTO_SYNC_INTERVAL_MS = 3 * 60_000;
@@ -669,7 +669,15 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
         "Delete all synced cloud data",
         "Permanently delete every encrypted chat, project, skill, cloud backup, and connected device record from Teyrin's sync server? Everything stored locally on this computer stays untouched.",
       );
-      const status = await (await loading).deleteAllCloudData();
+      const runtime = await loading;
+      const { recoveryKey } = await runtime.exportPhoneHandoffData();
+      const status = await runtime.deleteAllCloudData();
+      // They would open chats that are no longer there.
+      if (recoveryKey) {
+        await openPasskeys()
+          .remove(recoveryKey)
+          .catch(() => undefined);
+      }
       emitCloudStatusChanged();
       return status;
     },

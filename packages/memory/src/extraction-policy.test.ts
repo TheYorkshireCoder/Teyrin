@@ -64,6 +64,11 @@ interface FixtureShape {
     readonly userPrompt: string;
     readonly expectedPolicy: "auto_save";
   }[];
+  readonly everydayWordingCases: readonly {
+    readonly text: string;
+    readonly userPrompt: string;
+    readonly expectedPolicy: "auto_save" | "ask_first";
+  }[];
   readonly comparisonCases: readonly {
     readonly left: string;
     readonly right: string;
@@ -172,6 +177,19 @@ test("fixture has exact 27 durable + 8 throwaway sentences and classifies all po
       assert.equal(temporal.expiresAt, undefined);
       assert.equal(temporal.validTo, undefined);
     }
+  }
+});
+
+test("a home office is not immigration, and one sensitive sentence does not hold back the rest", () => {
+  assert.ok(fixture.everydayWordingCases.length > 0);
+  for (const item of fixture.everydayWordingCases) {
+    assert.equal(
+      classifyMemorySavePolicyV1(item.text, item.userPrompt, {
+        aiSensitive: false,
+      }).policy,
+      item.expectedPolicy,
+      item.text,
+    );
   }
 });
 

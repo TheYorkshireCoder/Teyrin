@@ -121,7 +121,8 @@ data class CompanionPreferences(
     /** Services whose models are showing in the model list. */
     val openModelProviders: List<String> = emptyList(),
     val selectedChatMode: String = "auto",
-    val enhancedCloudVoiceEnabled: Boolean = false,
+    /** On unless switched off. It needs a paid plan, and private chats never use it. */
+    val naturalVoiceEnabled: Boolean = true,
     val quietHoursEnabled: Boolean = false,
     val quietHoursStartHour: Int? = 22,
     val quietHoursEndHour: Int? = 7,
@@ -480,6 +481,8 @@ data class ConversationDetailDto(
     val codeWorkspaceId: String? = null,
     val activeRunId: String? = null,
     val messages: List<ChatMessageDto> = emptyList(),
+    /** The newest answer may be read by the plan's natural voice. Missing means no. */
+    val naturalVoiceAllowed: Boolean = false,
 )
 
 @Serializable
@@ -1117,6 +1120,10 @@ data class CompanionUiState(
     val issuedDeviceTransferCode: String? = null,
     val issuedDeviceTransferCodeExpiresAt: Long? = null,
     val shownRecoveryKey: String? = null,
+    /** Teyrin's sign-in page, to open once in the browser. */
+    val passkeyPageUrl: String? = null,
+    val passkeyBusy: Boolean = false,
+    val passkeys: List<PasskeySummary> = emptyList(),
     val freeStarterEnabled: Boolean = false,
     val hasCloudRecoveryKey: Boolean = false,
     val cloudSyncEnabled: Boolean = false,

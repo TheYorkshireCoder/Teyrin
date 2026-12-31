@@ -2042,6 +2042,8 @@ export async function assembleChatTurnToolsAndContext(
                   ctx.state.documentRuntime.officeArtifact(artifactId)
                     ?.classification ??
                   ctx.state.documentRuntime.readStructuredArtifact(artifactId)
+                    ?.classification ??
+                  ctx.state.documentRuntime.pdfArtifact(artifactId)
                     ?.classification,
                 create: async (plan, toolSignal) => {
                   const placed = placePictures(plan, findPicture);
@@ -2424,21 +2426,10 @@ export async function assembleChatTurnToolsAndContext(
                       .readVoiceProviderCredential("openrouter")
                       .then((k) => k ?? undefined)
                   : undefined,
-              getTeyrinPlan: async () => {
-                const plan = ctx.state.planModels;
-                const endpoint = plan?.current()?.endpoint;
-                if (
-                  !plan ||
-                  !endpoint ||
-                  !teyrinPlanMakesPictures ||
-                  !maySendPictureTo("teyrin")
-                ) {
-                  return undefined;
-                }
-                const serviceUrl = new URL(endpoint).origin;
-                if (!serviceUrl.startsWith("https://")) return undefined;
-                return { bearerToken: await plan.licence(), serviceUrl };
-              },
+              getTeyrinPlan: async () =>
+                maySendPictureTo("teyrin")
+                  ? ctx.runtime.getPaidPlanAccess()
+                  : undefined,
               isConfidentialTurn: () =>
                 turnState.observedClassification === "confidential",
               isRestrictedTurn: () =>

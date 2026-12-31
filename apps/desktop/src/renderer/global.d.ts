@@ -4690,7 +4690,7 @@ declare global {
       | "local-macos"
       | "local-windows"
       | "openai";
-    readonly ttsEngine: "openai" | "system";
+    readonly ttsEngine: "auto" | "openai" | "system";
     readonly ttsVoice: string;
   }
 
@@ -4699,13 +4699,14 @@ declare global {
     readonly geminiConfigured: boolean;
     readonly localMacOsAvailable?: boolean;
     readonly localWindowsAvailable: boolean;
+    readonly naturalVoiceIncluded?: boolean;
     readonly openaiConfigured: boolean;
     readonly windowsVoices: readonly string[];
   }
 
   interface VoiceSynthesizeGlobalView {
     readonly audioBase64?: string;
-    readonly engine: "openai" | "system";
+    readonly engine: "openai" | "system" | "teyrin";
     readonly mimeType?: string;
     readonly preferredVoice?: string;
     readonly speechRate?: number;

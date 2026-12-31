@@ -508,6 +508,7 @@ class ReviewR4HardeningAndVisualTest {
         ).ensureSecuritySecrets()
         val preSyncOwnerId = initialVault.resolvedOwnerId()
         val vault = FakeVault(initialVault)
+        val passkeyCalls = mutableListOf<String>()
         val repo = CompanionRepository(
             scope = TestScope(testScheduler),
             credentialStore = vault,
@@ -516,6 +517,10 @@ class ReviewR4HardeningAndVisualTest {
             socket = StubSocket(),
             cacheDir = createTempDir(),
             cloudSyncApi = fakeSync,
+            passkeyApi = { _, action, _ ->
+                passkeyCalls += action
+                kotlinx.serialization.json.JsonObject(emptyMap())
+            },
         )
 
         // 1. Enable Cloud Sync with a Recovery Key -> MUST call migrateCloudOwner FIRST!
@@ -553,6 +558,7 @@ class ReviewR4HardeningAndVisualTest {
         advanceUntilIdle()
         assertEquals(expectedNamespaceId, deletedNamespace)
         assertEquals(expectedPostSyncOwnerId, deletedOwnerId)
+        assertEquals("the passkeys hold a locked copy of the key, so they go too", listOf("remove"), passkeyCalls)
 
         // 5. Wire-level HTTP check on OkHttpCloudSyncClient
         val httpCalls = mutableListOf<RecordedHttp>()

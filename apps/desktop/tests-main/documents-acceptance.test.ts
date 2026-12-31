@@ -674,6 +674,14 @@ test("Word, Excel and PowerPoint files are made in-app when the sandbox is not s
       "internal",
     );
     assert.equal(triedOfficeConversion, true);
+    // The finished PDF can be read back, page by page, to check it.
+    const readBack = await pdfAuthoring.read(pdf.artifactId!, 1);
+    assert.match(readBack ?? "", /^Quarterly operations review \(PDF, /u);
+    assert.match(readBack ?? "", /Finding 1:/u);
+    const later = await pdfAuthoring.read(pdf.artifactId!, 2);
+    assert.match(later ?? "", /Finding 55/u);
+    assert.doesNotMatch(later ?? "", /Finding 1:/u);
+    assert.equal(await pdfAuthoring.read("artifact_missing", 1), undefined);
     assert.ok(pdf.checks?.includes("pdf_cross_reference_valid"));
     assert.ok(pdf.checks?.includes("pdf14_fallback"));
     assert.ok(!pdf.checks?.includes("chromium_pdf"));

@@ -21,233 +21,27 @@ struct SettingsView: View {
     @State private var showCloudConnectorsSheet = false
     @State private var showPersonalMemoriesSheet = false
     @State private var showAutomationsSheet = false
+    @State private var pairing: PairingWay?
 
     var body: some View {
         @Bindable var store = store
         NavigationStack {
             Form {
                 Section("Your computer") {
-                    LabeledContent(store.hostName.isEmpty ? "Not paired" : store.hostName, value: status)
+                    if store.phase == .standalone {
+                        Button { pairing = .scan } label: {
+                            SettingsRow("Pair a computer", "For your files, coding and the apps on it")
+                        }
+                        .disabled(store.isPairing)
+                        Button("Pair without the camera") { pairing = .paste }.disabled(store.isPairing)
+                    } else {
+                        LabeledContent(store.hostName.isEmpty ? "Not paired" : store.hostName, value: status)
+                    }
                     if store.phase == .demo { Text("Sample data only. Pair your computer for real chats.") }
                 }
                 if store.phase != .demo {
-                    Section("Cloud Chat, Sync & AI Keys") {
-                        if store.canLinkToComputerPlan && store.connection == .connected {
-                            Button("Turn on the plan from \(store.hostName)") {
-                                Task { await store.importCloudFromPairedComputer() }
-                            }
-                            .disabled(store.cloudSyncBusy)
-                        }
-                        Button(store.cloudPlanName.map { "Teyrin \($0) active — manage plans" } ?? "Subscribe to Teyrin") {
-                            showStorePlansSheet = true
-                        }
-                        if let mismatch = store.storeAccountMismatchMessage {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(mismatch)
-                                    .font(.caption)
-                                    .foregroundStyle(Color.warning)
-                                Text("Reinstalled or replaced your phone? Moving your plan signs out the previous phone (up to 3 moves per 30 days).")
-                                    .font(.caption2)
-                                    .foregroundStyle(Color.muted)
-                                Button("Move my plan to this phone") {
-                                    isConfirmingReclaimPlan = true
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(storeKitManager.isPurchasing || store.cloudSyncBusy)
-                            }
-                            .padding(.vertical, 4)
-                        }
-                        Button("Use a code from another device") {
-                            showPlanCodePrompt = true
-                        }
-                        if store.cloudPlanName != nil {
-                            Button("Add a computer") {
-                                Task { await store.issueDesktopActivationCode() }
-                            }
-                            .disabled(store.cloudSyncBusy)
-                            Button("Transfer subscription to another phone") {
-                                Task { await store.issueStoreDeviceTransferCode() }
-                            }
-                            .disabled(store.cloudSyncBusy)
-                        }
-                        Toggle("Cloud Web Search in standalone chat", isOn: Binding(
-                            get: { store.cloudWebSearchEnabled },
-                            set: { store.setCloudWebSearchEnabled($0) }
-                        ))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Toggle("Enhanced cloud voice", isOn: Binding(
-                                get: { store.enhancedCloudVoiceEnabled },
-                                set: { store.setEnhancedCloudVoiceEnabled($0) }
-                            ))
-                            .disabled(!store.hasPaidAiMediaPlan)
-                            Text(
-                                store.hasPaidAiMediaPlan
-                                    ? "Optional natural cloud voice for Voice Conversations. Automatically off in Incognito chats and falls back seamlessly to on-device Apple speech."
-                                    : "Included on Teyrin Plus, Pro, and Business plans. On-device Apple British English voice is always free and private."
-                            )
-                            .font(.caption)
-                            .foregroundStyle(Color.muted)
-                        }
-                        Button("24/7 Cloud Briefings & Automations (\(store.cloudBriefings.count))") {
-                            showAutomationsSheet = true
-                        }
-                        if store.cloudPlanName == nil && !store.freeStarterEnabled {
-                            Button("Enable Teyrin Free Starter") {
-                                Task { await store.startFreeStarter() }
-                            }
-                        }
-                        if store.phase == .paired && !store.directModels.isEmpty {
-                            Toggle("Prefer Cloud Chat", isOn: Binding(
-                                get: { store.preferCloudChat },
-                                set: { store.setPreferCloudChat($0) }
-                            ))
-                        }
-                        if store.hasConfiguredRecoveryKey {
-                            Toggle("Encrypted Cloud Sync", isOn: Binding(
-                                get: { store.cloudSyncEnabled },
-                                set: { next in
-                                    Task { await store.setCloudSyncEnabled(next) }
-                                }
-                            ))
-                            .disabled(store.cloudSyncBusy)
-                        }
-                        if store.cloudSyncEnabled {
-                            Button(store.cloudSyncBusy ? "Syncing…" : "Sync now") {
-                                Task { await store.syncCloudVaultNow(silent: false) }
-                            }
-                            .disabled(store.cloudSyncBusy)
-                            Toggle("Sync AI model keys", isOn: Binding(
-                                get: { store.cloudSyncProviderKeys },
-                                set: { next in
-                                    if next { isConfirmingKeySync = true }
-                                    else { Task { await store.setCloudSyncProviderKeys(false) } }
-                                }
-                            ))
-                        }
-                        if store.hasConfiguredRecoveryKey {
-                            Button("Show recovery key") { store.showRecoveryKey() }
-                        }
-                        Button("Manage own AI model API keys (\(store.configuredDirectProviders.count))") {
-                            showApiKeySheet = true
-                        }
-                        Button("Connections") {
-                            showCloudConnectorsSheet = true
-                        }
-                        Button(
-                            store.memoryQuestions.isEmpty
-                                ? "Personal memories (\(store.personalMemories.count))"
-                                : "Personal memories (\(store.personalMemories.count) · \(store.memoryQuestions.count) to check)"
-                        ) {
-                            showPersonalMemoriesSheet = true
-                        }
-                        if store.storeSubscriptionOrigin == "apple" || store.consumptionConsentSyncState.isPending {
-                            AppleConsumptionConsentControl()
-                        }
-                        if store.cloudPlanName != nil {
-                            Button("Delete my synced cloud data", role: .destructive) {
-                                isConfirmingDeleteCloudData = true
-                            }
-                            .disabled(store.cloudSyncBusy)
-                        }
-                        if store.cloudPlanName != nil || store.freeStarterEnabled || store.cloudSyncEnabled || !store.configuredDirectProviders.isEmpty {
-                            Button("Clear cloud chat & keys on this iPhone", role: .destructive) {
-                                store.signOutCloudAccount()
-                            }
-                        }
-                    }
-                }
-                if store.phase == .paired || store.phase == .demo {
-                    Section("Daily brief") {
-                        if let briefing = store.chiefOfStaffBriefing {
-                            let presentation = briefing.formattedPresentation(
-                                hasAutomations: !store.automations.isEmpty
-                            )
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(presentation.headline).font(.headline)
-                                if !presentation.summary.isEmpty {
-                                    Text(presentation.summary).font(.subheadline).foregroundStyle(Color.muted)
-                                }
-                                if let errorText = presentation.errorMessage {
-                                    Text(errorText)
-                                        .font(.caption)
-                                        .foregroundStyle(Color.danger)
-                                }
-                                if let mutedText = presentation.mutedStatusMessage {
-                                    Text(mutedText)
-                                        .font(.caption)
-                                        .foregroundStyle(Color.muted)
-                                }
-                            }
-                            ForEach(briefing.proposals.filter { !briefing.dismissedProposalIds.contains($0.id) }) { proposal in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(proposal.objective).font(.subheadline)
-                                    if proposal.status == "completed", let draft = proposal.resultSummary, !draft.isEmpty {
-                                        Text("Draft ready — \(draft)").font(.caption).foregroundStyle(Color.muted)
-                                    }
-                                    if let reason = proposal.blockedReason, !reason.isEmpty {
-                                        Text(reason).font(.caption).foregroundStyle(Color.danger)
-                                    }
-                                    if proposal.status != "completed" {
-                                        HStack {
-                                            Button("Approve") {
-                                                Task { await store.approveChiefOfStaffProposal(proposal) }
-                                            }
-                                            .buttonStyle(.bordered)
-                                            .disabled(store.isBriefBusy)
-                                            Button("Dismiss") {
-                                                Task { await store.dismissChiefOfStaffProposal(proposal.id) }
-                                            }
-                                            .foregroundStyle(Color.muted)
-                                            .disabled(store.isBriefBusy)
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            Text("A calm snapshot of today, what is waiting, and what moved.")
-                                .font(.subheadline)
-                                .foregroundStyle(Color.muted)
-                        }
-                        Button(store.isBriefBusy ? "Preparing…" : "Brief me") {
-                            Task { await store.runChiefOfStaffBrief() }
-                        }
-                        .disabled(store.isBriefBusy || (store.phase == .paired && store.connection != .connected))
-                    }
-                    .task { await store.loadDailyBriefAndRuns() }
-                }
-                if !store.codingRuns.isEmpty {
-                    Section("Coding runs") {
-                        ForEach(store.codingRuns) { run in
-                            HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(run.title).font(.subheadline).lineLimit(2)
-                                    Text(run.worktreeMissing ? "Folder removed — safe to discard" : run.status.replacingOccurrences(of: "_", with: " "))
-                                        .font(.caption)
-                                        .foregroundStyle(Color.muted)
-                                }
-                                Spacer()
-                                if !run.isActivelyRunning {
-                                    Button("Discard", role: .destructive) {
-                                        Task { await store.dismissCodingRun(run.goalRunId) }
-                                    }
-                                    .font(.caption)
-                                }
-                            }
-                        }
-                    }
-                }
-                if !store.automations.isEmpty {
-                    Section("Automations") {
-                        ForEach(store.automations) { automation in
-                            Toggle(isOn: Binding(
-                                get: { automation.enabled },
-                                set: { enabled in Task { await store.setAutomation(automation, enabled: enabled) } }
-                            )) {
-                                Text(automation.name)
-                                Text(automation.when)
-                            }
-                        }
-                    }
+                    PlanAndSyncSection(open: show)
+                    ChatAndMemorySection(open: show)
                 }
                 Section("Region and units") {
                     regionPicker("Units", RegionChoices.unitChoices, \.units)
@@ -274,7 +68,7 @@ struct SettingsView: View {
                         }
                     )) {
                         Text("Notifications")
-                        Text("Zero-content alerts for briefings, approvals, Cloud Chat replies, and finished jobs.")
+                        Text("When a reply, brief or job is ready, or something needs your approval. They never show what it says.")
                     }
                     if store.notificationsEnabled {
                         Toggle(isOn: Binding(
@@ -290,7 +84,7 @@ struct SettingsView: View {
                             }
                         )) {
                             Text("Quiet hours")
-                            Text("Silence remote push alerts during overnight hours (\(TimeZone.current.abbreviation() ?? "Local")).")
+                            Text("No alerts during the hours you choose.")
                         }
                         if store.quietHoursEnabled {
                             Picker("Quiet hours start", selection: Binding(
@@ -338,12 +132,12 @@ struct SettingsView: View {
                         Text("Share approximate location in chats")
                         if store.locationSharingEnabled {
                             if let place = store.approximateLocationPreview {
-                                Text("Sharing approx. \(place) while the app is open (fixes older than 30 min ignored; never used in Incognito or Local-only chats).")
+                                Text("Sharing \(place) while the app is open. Never in Incognito or Local-only chats.")
                             } else {
-                                Text("On · waiting for a fresh approximate location fix (under 30 min old). Never used in Incognito or Local-only chats.")
+                                Text("On. Finding roughly where you are. Never in Incognito or Local-only chats.")
                             }
                         } else {
-                            Text("Optional, off by default. Uses approximate city-level location while the app is open (never in Incognito or Local-only chats).")
+                            Text("Your town or city only, while the app is open. Never in Incognito or Local-only chats.")
                         }
                     }
                     if store.capabilities.bypassPermissionsV1 {
@@ -353,10 +147,11 @@ struct SettingsView: View {
                                 + "Purchases and deleting personal data still ask.")
                         }
                     }
-                } header: { Text("Safety, alerts & privacy") }
+                } header: { Text("Safety and alerts") }
                 Section("Appearance") {
                     Picker("Theme", selection: $theme) { ForEach(Theme.allCases) { Text($0.label).tag($0) } }
                 }
+                if store.phase != .demo { ManualSetupSection(open: show) }
                 Section {
                     Link("Privacy policy", destination: AppInfo.privacy)
                     if store.phase == .demo {
@@ -374,7 +169,11 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .alert("Use a code from another device", isPresented: $showPlanCodePrompt) {
+            .pairsComputer($pairing)
+            .showsNotices(from: store, when: store.isShowingSettings)
+            .onAppear { store.isShowingSettings = true }
+            .onDisappear { store.isShowingSettings = false }
+            .alert("Use a code or recovery key", isPresented: $showPlanCodePrompt) {
                 TextField("Paste the code", text: $planCode)
                 Button("Cancel", role: .cancel) {}
                 Button("Turn on") {
@@ -383,12 +182,12 @@ struct SettingsView: View {
                     Task { await store.activateCloudPlan(clean) }
                 }
             } message: {
-                Text("In Teyrin on your computer, open Settings, then Plans & Usage, and copy the code for another device. It turns this on: \(planCovers) You can turn any of it off in Settings.")
+                Text("In Teyrin on your computer, open Settings, then Plans & Usage, and copy the code for another device. A recovery key works here too. A code turns this on: \(planCovers) You can turn any of it off in Settings.")
             }
             .confirmationDialog("Sync AI model API keys?", isPresented: $isConfirmingKeySync, titleVisibility: .visible) {
                 Button("Turn on key sync") { Task { await store.setCloudSyncProviderKeys(true) } }
             } message: {
-                Text("Approved AI model keys are encrypted on-device with a separate key derived from your Sync Recovery Key and stored in iOS Keychain. Teyrin servers never see your keys and backups never include them. If you lose a device, revoke it and rotate synced keys at your provider.")
+                Text("Your keys are locked on this phone before they are synced, so Teyrin can never read them, and backups never include them. If you lose a device, make new keys with your AI provider.")
             }
             .sheet(isPresented: $showStorePlansSheet) {
                 SubscriptionSheetView()
@@ -570,9 +369,22 @@ struct SettingsView: View {
         .preferredColorScheme(theme.colorScheme)
     }
 
+    private func show(_ panel: SettingsPanel) {
+        switch panel {
+        case .apiKeys: showApiKeySheet = true
+        case .automations: showAutomationsSheet = true
+        case .connections: showCloudConnectorsSheet = true
+        case .deleteCloudData: isConfirmingDeleteCloudData = true
+        case .keySync: isConfirmingKeySync = true
+        case .memories: showPersonalMemoriesSheet = true
+        case .movePlan: isConfirmingReclaimPlan = true
+        case .plans: showStorePlansSheet = true
+        case .useCode: showPlanCodePrompt = true
+        }
+    }
+
     private var status: String {
         if store.phase == .demo { return "Demo" }
-        if store.phase == .standalone { return "Cloud Chat" }
         return switch store.connection {
         case .connected: "Connected"
         case .connecting: "Connecting"

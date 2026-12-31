@@ -1478,11 +1478,18 @@ export function attachWebSearchSessionGuardV1(
     try {
       return await rawFetch(value, signal, metadata);
     } catch (error) {
-      if (
-        signal?.aborted ||
-        !(error instanceof WebResearchSessionError) ||
-        (error.code !== "limit_exceeded" && error.code !== "replay_denied")
-      ) {
+      if (signal?.aborted || !(error instanceof WebResearchSessionError)) {
+        throw error;
+      }
+      if (error.code === "result_unknown") {
+        return {
+          classification: "public",
+          content:
+            "That resultId is not from this turn: results from earlier messages expire. Open the page with url and its https address instead, or search again.",
+          status: "error",
+        };
+      }
+      if (error.code !== "limit_exceeded" && error.code !== "replay_denied") {
         throw error;
       }
       return {

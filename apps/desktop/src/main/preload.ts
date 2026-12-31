@@ -1259,6 +1259,14 @@ contextBridge.exposeInMainWorld("teyrin", {
     addComputer: (options?: { readonly mine?: boolean }) =>
       ipcRenderer.invoke("teyrin:subscription:add-computer", options ?? {}),
     billing: () => ipcRenderer.invoke("teyrin:subscription:billing"),
+    passkeyAdd: () => ipcRenderer.invoke("teyrin:subscription:passkey-add"),
+    passkeyCancel: () =>
+      ipcRenderer.invoke("teyrin:subscription:passkey-cancel"),
+    passkeyList: () => ipcRenderer.invoke("teyrin:subscription:passkey-list"),
+    passkeyRemove: (id: string) =>
+      ipcRenderer.invoke("teyrin:subscription:passkey-remove", id),
+    passkeySignIn: () =>
+      ipcRenderer.invoke("teyrin:subscription:passkey-sign-in"),
     plans: () => ipcRenderer.invoke("teyrin:subscription:plans"),
     refresh: () => ipcRenderer.invoke("teyrin:subscription:refresh"),
     removeComputer: () =>
@@ -2135,14 +2143,22 @@ contextBridge.exposeInMainWorld("teyrin", {
   voice: {
     getStatus: () => ipcRenderer.invoke("teyrin:voice:status"),
     synthesizeSpeech: (request: {
+      readonly conversationId?: string;
       readonly localOnly?: boolean;
-      readonly preferredEngine?: "openai" | "system";
+      readonly preferredEngine?: "auto" | "openai" | "system";
       readonly sensitivity?:
         "confidential" | "internal" | "public" | "restricted";
       readonly speechRate?: number;
       readonly text: string;
       readonly voice?: string;
-    }) => ipcRenderer.invoke("teyrin:voice:synthesize", request),
+    }) => {
+      const { conversationId, ...speech } = request;
+      return ipcRenderer.invoke(
+        "teyrin:voice:synthesize",
+        speech,
+        conversationId,
+      );
+    },
     transcribeAudio: (request: {
       readonly audioBase64: string;
       readonly localOnly?: boolean;
@@ -2169,7 +2185,7 @@ contextBridge.exposeInMainWorld("teyrin", {
         | "local-macos"
         | "local-windows"
         | "openai";
-      readonly ttsEngine?: "openai" | "system";
+      readonly ttsEngine?: "auto" | "openai" | "system";
       readonly ttsVoice?: string;
     }) => ipcRenderer.invoke("teyrin:voice:update-config", patch),
   },

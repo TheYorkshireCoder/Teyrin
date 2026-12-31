@@ -1468,7 +1468,6 @@ export class CompanionServerV1 {
           sendJson(res, 404, { error: "Artifact not found." });
           return;
         }
-        const safeName = artifact.fileName.replace(/["\r\n\\]/gu, "_");
         res.statusCode = 200;
         res.setHeader("Content-Type", artifact.mimeType);
         res.setHeader("Content-Length", String(artifact.bytes.byteLength));
@@ -1478,7 +1477,7 @@ export class CompanionServerV1 {
         );
         res.setHeader(
           "Content-Disposition",
-          `attachment; filename="${safeName}"`,
+          attachmentHeader(artifact.fileName),
         );
         res.setHeader("Cache-Control", "no-store");
         res.end(artifact.bytes);
@@ -1601,7 +1600,6 @@ export class CompanionServerV1 {
         }
         const start = range?.start ?? 0;
         const end = range?.end ?? Math.max(0, download.sizeBytes - 1);
-        const safeName = download.fileName.replace(/["\r\n\\]/gu, "_");
         res.statusCode = range ? 206 : 200;
         res.setHeader("Content-Type", download.mediaType);
         res.setHeader("Content-Length", String(end - start + 1));
@@ -1615,7 +1613,7 @@ export class CompanionServerV1 {
         res.setHeader("X-Teyrin-Content-SHA256", download.sha256);
         res.setHeader(
           "Content-Disposition",
-          `attachment; filename="${safeName}"`,
+          attachmentHeader(download.fileName),
         );
         res.setHeader("Cache-Control", "no-store");
         const stream = createReadStream(download.path, { end, start });
@@ -2298,6 +2296,20 @@ async function readJsonBody(
   } catch {
     throw new TypeError("Request body is not valid JSON.");
   }
+}
+
+/**
+ * A header may only hold basic characters, and Node refuses to send any other.
+ * The real name goes in the second form, so "Guide — 8 × 10" still downloads.
+ */
+export function attachmentHeader(fileName: string): string {
+  const name = fileName.replace(/[\p{Cc}\p{Surrogate}"\\]/gu, "_");
+  const basic = name.replace(/[^\x20-\x7e]/gu, "_");
+  const encoded = encodeURIComponent(name).replace(
+    /['()*]/gu,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${basic}"; filename*=UTF-8''${encoded}`;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {

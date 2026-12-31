@@ -308,7 +308,7 @@ interface DirectAiGateway {
     ): ByteArray = throw DirectApiHttpException(
         statusCode = 503,
         errorCode = "unavailable",
-        message = "Enhanced cloud voice is unavailable.",
+        message = "Natural voice is unavailable.",
     )
 
     /**
@@ -947,7 +947,9 @@ class OkHttpDirectAiClient(
             .header("Authorization", "Bearer $authToken")
             .post(payload.toRequestBody(jsonMediaType))
             .build()
-        httpClient.newCall(req).execute().use { res ->
+        // Past this, the phone's own voice is the better answer.
+        val quick = httpClient.newBuilder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
+        quick.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
                 val errBody = res.body?.string().orEmpty()
                 throw DirectApiHttpException(

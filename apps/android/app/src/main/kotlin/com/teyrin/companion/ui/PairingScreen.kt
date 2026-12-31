@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.Button
@@ -61,6 +62,7 @@ fun PairingScreen(
     onPairWithUri: (String, String) -> Unit,
     onStartFreeStarter: () -> Unit = {},
     onActivateCloudPlan: (String) -> Unit = {},
+    onSignInWithPasskey: () -> Unit = {},
     onSaveDirectProviderKey: (String, String) -> Unit = { _, _ -> },
     onStartDemoMode: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -169,6 +171,22 @@ fun PairingScreen(
             )
         }
 
+        FilledTonalButton(
+            onClick = {
+                localError = null
+                onSignInWithPasskey()
+            },
+            enabled = !state.isPairingBusy && !state.passkeyBusy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        ) {
+            Icon(Icons.Outlined.Fingerprint, contentDescription = null)
+            Text(
+                "Sign in with a passkey",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(start = 10.dp),
+            )
+        }
+
         OutlinedButton(
             onClick = { showCloudSetup = !showCloudSetup },
             enabled = !state.isPairingBusy,
@@ -176,7 +194,7 @@ fun PairingScreen(
         ) {
             Icon(Icons.Outlined.Key, contentDescription = null)
             Text(
-                if (showCloudSetup) "Hide plan & API key setup" else "Sign in with Teyrin plan or own API key",
+                if (showCloudSetup) "Hide code & API key setup" else "Use a plan code or own API key",
                 modifier = Modifier.padding(start = 10.dp),
             )
         }

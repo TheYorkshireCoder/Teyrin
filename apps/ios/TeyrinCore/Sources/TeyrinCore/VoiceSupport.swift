@@ -34,6 +34,25 @@ public enum VoiceConversationPhase: Equatable, Sendable {
 /// Pure-Swift voice transcript & speech preparation helpers, unit-tested
 /// across macOS and iOS without requiring audio hardware.
 public enum VoiceSpeechFormatter {
+    /// Common words that other languages rarely share.
+    private static let englishWords = Set(
+        "the and of you that it for with this are your have can was from what will would there not but which about when they how"
+            .split(separator: " ").map(String.init)
+    )
+
+    /// The natural voices speak English only; other languages use the phone's voice.
+    public static func readsAsEnglish(_ text: String, language: String) -> Bool {
+        let deviceIsEnglish = language.lowercased().hasPrefix("en")
+        let letters = text.unicodeScalars.filter(\.properties.isAlphabetic)
+        guard !letters.isEmpty else { return deviceIsEnglish }
+        let latin = letters.filter { $0.value < 0x250 }.count
+        guard Double(latin) >= Double(letters.count) * 0.9 else { return false }
+        let words = text.lowercased().split(whereSeparator: { !$0.isLetter })
+        guard words.count >= 8 else { return deviceIsEnglish }
+        let known = words.filter { englishWords.contains(String($0)) }.count
+        return Double(known) / Double(words.count) >= 0.08
+    }
+
     /// Converts assistant Markdown replies into crisp plain text suitable for
     /// spoken output (strips fenced rich cards, code blocks, inline citation
     /// markers, markdown punctuation, and raw URLs).

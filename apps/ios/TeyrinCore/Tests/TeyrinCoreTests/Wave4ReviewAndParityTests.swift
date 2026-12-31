@@ -367,7 +367,11 @@ struct Wave4ReviewAndParityTests {
         )
         let preSyncOwnerId = initialVault.derivedOwnerId
         let vault = MemVault(cloud: initialVault)
-        let store = AppStore(vault: vault, defaults: defaults, appVersion: "1.1.0", cloudSyncApi: syncApi, cloudCache: MemCache())
+        let passkeys = PasskeyRequests()
+        let store = AppStore(
+            vault: vault, defaults: defaults, appVersion: "1.1.0", cloudSyncApi: syncApi,
+            passkeyApi: passkeys, cloudCache: MemCache()
+        )
 
         // 1. Enable Cloud Sync by connecting Recovery Key -> migrateCloudOwner MUST run BEFORE pull!
         let key = CloudSyncCrypto.generateRecoveryKey()
@@ -397,6 +401,8 @@ struct Wave4ReviewAndParityTests {
         #expect(deleted == true)
         #expect(syncApi.lastDeleteOwner == expectedTargetOwner)
         #expect(syncApi.lastDeleteNamespace == expectedNs)
+        #expect(passkeys.asked.map(\.action) == ["remove"])
+        #expect(passkeys.asked.first?.body["credentialId"] == nil)
 
         // 4. Wire check on URLSessionCloudSyncClient for POST /v1/cloud-owner/migrate & DELETE /v1/sync/data?namespaceId=<ns>
         let wireOk = try await WireMockProtocol.withSession({ req, bodyData in

@@ -14,8 +14,9 @@ Teyrin server holding your data. If you choose an optional paid plan, Cloud Sync
 memories, custom skills and AI model API keys are stored on our sync service,
 end-to-end encrypted with a recovery key we never see. If you have connected
 apps such as GitHub or Notion, our service also keeps an encrypted copy of those
-sign-ins, which it can use for you while your computer is off. You can turn any
-of this off in Settings. The desktop and phone apps have no analytics, no
+sign-ins, which it can use for you while your computer is off. If you add a
+passkey to sign in on other devices, we keep what is needed to recognise it, and
+it can't open anything for us. You can turn any of this off in Settings. The desktop and phone apps have no analytics, no
 advertising and no automatic crash reports.
 
 ## What is kept on your computer
@@ -211,16 +212,19 @@ advertising and no automatic crash reports.
   memories or private history are never included in outgoing weather queries).
 - **Your own Chrome**, only if you install Teyrin's extension and choose it. The
   extension talks to Teyrin on the same computer.
-- **Voice.** On desktop, Android and iPhone, speech recognition and voice
-  replies use your device's built-in on-device speech tools by default (so zero
-  voice audio leaves your device). You may optionally choose OpenAI or Google if
-  you select or have connected them on desktop, or — on eligible paid Teyrin
-  plans (Plus or Pro) — explicitly opt in to Teyrin's hosted neural voice
-  (`POST /v1/audio/speech` via DeepInfra Kokoro-82M and
-  `POST /v1/audio/transcriptions` via DeepInfra Whisper Large v3 Turbo, strictly
-  disabled on Free, Cloud Sync and Incognito chats). Neural voice requests
-  reject detected secrets before sending, return `Cache-Control: no-store`, and
-  retain zero audio or transcripts on Teyrin or Cloudflare servers.
+- **Voice.** What you say is turned into text by the speech tools built into
+  your device. On some phones Apple or Google does this online. On a computer
+  with an OpenAI or Google key connected, that service does it instead, unless
+  you choose this computer in the voice settings. Replies are read aloud by your
+  device's own voice, or, with Plus, Pro or Business, by Teyrin's natural voice.
+  That is on when you have one of those plans, and you can switch it off in
+  Settings on a phone or in the voice settings on a computer. For the natural
+  voice, only the words of the reply are sent (`POST /v1/audio/speech`, made by
+  DeepInfra with Kokoro-82M), never your recording. It is not used for Incognito
+  or local-only chats, answers from a model on your computer, chats that hold
+  Google Workspace data, answers that cite files marked confidential or
+  restricted, replies with a detected secret in them, or replies that are not in
+  English. Teyrin and Cloudflare keep neither the words nor the audio.
 - **Your phone.** The phone apps can connect
   to your computer directly or through a tunnel you set up. Some of those tunnels
   are run by other companies, such as Tailscale or Cloudflare. When your phone
@@ -261,8 +265,8 @@ advertising and no automatic crash reports.
   snapshots of those same items) to our sync service (sync.teyrin.app), hosted
   on Cloudflare Workers and Cloudflare D1. Everything is encrypted on your
   device (AES-256-GCM) before upload using a key derived from your Cloud Sync
-  recovery key. We never receive or store your recovery key and cannot read the
-  contents of your chats, projects, memories, skills or backups. "Local only"
+  recovery key. We never receive your recovery key in a form we can open, and
+  cannot read the contents of your chats, projects, memories, skills or backups. "Local only"
   chats and local-only memories, Incognito and Private Vault chats, Google
   Workspace isolated conversations and memories, restricted or secret items,
   repo-specific coding diagnostics, local files, automations, passwords,
@@ -418,6 +422,19 @@ advertising and no automatic crash reports.
   can delete all of your synced cloud data and backups immediately at any time
   from Settings → Backups & Cloud Sync → Delete all synced cloud data, even
   after turning Cloud Sync off on a computer or after a plan ends.
+- **Signing in with a passkey, if you add one.** A passkey is optional and only
+  for people with a plan. It puts your plan on another of your devices and
+  unlocks your synced chats there. Our billing service (billing.teyrin.app) keeps
+  the passkey's public key and its random number, the kind of device it was added
+  on, when it was added and last used, a one-way code that keeps your passkeys
+  apart from a colleague's, and a copy of your recovery key. Your device locks
+  that copy with a secret that only your passkey gives, and we never receive the
+  secret, so we can't open the copy or your chats. We never receive your
+  fingerprint, face or PIN. You sign in on our page teyrin.app/sign-in, which has
+  no cookies or analytics. You can remove a passkey in Settings → Plans & Usage.
+  Deleting your synced cloud data removes them all, and they are deleted 30 days
+  after a plan ends. Your passwords app, such as Google Password Manager or Apple
+  Passwords, keeps its own copy until you delete it there.
 - **Optional paid plans and free starter model.** If you subscribe to Teyrin
   Cloud Sync, Plus or Pro, buy Extra AI Credit, or explicitly turn on the free
   starter model on the web, purchases are sold through Onelink (Stripe Managed

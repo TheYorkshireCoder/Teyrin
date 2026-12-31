@@ -12,8 +12,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
-    "test": "tsc -p tsconfig.json && node --test dist/project-discovery.test.js dist/release-profile.test.js dist/build-plan.test.js dist/release-run.test.js dist/build-execution.test.js dist/artifact-store.test.js dist/release-stores.test.js dist/release-adapters.test.js dist/release-manifest.test.js dist/release-metadata.test.js dist/release-coordinator.test.js",
-    "test:run": "node --test dist/project-discovery.test.js dist/release-profile.test.js dist/build-plan.test.js dist/release-run.test.js dist/build-execution.test.js dist/artifact-store.test.js dist/release-stores.test.js dist/release-adapters.test.js dist/release-manifest.test.js dist/release-metadata.test.js dist/release-coordinator.test.js"
+    "test": "tsc -p tsconfig.json && node --import ../../scripts/test-temp.mjs --test dist/project-discovery.test.js dist/release-profile.test.js dist/build-plan.test.js dist/release-run.test.js dist/build-execution.test.js dist/artifact-store.test.js dist/release-stores.test.js dist/release-adapters.test.js dist/release-manifest.test.js dist/release-metadata.test.js dist/release-coordinator.test.js",
+    "test:run": "node --import ../../scripts/test-temp.mjs --test dist/project-discovery.test.js dist/release-profile.test.js dist/build-plan.test.js dist/release-run.test.js dist/build-execution.test.js dist/artifact-store.test.js dist/release-stores.test.js dist/release-adapters.test.js dist/release-manifest.test.js dist/release-metadata.test.js dist/release-coordinator.test.js"
   },
   "devDependencies": {
     "@types/node": "26.2.0"

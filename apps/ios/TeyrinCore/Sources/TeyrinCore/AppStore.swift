@@ -78,6 +78,8 @@ public final class AppStore {
     public private(set) var consumptionConsentConfirmedByServer: Bool?
     public private(set) var consumptionConsentSyncState: ConsumptionConsentSyncState = .synced
     public private(set) var issuedDesktopActivationCode: String?
+    public internal(set) var passkeys: [PasskeySummary] = []
+    public internal(set) var passkeyBusy = false
     public private(set) var issuedDesktopActivationExpiresAt: Int64?
     public private(set) var issuedStoreTransferCode: String?
     public private(set) var issuedStoreTransferCodeExpiresAt: Int64?
@@ -137,6 +139,8 @@ public final class AppStore {
     public var chat = OpenChat()
     /// One thing to tell the owner. Cleared when they dismiss it.
     public var notice: String?
+    /// Settings is on screen, so it shows `notice` rather than the screen behind it.
+    public var isShowingSettings = false
 
     public var selectedModel: String { didSet { defaults.set(selectedModel, forKey: "model") } }
     public private(set) var favouriteModels: [String] { didSet { defaults.set(favouriteModels, forKey: "favouriteModels") } }
@@ -376,6 +380,7 @@ public final class AppStore {
     private let cloudSyncApi: any CloudSyncNetworkAPI
     private let cloudConnectorApi: any CloudConnectorGateway
     private let cloudPushAndBriefingsApi: any CloudPushAndBriefingsGateway
+    let passkeyApi: any PasskeyAPI
     private let generatedImagesDirectory: URL
     public var locationProvider: (@Sendable () async -> ApproximateLocation?)?
     public var onCloudReplyReady: (@Sendable (String) async -> Void)?
@@ -388,6 +393,7 @@ public final class AppStore {
         cloudSyncApi: any CloudSyncNetworkAPI = URLSessionCloudSyncClient(),
         cloudConnectorApi: any CloudConnectorGateway = URLSessionCloudConnectorClient(),
         cloudPushAndBriefingsApi: any CloudPushAndBriefingsGateway = URLSessionCloudPushAndBriefingsClient(),
+        passkeyApi: any PasskeyAPI = URLSessionPasskeyAPI(),
         cloudCache: any CloudCacheStore = DiskCloudCacheStore(),
         generatedImagesDirectory: URL = GeneratedImageCache.defaultDirectory()
     ) {
@@ -400,6 +406,7 @@ public final class AppStore {
         self.cloudSyncApi = cloudSyncApi
         self.cloudConnectorApi = cloudConnectorApi
         self.cloudPushAndBriefingsApi = cloudPushAndBriefingsApi
+        self.passkeyApi = passkeyApi
         self.generatedImagesDirectory = generatedImagesDirectory
         // The Keychain outlives the app. A fresh install starts unpaired.
         if !defaults.bool(forKey: "hasRun") {
@@ -673,6 +680,9 @@ public final class AppStore {
             staysOutOfComputerPlan = false
             hostName = link.hostName
             phase = .paired
+            // Chats and a plan already on this phone stay on it.
+            rebuildVisibleHistory()
+            applyCloudAccountState(vault.loadCloudAccount())
             activate()
         } catch {
             notice = error.localizedDescription
@@ -2419,7 +2429,9 @@ public final class AppStore {
         }
     }
 
-    public func activateCloudPlan(_ code: String) async {
+    public func activateCloudPlan(_ code: String) async { await activateCloudPlan(code, fromPasskey: false) }
+
+    func activateCloudPlan(_ code: String, fromPasskey: Bool) async {
         let planCode: PlanCode
         do { planCode = try PlanCode(reading: code) } catch { notice = error.localizedDescription; return }
         guard let activationCode = planCode.activationCode else {
@@ -2451,6 +2463,8 @@ public final class AppStore {
             }
             if let recoveryKey = planCode.recoveryKey {
                 await connectCloudSyncVault(recoveryKey)
+            } else if fromPasskey {
+                notice = "Your plan is on, but this passkey can't open your chats here. On the device that has them, choose Add a computer and paste the code here."
             } else if live.syncEnabled, !(live.recoveryKey ?? "").isEmpty {
                 await syncCloudVaultNow(silent: true)
             } else if live.planId == "business" {
@@ -2816,6 +2830,8 @@ public final class AppStore {
                 notice = "Could not delete synced cloud data."
                 return false
             }
+            await removeAllPasskeys(of: account)
+            guard cloudAccountGeneration == startedGen else { return false }
             var live = vault.loadCloudAccount()
             live.syncCursor = 0
             live.lastSyncedAt = nil
@@ -3723,7 +3739,7 @@ public final class AppStore {
         googleWorkspaceIsolatedConversationIds = account.googleWorkspaceIsolatedConversationIds
         hasPaidTeyrinPlan = account.hasPaidTeyrinPlan
         hasPaidAiMediaPlan = account.hasPaidAiMediaPlan
-        enhancedCloudVoiceEnabled = account.hasPaidAiMediaPlan && account.enhancedCloudVoiceEnabled
+        enhancedCloudVoiceEnabled = account.hasPaidAiMediaPlan && account.naturalVoiceEnabled
         apnsDeviceTokenHex = account.apnsDeviceTokenHex
         let computerModels = models.filter { !$0.value.hasPrefix(URLSessionDirectAiClient.directModelPrefix) }
         models = phase == .standalone ? direct : (computerModels + direct)
@@ -6066,33 +6082,51 @@ public final class AppStore {
 
     public var canUseEnhancedCloudVoiceForActiveChat: Bool {
         enhancedCloudVoiceEnabled && hasPaidAiMediaPlan && !chat.isIncognito && !chat.isLocalOnly
+            && !isGoogleWorkspaceIsolated(chat.id)
+    }
+
+    /// A chat on the computer may have used a model or files that never leave it, so the
+    /// computer is asked about the newest answer. An older computer app says nothing: no.
+    private func computerAllowsNaturalVoice() async -> Bool {
+        let origin = chat.messages.last(where: { $0.role == "assistant" }).flatMap { chat.messageOrigins[$0.id] }
+        switch origin {
+        case .cloud: return true
+        case .demo: return false
+        case .computer: break
+        case .empty, nil: if phase != .paired || isCloudChatActive { return true }
+        }
+        guard let computer, let id = chat.id else { return false }
+        return (try? await computer.conversation(id))?.naturalVoiceAllowed == true
     }
 
     public func setEnhancedCloudVoiceEnabled(_ enabled: Bool) {
         var account = vault.loadCloudAccount()
         if enabled && !account.hasPaidAiMediaPlan {
-            account.enhancedCloudVoiceEnabled = false
-            try? vault.saveCloudAccount(account)
-            applyCloudAccountState(account)
-            notice = "Enhanced cloud voice is included on Teyrin Plus, Pro, and Business plans. On-device Apple voice is always ready at no cost."
+            notice = "Natural voice is included with Plus, Pro and Business. This iPhone's own voice is always free."
             return
         }
-        account.enhancedCloudVoiceEnabled = enabled
+        account.naturalVoiceEnabled = enabled
         try? vault.saveCloudAccount(account)
         applyCloudAccountState(account)
     }
 
-    /// Requests neural voice audio (`POST /v1/audio/speech`) when opted in on a paid plan
-    /// and NOT in Incognito/Local-only mode. Returns `nil` cleanly on Free tier, Incognito,
-    /// or any error/403 so callers seamlessly fall back to on-device `AVSpeechSynthesizer`.
-    public func synthesizeCloudSpeech(text: String, voice: String = "bf_emma") async -> Data? {
+    /// The reply in the plan's natural voice, or `nil` when there is no paid plan, the chat
+    /// is private, the reply is not in English, or the service is slow or unavailable. The
+    /// caller then uses the iPhone's own voice.
+    public func synthesizeCloudSpeech(
+        text: String, voice: String? = nil, language: String = Locale.preferredLanguages.first ?? "en-GB"
+    ) async -> Data? {
         guard canUseEnhancedCloudVoiceForActiveChat else { return nil }
         let account = vault.loadCloudAccount()
         guard account.hasPaidAiMediaPlan,
               let licence = account.licenceToken, !licence.isEmpty
         else { return nil }
         let spoken = VoiceSpeechFormatter.plainTextForSpeech(text)
-        guard !spoken.isEmpty, !CloudSyncCrypto.containsForbiddenSecret(spoken) else { return nil }
+        guard !spoken.isEmpty, !CloudSyncCrypto.containsForbiddenSecret(spoken),
+              VoiceSpeechFormatter.readsAsEnglish(spoken, language: language),
+              await computerAllowsNaturalVoice()
+        else { return nil }
+        let voice = voice ?? (language.lowercased() == "en-us" ? "af_heart" : "bf_emma")
         return try? await directAi.synthesizeSpeech(
             billingUrl: account.billingUrl,
             authToken: licence,

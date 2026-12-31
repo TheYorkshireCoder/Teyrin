@@ -10,6 +10,9 @@ import com.teyrin.companion.data.ChiefOfStaffResponseDto
 import com.teyrin.companion.data.BuildOperationDto
 import com.teyrin.companion.data.BuildReleaseResponseDto
 import com.teyrin.companion.data.CachedSnapshot
+import com.teyrin.companion.data.CloudAccountVaultV1
+import com.teyrin.companion.data.DirectAiGateway
+import com.teyrin.companion.data.DirectChatTurn
 import com.teyrin.companion.data.ChatMessageDto
 import com.teyrin.companion.data.ChatStartRequestDto
 import com.teyrin.companion.data.ChatStartResponseDto
@@ -32,6 +35,7 @@ import com.teyrin.companion.data.MissionControlMergeResponseDto
 import com.teyrin.companion.data.MissionControlResponseDto
 import com.teyrin.companion.data.MissionControlStepActionResponseDto
 import com.teyrin.companion.data.MissionControlStepDto
+import com.teyrin.companion.data.MobileVoiceController
 import com.teyrin.companion.data.OutboxItem
 import com.teyrin.companion.data.PairRequestDto
 import com.teyrin.companion.data.PairResponseDto
@@ -297,6 +301,70 @@ class ActivityNavigationAndTruthfulnessTest {
     }
 
     @Test
+    fun aComputerChatIsReadInTheNaturalVoiceOnlyWhenTheComputerSaysItMay() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val raw = """{"subscriptionId":"s","deviceId":"d","plan":"pro","paidThrough":2000000000000,"expiresAt":2000000000000}"""
+        val licence = "teyrin1.${java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(raw.toByteArray())}.fakesig"
+        val detail = ConversationDetailDto(
+            id = "conv-1",
+            title = "Chat",
+            updatedAt = "2026-12-22T07:00:00Z",
+            messages = listOf(ChatMessageDto("m1", "assistant", "Hello", "2026-12-22T07:00:00Z")),
+        )
+        val api = MinimalFakeApi().apply {
+            bootstrapConversation = ConversationSummaryDto("conv-1", "Chat", "2026-12-22T07:00:00Z")
+            conversationDetail = detail
+        }
+        var spoken = 0
+        val speaker = object : DirectAiGateway {
+            override suspend fun requestFreePass(billingUrl: String, deviceId: String) = "unused"
+            override suspend fun activatePlan(billingUrl: String, code: String, deviceId: String) = licence
+            override suspend fun renewPlan(billingUrl: String, licence: String) = licence
+            override suspend fun streamReply(providerId: String, modelId: String, messages: List<DirectChatTurn>, systemPrompt: String?, billingUrl: String, authToken: String, onCallCreated: (okhttp3.Call) -> Unit, onDelta: (String) -> Unit) = "unused"
+            override suspend fun synthesizeSpeech(billingUrl: String, authToken: String, text: String, voice: String, format: String): ByteArray {
+                spoken += 1
+                return byteArrayOf(1)
+            }
+        }
+        val repo = CompanionRepository(
+            scope = childScope,
+            credentialStore = InMemoryCredStore(CloudAccountVaultV1(licenceToken = licence, planId = "pro", planName = "Pro")),
+            cacheStore = InMemoryCacheStore(),
+            api = api,
+            socket = FakeSocket(),
+            cacheDir = File("build/tmp-test-natural-voice"),
+            directAi = speaker,
+        )
+        repo.pairManual("https://teyrin-host.example.ts.net", "pair_" + "a".repeat(18), "Pixel 11")
+        childScope.advanceUntilIdle()
+        repo.openConversation("conv-1")
+        childScope.advanceUntilIdle()
+        // Nobody has to turn it on.
+        assertTrue(repo.isEnhancedCloudVoiceEligibleNow())
+
+        // An older computer app says nothing, which counts as no.
+        assertTrue(runCatching { repo.synthesizeCloudVoiceReply("Hello") }.isFailure)
+        assertEquals(0, spoken)
+        api.conversationDetail = detail.copy(naturalVoiceAllowed = true)
+        assertEquals(1, repo.synthesizeCloudVoiceReply("Hello").size)
+        val secret = "Your key is sk-" + "a1b2c3d4".repeat(4)
+        assertTrue(runCatching { repo.synthesizeCloudVoiceReply(secret) }.isFailure)
+        repo.setEnhancedCloudVoiceEnabled(false)
+        assertFalse(repo.isEnhancedCloudVoiceEligibleNow())
+        assertEquals(1, spoken)
+    }
+
+    @Test
+    fun onlyEnglishRepliesUseTheNaturalVoice() {
+        val english = "The train leaves at nine and you will have time for breakfast before that."
+        assertTrue(MobileVoiceController.readsAsEnglish(english, "de-DE"))
+        assertTrue(MobileVoiceController.readsAsEnglish("Yes, of course.", "en-GB"))
+        assertFalse(MobileVoiceController.readsAsEnglish("Ja, natürlich.", "de-DE"))
+        assertFalse(MobileVoiceController.readsAsEnglish("Der Zug fährt um neun Uhr ab und du hast noch viel Zeit.", "en-GB"))
+        assertFalse(MobileVoiceController.readsAsEnglish("列車は九時に出発します。", "en-GB"))
+    }
+
+    @Test
     fun stopActiveRunDoesNotClaimSuccessUntilMacAcknowledgesAndFinishes() = runTest {
         val childScope = TestScope(StandardTestDispatcher(testScheduler))
         val socket = FakeSocket()
@@ -532,7 +600,11 @@ class ActivityNavigationAndTruthfulnessTest {
         assertFalse(restrictedApproval.allowAlwaysPermitted && restrictedApproval.expectedHeadSha.isNullOrBlank())
     }
 
-    private class InMemoryCredStore : CompanionCredentialStore {
+    private class InMemoryCredStore(
+        private var cloud: CloudAccountVaultV1 = CloudAccountVaultV1(),
+    ) : CompanionCredentialStore {
+        override fun loadCloudAccount() = cloud
+        override fun saveCloudAccount(account: CloudAccountVaultV1) { cloud = account }
         private var creds: CompanionCredentials? = null
         private var prefs = CompanionPreferences()
         override fun loadCredentials() = creds

@@ -93,7 +93,9 @@ class CompanionRepository(
     private val googleCloudConnectorsEnabled: Boolean = false,
     private val cloudPushBriefingsApi: CloudPushAndBriefingsGateway = OkHttpCloudPushAndBriefingsClient(OkHttpCompanionApi.defaultOkHttpClient()),
     private val attachmentAccessChecker: ((PendingAttachment) -> Boolean)? = null,
+    passkeyApi: PasskeyApi = OkHttpPasskeyApi(OkHttpCompanionApi.defaultOkHttpClient()),
 ) {
+    private val passkeySignIn = PasskeySignIn(passkeyApi)
     private val json = Json { ignoreUnknownKeys = true }
     private val flushMutex = Mutex()
     private val cloudStateLock = Any()
@@ -4518,9 +4520,9 @@ class CompanionRepository(
         }
         val creds = credentialStore.loadCredentials()
             ?: return Result.failure(IllegalStateException("This phone is not paired with a computer."))
-        val safeTitle = artifact.title.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "teyrin_file" }
+        val safeTitle = phoneFileName(artifact.title)
         val safeFormat = artifact.format.lowercase().replace(Regex("[^a-z0-9]"), "").take(10).ifBlank { "bin" }
-        val dest = File(File(cacheDir, "artifacts"), "${safeTitle.take(100)}-${UUID.randomUUID()}.$safeFormat")
+        val dest = File(File(cacheDir, "artifacts"), "$safeTitle-${UUID.randomUUID()}.$safeFormat")
         return runCatching {
             val downloaded = api.downloadArtifact(creds, artifact.artifactId, artifact.versionId, dest)
             if (credentialStore.loadCredentials() != creds) {
@@ -4776,29 +4778,35 @@ class CompanionRepository(
     }
 
     fun setEnhancedCloudVoiceEnabled(enabled: Boolean) {
-        val nextPrefs = _uiState.value.preferences.copy(enhancedCloudVoiceEnabled = enabled)
+        val nextPrefs = _uiState.value.preferences.copy(naturalVoiceEnabled = enabled)
         credentialStore.savePreferences(nextPrefs)
-        _uiState.update {
-            it.copy(
-                preferences = nextPrefs,
-                statusMessage = if (enabled) {
-                    "Enhanced cloud voice turned on (automatically falls back to on-device voice in Incognito or offline)."
-                } else {
-                    "Using free on-device voice."
-                },
-            )
-        }
+        _uiState.update { it.copy(preferences = nextPrefs) }
     }
 
     fun isEnhancedCloudVoiceEligibleNow(): Boolean {
         val state = _uiState.value
         val account = runCatching { credentialStore.loadCloudAccount() }.getOrDefault(CloudAccountVaultV1())
         return MobileVoiceController.isCloudVoiceEligible(
-            enhancedCloudVoiceEnabled = state.preferences.enhancedCloudVoiceEnabled,
+            naturalVoiceEnabled = state.preferences.naturalVoiceEnabled,
             planId = account.planId,
             licenceToken = account.licenceToken,
-            isIncognito = state.isIncognito,
+            isPrivate = state.isIncognito || state.incognitoLocalOnly ||
+                state.activeConversationId in account.googleWorkspaceIsolatedConversationIds,
         )
+    }
+
+    /**
+     * A chat on the computer may have used a model or files that never leave it, so the
+     * computer is asked about the newest answer. An older computer app says nothing: no.
+     */
+    private suspend fun computerAllowsNaturalVoice(state: CompanionUiState): Boolean {
+        val latest = state.activeMessages.lastOrNull { it.role == "assistant" }
+        val origin = latest?.let { state.activeMessageOrigins[it.id] }
+        if (origin is TranscriptOrigin.Cloud) return true
+        if (origin is TranscriptOrigin.Demo) return false
+        val creds = credentialStore.loadCredentials() ?: return origin !is TranscriptOrigin.Computer
+        val id = state.activeConversationId ?: return false
+        return runCatching { api.getConversation(creds, id).naturalVoiceAllowed }.getOrDefault(false)
     }
 
     suspend fun synthesizeCloudVoiceReply(
@@ -4808,17 +4816,14 @@ class CompanionRepository(
     ): ByteArray {
         val state = _uiState.value
         val account = runCatching { credentialStore.loadCloudAccount() }.getOrDefault(CloudAccountVaultV1())
-        if (!MobileVoiceController.isCloudVoiceEligible(
-                enhancedCloudVoiceEnabled = state.preferences.enhancedCloudVoiceEnabled,
-                planId = account.planId,
-                licenceToken = account.licenceToken,
-                isIncognito = state.isIncognito,
-            )
+        if (!isEnhancedCloudVoiceEligibleNow() ||
+            CloudSyncCrypto.containsForbiddenSecret(text) ||
+            !computerAllowsNaturalVoice(state)
         ) {
             throw DirectApiHttpException(
                 statusCode = 403,
-                errorCode = "neural_voice_requires_paid_plan",
-                message = "Enhanced cloud voice requires an active paid plan outside Incognito.",
+                errorCode = "natural_voice_not_allowed",
+                message = "The phone's own voice reads this reply.",
             )
         }
         return directAi.synthesizeSpeech(
@@ -7598,7 +7603,88 @@ class CompanionRepository(
         }
     }
 
-    fun activateCloudPlan(rawCode: String) {
+    fun signInWithPasskey() = passkeyWork("Could not sign in just now. Try again.") {
+        val page = passkeySignIn.startSignIn(credentialStore.loadCloudAccount().billingUrl)
+        _uiState.update { it.copy(passkeyPageUrl = page) }
+    }
+
+    /** A passkey opens the synced chats, so it needs a plan with sync on. */
+    fun addPasskey() = passkeyWork("Could not add a passkey just now. Try again.") {
+        val (account, licence, recoveryKey) = passkeyOwner() ?: return@passkeyWork
+        val page = passkeySignIn.startAdding(account.billingUrl, licence, recoveryKey)
+        _uiState.update { it.copy(passkeyPageUrl = page) }
+    }
+
+    fun passkeyPageOpened(opened: Boolean) {
+        _uiState.update {
+            it.copy(
+                passkeyPageUrl = null,
+                errorMessage = if (opened) it.errorMessage else "No browser could be opened to sign in with.",
+            )
+        }
+    }
+
+    /** The browser came back from Teyrin's sign-in page. */
+    fun finishPasskey(code: String, state: String) = passkeyWork("Could not sign in just now. Try again.") {
+        val startedGen = cloudAccountGeneration.get()
+        val result = passkeySignIn.finish(credentialStore.loadCloudAccount().billingUrl, code, state)
+            ?: throw java.io.IOException("That sign-in was interrupted. Try again.")
+        if (cloudAccountGeneration.get() != startedGen) return@passkeyWork
+        val plan = result.plan
+        if (plan != null) {
+            activateCloudPlan(plan.text, fromPasskey = true)
+            return@passkeyWork
+        }
+        _uiState.update {
+            it.copy(statusMessage = "Passkey added. On your other devices, choose Sign in with a passkey.")
+        }
+        loadPasskeys()
+    }
+
+    fun refreshPasskeys() {
+        scope.launch { runCatching { loadPasskeys() } }
+    }
+
+    fun removePasskey(id: String) = passkeyWork("Could not remove that passkey just now. Try again.") {
+        val (account, licence, recoveryKey) = passkeyOwner() ?: return@passkeyWork
+        passkeySignIn.remove(account.billingUrl, licence, recoveryKey, id)
+        _uiState.update { it.copy(statusMessage = "Passkey removed.") }
+        loadPasskeys()
+    }
+
+    private suspend fun loadPasskeys() {
+        val (account, licence, recoveryKey) = passkeyOwner() ?: run {
+            _uiState.update { it.copy(passkeys = emptyList()) }
+            return
+        }
+        val passkeys = passkeySignIn.list(account.billingUrl, licence, recoveryKey)
+        _uiState.update { it.copy(passkeys = passkeys) }
+    }
+
+    private fun passkeyOwner(): Triple<CloudAccountVaultV1, String, String>? {
+        val account = credentialStore.loadCloudAccount()
+        val licence = account.licenceToken?.takeIf { it.isNotBlank() } ?: return null
+        val recoveryKey = account.recoveryKey?.takeIf { it.isNotBlank() && account.syncEnabled } ?: return null
+        return Triple(account, licence, recoveryKey)
+    }
+
+    private fun passkeyWork(problem: String, work: suspend () -> Unit) {
+        if (_uiState.value.passkeyBusy) return
+        _uiState.update { it.copy(passkeyBusy = true, errorMessage = null, statusMessage = null) }
+        scope.launch {
+            try {
+                work()
+            } catch (err: kotlinx.coroutines.CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                _uiState.update { it.copy(errorMessage = (err as? java.io.IOException)?.message ?: problem) }
+            } finally {
+                _uiState.update { it.copy(passkeyBusy = false) }
+            }
+        }
+    }
+
+    fun activateCloudPlan(rawCode: String, fromPasskey: Boolean = false) {
         val code = runCatching { PlanCode.read(rawCode) }.getOrElse { err ->
             _uiState.update { it.copy(errorMessage = err.message) }
             return
@@ -7644,6 +7730,13 @@ class CompanionRepository(
                 syncPushRegistrationIfReady(updated, _uiState.value.preferences)
                 if (code.recoveryKey != null) {
                     connectCloudSyncVault(code.recoveryKey)
+                } else if (fromPasskey) {
+                    _uiState.update {
+                        it.copy(
+                            errorMessage = "Your plan is on, but this passkey can't open your chats here. " +
+                                "On the device that has them, choose Add a computer and paste the code here.",
+                        )
+                    }
                 } else if (updated.syncEnabled && !updated.recoveryKey.isNullOrBlank()) {
                     runCatching { syncCloudVaultInternal(silent = true) }
                 } else if (updated.planId == "business") {
@@ -8070,6 +8163,11 @@ class CompanionRepository(
                     ownerId = ownerId,
                     namespaceId = namespaceId,
                 )
+                // They hold a locked copy of the key to what was just deleted.
+                account.recoveryKey?.takeIf { it.isNotBlank() }?.let { recoveryKey ->
+                    runCatching { passkeySignIn.remove(account.billingUrl, licenceToken, recoveryKey) }
+                        .onSuccess { _uiState.update { it.copy(passkeys = emptyList()) } }
+                }
                 val updated = synchronized(cloudStateLock) {
                     if (cloudAccountGeneration.get() != startedGen) return@launch
                     val live = credentialStore.loadCloudAccount().ensureSecuritySecrets()

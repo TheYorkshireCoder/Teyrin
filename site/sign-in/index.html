@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sign in · Teyrin</title>
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="teyrin-plans" content="https://billing.teyrin.app" />
+    <link rel="icon" type="image/png" href="/img/icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/sign-in/sign-in.js"></script>
+  </head>
+  <body>
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-dark"
+      aria-label="Dark appearance"
+      checked
+    />
+    <input
+      class="sr-input"
+      type="radio"
+      name="theme"
+      id="theme-light"
+      aria-label="Light appearance"
+    />
+    <main class="wrap policy-shell">
+      <article class="policy">
+        <h1 id="title">Sign in to Teyrin</h1>
+        <p id="about">Open Teyrin and choose Sign in to start.</p>
+        <p id="care" hidden>
+          Only carry on if you just asked for this in Teyrin on this device. If
+          somebody sent you here, close this page.
+        </p>
+        <div class="policy-actions">
+          <button class="button" id="go" type="button" hidden></button>
+          <a class="button" id="back" hidden>Open Teyrin</a>
+        </div>
+        <p id="message" role="status"></p>
+      </article>
+    </main>
+  </body>
+</html>

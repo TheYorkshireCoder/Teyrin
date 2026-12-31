@@ -22,6 +22,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.teyrin.companion.data.ApprovalItemDto
 import com.teyrin.companion.data.ConnectionState
+import com.teyrin.companion.data.PasskeySignIn
 import com.teyrin.companion.data.readAttachmentFromUri
 import com.teyrin.companion.intents.parseActivityIntent
 import com.teyrin.companion.security.BiometricApprovalHelper
@@ -110,6 +111,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun consumeIncomingIntent(incoming: Intent?) {
+        PasskeySignIn.readReturn(incoming?.dataString)?.let { (code, state) ->
+            // Used once, and not again when the screen turns.
+            intent = Intent(this, MainActivity::class.java)
+            viewModel.finishPasskey(code, state)
+            return
+        }
         val parsed = parseActivityIntent(incoming) ?: return
         viewModel.handleLaunchIntent(parsed)
         if (parsed.sharedUris.isNotEmpty()) {

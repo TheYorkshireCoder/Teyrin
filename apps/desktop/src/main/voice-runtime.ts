@@ -6,9 +6,11 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { buildHostCommandEnv } from "./host-command-runner.js";
+import { containsSecretPattern } from "./computer-tool-helpers.js";
 import { resolveMacOsBinary } from "./macos-path.js";
+import { readsAsEnglishV1 } from "./spoken-reply-privacy.js";
 
-export const VOICE_CONFIG_SCHEMA_VERSION = 1 as const;
+export const VOICE_CONFIG_SCHEMA_VERSION = 2 as const;
 export const VOICE_CONFIG_FILENAME = "voice-config.json" as const;
 
 export const MAX_VOICE_WAV_BYTES = 15 * 1024 * 1024;
@@ -36,8 +38,10 @@ export const VOICE_STT_ENGINES = [
 export type VoiceSttEngineV1 = (typeof VOICE_STT_ENGINES)[number];
 export type ResolvedVoiceSttEngineV1 = Exclude<VoiceSttEngineV1, "auto">;
 
-export const VOICE_TTS_ENGINES = ["system", "openai"] as const;
+/** "auto" is the plan's natural voice when there is one, else the system's. */
+export const VOICE_TTS_ENGINES = ["auto", "system", "openai"] as const;
 export type VoiceTtsEngineV1 = (typeof VOICE_TTS_ENGINES)[number];
+export type ResolvedVoiceTtsEngineV1 = "openai" | "system" | "teyrin";
 
 export const OPENAI_TTS_VOICES = [
   "alloy",
@@ -118,19 +122,37 @@ export interface VoiceSynthesizeSystemResultV1 {
   readonly fallbackReason?: string;
 }
 
+export interface VoiceSynthesizeTeyrinResultV1 {
+  readonly engine: "teyrin";
+  readonly audioBase64: string;
+  readonly mimeType: "audio/mpeg";
+  readonly spokenText: string;
+  readonly speechRate: number;
+  readonly localOnlyEnforced: false;
+}
+
 export type VoiceSynthesizeResultV1 =
-  VoiceSynthesizeOpenAiResultV1 | VoiceSynthesizeSystemResultV1;
+  | VoiceSynthesizeOpenAiResultV1
+  | VoiceSynthesizeSystemResultV1
+  | VoiceSynthesizeTeyrinResultV1;
+
+/** Reaches a paid Teyrin plan. The proof stays in the main process. */
+export interface VoicePlanAccessV1 {
+  readonly bearerToken: string;
+  readonly serviceUrl: string;
+}
 
 export interface VoiceCapabilityStatusV1 {
   readonly config: VoiceConfigV1;
   readonly localMacOsSttAvailable?: boolean;
   readonly localWindowsSttAvailable: boolean;
+  readonly naturalVoiceIncluded: boolean;
   readonly openAiConfigured: boolean;
   readonly geminiConfigured: boolean;
   readonly systemTtsVoices: readonly string[];
   readonly openAiTtsVoices: readonly VoiceOpenAiTtsVoiceV1[];
   readonly effectiveDefaultSttEngine: ResolvedVoiceSttEngineV1;
-  readonly effectiveDefaultTtsEngine: VoiceTtsEngineV1;
+  readonly effectiveDefaultTtsEngine: ResolvedVoiceTtsEngineV1;
 }
 
 export interface WavValidationResultV1 {
@@ -192,6 +214,10 @@ export interface DesktopVoiceRuntimeOptionsV1 {
   readonly geminiModel?: string;
   /** Optional HTTP request timeout in milliseconds (defaults to 45000). */
   readonly requestTimeoutMs?: number;
+  /** The owner's paid plan, when it includes the natural voice. */
+  readonly getPlanAccess?: () => Promise<VoicePlanAccessV1 | undefined>;
+  /** The computer's language, such as "en-GB". */
+  readonly localeTag?: () => string;
   /** Optional local Windows STT timeout in milliseconds (defaults to 30000). */
   readonly localSttTimeoutMs?: number;
   /** Optional Windows capability probe cache TTL in ms (defaults to 60000). */
@@ -202,16 +228,18 @@ export interface DesktopVoiceRuntimeOptionsV1 {
 
 export const DEFAULT_VOICE_CONFIG_V1: VoiceConfigV1 = Object.freeze({
   sttEngine: "auto",
-  ttsEngine: "system",
+  ttsEngine: "auto",
   ttsVoice: "",
   speechRate: DEFAULT_SPEECH_RATE,
-  autoSpeakReplies: false,
+  // Someone who talks to Teyrin expects to hear it answer, as on a phone.
+  autoSpeakReplies: true,
   handsFreeContinuous: false,
   silenceTimeoutMs: DEFAULT_SILENCE_TIMEOUT_MS,
 });
 
 const OPENAI_TRANSCRIPTIONS_URL =
   "https://api.openai.com/v1/audio/transcriptions";
+const PLAN_SPEECH_TIMEOUT_MS = 8_000;
 const OPENAI_SPEECH_URL = "https://api.openai.com/v1/audio/speech";
 const GEMINI_HOST_ORIGIN = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_VOICE_MODEL = "gemini-2.5-flash";
@@ -299,7 +327,7 @@ const WINDOWS_VOICE_CAPABILITY_SCRIPT = [
 ].join("\n");
 
 interface StoredVoiceConfigEnvelopeV1 {
-  readonly version: 1;
+  readonly version: typeof VOICE_CONFIG_SCHEMA_VERSION;
   readonly sttEngine: VoiceSttEngineV1;
   readonly ttsEngine: VoiceTtsEngineV1;
   readonly ttsVoice: string;
@@ -492,6 +520,8 @@ export class DesktopVoiceRuntime {
   readonly #readProviderCredential: VoiceCredentialReaderV1;
   readonly #requestTimeoutMs: number;
   readonly #runMacCommand: VoiceMacCommandRunnerV1;
+  readonly #getPlanAccess: () => Promise<VoicePlanAccessV1 | undefined>;
+  readonly #localeTag: () => string;
   readonly #findWhisperModel: (binary: string) => string | undefined;
   readonly #runPowerShell: VoicePowerShellRunnerV1;
   readonly #tempDir: string;
@@ -516,6 +546,8 @@ export class DesktopVoiceRuntime {
     this.#fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.#fileExists = options.fileExists ?? existsSync;
     this.#runMacCommand = options.runMacCommand ?? defaultRunMacCommand;
+    this.#getPlanAccess = options.getPlanAccess ?? (async () => undefined);
+    this.#localeTag = options.localeTag ?? (() => "en-GB");
     this.#findWhisperModel = options.findWhisperModel ?? findWhisperModel;
     this.#runPowerShell = options.runPowerShell ?? defaultRunPowerShell;
     this.#tempDir = options.tempDir ?? tmpdir();
@@ -601,8 +633,9 @@ export class DesktopVoiceRuntime {
   }
 
   public async getStatus(): Promise<VoiceCapabilityStatusV1> {
-    const [platformCaps, openAiKey, geminiKey] = await Promise.all([
+    const [platformCaps, plan, openAiKey, geminiKey] = await Promise.all([
       this.#probePlatformCapabilities(),
+      this.#getPlanAccess().catch(() => undefined),
       this.#safeReadCredential("openai"),
       this.#safeReadCredential("gemini"),
     ]);
@@ -617,8 +650,13 @@ export class DesktopVoiceRuntime {
       geminiConfigured,
       this.#platform,
     );
-    const effectiveDefaultTtsEngine: VoiceTtsEngineV1 =
-      config.ttsEngine === "openai" && openAiConfigured ? "openai" : "system";
+    const naturalVoiceIncluded = plan !== undefined;
+    const effectiveDefaultTtsEngine: ResolvedVoiceTtsEngineV1 =
+      config.ttsEngine === "openai" && openAiConfigured
+        ? "openai"
+        : config.ttsEngine === "auto" && naturalVoiceIncluded
+          ? "teyrin"
+          : "system";
 
     return {
       config,
@@ -626,6 +664,7 @@ export class DesktopVoiceRuntime {
         ? { localMacOsSttAvailable: platformCaps.localMacOsSttAvailable }
         : {}),
       localWindowsSttAvailable: platformCaps.localWindowsSttAvailable,
+      naturalVoiceIncluded,
       openAiConfigured,
       geminiConfigured,
       systemTtsVoices: [...platformCaps.systemTtsVoices],
@@ -776,8 +815,13 @@ export class DesktopVoiceRuntime {
     };
   }
 
+  /**
+   * `naturalVoiceAllowed` is decided by the main process from the chat itself,
+   * never by the window that asks.
+   */
   public async synthesizeSpeech(
     request: VoiceSynthesizeRequestV1,
+    naturalVoiceAllowed = false,
   ): Promise<VoiceSynthesizeResultV1> {
     if (!request || typeof request !== "object" || Array.isArray(request)) {
       throw new TypeError("Voice synthesis request must be an object.");
@@ -810,6 +854,26 @@ export class DesktopVoiceRuntime {
         preferredVoice,
         localOnlyEnforced: localOnly || sensitivity === "restricted",
       };
+    }
+
+    if (
+      requestedEngine === "auto" &&
+      naturalVoiceAllowed &&
+      !localOnly &&
+      (sensitivity === "public" || sensitivity === "internal") &&
+      readsAsEnglishV1(spokenText, this.#localeTag())
+    ) {
+      const audioBase64 = await this.#synthesizeWithPlan(spokenText);
+      if (audioBase64) {
+        return {
+          engine: "teyrin",
+          audioBase64,
+          mimeType: "audio/mpeg",
+          spokenText,
+          speechRate,
+          localOnlyEnforced: false,
+        };
+      }
     }
 
     if (requestedEngine !== "openai") {
@@ -1225,6 +1289,44 @@ export class DesktopVoiceRuntime {
     }
   }
 
+  /** Undefined on any failure, so the system voice speaks instead. */
+  async #synthesizeWithPlan(spokenText: string): Promise<string | undefined> {
+    if (containsSecretPattern(spokenText).matched) return undefined;
+    try {
+      const plan = await this.#getPlanAccess();
+      if (!plan?.serviceUrl.startsWith("https://")) return undefined;
+      const response = await this.#fetchImpl(
+        `${plan.serviceUrl.replace(/\/+$/u, "")}/v1/audio/speech`,
+        {
+          body: JSON.stringify({
+            format: "mp3",
+            text: spokenText.slice(0, 4_000),
+            voice:
+              this.#localeTag().toLowerCase() === "en-us"
+                ? "af_heart"
+                : "bf_emma",
+          }),
+          headers: {
+            Authorization: `Bearer ${plan.bearerToken}`,
+            "content-type": "application/json",
+          },
+          method: "POST",
+          // The plan's proof is never passed on to another address.
+          redirect: "error",
+          signal: AbortSignal.timeout(PLAN_SPEECH_TIMEOUT_MS),
+        },
+      );
+      if (!response.ok) return undefined;
+      const audio = await response.arrayBuffer();
+      return audio.byteLength > 0 &&
+        audio.byteLength <= MAX_OPENAI_TTS_RESPONSE_BYTES
+        ? Buffer.from(audio).toString("base64")
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async #synthesizeWithOpenAi(
     spokenText: string,
     voice: VoiceOpenAiTtsVoiceV1,
@@ -1393,7 +1495,16 @@ async function loadVoiceConfigFromDisk(
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return DEFAULT_VOICE_CONFIG_V1;
     }
-    return normalizeVoiceConfig(parsed);
+    if (parsed["version"] === VOICE_CONFIG_SCHEMA_VERSION) {
+      return normalizeVoiceConfig(parsed);
+    }
+    // Before version 2 every saved file said "system" and "don't speak", chosen or not.
+    return normalizeVoiceConfig({
+      ...parsed,
+      autoSpeakReplies: DEFAULT_VOICE_CONFIG_V1.autoSpeakReplies,
+      ttsEngine:
+        parsed["ttsEngine"] === "system" ? "auto" : parsed["ttsEngine"],
+    });
   } catch {
     return DEFAULT_VOICE_CONFIG_V1;
   }

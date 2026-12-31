@@ -55,6 +55,7 @@ import {
   WEEKLY_SHARE,
   type ModelSupplier,
 } from "./models.js";
+import { PasskeyServiceV1, tidyPasskeys } from "./passkeys.js";
 import {
   fetchChargePeriodEndFromStripe,
   isStripeSignatureValid,
@@ -187,6 +188,8 @@ export interface BillingOptions {
   readonly now?: () => number;
   /** Optional owner notification channel(s) for subscription lifecycle events. */
   readonly ownerAlerts?: OwnerAlertConfigV1;
+  /** Where the sign-in page is. Only tests change it. */
+  readonly passkeySite?: { readonly origin: string; readonly rpId: string };
   /** Optional dedicated Stripe Customer Portal configuration ID (`bpc_...`). */
   readonly portalConfiguration?: string;
   /** Stripe price id to plan target (`professional`, `pro:annual`, `topup:8000000`, etc.). */
@@ -683,6 +686,23 @@ export function createBillingHandler(
   const suppliers = resolveSuppliers(options);
   const topUpSecret = options.stripeWebhookSecret;
   const googleJwksCache: GoogleJwksCache = { expiresAt: 0, keys: [] };
+  const passkeys = new PasskeyServiceV1({
+    currentPlan: async (subscriptionId) => {
+      const row = await store.byId(subscriptionId);
+      if (!row || !hasEnded(row)) return row;
+      const others = await store.othersOfCustomer(row);
+      return others.find((other) => !hasEnded(other)) ?? null;
+    },
+    database: options.database,
+    fromLicence,
+    ...(options.isTooBusy ? { isTooBusy: options.isTooBusy } : {}),
+    newPlanCode: async (row) => (await savePlanCode(row)).code,
+    now,
+    origin: "https://teyrin.app",
+    refuse: (status, code, message) => new Refusal(status, code, message),
+    rpId: "teyrin.app",
+    ...options.passkeySite,
+  });
 
   function isActiveLikeStatus(status: string): boolean {
     return status === "active" || status === "trialing";
@@ -1016,6 +1036,20 @@ export function createBillingHandler(
       );
     }
     return { deviceId: licence.deviceId, row };
+  }
+
+  async function savePlanCode(
+    row: SubscriptionRow,
+  ): Promise<{ readonly code: string; readonly expiresAt: number }> {
+    const code = newActivationCode();
+    const expiresAt = now() + CODE_LIFETIME_MS;
+    await store.saveCode({
+      codeHash: sha256(code.replaceAll("-", "")),
+      expiresAt,
+      now: now(),
+      subscriptionId: row.id,
+    });
+    return { code, expiresAt };
   }
 
   async function activate(body: Record<string, unknown>): Promise<Response> {
@@ -2894,7 +2928,7 @@ export function createBillingHandler(
         "rate_limited",
         params.rateBucket === "images"
           ? "Hourly image generation limit reached (30 per hour). Try again later."
-          : "Hourly neural voice limit reached. Try again later.",
+          : "Hourly natural voice limit reached. Try again later.",
         { resetsAt: (hourKey + 1) * HOUR_MS },
       );
     }
@@ -3029,7 +3063,7 @@ export function createBillingHandler(
       {
         errorCode: "neural_voice_requires_paid_plan",
         message:
-          "Enhanced neural voice is included on Teyrin Plus, Pro, and Business plans.",
+          "Natural voice is included with Teyrin Plus, Pro and Business.",
       },
       nowMs,
     );
@@ -3039,7 +3073,7 @@ export function createBillingHandler(
       throw new MediaRefusal(
         503,
         "media_unconfigured",
-        "Neural voice synthesis is not configured on this deployment yet.",
+        "Natural voice is not configured on this deployment yet.",
       );
     }
 
@@ -3087,7 +3121,7 @@ export function createBillingHandler(
       {
         errorCode: "neural_voice_requires_paid_plan",
         message:
-          "Enhanced neural voice is included on Teyrin Plus, Pro, and Business plans.",
+          "Natural voice is included with Teyrin Plus, Pro and Business.",
       },
       nowMs,
     );
@@ -5979,15 +6013,7 @@ export function createBillingHandler(
     if (key === "POST /v1/activation-codes") {
       const { row } = await fromLicence((await readBody(request))["licence"]);
       requireCurrent(row);
-      const code = newActivationCode();
-      const expiresAt = now() + CODE_LIFETIME_MS;
-      await store.saveCode({
-        codeHash: sha256(code.replaceAll("-", "")),
-        expiresAt,
-        now: now(),
-        subscriptionId: row.id,
-      });
-      return json(200, { code, expiresAt });
+      return json(200, await savePlanCode(row));
     }
     if (key === "POST /v1/deactivate") {
       const { deviceId, row } = await fromLicence(
@@ -6075,10 +6101,33 @@ export function createBillingHandler(
       const { row } = await fromLicence((await readBody(request))["licence"]);
       return portal(row);
     }
+    const passkeyAnswer = await passkeys.handle(
+      key,
+      normalizeClientIpBucket(request.headers.get("CF-Connecting-IP")),
+      () => readBody(request),
+    );
+    if (passkeyAnswer) return json(200, passkeyAnswer);
     throw new Refusal(404, "not_found", "Not found.");
   }
 
-  return async (request, waitUntil = (work) => void work.catch(() => {})) => {
+  return async (request, waitUntil) => {
+    const pageHeaders = passkeys.pageHeaders(request);
+    if (!pageHeaders) return answer(request, waitUntil);
+    // The browser asks first whether the sign-in page may call this service.
+    const response =
+      request.method === "OPTIONS"
+        ? new Response(null, { status: 204 })
+        : await answer(request, waitUntil);
+    for (const [name, value] of Object.entries(pageHeaders)) {
+      response.headers.set(name, value);
+    }
+    return response;
+  };
+
+  async function answer(
+    request: Request,
+    waitUntil: WaitUntil = (work) => void work.catch(() => {}),
+  ): Promise<Response> {
     try {
       return await route(request, waitUntil);
     } catch (error) {
@@ -6108,7 +6157,7 @@ export function createBillingHandler(
         error: { code: "failed", message: "Something went wrong. Try again." },
       });
     }
-  };
+  }
 }
 
 /** Values set in Cloudflare. Those marked secret never go in wrangler.toml. */
@@ -6344,5 +6393,12 @@ export default {
     return createBillingHandler(billingOptionsFrom(env))(request, (work) =>
       context.waitUntil(work),
     );
+  },
+  scheduled(
+    _event: unknown,
+    env: Pick<BillingEnvironment, "DB">,
+    context: { waitUntil(work: Promise<unknown>): void },
+  ): void {
+    context.waitUntil(tidyPasskeys(env.DB, Date.now()));
   },
 };

@@ -13,8 +13,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
-    "test": "tsc -p tsconfig.json && node --test dist/local-state.test.js dist/maintenance.test.js",
-    "test:run": "node --test dist/local-state.test.js dist/maintenance.test.js"
+    "test": "tsc -p tsconfig.json && node --import ../../scripts/test-temp.mjs --test dist/local-state.test.js dist/maintenance.test.js",
+    "test:run": "node --import ../../scripts/test-temp.mjs --test dist/local-state.test.js dist/maintenance.test.js"
   },
   "dependencies": {
     "@teyrin/contracts": "workspace:*"

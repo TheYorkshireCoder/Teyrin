@@ -92,7 +92,7 @@ fun interface CloudSpeechSynthesizer {
 /**
  * Hands-free voice conversation controller with zero-COGS Android built-in
  * SpeechRecognizer (preferring on-device recognition when available) + TextToSpeech
- * (preferring British English en-GB), plus optional paid-plan neural cloud voice
+ * (in the language the phone is set to), plus the paid plan's natural voice
  * (`POST /v1/audio/speech`) with automatic fallback to on-device TextToSpeech.
  *
  * Implements [DefaultLifecycleObserver] so leaving the screen or backgrounding
@@ -107,6 +107,7 @@ class MobileVoiceController(
     private val cloudSpeechEligibleProvider: () -> Boolean = { false },
     private val cloudSpeechSynthesizer: CloudSpeechSynthesizer? = null,
     private val cloudVoiceId: String = DEFAULT_CLOUD_VOICE,
+    private val languageTag: String = Locale.getDefault().toLanguageTag(),
 ) : DefaultLifecycleObserver {
 
     private val _state = MutableStateFlow(VoiceUiState())
@@ -195,9 +196,8 @@ class MobileVoiceController(
     }
 
     /**
-     * Speaks an assistant reply once the chat turn finishes, using optional
-     * paid-plan neural voice when opted-in & eligible, and falling back
-     * seamlessly to on-device TextToSpeech on any error or 403.
+     * Speaks an assistant reply once the chat turn finishes: in the plan's natural
+     * voice when it may, and otherwise, or on any failure, in the phone's own.
      */
     fun speakAssistantReply(rawReply: String) {
         val current = _state.value
@@ -210,7 +210,8 @@ class MobileVoiceController(
         }
 
         val snippet = spokenText.take(240)
-        val canUseCloud = cloudSpeechEligibleProvider() && cloudSpeechSynthesizer != null
+        val canUseCloud = cloudSpeechEligibleProvider() && cloudSpeechSynthesizer != null &&
+            readsAsEnglish(spokenText, languageTag)
         cloudSynthesisJob?.cancel()
         stopAllPlayback()
 
@@ -402,18 +403,40 @@ class MobileVoiceController(
         const val MAX_CLOUD_TTS_CHARS = 3_900
 
         /**
-         * Determines whether enhanced cloud voice (`POST /v1/audio/speech`) is allowed:
-         * requires opt-in toggle enabled, active paid plan with AI allowance, and NOT Incognito.
+         * Whether the natural voice (`POST /v1/audio/speech`) may be used: not switched off,
+         * a paid plan with an AI allowance, and not a private chat.
          */
         fun isCloudVoiceEligible(
-            enhancedCloudVoiceEnabled: Boolean,
+            naturalVoiceEnabled: Boolean,
             planId: String?,
             licenceToken: String?,
-            isIncognito: Boolean,
+            isPrivate: Boolean,
         ): Boolean =
-            enhancedCloudVoiceEnabled &&
-                !isIncognito &&
+            naturalVoiceEnabled &&
+                !isPrivate &&
                 OkHttpDirectAiClient.isPaidMediaPlan(planId, licenceToken)
+
+        /** Common words that other languages rarely share. */
+        private val ENGLISH_WORDS =
+            (
+                "the and of you that it for with this are your have can was from what will would " +
+                    "there not but which about when they how"
+            ).split(" ").toSet()
+
+        /** The natural voices speak English only; other languages use the phone's voice. */
+        fun readsAsEnglish(text: String, languageTag: String): Boolean {
+            val deviceIsEnglish = languageTag.lowercase(Locale.ROOT).startsWith("en")
+            val letters = text.filter { it.isLetter() }
+            if (letters.isEmpty()) return deviceIsEnglish
+            if (letters.count { it.code < 0x250 } < letters.length * 0.9) return false
+            val words = Regex("\\p{L}+").findAll(text.lowercase(Locale.ROOT)).map { it.value }.toList()
+            if (words.size < 8) return deviceIsEnglish
+            return words.count { it in ENGLISH_WORDS } >= words.size * 0.08
+        }
+
+        /** An American voice for a phone set to American English, else a British one. */
+        fun naturalVoiceFor(languageTag: String): String =
+            if (languageTag.equals("en-US", ignoreCase = true)) "af_heart" else DEFAULT_CLOUD_VOICE
 
         /**
          * Strips Markdown syntax, rich-card code fences, links, and citation markers
@@ -448,6 +471,7 @@ class MobileVoiceController(
             onUserUtterance = onUserUtterance,
             cloudSpeechEligibleProvider = cloudSpeechEligibleProvider,
             cloudSpeechSynthesizer = cloudSpeechSynthesizer,
+            cloudVoiceId = naturalVoiceFor(Locale.getDefault().toLanguageTag()),
         )
     }
 }
@@ -529,7 +553,7 @@ private class AndroidSpeechRecognizerAdapter(
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.UK.toLanguageTag())
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
                     if (useOnDevice) {
                         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     }
@@ -587,18 +611,22 @@ private class AndroidTextToSpeechAdapter(
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts
                 if (engine != null) {
-                    val ukStatus = engine.isLanguageAvailable(Locale.UK)
-                    if (ukStatus >= TextToSpeech.LANG_AVAILABLE) {
-                        engine.language = Locale.UK
-                    } else {
-                        engine.language = Locale.getDefault()
-                    }
                     ready = true
                     val next = pendingSpeak
                     pendingSpeak = null
                     next?.invoke()
                 }
             }
+        }
+    }
+
+    /** The phone's own language, or British English for an English reply on another phone. */
+    private fun spokenLocale(text: String): Locale {
+        val device = Locale.getDefault()
+        return if (device.language != "en" && MobileVoiceController.readsAsEnglish(text, device.toLanguageTag())) {
+            Locale.UK
+        } else {
+            device
         }
     }
 
@@ -634,6 +662,7 @@ private class AndroidTextToSpeechAdapter(
                         }
                     },
                 )
+                engine.language = spokenLocale(text)
                 val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtLeast(3_500)
                 val result = engine.speak(text.take(maxLen), TextToSpeech.QUEUE_FLUSH, null, utteranceId)
                 if (result != TextToSpeech.SUCCESS) {

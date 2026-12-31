@@ -144,7 +144,8 @@ enum MemoryRules {
         }
         let asOwner = firstPerson(fact)
         let isEveryday = MemoryWords.everyday.contains { $0.isIn(fact) || $0.isIn(asOwner) }
-        if let reason = sensitiveReason(message), !(isEveryday && modelSaysSensitive == false) {
+        let isUnrelated = modelSaysSensitive == false && (isEveryday || comesFromPlainSentences(fact, message))
+        if let reason = sensitiveReason(message), !isUnrelated {
             return .init(policy: .askFirst, reason: reason)
         }
         if isEveryday || modelSaysSensitive == false {
@@ -164,12 +165,25 @@ enum MemoryRules {
     }
 
     private static func sensitiveReason(_ text: String) -> String? {
-        MemoryWords.sensitive.first { $0.pattern.isIn(text) }?.reason
+        let plain = MemoryWords.harmless.reduce(text) { $1.replaced(in: $0, with: " ") }
+        return MemoryWords.sensitive.first { $0.pattern.isIn(plain) }?.reason
+    }
+
+    private static func sentences(_ text: String) -> [String] {
+        sentenceEnd.replaced(in: oneLine(text), with: "\n").split(separator: "\n").map(String.init)
+    }
+
+    /// True when the fact comes only from sentences with nothing sensitive in them.
+    private static func comesFromPlainSentences(_ fact: String, _ message: String) -> Bool {
+        let all = sentences(message)
+        let plain = all.filter { sensitiveReason($0) == nil }
+        return !all.contains { sensitiveReason($0) != nil && sharesSubject(fact, $0) }
+            && sharesSubject(fact, plain.joined(separator: " "))
     }
 
     /// Only the sentence with the request counts as "yes, remember this".
     static func explicitRequest(in message: String) -> String? {
-        let sentences = sentenceEnd.replaced(in: oneLine(message), with: "\n").split(separator: "\n").map(String.init)
+        let sentences = sentences(message)
         var kept: [String] = []
         for (index, sentence) in sentences.enumerated() where MemoryWords.explicitRemember.isIn(sentence) {
             kept.append(sentence)

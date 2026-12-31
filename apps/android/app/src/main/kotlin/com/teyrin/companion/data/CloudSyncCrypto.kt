@@ -269,6 +269,9 @@ object CloudSyncCrypto {
         }
     }
 
+    fun containsForbiddenSecret(text: String): Boolean =
+        FORBIDDEN_SECRET_PATTERNS.any { it.containsMatchIn(text) }
+
     private fun scanForForbiddenContent(element: JsonElement, depth: Int) {
         require(depth <= 16) { "Sync payload exceeds maximum nesting depth." }
         when (element) {
@@ -425,7 +428,7 @@ object CloudSyncCrypto {
     }
 
     /** RFC 5869 HKDF-SHA256 Extract + Expand (32-byte single-block output). */
-    private fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
+    internal fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
         require(length in 1..32)
         val prk = hmacSha256(salt, ikm)
         val input = ByteArray(info.size + 1)

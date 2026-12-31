@@ -59,6 +59,14 @@ struct MemoryRulesTests {
         #expect(MemoryRules.hasExpired("2026-12-30", today: day) && !MemoryRules.hasExpired("2026-12-31T23:59:59Z", today: day))
     }
 
+    @Test func aHomeOfficeIsNotImmigration() {
+        #expect(!list("everydayWordingCases").isEmpty)
+        for item in list("everydayWordingCases") {
+            let decided = MemoryRules.decide(text(item, "text"), said: text(item, "userPrompt"), modelSaysSensitive: false).policy
+            #expect(decided == (text(item, "expectedPolicy") == "auto_save" ? .autoSave : .askFirst), "\(text(item, "text"))")
+        }
+    }
+
     @Test func factsInOtherWords() {
         #expect(!list("comparisonCases").isEmpty)
         for item in list("comparisonCases") {

@@ -257,10 +257,14 @@ struct Wave2PhaseCDTests {
             directAi: paidDirect,
             cloudCache: MemCache()
         )
-        paidStore.setEnhancedCloudVoiceEnabled(true)
+        // On without anyone touching a setting, and a no is kept.
         #expect(paidStore.enhancedCloudVoiceEnabled == true)
+        paidStore.setEnhancedCloudVoiceEnabled(false)
+        #expect(await paidStore.synthesizeCloudSpeech(text: "Hello there") == nil)
+        paidStore.setEnhancedCloudVoiceEnabled(true)
+        #expect(await paidStore.synthesizeCloudSpeech(text: "Der Zug fährt um neun Uhr ab und du hast noch viel Zeit.") == nil)
         #expect(paidStore.canUseEnhancedCloudVoiceForActiveChat == true)
-        let bytes = await paidStore.synthesizeCloudSpeech(text: "Hello there")
+        let bytes = await paidStore.synthesizeCloudSpeech(text: "Hello there", language: "en-GB")
         #expect(bytes == Data([0x49, 0x44, 0x33]))
         #expect(paidDirect.ttsCalls == 1)
 
@@ -837,6 +841,7 @@ struct Wave2PhaseCDTests {
             "Teyrin/AutomationsView.swift",
             "Teyrin/TeyrinAppIntents.swift",
             "Teyrin/ConversationsView.swift",
+            "Teyrin/SettingsSections.swift",
             "Teyrin/SettingsView.swift",
             "Teyrin/ChatView.swift",
         ]

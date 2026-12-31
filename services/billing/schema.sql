@@ -271,3 +271,31 @@ CREATE TABLE IF NOT EXISTS media_rate_limits (
   requests INTEGER NOT NULL,
   PRIMARY KEY (subject_hash, hour_key)
 );
+-- Passkeys that sign in to a plan. sealed_key is the key to the person's synced
+-- chats, locked on their device with a secret only the passkey gives. Teyrin
+-- has no way to open it. owner is a one-way code made from that same key: it
+-- keeps people on one team plan apart.
+CREATE TABLE IF NOT EXISTS passkeys (
+  credential_id TEXT PRIMARY KEY,
+  subscription_id TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  sealed_key TEXT,
+  made_on TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS passkeys_owner
+  ON passkeys (subscription_id, owner);
+-- A sign-in under way. Each works once, for ten minutes.
+CREATE TABLE IF NOT EXISTS passkey_sign_ins (
+  id_hash TEXT PRIMARY KEY,
+  verifier_hash TEXT NOT NULL,
+  challenge TEXT NOT NULL,
+  subscription_id TEXT,
+  owner TEXT,
+  code_hash TEXT,
+  credential_id TEXT,
+  sealed_secret TEXT,
+  expires_at INTEGER NOT NULL
+);

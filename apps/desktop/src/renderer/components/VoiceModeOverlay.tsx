@@ -20,7 +20,7 @@ export type VoiceSttEngine =
   | "local-macos"
   | "local-windows"
   | "openai";
-export type VoiceTtsEngine = "openai" | "system";
+export type VoiceTtsEngine = "auto" | "openai" | "system";
 export type VoicePhase =
   "idle" | "listening" | "speaking" | "thinking" | "transcribing";
 
@@ -38,6 +38,7 @@ export interface VoiceStatusPayload {
   readonly config?: Partial<VoiceConfigState>;
   readonly geminiConfigured?: boolean;
   readonly localWindowsAvailable?: boolean;
+  readonly naturalVoiceIncluded?: boolean;
   readonly openaiConfigured?: boolean;
   readonly windowsVoices?: readonly string[];
 }
@@ -50,7 +51,7 @@ export interface VoiceTranscribePayload {
 
 export interface VoiceSynthesizePayload {
   readonly audioBase64?: string;
-  readonly engine: "openai" | "system";
+  readonly engine: "openai" | "system" | "teyrin";
   readonly mimeType?: string;
   readonly preferredVoice?: string;
   readonly speechRate?: number;
@@ -60,6 +61,7 @@ export interface VoiceSynthesizePayload {
 interface DesktopVoiceBridge {
   readonly getStatus?: () => Promise<VoiceStatusPayload>;
   readonly synthesizeSpeech?: (input: {
+    readonly conversationId?: string;
     readonly localOnly?: boolean;
     readonly sensitivity?: InputSensitivity;
     readonly text: string;
@@ -77,6 +79,8 @@ interface DesktopVoiceBridge {
 }
 
 export interface VoiceModeOverlayProps {
+  /** Absent in private chats, which only this computer's voice may read. */
+  readonly conversationId?: string | undefined;
   readonly isStreaming: boolean;
   readonly latestAssistantText: string;
   readonly localOnly: boolean;
@@ -93,7 +97,7 @@ const DEFAULT_VOICE_CONFIG: VoiceConfigState = {
   silenceTimeoutMs: 1600,
   speechRate: 1.05,
   sttEngine: "auto",
-  ttsEngine: "system",
+  ttsEngine: "auto",
   ttsVoice: "",
 };
 
@@ -186,6 +190,7 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 export function VoiceModeOverlay({
+  conversationId,
   isStreaming,
   latestAssistantText,
   localOnly,
@@ -199,11 +204,13 @@ export function VoiceModeOverlay({
   const [capabilities, setCapabilities] = useState<{
     readonly geminiConfigured: boolean;
     readonly localWindowsAvailable: boolean;
+    readonly naturalVoiceIncluded: boolean;
     readonly openaiConfigured: boolean;
     readonly windowsVoices: readonly string[];
   }>({
     geminiConfigured: false,
     localWindowsAvailable: true,
+    naturalVoiceIncluded: false,
     openaiConfigured: false,
     windowsVoices: [],
   });
@@ -221,6 +228,7 @@ export function VoiceModeOverlay({
   const phaseRef = useRef<VoicePhase>(phase);
   const configRef = useRef<VoiceConfigState>(config);
   const localOnlyRef = useRef(localOnly);
+  const conversationIdRef = useRef(conversationId);
   const sensitivityRef = useRef<InputSensitivity>(sensitivity);
   const awaitingReplyRef = useRef(false);
   const wasStreamingRef = useRef(isStreaming);
@@ -232,6 +240,7 @@ export function VoiceModeOverlay({
   phaseRef.current = phase;
   configRef.current = config;
   localOnlyRef.current = localOnly;
+  conversationIdRef.current = conversationId;
   sensitivityRef.current = sensitivity;
 
   const ensurePlayer = useCallback(() => {
@@ -414,6 +423,9 @@ export function VoiceModeOverlay({
         const bridge = getVoiceBridge();
         if (bridge?.synthesizeSpeech) {
           const synth = await bridge.synthesizeSpeech({
+            ...(conversationIdRef.current
+              ? { conversationId: conversationIdRef.current }
+              : {}),
             localOnly: localOnlyRef.current,
             sensitivity: sensitivityRef.current,
             text: trimmed,
@@ -421,11 +433,14 @@ export function VoiceModeOverlay({
           if (!openRef.current) return;
 
           setSpokenReply(synth.spokenText || stripBasicMarkdown(trimmed));
-          if (synth.engine === "openai" && synth.audioBase64) {
+          if (synth.engine !== "system" && synth.audioBase64) {
             await player.playAudioBase64(
               synth.audioBase64,
               synth.mimeType ?? "audio/mpeg",
-              { playbackRate: 1 },
+              {
+                playbackRate:
+                  synth.engine === "teyrin" ? (synth.speechRate ?? 1) : 1,
+              },
             );
           } else {
             await player.speakSystem(
@@ -504,6 +519,7 @@ export function VoiceModeOverlay({
           setCapabilities({
             geminiConfigured: Boolean(status.geminiConfigured),
             localWindowsAvailable: status.localWindowsAvailable !== false,
+            naturalVoiceIncluded: status.naturalVoiceIncluded === true,
             openaiConfigured: Boolean(status.openaiConfigured),
             windowsVoices: status.windowsVoices ?? [],
           });
@@ -621,6 +637,12 @@ export function VoiceModeOverlay({
 
   const forceLocalVoice = localOnly || sensitivity === "restricted";
 
+  const usesNaturalVoice =
+    config.ttsEngine === "auto" &&
+    capabilities.naturalVoiceIncluded &&
+    Boolean(conversationId) &&
+    !forceLocalVoice;
+
   const isOnDeviceVoice = useMemo(() => {
     if (forceLocalVoice) return true;
     const sttUsesCloud =
@@ -629,7 +651,8 @@ export function VoiceModeOverlay({
       (config.sttEngine === "auto" &&
         (capabilities.openaiConfigured || capabilities.geminiConfigured));
     const ttsUsesCloud =
-      config.ttsEngine === "openai" && capabilities.openaiConfigured;
+      (config.ttsEngine === "openai" && capabilities.openaiConfigured) ||
+      usesNaturalVoice;
     return !sttUsesCloud && !ttsUsesCloud;
   }, [
     capabilities.geminiConfigured,
@@ -637,6 +660,7 @@ export function VoiceModeOverlay({
     config.sttEngine,
     config.ttsEngine,
     forceLocalVoice,
+    usesNaturalVoice,
   ]);
 
   const availableSystemVoices = useMemo(() => {
@@ -704,11 +728,17 @@ export function VoiceModeOverlay({
             title={
               isOnDeviceVoice
                 ? `Audio stays strictly on ${THIS_COMPUTER} using ${OS_NAME} speech engines`
-                : "Uses your configured cloud speech API for transcription or playback"
+                : "Uses your Teyrin plan or a connected speech service, never in private chats"
             }
           >
             <Icon name={isOnDeviceVoice ? "shield" : "spark"} />
-            <span>{isOnDeviceVoice ? "On-device voice" : "Cloud voice"}</span>
+            <span>
+              {isOnDeviceVoice
+                ? "On-device voice"
+                : usesNaturalVoice
+                  ? "Natural voice"
+                  : "Cloud voice"}
+            </span>
           </span>
         </div>
 
@@ -919,7 +949,12 @@ export function VoiceModeOverlay({
                 }
                 value={forceLocalVoice ? "system" : config.ttsEngine}
               >
-                <option value="system">System ({OS_NAME} — instant)</option>
+                <option value="auto">
+                  {capabilities.naturalVoiceIncluded
+                    ? "Natural voice (in your plan)"
+                    : "Automatic"}
+                </option>
+                <option value="system">This computer ({OS_NAME})</option>
                 <option value="openai">
                   OpenAI Speech
                   {capabilities.openaiConfigured ? "" : " (needs key)"}
@@ -927,37 +962,39 @@ export function VoiceModeOverlay({
               </select>
             </label>
 
-            <label className="voice-settings__field">
-              <span>Voice</span>
-              {config.ttsEngine === "openai" && !forceLocalVoice ? (
-                <select
-                  onChange={(event) =>
-                    void updateVoiceConfig({ ttsVoice: event.target.value })
-                  }
-                  value={config.ttsVoice || "nova"}
-                >
-                  {OPENAI_VOICES.map((voiceName) => (
-                    <option key={voiceName} value={voiceName}>
-                      {voiceName.charAt(0).toUpperCase() + voiceName.slice(1)}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <select
-                  onChange={(event) =>
-                    void updateVoiceConfig({ ttsVoice: event.target.value })
-                  }
-                  value={config.ttsVoice}
-                >
-                  <option value="">Default {OS_NAME} voice</option>
-                  {availableSystemVoices.map((voiceName) => (
-                    <option key={voiceName} value={voiceName}>
-                      {voiceName}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </label>
+            {!usesNaturalVoice && (
+              <label className="voice-settings__field">
+                <span>Voice</span>
+                {config.ttsEngine === "openai" && !forceLocalVoice ? (
+                  <select
+                    onChange={(event) =>
+                      void updateVoiceConfig({ ttsVoice: event.target.value })
+                    }
+                    value={config.ttsVoice || "nova"}
+                  >
+                    {OPENAI_VOICES.map((voiceName) => (
+                      <option key={voiceName} value={voiceName}>
+                        {voiceName.charAt(0).toUpperCase() + voiceName.slice(1)}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    onChange={(event) =>
+                      void updateVoiceConfig({ ttsVoice: event.target.value })
+                    }
+                    value={config.ttsVoice}
+                  >
+                    <option value="">Default {OS_NAME} voice</option>
+                    {availableSystemVoices.map((voiceName) => (
+                      <option key={voiceName} value={voiceName}>
+                        {voiceName}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </label>
+            )}
 
             <label className="voice-settings__field">
               <span>Speech speed ({config.speechRate.toFixed(2)}x)</span>

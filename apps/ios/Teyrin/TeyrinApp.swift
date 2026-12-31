@@ -99,11 +99,21 @@ struct RootView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        @Bindable var store = store
         Group {
             if store.phase == .unpaired { PairingView() } else { HomeView() }
         }
-        .alert("Teyrin", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
+        .showsNotices(from: store, when: !store.isShowingSettings)
+    }
+}
+
+extension View {
+    /// Messages for the person. While Settings is open it shows them itself: the screen
+    /// behind can't, and trying closes Settings and loses the message.
+    func showsNotices(from store: AppStore, when isInFront: Bool) -> some View {
+        alert("Teyrin", isPresented: Binding(
+            get: { isInFront && store.notice != nil },
+            set: { if !$0, isInFront { store.notice = nil } }
+        )) {
             Button("OK") {}
         } message: {
             Text(store.notice ?? "")

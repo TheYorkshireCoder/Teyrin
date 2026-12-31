@@ -12,6 +12,10 @@ routes = [{ pattern = "billing.teyrin.app", custom_domain = true }]
 [ai]
 binding = "AI"
 
+# Every day: deletes passkeys whose plan ended 30 days ago.
+[triggers]
+crons = ["23 3 * * *"]
+
 # Requests to hosted models a minute, for each subscription or free-pass IP.
 [[ratelimits]]
 name = "MODEL_REQUESTS"

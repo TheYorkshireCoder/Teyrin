@@ -2661,6 +2661,11 @@ export function ChatView({
         }
       />
       <VoiceModeOverlay
+        conversationId={
+          privacyMode === "incognito"
+            ? undefined
+            : (conversationId ?? undefined)
+        }
         isStreaming={isStreaming}
         latestAssistantText={latestAssistantText}
         localOnly={voiceLocalOnly}

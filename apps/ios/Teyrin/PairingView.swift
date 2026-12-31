@@ -5,14 +5,8 @@ import VisionKit
 
 struct PairingView: View {
     @Environment(AppStore.self) private var store
-    @AppStorage("agreedToSharing") private var hasAgreed = false
-    @State private var step: Step?
-    @State private var next: Step?
-
-    private enum Step: String, Identifiable {
-        case consent, scan, paste, cloudSetup
-        var id: String { rawValue }
-    }
+    @State private var pairing: PairingWay?
+    @State private var isSettingUpCloud = false
 
     var body: some View {
         ScrollView {
@@ -29,12 +23,13 @@ struct PairingView: View {
                         if store.isPairing { ProgressView() } else { Label("Start chatting free", systemImage: "sparkles") }
                     }
                     .buttonStyle(PrimaryButton())
-                    Button { start(.scan) } label: {
+                    PasskeyButton(purpose: .signIn).buttonStyle(QuietButton())
+                    Button { pairing = .scan } label: {
                         Label("Pair with computer (QR code)", systemImage: "qrcode.viewfinder")
                     }
                     .buttonStyle(QuietButton())
-                    Button("Use my Teyrin plan or API key") { step = .cloudSetup }.buttonStyle(QuietButton())
-                    Button("Pair without the camera") { start(.paste) }.buttonStyle(LinkButton())
+                    Button("Use a plan code or API key") { isSettingUpCloud = true }.buttonStyle(QuietButton())
+                    Button("Pair without the camera") { pairing = .paste }.buttonStyle(LinkButton())
                     Button("Try demo mode") { store.startDemo() }.buttonStyle(LinkButton())
                 }
                 .disabled(store.isPairing)
@@ -55,23 +50,8 @@ struct PairingView: View {
         }
         .foregroundStyle(Color.ink)
         .background(Color.canvas)
-        .sheet(item: $step, onDismiss: {
-            // One sheet can't open while another is closing. Nothing follows
-            // if they didn't agree.
-            step = hasAgreed ? next : nil
-            next = nil
-        }) { step in
-            switch step {
-            case .consent:
-                ConsentView {
-                    hasAgreed = true
-                    self.step = nil
-                }
-            case .scan: ScanView(paste: { move(to: .paste) }, found: pair)
-            case .paste: PasteView(found: pair)
-            case .cloudSetup: StandaloneCloudSetupSheet()
-            }
-        }
+        .pairsComputer($pairing)
+        .sheet(isPresented: $isSettingUpCloud) { StandaloneCloudSetupSheet() }
     }
 
     private func instruction(_ number: Int, _ text: String) -> some View {
@@ -81,9 +61,54 @@ struct PairingView: View {
         }
         .accessibilityElement(children: .combine)
     }
+}
 
-    private func start(_ wanted: Step) {
-        let step = wanted == .scan && !DataScannerViewController.isSupported ? .paste : wanted
+/// The two ways to give this phone a computer's pairing link.
+enum PairingWay { case paste, scan }
+
+extension View {
+    /// Pairs a computer when `way` is set: asks about sharing once, then takes the code.
+    func pairsComputer(_ way: Binding<PairingWay?>) -> some View { modifier(ComputerPairing(way: way)) }
+}
+
+private struct ComputerPairing: ViewModifier {
+    @Environment(AppStore.self) private var store
+    @AppStorage("agreedToSharing") private var hasAgreed = false
+    @Binding var way: PairingWay?
+    @State private var step: Step?
+    @State private var next: Step?
+
+    private enum Step: String, Identifiable {
+        case consent, scan, paste
+        var id: String { rawValue }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: way) { _, wanted in
+                guard let wanted else { return }
+                way = nil
+                start(wanted == .scan && DataScannerViewController.isSupported ? .scan : .paste)
+            }
+            .sheet(item: $step, onDismiss: {
+                // One sheet can't open while another is closing. Nothing follows
+                // if they didn't agree.
+                step = hasAgreed ? next : nil
+                next = nil
+            }) { step in
+                switch step {
+                case .consent:
+                    ConsentView {
+                        hasAgreed = true
+                        self.step = nil
+                    }
+                case .scan: ScanView(paste: { move(to: .paste) }, found: pair)
+                case .paste: PasteView(found: pair)
+                }
+            }
+    }
+
+    private func start(_ step: Step) {
         if hasAgreed {
             self.step = step
         } else {

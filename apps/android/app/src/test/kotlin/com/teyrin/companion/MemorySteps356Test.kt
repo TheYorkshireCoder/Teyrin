@@ -675,6 +675,22 @@ class MemorySteps356Test {
     private fun operations(vararg ops: String) = """{"operations":[${ops.joinToString(",")}]}"""
 
     @Test
+    fun `a home office is not immigration, and one sensitive sentence does not hold back the rest`() {
+        val cases = json.parseToJsonElement(loadFixtureFile().readText()).jsonObject["everydayWordingCases"]!!.jsonArray
+        assertTrue(cases.isNotEmpty())
+        for (elem in cases) {
+            val obj = elem.jsonObject
+            val text = obj["text"]!!.jsonPrimitive.content
+            val said = obj["userPrompt"]!!.jsonPrimitive.content
+            assertEquals(
+                text,
+                obj["expectedPolicy"]!!.jsonPrimitive.content,
+                MemoryExtractionPolicy.classifyMemorySavePolicy(text, said, aiSensitive = false).policy.name.lowercase(),
+            )
+        }
+    }
+
+    @Test
     fun `facts are compared by meaning, as on the Mac`() {
         val root = json.parseToJsonElement(loadFixtureFile().readText()).jsonObject
         for (elem in root["comparisonCases"]!!.jsonArray) {

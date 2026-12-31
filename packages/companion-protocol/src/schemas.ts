@@ -511,6 +511,8 @@ export interface CompanionConversationDetailV1 {
   readonly codeWorkspaceId?: string | null;
   readonly activeRunId?: string;
   readonly messages: readonly CompanionChatMessageDtoV1[];
+  /** The newest answer may be read by the plan's natural voice. Absent means no. */
+  readonly naturalVoiceAllowed?: boolean;
 }
 
 export interface CompanionProjectSummaryV1 {

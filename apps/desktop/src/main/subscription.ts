@@ -7,6 +7,7 @@ import type * as LicensingModule from "@teyrin/licensing" with {
   "resolution-mode": "import",
 };
 
+import type { PasskeyActionV1 } from "./passkey-sign-in.js";
 import { writePrivateFile } from "./private-files.js";
 
 /**
@@ -931,6 +932,31 @@ export class SubscriptionRuntime implements PlanModelAccessV1 {
         throw new Error("Enter the activation code.");
       }
       return this.#activate(await this.#load(), { code: code.trim() });
+    });
+  }
+
+  /** Signing in with a passkey, and the passkeys on this plan. */
+  askPasskeys(
+    action: PasskeyActionV1,
+    body: Record<string, unknown>,
+    withLicence: boolean,
+  ): Promise<Record<string, unknown>> {
+    return this.#inTurn(async () => {
+      const licence = withLicence
+        ? { licence: this.#requireToken(await this.#load()) }
+        : {};
+      try {
+        return await this.#ask(`passkeys/${action}`, { ...body, ...licence });
+      } catch (error) {
+        // A service from before passkeys knows none of these addresses.
+        if (error instanceof BillingAnswerError && error.code === "not_found") {
+          throw new Error(
+            "Signing in with a passkey isn't ready yet. Try again later, or use a code from your other device.",
+            { cause: error },
+          );
+        }
+        throw error;
+      }
     });
   }
 

@@ -1011,5 +1011,177 @@
       "right": "You have a dog.",
       "expected": "broader"
     }
+  ],
+  "everydayWordingCases": [
+    {
+      "text": "You plan to build a garden outbuilding to use as a chill-out area, home office and gym.",
+      "userPrompt": "You plan to build a garden outbuilding to use as a chill-out area, home office and gym.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You do all the labour on your extension yourself.",
+      "userPrompt": "You do all the labour on your extension yourself.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "Your garage is poorly insulated.",
+      "userPrompt": "Your garage is poorly insulated.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You love Doctor Who.",
+      "userPrompt": "You love Doctor Who.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You use a specialist joiner for windows.",
+      "userPrompt": "You use a specialist joiner for windows.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You have breakdown cover with the AA.",
+      "userPrompt": "You have breakdown cover with the AA.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You play right wing for your Sunday team.",
+      "userPrompt": "You play right wing for your Sunday team.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You run marketing campaigns for small shops.",
+      "userPrompt": "You run marketing campaigns for small shops.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You want a roller blind in the office.",
+      "userPrompt": "You want a roller blind in the office.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You volunteer on a heritage railway.",
+      "userPrompt": "You volunteer on a heritage railway.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You want heat-sensitive labels for the workshop.",
+      "userPrompt": "You want heat-sensitive labels for the workshop.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You set aside Fridays for technical debt.",
+      "userPrompt": "You set aside Fridays for technical debt.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You want every library to be framework-agnostic.",
+      "userPrompt": "You want every library to be framework-agnostic.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You keep telemetry disabled in every app.",
+      "userPrompt": "You keep telemetry disabled in every app.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You plan to build a garden outbuilding to use as a chill-out area, home office and gym.",
+      "userPrompt": "Do you reckon it's possible to build a garden outbuilding? I want a chill out area, home office and gym. I can get a lot of the materials free from work. The gym needs to fit kettlebells and dumbbells.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You can get a lot of the building materials free from work.",
+      "userPrompt": "Do you reckon it's possible to build a garden outbuilding? I want a chill out area, home office and gym. I can get a lot of the materials free from work. The gym needs to fit kettlebells and dumbbells.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You want your gym space to fit kettlebells and dumbbells.",
+      "userPrompt": "Do you reckon it's possible to build a garden outbuilding? I want a chill out area, home office and gym. I can get a lot of the materials free from work. The gym needs to fit kettlebells and dumbbells.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "You are building a pergola from reclaimed oak.",
+      "userPrompt": "My brother has epilepsy and lives with us. We are building a pergola from reclaimed oak. I owe £4,000 on the car.",
+      "expectedPolicy": "auto_save"
+    },
+    {
+      "text": "Your brother lives with you.",
+      "userPrompt": "My brother has epilepsy and lives with us. We are building a pergola from reclaimed oak. I owe £4,000 on the car.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "You are paying off the car.",
+      "userPrompt": "My brother has epilepsy and lives with us. We are building a pergola from reclaimed oak. I owe £4,000 on the car.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "The Home Office refused your application.",
+      "userPrompt": "The Home Office refused your application.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "You had a letter from the home office.",
+      "userPrompt": "You had a letter from the home office.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "The home office rejected your appeal.",
+      "userPrompt": "The home office rejected your appeal.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "You vote Labour.",
+      "userPrompt": "You vote Labour.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "Your mum is poorly.",
+      "userPrompt": "Your mum is poorly.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "You are seeing a specialist on Monday.",
+      "userPrompt": "You are seeing a specialist on Monday.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "You had a breakdown last year.",
+      "userPrompt": "You had a breakdown last year.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "You are left-wing.",
+      "userPrompt": "You are left-wing.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "Your son is blind.",
+      "userPrompt": "Your son is blind.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "Your brother is disabled.",
+      "userPrompt": "Your brother is disabled.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "You had a stroke in May.",
+      "userPrompt": "You had a stroke in May.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "You are separated from your husband.",
+      "userPrompt": "You are separated from your husband.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "You are agnostic.",
+      "userPrompt": "You are agnostic.",
+      "expectedPolicy": "ask_first"
+    },
+    {
+      "text": "You are of Irish descent.",
+      "userPrompt": "You are of Irish descent.",
+      "expectedPolicy": "ask_first"
+    }
   ]
 }

@@ -1,0 +1,13 @@
+{
+  "about": "Made-up values. Every Teyrin app must get the same results from them.",
+  "appPrivateKey": "b6aIvwILFVDza55TY94-zV9nD4NtXobXLvYkPkLP9ok",
+  "appPublicKey": "BFeqzIUcul020vMLDX3CJSPcBsyVn6EpdGZL8a7xR8bKgYIJGWMRPE89kPg0o-F8C3FYa0RtqEYSWakQ8_EkSa0",
+  "credentialId": "KdR438gggSwfAJGCF7zRRshsU7U",
+  "lockedKey": "9CEcdIa7ZYIxYtEDBClkVSrG-a2cODZsujjk1Upncsqm6te2T9JXQDyaahN4RAyQWBGR4QVEuiVwSLbpK3l5c-SrMz5KvRR8LiwLaAI4XCRMhoBP4ba-BckaW5N5uOAnqKTrRtWL0eoGLrEWtVy4ZSytoJc",
+  "nonce": "9CEcdIa7ZYIxYtED",
+  "ownerProof": "OsvZlaWl7v5oQD7BCO1Hw1K307mcKhGQCfPkuzJSsng",
+  "recoveryKey": "TEYRIN-SYNC-51E9E0A4-3115002F-9ACAF436-21D15744-95B610EC-3C2E1275-709A81D1-FDBEDD76-C316",
+  "sealedSecret": "BHsNVDewJdXFwO22rBQ4A8j57dX-nL6xbp8YQDswq1ntoxgSXrE-fJWlbQu09rCF6dAIDMfTlFZm0-_vJXXxn12bLJKPtcMPjwKvQfjnTw0v8EqokYK0_j52aNb7ZnICvsj4OcsIyy-IUlVBnvpGtIEYAult173mlcOd6xU",
+  "secret": "2GXQ1y19A0Mr-TQ6LVjMm63JwKlI_FMJEjXQd3fFrKM",
+  "signInId": "IDh1isBalnwYoFiQLrF8rKsz1G4qdYVTXelD6XY4Gpw"
+}

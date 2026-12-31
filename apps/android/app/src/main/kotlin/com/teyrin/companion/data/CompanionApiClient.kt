@@ -874,3 +874,10 @@ class OkHttpCompanionApi(
                 .build()
     }
 }
+
+/**
+ * A document's title as a file name, in whatever language it was written.
+ * Short enough that letters taking several bytes still fit Android's limit.
+ */
+internal fun phoneFileName(title: String): String =
+    title.replace(Regex("[^\\p{L}\\p{M}\\p{N}._-]+"), "_").trim('_', '.').take(60).ifBlank { "teyrin_file" }

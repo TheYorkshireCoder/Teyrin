@@ -136,7 +136,7 @@ export interface DocumentStoreV1 {
       readonly sourceHashes?: readonly string[];
     },
   ): Promise<DesktopArtifactViewV1>;
-  /** A stored PDF, for filling in as a form. */
+  /** A stored PDF, for reading back or filling in as a form. */
   pdfArtifact?(artifactId: string):
     | {
         readonly bytes: Uint8Array;
@@ -1712,7 +1712,9 @@ export class DocumentAuthoring {
       const sliced = body.slice(Math.max(0, (fromPart - 1) * 12_000));
       return `${structured.title} (${structured.format.toUpperCase()}, ${read.summary})\n\n${sliced.slice(0, 12_000)}`;
     }
-    const artifact = this.documents.officeArtifact(artifactId);
+    const office = this.documents.officeArtifact(artifactId);
+    const pdf = office ? undefined : this.documents.pdfArtifact?.(artifactId);
+    const artifact = office ?? (pdf && { ...pdf, format: "pdf" as const });
     if (!artifact) return undefined;
     const extraction = await import("@teyrin/file-extraction");
     const read = await extraction.extractFile(

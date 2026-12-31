@@ -33,6 +33,7 @@ import {
   resolveApprovalRuleKey,
   type ToolApprovalDecisionV1,
 } from "./tool-approval.js";
+import { replyMayUseNaturalVoiceV1 } from "./spoken-reply-privacy.js";
 import type { DesktopVoiceRuntime } from "./voice-runtime.js";
 import type { WebResearchQueryConfirmationV1 } from "./web-research-session.js";
 import type {
@@ -983,7 +984,7 @@ export function registerPrivateVaultIpc(ctx: MainIpcContext): void {
 }
 
 export function registerVoiceIpc(ctx: MainIpcContext): void {
-  const { requireVoiceRuntime, secureHandle } = ctx;
+  const { requireFounderRuntime, requireVoiceRuntime, secureHandle } = ctx;
   secureHandle("teyrin:voice:status", "chat.stream", async () => {
     const status = await requireVoiceRuntime().getStatus();
     return {
@@ -1005,10 +1006,25 @@ export function registerVoiceIpc(ctx: MainIpcContext): void {
       request as Parameters<DesktopVoiceRuntime["transcribeAudio"]>[0],
     ),
   );
-  secureHandle("teyrin:voice:synthesize", "chat.stream", (request: unknown) =>
-    requireVoiceRuntime().synthesizeSpeech(
-      request as Parameters<DesktopVoiceRuntime["synthesizeSpeech"]>[0],
-    ),
+  secureHandle(
+    "teyrin:voice:synthesize",
+    "chat.stream",
+    async (request: unknown, conversationId?: unknown) => {
+      let naturalVoiceAllowed = false;
+      if (typeof conversationId === "string" && conversationId.length > 0) {
+        try {
+          naturalVoiceAllowed = replyMayUseNaturalVoiceV1(
+            await requireFounderRuntime().getConversation(conversationId),
+          );
+        } catch {
+          // A chat that can't be checked is read by the computer's own voice.
+        }
+      }
+      return requireVoiceRuntime().synthesizeSpeech(
+        request as Parameters<DesktopVoiceRuntime["synthesizeSpeech"]>[0],
+        naturalVoiceAllowed,
+      );
+    },
   );
 }
 

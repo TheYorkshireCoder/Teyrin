@@ -261,6 +261,8 @@ public struct ConversationDetail: Codable, Sendable {
     public var title: String
     public var activeRunId: String?
     @Lenient public var messages: [ChatMessage]
+    /// The newest answer may be read by the plan's natural voice. Missing means no.
+    public var naturalVoiceAllowed: Bool?
 }
 
 public struct Project: Codable, Equatable, Identifiable, Sendable {

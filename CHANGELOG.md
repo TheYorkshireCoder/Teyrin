@@ -4,6 +4,26 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.34 (31 December 2026)
+
+### Added
+
+- **Sign in with a passkey (`services/billing`, `site/sign-in`, `packages/cloud-sync`, `apps/desktop`, `apps/android`, `apps/ios`):** people with a plan can add a passkey once, then bring their plan and synced chats to another computer or phone with a fingerprint, face or PIN. It is optional, and one computer still needs no sign-in.
+- **Pair a computer later on iPhone (`apps/ios`):** Settings can now pair a computer without clearing the app first.
+
+### Changed
+
+- **Natural voice is on by default (`apps/desktop`, `apps/android`, `apps/ios`):** Plus and Pro subscribers hear it without turning anything on. Private, Incognito, Google and on-device chats, and languages other than English, use the device's own voice. Voice mode on a computer now answers out loud from the start.
+- **Simpler phone Settings (`apps/android`, `apps/ios`):** plan, sync, memory and voice are grouped in plain words, and codes and keys are folded away.
+- **Linux is a public beta**, no longer labelled a preview. It has had the same features as the Mac version since 0.10.5.
+- The website, `llms.txt` and store listings describe what Teyrin does today.
+
+### Fixed
+
+- Memory saves ordinary facts without marking everyday phrases such as "home office" sensitive, files with any name open on the phone, and Teyrin can read back its own PDFs.
+- Messages on iPhone, such as a pairing link that isn't valid, now appear while Settings is open. Before, Settings closed and the message was lost.
+- Android voice chat could repeat an earlier reply.
+
 ## 0.10.33 (31 December 2026)
 
 ### Added
@@ -818,7 +838,8 @@ client"`) while recognising non-English discounts (`"Rabatt"`, `"Special offer,
 
 - Stripe billing groundwork for optional Plus, Pro and Extra AI Credit plans
   (still switched off in normal builds until commercial supplier sign-off and
-  live payment activation are complete).
+  live payment activation are complete). (The plans have been on sale since
+  later in December 2026.)
 - Honest model availability checks and free-model overflow isolation so future
   free starter usage never crowds out paying subscribers.
 
@@ -850,7 +871,8 @@ client"`) while recognising non-English discounts (`"Rabatt"`, `"Special offer,
   Code, Codex or Gemini CLI as the coding engine, control of other applications
   and on-device speech recognition are not on Linux yet. (All of these came to
   Linux in 0.10.5.)
-- Groundwork for paid plans, switched off in normal builds.
+- Groundwork for paid plans, switched off in normal builds. (The plans have been
+  on sale since later in December 2026.)
 - The Mac disk image is signed and notarised as well as the app inside it, and
   the app includes the Electron and Chromium licence notices.
 

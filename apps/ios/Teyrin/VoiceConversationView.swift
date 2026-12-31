@@ -99,7 +99,7 @@ struct VoiceConversationView: View {
             return "Incognito · On-device Apple voice only"
         }
         let speechPart = controller.isUsingOnDeviceRecognition ? "On-device transcription" : "Apple speech"
-        let ttsPart = controller.isUsingEnhancedCloudVoice ? "Enhanced cloud voice" : "British English voice"
+        let ttsPart = controller.isUsingEnhancedCloudVoice ? "Natural voice" : "iPhone voice"
         return "\(speechPart) · \(ttsPart)"
     }
 

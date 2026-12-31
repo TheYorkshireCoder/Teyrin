@@ -253,6 +253,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissRouteSwitchPrompt() = repository.dismissRouteSwitchPrompt()
     fun startFreeStarter() = repository.startFreeStarter()
     fun activateCloudPlan(code: String) = repository.activateCloudPlan(code)
+    fun signInWithPasskey() = repository.signInWithPasskey()
+    fun addPasskey() = repository.addPasskey()
+    fun passkeyPageOpened(opened: Boolean) = repository.passkeyPageOpened(opened)
+    fun finishPasskey(code: String, state: String) = repository.finishPasskey(code, state)
+    fun refreshPasskeys() = repository.refreshPasskeys()
+    fun removePasskey(id: String) = repository.removePasskey(id)
     fun saveDirectProviderKey(providerId: String, apiKey: String) =
         repository.saveDirectProviderKey(providerId, apiKey)
     fun removeDirectProviderKey(providerId: String, removeFromAllSyncedDevices: Boolean = false) =

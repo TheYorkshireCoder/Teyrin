@@ -1,16 +1,16 @@
 import AVFoundation
 import Foundation
+import NaturalLanguage
 import Observation
 import Speech
 import TeyrinCore
 
 /// Hands-free Voice Conversation controller for iOS.
-/// - Primary zero-COGS path: Apple `SFSpeechRecognizer` (preferring
+/// - Always free: Apple `SFSpeechRecognizer` (preferring
 ///   `requiresOnDeviceRecognition` whenever supported on device) + `AVAudioEngine`
-///   + `AVSpeechSynthesizer` (British English `en-GB` voice preference).
-/// - Optional paid-plan neural voice upgrade: `POST /v1/audio/speech` played via
-///   `AVAudioPlayer` when enabled in Settings (disabled on Free and in Incognito),
-///   falling back seamlessly to `AVSpeechSynthesizer` on any error or 403!
+///   + `AVSpeechSynthesizer`, in the language the iPhone is set to.
+/// - With a paid plan: the natural voice (`POST /v1/audio/speech`), unless it is switched
+///   off or the chat is private. Any failure falls back to `AVSpeechSynthesizer`.
 @MainActor
 @Observable
 final class MobileVoiceController: NSObject {
@@ -23,7 +23,9 @@ final class MobileVoiceController: NSObject {
     private(set) var isUsingEnhancedCloudVoice = false
 
     private weak var store: AppStore?
-    private let recognizer: SFSpeechRecognizer? = SFSpeechRecognizer(locale: Locale(identifier: "en-GB")) ?? SFSpeechRecognizer()
+    private let recognizer: SFSpeechRecognizer? = SFSpeechRecognizer(
+        locale: Locale(identifier: Locale.preferredLanguages.first ?? "en-GB")
+    ) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-GB")) ?? SFSpeechRecognizer()
     private let audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -296,9 +298,8 @@ final class MobileVoiceController: NSObject {
             // Continue with default session configuration.
         }
 
-        // Optional paid-plan neural voice upgrade (off on Free, disabled in Incognito)
         if store.canUseEnhancedCloudVoiceForActiveChat,
-           let audioData = await store.synthesizeCloudSpeech(text: spokenText, voice: "bf_emma")
+           let audioData = await store.synthesizeCloudSpeech(text: spokenText)
         {
             guard isActiveSession, phase == .speaking else { return }
             do {
@@ -315,21 +316,29 @@ final class MobileVoiceController: NSObject {
         }
 
         guard isActiveSession, phase == .speaking else { return }
+        isUsingEnhancedCloudVoice = false
         speakWithSystemSynthesizer(spokenText)
     }
 
     private func speakWithSystemSynthesizer(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = preferredBritishVoice()
+        utterance.voice = systemVoice(for: text)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         synthesizer.speak(utterance)
     }
 
-    private func preferredBritishVoice() -> AVSpeechSynthesisVoice? {
-        let gbVoices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.lowercased().hasPrefix("en-gb") }
-        if let premium = gbVoices.first(where: { $0.quality == .premium }) { return premium }
-        if let enhanced = gbVoices.first(where: { $0.quality == .enhanced }) { return enhanced }
-        return AVSpeechSynthesisVoice(language: "en-GB") ?? gbVoices.first
+    /// The best installed voice for the language the reply is written in, in the
+    /// person's own accent when the iPhone is set to that language.
+    private func systemVoice(for text: String) -> AVSpeechSynthesisVoice? {
+        let device = Locale.preferredLanguages.first ?? "en-GB"
+        let deviceCode = String(device.prefix(while: { $0 != "-" })).lowercased()
+        let spoken = NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue ?? deviceCode
+        let spokenCode = String(spoken.prefix(while: { $0 != "-" })).lowercased()
+        let wanted = spokenCode == deviceCode ? device : (spokenCode == "en" ? "en-GB" : spoken)
+        let best = AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.lowercased() == wanted.lowercased() }
+            .max { $0.quality.rawValue < $1.quality.rawValue }
+        return (best?.quality == .default ? nil : best) ?? AVSpeechSynthesisVoice(language: wanted) ?? best
     }
 
     private func stopListeningEngine() {

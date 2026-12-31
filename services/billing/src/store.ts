@@ -158,7 +158,7 @@ const ensuredTablesByDb = new WeakMap<
   Map<string, Promise<void>>
 >();
 
-async function ensureTable(
+export async function ensureTable(
   db: SqlDatabase,
   tableName: string,
   createSql: string,
@@ -1064,6 +1064,20 @@ export class BillingStore {
       )
       .bind(input.codeHash, input.subscriptionId, input.expiresAt)
       .run();
+  }
+
+  /** Someone who stopped and subscribed again has a new subscription. */
+  async othersOfCustomer(
+    row: SubscriptionRow,
+  ): Promise<readonly SubscriptionRow[]> {
+    if (!row.customer_id) return [];
+    const { results } = await this.#db
+      .prepare(
+        `SELECT ${COLUMNS} FROM subscriptions WHERE customer_id = ? AND id <> ? ORDER BY paid_through DESC LIMIT 10`,
+      )
+      .bind(row.customer_id, row.id)
+      .all<SubscriptionRow>();
+    return results;
   }
 
   /** A code works once. */

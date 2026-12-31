@@ -48,6 +48,7 @@ test("private run cancellation is restricted to its originating phone", () => {
   assert.equal(companionMayCancelRun(false, undefined, "device_a"), true);
 });
 import {
+  attachmentHeader,
   CompanionServerV1,
   toCompanionApprovalView,
 } from "../src/main/companion-server.js";
@@ -455,10 +456,10 @@ test("CompanionServerV1 binds loopback, pairs, streams WS events, resolves appro
         };
       },
       downloadArtifact: async (artifactId, versionId) =>
-        artifactId === "art_1" && versionId === "ver_1"
+        artifactId === "art_1"
           ? {
               bytes: Buffer.from("PK_MOCK_DOCX", "utf8"),
-              fileName: "Briefing.docx",
+              fileName: versionId === "ver_1" ? "Briefing.docx" : versionId,
               mimeType:
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             }
@@ -595,6 +596,27 @@ test("CompanionServerV1 binds loopback, pairs, streams WS events, resolves appro
       createHash("sha256").update("PK_MOCK_DOCX").digest("hex"),
     );
     assert.equal(await dlRes.text(), "PK_MOCK_DOCX");
+
+    for (const name of [
+      "Garden Room Build Guide — 8 × 10 ft.pdf",
+      "Sam’s “plan” 🏡.pdf",
+      "دليل البناء.pdf",
+      "建築ガイド.pdf",
+    ]) {
+      const named = await fetch(
+        `${baseUrl}/api/v1/artifacts/art_1/${encodeURIComponent(name)}/download`,
+        { headers },
+      );
+      assert.equal(named.status, 200, name);
+      assert.equal(await named.text(), "PK_MOCK_DOCX");
+      const sent = named.headers.get("content-disposition") ?? "";
+      assert.equal(decodeURIComponent(sent.split("UTF-8''")[1] ?? ""), name);
+    }
+    // Half an emoji, a line break and quotes can't break the header either.
+    assert.equal(
+      attachmentHeader('a\ud83c"\r\n(1).pdf'),
+      "attachment; filename=\"a____(1).pdf\"; filename*=UTF-8''a____%281%29.pdf",
+    );
 
     await fetch(`${baseUrl}/api/v1/projects/proj_1/select`, {
       method: "POST",

@@ -100,10 +100,10 @@
               },
               {
                 "@type": "Question",
-                "name": "Does Teyrin store my API keys or conversations on Teyrin’s servers?",
+                "name": "Does Teyrin keep my API keys or conversations on its servers?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. API keys and sign-in tokens stay encrypted in your operating system’s credential store, and conversations, memory and settings are encrypted locally with AES-256. Confidential previews stay in temporary memory rather than plain text on disk, and there is no analytics or advertising."
+                  "text": "They live on your computer. API keys and sign-in tokens are encrypted by your operating system, and conversations, memory and settings are encrypted with AES-256. If you choose a plan with syncing, Teyrin stores your chats, projects, memories and AI model keys locked with a key only your devices hold, so we can’t read them. For apps you connect, such as GitHub or Notion, Teyrin Cloud keeps an encrypted copy of the sign-in and uses it for you while your computer is off. Our service has to be able to open those sign-ins, and any cloud briefings you schedule, to do that work. You can turn any of this off, and there is no analytics or advertising."
                 }
               }
             ]
@@ -151,6 +151,7 @@
             <summary aria-label="Open navigation menu">Menu</summary>
             <nav class="mobile-nav-panel" aria-label="Mobile navigation">
               <a href="/features">Features</a>
+              <a href="/connections">Connections</a>
               <a href="/developers">Developers</a>
               <a href="/industries">Industries</a>
               <a href="/open-source">Open Source</a>
@@ -266,7 +267,7 @@
           <p>
             Every reply includes a plain-English disclosure showing which model
             ran, why Auto picked it, how long it took and known spend in GBP or
-            USD. When Teyrin’s optional hosted plans roll out, requests use
+            USD. With an included model from a Teyrin plan, requests use
             zero-data-retention routes so prompts are not stored or used for
             training.
           </p>
@@ -315,16 +316,22 @@
             <details>
               <summary>
                 <span
-                  >Does Teyrin store my API keys or conversations on Teyrin’s
+                  >Does Teyrin keep my API keys or conversations on its
                   servers?</span
                 ><span class="faq-plus" aria-hidden="true"></span>
               </summary>
               <p>
-                No. API keys and sign-in tokens stay encrypted in your operating
-                system’s credential store, and conversations, memory and
-                settings are encrypted locally with AES-256. Confidential
-                previews stay in temporary memory rather than plain text on
-                disk, and there is no analytics or advertising.
+                They live on your computer. API keys and sign-in tokens are
+                encrypted by your operating system, and conversations, memory
+                and settings are encrypted with AES-256. If you choose a plan
+                with syncing, Teyrin stores your chats, projects, memories and
+                AI model keys locked with a key only your devices hold, so we
+                can’t read them. For apps you connect, such as GitHub or Notion,
+                Teyrin Cloud keeps an encrypted copy of the sign-in and uses it
+                for you while your computer is off. Our service has to be able
+                to open those sign-ins, and any cloud briefings you schedule, to
+                do that work. You can turn any of this off, and there is no
+                analytics or advertising.
               </p>
             </details>
           </div>

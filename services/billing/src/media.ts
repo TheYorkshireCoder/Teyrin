@@ -364,7 +364,7 @@ export function parseSpeechRequest(
       throw new MediaRefusal(
         400,
         "invalid_voice",
-        "The requested neural voice is not supported.",
+        "The requested natural voice is not supported.",
       );
     }
     voice = raw["voice"].trim();
@@ -781,12 +781,12 @@ export async function executeSpeechSynthesis(
     });
   } catch (error) {
     if (isAmbiguousMediaTimeoutError(error)) {
-      throw upstreamTimeoutRefusal("Neural voice synthesis");
+      throw upstreamTimeoutRefusal("Natural voice");
     }
     throw new MediaRefusal(
       502,
       "speech_synthesis_failed",
-      "Neural voice synthesis is temporarily unavailable. Try again in a moment.",
+      "Natural voice is temporarily unavailable. Try again in a moment.",
     );
   }
 
@@ -795,18 +795,18 @@ export async function executeSpeechSynthesis(
     throw new MediaRefusal(
       502,
       "speech_synthesis_failed",
-      "Neural voice synthesis is temporarily unavailable. Try again in a moment.",
+      "Natural voice is temporarily unavailable. Try again in a moment.",
     );
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     if (response.status === 408 || response.status === 504) {
-      throw upstreamTimeoutRefusal("Neural voice synthesis");
+      throw upstreamTimeoutRefusal("Natural voice");
     }
     throw new MediaRefusal(
       502,
       "speech_synthesis_failed",
-      "Neural voice synthesis is temporarily unavailable. Try again in a moment.",
+      "Natural voice is temporarily unavailable. Try again in a moment.",
     );
   }
 
@@ -816,19 +816,19 @@ export async function executeSpeechSynthesis(
   } catch (error) {
     if (error instanceof MediaRefusal) throw error;
     if (isAmbiguousMediaTimeoutError(error)) {
-      throw upstreamTimeoutRefusal("Neural voice synthesis");
+      throw upstreamTimeoutRefusal("Natural voice");
     }
     throw new MediaRefusal(
       502,
       "speech_synthesis_failed",
-      "Neural voice synthesis is temporarily unavailable. Try again in a moment.",
+      "Natural voice is temporarily unavailable. Try again in a moment.",
     );
   }
   if (bytes.byteLength === 0) {
     throw new MediaRefusal(
       502,
       "speech_synthesis_failed",
-      "Neural voice synthesis returned empty audio. Try again in a moment.",
+      "Natural voice returned empty audio. Try again in a moment.",
     );
   }
   return bytes;

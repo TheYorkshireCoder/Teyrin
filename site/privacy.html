@@ -116,6 +116,7 @@
             <summary aria-label="Open navigation menu">Menu</summary>
             <nav class="mobile-nav-panel" aria-label="Mobile navigation">
               <a href="/features">Features</a>
+              <a href="/connections">Connections</a>
               <a href="/developers">Developers</a>
               <a href="/industries">Industries</a>
               <a href="/open-source">Open Source</a>
@@ -153,9 +154,11 @@
             model API keys are stored on our sync service, end-to-end encrypted
             with a recovery key we never see. If you have connected apps such as
             GitHub or Notion, our service also keeps an encrypted copy of those
-            sign-ins, which it can use for you while your computer is off. You
-            can turn any of this off in Settings. The desktop and phone apps
-            have no analytics, no advertising and no automatic crash reports.
+            sign-ins, which it can use for you while your computer is off. If
+            you add a passkey to sign in on other devices, we keep what is
+            needed to recognise it, and it can't open anything for us. You can
+            turn any of this off in Settings. The desktop and phone apps have no
+            analytics, no advertising and no automatic crash reports.
           </p>
         </div>
 
@@ -430,20 +433,22 @@
             computer.
           </li>
           <li>
-            <strong>Voice.</strong> On desktop, Android and iPhone, speech
-            recognition and voice replies use your device's built-in on-device
-            speech tools by default (so zero voice audio leaves your device).
-            You may optionally choose OpenAI or Google if you select or have
-            connected them on desktop, or — on eligible paid Teyrin plans (Plus
-            or Pro) — explicitly opt in to Teyrin's hosted neural voice (<code
-              >POST /v1/audio/speech</code
-            >
-            via DeepInfra Kokoro-82M and
-            <code>POST /v1/audio/transcriptions</code> via DeepInfra Whisper
-            Large v3 Turbo, strictly disabled on Free, Cloud Sync and Incognito
-            chats). Neural voice requests reject detected secrets before
-            sending, return <code>Cache-Control: no-store</code>, and retain
-            zero audio or transcripts on Teyrin or Cloudflare servers.
+            <strong>Voice.</strong> What you say is turned into text by the
+            speech tools built into your device. On some phones Apple or Google
+            does this online. On a computer with an OpenAI or Google key
+            connected, that service does it instead, unless you choose this
+            computer in the voice settings. Replies are read aloud by your
+            device's own voice, or, with Plus, Pro or Business, by Teyrin's
+            natural voice. That is on when you have one of those plans, and you
+            can switch it off in Settings on a phone or in the voice settings on
+            a computer. For the natural voice, only the words of the reply are
+            sent (<code>POST /v1/audio/speech</code>, made by DeepInfra with
+            Kokoro-82M), never your recording. It is not used for Incognito or
+            local-only chats, answers from a model on your computer, chats that
+            hold Google Workspace data, answers that cite files marked
+            confidential or restricted, replies with a detected secret in them,
+            or replies that are not in English. Teyrin and Cloudflare keep
+            neither the words nor the audio.
           </li>
           <li>
             <strong>Your phone.</strong> The phone apps can connect to your
@@ -502,41 +507,42 @@
             our sync service (sync.teyrin.app), hosted on Cloudflare Workers and
             Cloudflare D1. Everything is encrypted on your device (AES-256-GCM)
             before upload using a key derived from your Cloud Sync recovery key.
-            We never receive or store your recovery key and cannot read the
-            contents of your chats, projects, memories, skills or backups.
-            “Local only” chats and local-only memories, Incognito and Private
-            Vault chats, Google Workspace isolated conversations and memories,
-            restricted or secret items, repo-specific coding diagnostics, local
-            files, automations, passwords, desktop-only OAuth tokens, local CLI
-            logins and local folder permissions are never uploaded. Without a
-            plan, AI model API keys stay strictly on each device. With one,
-            <strong>Encrypted API Key Sync</strong> lets your other devices use
-            them: Teyrin uploads your model provider API keys encrypted under a
-            separate vault key derived from your Sync Recovery Key (never
-            included in cloud backups, and never readable by Teyrin). You can
-            turn it off, or remove the synced keys, in Settings → Backups &amp;
-            Cloud Sync. The iPhone app asks you before it uses this. If you lose
-            a device while Encrypted API Key Sync is enabled, revoke that device
-            in Settings and rotate synced keys with your model providers. When
-            using <strong>Cloud Chat</strong> on the phone app without a
-            computer online, prompts — together with any images resized
-            on-device (max 1,568 px, EXIF stripped) or PDF/Office/plain-text
-            document text extracted locally on-device that you attach to a
-            message — go either to Teyrin's zero-retention hosted model service
-            (for Teyrin plan or free starter models) or directly over HTTPS from
-            your phone to your chosen model provider using your own API key.
-            Standalone mobile Cloud Chat can also use Teyrin's zero-logging
-            Cloud Web Search (<code>/v1/search</code>, sending only
-            AI-constructed short public queries and never verbatim private
-            prompts) and clean public HTTPS page reader (<code>/v1/fetch</code>,
-            which strips common tracking parameters and blocks local/private
-            addresses) to provide verified clickable citations and live weather
-            or public attraction photos — strictly disabled in Incognito and
-            Local-only chats, and switchable in Settings.
-            <strong>Paid-plan FLUX image generation:</strong> on eligible paid
-            plans (Plus or Pro; strictly disabled on Free, Cloud Sync and
-            Incognito chats), in-chat image generation sends your image prompt
-            through <code>billing.teyrin.app</code> (<code>/v1/images</code>) to
+            We never receive your recovery key in a form we can open, and cannot
+            read the contents of your chats, projects, memories, skills or
+            backups. “Local only” chats and local-only memories, Incognito and
+            Private Vault chats, Google Workspace isolated conversations and
+            memories, restricted or secret items, repo-specific coding
+            diagnostics, local files, automations, passwords, desktop-only OAuth
+            tokens, local CLI logins and local folder permissions are never
+            uploaded. Without a plan, AI model API keys stay strictly on each
+            device. With one, <strong>Encrypted API Key Sync</strong> lets your
+            other devices use them: Teyrin uploads your model provider API keys
+            encrypted under a separate vault key derived from your Sync Recovery
+            Key (never included in cloud backups, and never readable by Teyrin).
+            You can turn it off, or remove the synced keys, in Settings →
+            Backups &amp; Cloud Sync. The iPhone app asks you before it uses
+            this. If you lose a device while Encrypted API Key Sync is enabled,
+            revoke that device in Settings and rotate synced keys with your
+            model providers. When using <strong>Cloud Chat</strong> on the phone
+            app without a computer online, prompts — together with any images
+            resized on-device (max 1,568 px, EXIF stripped) or
+            PDF/Office/plain-text document text extracted locally on-device that
+            you attach to a message — go either to Teyrin's zero-retention
+            hosted model service (for Teyrin plan or free starter models) or
+            directly over HTTPS from your phone to your chosen model provider
+            using your own API key. Standalone mobile Cloud Chat can also use
+            Teyrin's zero-logging Cloud Web Search (<code>/v1/search</code>,
+            sending only AI-constructed short public queries and never verbatim
+            private prompts) and clean public HTTPS page reader
+            (<code>/v1/fetch</code>, which strips common tracking parameters and
+            blocks local/private addresses) to provide verified clickable
+            citations and live weather or public attraction photos — strictly
+            disabled in Incognito and Local-only chats, and switchable in
+            Settings. <strong>Paid-plan FLUX image generation:</strong> on
+            eligible paid plans (Plus or Pro; strictly disabled on Free, Cloud
+            Sync and Incognito chats), in-chat image generation sends your image
+            prompt through
+            <code>billing.teyrin.app</code> (<code>/v1/images</code>) to
             DeepInfra's FLUX models (<code>FLUX-1-schnell</code> or
             <code>FLUX-1-dev</code>) requesting inline <code>b64_json</code>
             data only. Prompts containing detected secrets (private keys, API
@@ -703,6 +709,24 @@
             immediately at any time from Settings → Backups &amp; Cloud Sync →
             Delete all synced cloud data, even after turning Cloud Sync off on a
             computer or after a plan ends.
+          </li>
+          <li>
+            <strong>Signing in with a passkey, if you add one.</strong> A
+            passkey is optional and only for people with a plan. It puts your
+            plan on another of your devices and unlocks your synced chats there.
+            Our billing service (billing.teyrin.app) keeps the passkey's public
+            key and its random number, the kind of device it was added on, when
+            it was added and last used, a one-way code that keeps your passkeys
+            apart from a colleague's, and a copy of your recovery key. Your
+            device locks that copy with a secret that only your passkey gives,
+            and we never receive the secret, so we can't open the copy or your
+            chats. We never receive your fingerprint, face or PIN. You sign in
+            on our page teyrin.app/sign-in, which has no cookies or analytics.
+            You can remove a passkey in Settings → Plans &amp; Usage. Deleting
+            your synced cloud data removes them all, and they are deleted 30
+            days after a plan ends. Your passwords app, such as Google Password
+            Manager or Apple Passwords, keeps its own copy until you delete it
+            there.
           </li>
           <li>
             <strong>Optional paid plans and free starter model.</strong> If you
@@ -926,23 +950,24 @@
 
         <h2 id="delete-your-data">Deleting your data</h2>
         <p>
-          Teyrin has no accounts, and your local chats and files stay on your
-          own computer and phone, so you can delete those yourself as described
-          above. If you turned on optional Cloud Sync &amp; Encrypted Backups,
-          you can delete your synced cloud data immediately in Settings →
-          Backups &amp; Cloud Sync → Delete all synced cloud data (this works
-          even if you have already turned Cloud Sync off or your plan has ended;
-          lapsed accounts are also purged automatically 30 days after the paid
-          period ends). On single-seat plans this deletes every encrypted
-          record, backup snapshot, device registration, cloud connector,
-          approval, push device token and briefing for the subscription; on
-          multi-seat / Business Team plans it deletes ONLY your own
-          member-scoped connectors, approvals, briefings, push registrations and
-          your namespace's synced chats and backups while leaving colleagues'
-          data and devices untouched (team-wide deletion is refused until a
-          verified plan-owner role exists). Aside from encrypted sync ciphertext
-          you choose to store, FIELDRADAR LTD holds only the e-mails and reply
-          reports you send us. To have those deleted:
+          Teyrin has no account with your name or e-mail, and your local chats
+          and files stay on your own computer and phone, so you can delete those
+          yourself as described above. If you turned on optional Cloud Sync
+          &amp; Encrypted Backups, you can delete your synced cloud data
+          immediately in Settings → Backups &amp; Cloud Sync → Delete all synced
+          cloud data (this works even if you have already turned Cloud Sync off
+          or your plan has ended; lapsed accounts are also purged automatically
+          30 days after the paid period ends). On single-seat plans this deletes
+          every encrypted record, backup snapshot, device registration, cloud
+          connector, approval, push device token and briefing for the
+          subscription; on multi-seat / Business Team plans it deletes ONLY your
+          own member-scoped connectors, approvals, briefings, push registrations
+          and your namespace's synced chats and backups while leaving
+          colleagues' data and devices untouched (team-wide deletion is refused
+          until a verified plan-owner role exists). Any passkeys you added are
+          removed with it. Aside from encrypted sync ciphertext you choose to
+          store, FIELDRADAR LTD holds only the e-mails and reply reports you
+          send us. To have those deleted:
         </p>
         <ol>
           <li>
