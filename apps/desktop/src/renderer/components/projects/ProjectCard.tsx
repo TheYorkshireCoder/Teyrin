@@ -20,6 +20,7 @@ export function ProjectCard({
   parentName,
   pinned,
   project,
+  sharing,
 }: {
   /** Its chats, with those of the projects inside it. */
   readonly activity: ProjectActivity | undefined;
@@ -32,6 +33,8 @@ export function ProjectCard({
   readonly parentName?: string | undefined;
   readonly pinned: boolean;
   readonly project: ProjectSummary;
+  /** Whether other people can open it, in a word or two. */
+  readonly sharing?: string | undefined;
 }) {
   const [name, setName] = useState<string | null>(null);
   const details = [
@@ -39,6 +42,7 @@ export function ProjectCard({
     inside > 0 && count(inside, "project"),
     activity ? count(activity.chats, "chat") : inside === 0 && "No chats yet",
     activity && relativeTime(activity.latest),
+    sharing,
   ].filter(Boolean);
 
   return (

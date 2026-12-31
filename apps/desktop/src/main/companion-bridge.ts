@@ -4,7 +4,10 @@ import { homedir, hostname } from "node:os";
 import { basename, relative, resolve } from "node:path";
 
 import { companionAutomation } from "./companion-automations.js";
-import { phoneReadableAnswerV1 } from "./rich-answer-cards.js";
+import {
+  answerForOtherDevicesV1,
+  phoneReadableAnswerV1,
+} from "./rich-answer-cards.js";
 import type {
   CompanionApprovalDecisionV1,
   CompanionAttachmentUploadRequestV1,
@@ -482,6 +485,35 @@ function normalizeCompanionProjectId(
     throw new TypeError("The selected phone project is invalid.");
   }
   return projectId;
+}
+
+/**
+ * Where a message goes when the phone names no project: an open chat stays in
+ * its own, and only a new chat follows the selection. A phone that names the
+ * wrong project for a chat is still refused, so files cannot cross projects.
+ */
+function resolveCompanionChatProjectId(
+  runtime: FounderDesktopRuntime,
+  conversationId: string | undefined,
+  selectedProjectId: string | undefined,
+): string | undefined {
+  if (
+    !conversationId ||
+    isPrivateConversationId(conversationId) ||
+    typeof runtime.resolveConversationContinuationProjectId !== "function"
+  ) {
+    return selectedProjectId;
+  }
+  try {
+    return (
+      runtime.resolveConversationContinuationProjectId(conversationId) ??
+      undefined
+    );
+  } catch {
+    // Finding the owner is not the ownership check: a chat that is missing or
+    // belongs elsewhere is still refused when it is continued.
+    return selectedProjectId;
+  }
 }
 
 function readCodeWorkspacesState(
@@ -1157,7 +1189,11 @@ export function createCompanionRuntimeBridge(
       if (request.privacyMode !== "incognito") {
         targetProjectId = normalizeCompanionProjectId(
           request.projectId,
-          resolveBridgeProjectId(runtime, undefined, context?.deviceId),
+          resolveCompanionChatProjectId(
+            runtime,
+            request.conversationId,
+            resolveBridgeProjectId(runtime, undefined, context?.deviceId),
+          ),
         );
         assertKnownCompanionProject(targetProjectId, runtime);
         assertCompanionCodeWorkspace(
@@ -1227,6 +1263,7 @@ export function createCompanionRuntimeBridge(
         request.privacyMode !== "incognito" &&
         (targetProjectId !== undefined ||
           request.projectId !== undefined ||
+          request.conversationId !== undefined ||
           companionProjectOverrideByDevice.get(
             overrideDeviceKey(context?.deviceId),
           )?.active)
@@ -1524,7 +1561,11 @@ export function createCompanionRuntimeBridge(
       const runtime = deps.getFounderRuntime();
       const targetProjectId = normalizeCompanionProjectId(
         request.projectId,
-        resolveBridgeProjectId(runtime, undefined, context?.deviceId),
+        resolveCompanionChatProjectId(
+          runtime,
+          request.conversationId,
+          resolveBridgeProjectId(runtime, undefined, context?.deviceId),
+        ),
       );
       assertKnownCompanionProject(targetProjectId, runtime);
       const bytes = decodeBase64Attachment(request.dataBase64);
@@ -2598,7 +2639,7 @@ export function toCompanionConversationDetail(
       return {
         id: msg.id ?? `${view.id}-msg-${index}`,
         role: "assistant",
-        content: phoneReadableAnswerV1(msg.content),
+        ...answerForOtherDevicesV1(msg.content),
         createdAt: view.updatedAt,
         ...(matched?.thinking ? { thinking: matched.thinking } : {}),
         ...(matched?.route?.displayName
@@ -2655,7 +2696,7 @@ export function toCompanionConversationDetail(
     messages.push({
       id: `${view.id}-run-${activeRun.runId}`,
       role: "assistant",
-      content: phoneReadableAnswerV1(activeRun.partialText),
+      ...answerForOtherDevicesV1(activeRun.partialText),
       createdAt: view.updatedAt,
       ...(activeRun.thinking ? { thinking: activeRun.thinking } : {}),
       ...(activeRun.route?.displayName

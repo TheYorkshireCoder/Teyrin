@@ -146,6 +146,65 @@ export interface CollabExternalExecutorV1 {
   ): Promise<{ readonly output: string }>;
 }
 
+/** Something in a project that an owner can share. */
+export interface CollabItemV1 {
+  readonly id: string;
+  readonly kind: "chat" | "file";
+  readonly title: string;
+  readonly updatedAt: string;
+  /** For a document Teyrin made: the chats it came from. */
+  readonly chatIds?: readonly string[];
+  /** Files only. */
+  readonly fileName?: string;
+  readonly sizeBytes?: number;
+  /** Added by the owner, so shared only if they tick it themself. */
+  readonly uploaded?: boolean;
+}
+
+export interface CollabChatV1 {
+  readonly title: string;
+  readonly messages: readonly {
+    readonly role: "assistant" | "user";
+    readonly content: string;
+  }[];
+}
+
+/** Reads a project's own chats and files. Never returns private ones. */
+export interface CollabContentProviderV1 {
+  list(projectId: string): readonly CollabItemV1[];
+  readChat(projectId: string, chatId: string): Promise<CollabChatV1>;
+  readFile(
+    projectId: string,
+    fileId: string,
+  ): {
+    readonly bytes: Uint8Array;
+    readonly fileName: string;
+    readonly mimeType: string;
+  };
+}
+
+/** What the owner has chosen to share. */
+export interface CollabSharedItemsV1 {
+  readonly included: readonly string[];
+  readonly excluded: readonly string[];
+  /** Whether chats and documents made from now on are shared as well. */
+  readonly newItems: boolean;
+}
+
+export type ShareLinkStateV1 =
+  "connecting" | "off" | "offline" | "online" | "unavailable";
+
+/** How guests reach this computer. See collab-share-link.ts. */
+export interface CollabShareLinkProviderV1 {
+  readonly state: ShareLinkStateV1;
+  address(): Promise<{
+    readonly fingerprint: string;
+    readonly linkId: string;
+    readonly pageUrl: string;
+  }>;
+  sync(): Promise<void>;
+}
+
 export interface CollabHostChangeV1 {
   readonly projectId: string;
   readonly reason:
@@ -155,6 +214,7 @@ export interface CollabHostChangeV1 {
     | "member_joined"
     | "host_status"
     | "share_updated"
+    | "message"
     | "audit";
 }
 
@@ -182,6 +242,10 @@ export interface CollabHostServiceOptionsV1 {
   readonly relayRoomCreationKey?: string;
   /** Fired for every room event so a Hybrid relay can mirror it. */
   readonly onRoomEvent?: (projectId: string, event: CollabSyncEventV1) => void;
+  /** Without one, a share holds messages but no chats or files. */
+  readonly content?: CollabContentProviderV1;
+  /** Asked for each time, because the two are made for each other. */
+  readonly shareLink?: () => CollabShareLinkProviderV1 | undefined;
   readonly onChanged?: (change: CollabHostChangeV1) => void;
 }
 
@@ -194,6 +258,8 @@ export interface CollabShareInputV1 {
   readonly grants?: CollabProjectResourceGrantsV1;
   /** Absolute folder the project's coding sandbox is bound to. */
   readonly workspaceRoot?: string;
+  /** Left as it was when missing. Nothing is shared until this is set. */
+  readonly shared?: CollabSharedItemsV1;
 }
 
 export interface CollabInviteInputV1 {
@@ -240,6 +306,18 @@ export interface CollabShareViewV1 {
   readonly createdAt: string;
   readonly invites: readonly CollabInviteViewV1[];
   readonly members: readonly CollabMemberViewV1[];
+  readonly shared?: CollabSharedItemsV1;
+  readonly link: ShareLinkStateV1;
+  /** Messages from guests since the owner last looked. */
+  readonly unreadMessages: number;
+}
+
+export interface CollabRoomMessageV1 {
+  readonly id: string;
+  readonly at: string;
+  readonly authorName: string;
+  readonly fromOwner: boolean;
+  readonly text: string;
 }
 
 export type CollabAuditOutcomeV1 =
@@ -301,6 +379,7 @@ export interface CollabHostStateV1 {
     readonly startedAt: string;
   }[];
   readonly latestSeq: number;
+  readonly messages: readonly CollabRoomMessageV1[];
   readonly server: CollabHostAddressV1 | null;
 }
 
@@ -429,6 +508,9 @@ interface RoomRecord {
   proposals: ProposalRecord[];
   audit: CollabAuditEntryV1[];
   idempotency: Record<string, IdempotencyRecord>;
+  shared?: CollabSharedItemsV1;
+  /** The last event the owner has seen in Teyrin. */
+  ownerReadSeq?: number;
 }
 
 interface PersistedCollabHostStateV1 {
@@ -746,6 +828,31 @@ function bearerToken(req: IncomingMessage): string | undefined {
   return match?.[1];
 }
 
+/** What the owner ticked, checked before it is kept. */
+function sharedItems(value: CollabSharedItemsV1): CollabSharedItemsV1 {
+  const ids = (list: unknown): readonly string[] => {
+    if (
+      !Array.isArray(list) ||
+      list.length > 20_000 ||
+      !list.every(
+        (id): id is string =>
+          typeof id === "string" && /^[\w-]{1,160}$/u.test(id),
+      )
+    ) {
+      throw new CollabHostError("invalid_request", "That choice isn't valid.");
+    }
+    return [...new Set(list)];
+  };
+  if (typeof value !== "object" || value === null) {
+    throw new CollabHostError("invalid_request", "That choice isn't valid.");
+  }
+  return {
+    excluded: ids(value.excluded),
+    included: ids(value.included),
+    newItems: value.newItems === true,
+  };
+}
+
 const SAFE_PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const RELAY_ROOM_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 const RELAY_TOKEN = /^[A-Za-z0-9._~-]{8,512}$/;
@@ -947,6 +1054,8 @@ export class CollabHostService {
     }
     const relayUrl = normalizeShareUrl(input.relayUrl, "relayUrl");
     const hostUrl = normalizeShareUrl(input.hostUrl, "hostUrl");
+    const shared =
+      input.shared === undefined ? undefined : sharedItems(input.shared);
 
     return this.#serial(projectId, async () => {
       this.#assertOpen();
@@ -962,6 +1071,7 @@ export class CollabHostService {
             hostUrl: room.hostUrl,
             grants: room.grants,
             workspaceRoot: room.workspaceRoot,
+            shared: room.shared,
           }
         : undefined;
       if (!room) {
@@ -989,6 +1099,7 @@ export class CollabHostService {
       room.hostUrl = hostUrl;
       room.grants = grants;
       room.workspaceRoot = workspaceRoot;
+      if (shared) room.shared = shared;
       if (usesRelay(room)) {
         try {
           // Desktop and relay must share ONE authoritative room id, so the
@@ -1059,8 +1170,84 @@ export class CollabHostService {
           startedAt: run.startedAt,
         })),
       latestSeq: room.seq,
+      messages: room.events
+        .flatMap((event): CollabRoomMessageV1[] =>
+          event.payload.type === "message.posted"
+            ? [
+                {
+                  at: event.timestamp,
+                  authorName: event.author.displayName,
+                  fromOwner: event.author.kind === "owner",
+                  id: event.payload.messageId,
+                  text: event.payload.text,
+                },
+              ]
+            : [],
+        )
+        .slice(-200),
       server: this.#address,
     };
+  }
+
+  /** Everything the owner could share from a project, whether shared or not. */
+  public listItems(projectId: string): readonly CollabItemV1[] {
+    this.#assertOpen();
+    return this.#options.content?.list(this.#projectId(projectId)) ?? [];
+  }
+
+  /** Whether anybody could be using a share, so guests should be let in. */
+  public isSharing(): boolean {
+    return (
+      !this.#closed &&
+      this.#state.rooms.some(
+        (room) =>
+          !room.paused &&
+          !usesRelay(room) &&
+          room.invites.some((invite) => this.#inviteActive(invite)),
+      )
+    );
+  }
+
+  /** The connection guests arrive by went up or down. */
+  public shareLinkChanged(): void {
+    for (const room of this.#state.rooms) this.#notify(room, "host_status");
+  }
+
+  /** The owner's own message, written in Teyrin. */
+  public postOwnerMessage(projectId: string, text: string): void {
+    const room = this.#requireRoom(projectId);
+    if (typeof text !== "string" || !text.trim() || text.length > 100_000) {
+      throw new CollabHostError("invalid_request", "Write a message first.");
+    }
+    const event = this.#append(room, this.#ownerAuthor(), "internal", {
+      messageId: `msg_${randomUUID()}`,
+      text: redactCollabSecrets(text.trim()),
+      type: "message.posted",
+    });
+    room.ownerReadSeq = event.seq;
+    this.#flush();
+    this.#notify(room, "message");
+  }
+
+  /** The owner has the messages in front of them. */
+  public markMessagesRead(projectId: string): void {
+    const room = this.#requireRoom(projectId);
+    if (this.#unread(room) === 0) return;
+    room.ownerReadSeq = room.seq;
+    this.#flush();
+    this.#notify(room, "message");
+  }
+
+  /** Ends every invite and forgets the share, its messages and its guests. */
+  public async endShare(projectId: string): Promise<void> {
+    const room = this.#requireRoom(projectId);
+    for (const invite of room.invites) {
+      if (!invite.revoked) await this.revokeInvite(projectId, invite.id);
+    }
+    const index = this.#state.rooms.indexOf(room);
+    if (index !== -1) this.#state.rooms.splice(index, 1);
+    this.#flush();
+    this.#notify(room, "share_updated");
   }
 
   // --- Invites ---------------------------------------------------------------
@@ -1124,14 +1311,20 @@ export class CollabHostService {
       }
       // Build the link before storing so a missing URL fails with nothing kept.
       // The relay only appears in links for rooms that actually live on it.
-      const inviteLink = buildInviteLink({
-        ...(usesRelay(room) && room.relayUrl
-          ? { relayUrl: room.relayUrl }
-          : {}),
-        hostUrl: room.hostUrl,
-        roomId: room.roomId,
-        rawToken,
-      });
+      const shareLink =
+        usesRelay(room) || room.hostUrl
+          ? undefined
+          : this.#options.shareLink?.();
+      const inviteLink = shareLink
+        ? await this.#shareInviteLink(shareLink, room, rawToken)
+        : buildInviteLink({
+            ...(usesRelay(room) && room.relayUrl
+              ? { relayUrl: room.relayUrl }
+              : {}),
+            hostUrl: room.hostUrl,
+            roomId: room.roomId,
+            rawToken,
+          });
       const invite: InviteRecord = {
         id: `inv_${randomUUID()}`,
         tokenHash: this.#protocol.hashInviteToken(rawToken),
@@ -1492,6 +1685,114 @@ export class CollabHostService {
     };
   }
 
+  /** Everything after the # stays in the browser and is never sent anywhere. */
+  async #shareInviteLink(
+    shareLink: CollabShareLinkProviderV1,
+    room: RoomRecord,
+    rawToken: string,
+  ): Promise<string> {
+    let address: Awaited<ReturnType<CollabShareLinkProviderV1["address"]>>;
+    try {
+      address = await shareLink.address();
+    } catch (error) {
+      throw new CollabHostError(
+        "unavailable",
+        error instanceof Error ? error.message : "Sharing is unavailable.",
+      );
+    }
+    const fragment = new URLSearchParams({
+      link: address.linkId,
+      key: address.fingerprint,
+      room: room.roomId,
+      token: rawToken,
+    });
+    return `${address.pageUrl}#${fragment.toString()}`;
+  }
+
+  #unread(room: RoomRecord): number {
+    const seen = room.ownerReadSeq ?? 0;
+    return room.events.filter(
+      ({ author, payload, seq }) =>
+        seq > seen &&
+        author.kind === "collaborator" &&
+        payload.type === "message.posted",
+    ).length;
+  }
+
+  /** What guests may open now. Checked afresh for every request. */
+  #sharedItems(room: RoomRecord): readonly CollabItemV1[] {
+    const { shared } = room;
+    if (!shared) return [];
+    const included = new Set(shared.included);
+    const excluded = new Set(shared.excluded);
+    const items = this.#options.content?.list(room.projectId) ?? [];
+    const isChosen = ({ id, uploaded }: CollabItemV1) =>
+      !excluded.has(id) && (included.has(id) || (!uploaded && shared.newItems));
+    const chats = new Set(
+      items.flatMap((item) =>
+        item.kind === "chat" && isChosen(item) ? [item.id] : [],
+      ),
+    );
+    return items.filter((item) =>
+      item.kind === "chat"
+        ? chats.has(item.id)
+        : isChosen(item) &&
+          // A document goes with its chat: hiding one hides the other.
+          (item.uploaded || item.chatIds?.some((id) => chats.has(id))),
+    );
+  }
+
+  #listShared(req: IncomingMessage, res: ServerResponse, roomId: string): void {
+    const { room } = this.#authenticate(req, roomId);
+    this.#sendJson(res, 200, {
+      items: this.#sharedItems(room).map(
+        ({ fileName, id, kind, sizeBytes, title, updatedAt }) => ({
+          ...(fileName ? { fileName } : {}),
+          id,
+          kind,
+          ...(sizeBytes === undefined ? {} : { sizeBytes }),
+          title: redactCollabSecrets(title),
+          updatedAt,
+        }),
+      ),
+    });
+  }
+
+  async #readShared(
+    req: IncomingMessage,
+    res: ServerResponse,
+    roomId: string,
+    kind: CollabItemV1["kind"],
+    id: string,
+  ): Promise<void> {
+    const { room } = this.#authenticate(req, roomId);
+    const content = this.#options.content;
+    const item = this.#sharedItems(room).find(
+      (entry) => entry.kind === kind && entry.id === id,
+    );
+    if (!content || !item) {
+      throw new HttpError(404, "not_found", "That isn't shared any more.");
+    }
+    if (kind === "chat") {
+      const chat = await content.readChat(room.projectId, id);
+      this.#sendJson(res, 200, {
+        messages: chat.messages.map(({ content: text, role }) => ({
+          content: redactCollabSecrets(text),
+          role,
+        })),
+        title: redactCollabSecrets(chat.title),
+      });
+      return;
+    }
+    const file = content.readFile(room.projectId, id);
+    res.writeHead(200, {
+      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+      "Content-Length": file.bytes.byteLength,
+      "Content-Type": file.mimeType,
+    });
+    res.end(file.bytes);
+  }
+
   #hostStatus(room: RoomRecord): CollabHostStatusV1 {
     if (room.paused) return "paused";
     return this.#server ? "online" : "offline";
@@ -1534,6 +1835,9 @@ export class CollabHostService {
       hostStatus: this.#hostStatus(room),
       paused: room.paused,
       createdAt: room.createdAt,
+      ...(room.shared ? { shared: room.shared } : {}),
+      link: this.#options.shareLink?.()?.state ?? "unavailable",
+      unreadMessages: this.#unread(room),
       invites: room.invites.map((invite) => this.#inviteView(room, invite)),
       members: room.members.map((member) => ({
         id: member.id,
@@ -1895,6 +2199,7 @@ export class CollabHostService {
   }
 
   #notify(room: RoomRecord, reason: CollabHostChangeV1["reason"]): void {
+    if (reason !== "message") void this.#options.shareLink?.()?.sync();
     try {
       this.#options.onChanged?.({ projectId: room.projectId, reason });
     } catch {
@@ -2104,6 +2409,21 @@ export class CollabHostService {
           return await this.#postEvent(req, res, roomId);
         if (method === "POST" && rest === "tools")
           return await this.#postTool(req, res, roomId);
+      }
+      const shared =
+        /^\/api\/collab\/rooms\/([^/]+)\/items(?:\/(chats|files)\/([\w-]{1,160}))?$/.exec(
+          path,
+        );
+      if (method === "GET" && shared) {
+        const [, room = "", kind, id = ""] = shared;
+        if (!kind) return this.#listShared(req, res, room);
+        return await this.#readShared(
+          req,
+          res,
+          room,
+          kind === "chats" ? "chat" : "file",
+          id,
+        );
       }
       throw new HttpError(404, "not_found", "Unknown endpoint.");
     } catch (error) {
@@ -2442,6 +2762,7 @@ export class CollabHostService {
       },
     );
     this.#sendJson(res, 201, { seq: event.seq, event });
+    this.#notify(room, "message");
   }
 
   // --- Internals: tools --------------------------------------------------------
@@ -3081,9 +3402,18 @@ function normalizePersistedState(
         grants = undefined; // Fail closed: invalid stored grants grant nothing.
       }
     }
+    let shared = room.shared;
+    if (shared !== undefined) {
+      try {
+        shared = sharedItems(shared);
+      } catch {
+        shared = undefined; // The same: an unreadable choice shares nothing.
+      }
+    }
     rooms.push({
       ...room,
       grants,
+      shared,
       invites: Array.isArray(room.invites) ? room.invites : [],
       members: Array.isArray(room.members) ? room.members : [],
       sessions: Array.isArray(room.sessions) ? room.sessions : [],

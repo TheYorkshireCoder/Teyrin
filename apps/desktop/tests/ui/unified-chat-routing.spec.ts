@@ -126,6 +126,11 @@ test("Unified Calm Home, starter actions, Context & Privacy Anchor Strip, and Ma
   await expect(page.getByText("Ask anything. Build anything.")).toBeVisible();
   await expect(page.getByTestId("home-attention-strip")).toHaveCount(0);
 
+  // Four to start with; the rest are one press away.
+  await expect(page.locator("[data-starter-id]")).toHaveCount(4);
+  await page.getByRole("button", { name: "More ideas" }).click();
+  await expect(page.getByRole("button", { name: "More ideas" })).toHaveCount(0);
+
   for (const label of [
     "Build software",
     "Research a topic",
@@ -498,4 +503,27 @@ test("Active non-Git orchestration supports Send note to team, GBP currency, dom
   // The card leads to every team run
   await card.getByTestId("orchestration-mission-control-btn").click();
   await expect(page.getByTestId("mission-control-view")).toBeVisible();
+});
+
+test("text is the size the design says, and reduced motion removes the fades", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const measured = await page.evaluate(() => {
+    const read = (selector: string) =>
+      getComputedStyle(document.querySelector(selector)!);
+    return {
+      body: read("body").fontSize,
+      composer: read(".composer-textarea").fontSize,
+      navigation: read(".sidebar__nav-item").fontSize,
+      fade: read(".sidebar__nav-item").transitionDuration,
+    };
+  });
+  expect(measured.body).toBe("14px");
+  expect(measured.composer).toBe("15px");
+  expect(measured.navigation).toBe("13px");
+  expect(
+    measured.fade.split(",").every((part) => Number.parseFloat(part) === 0),
+  ).toBe(true);
 });

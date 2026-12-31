@@ -1148,6 +1148,103 @@ export class FounderStateRepository {
     });
   }
 
+  /**
+   * Adds chats brought in from elsewhere, with their own names and dates. The
+   * chat list is written once however many there are: saving them one at a time
+   * rewrites the whole list for each. Returns how many were new.
+   */
+  public addImportedConversations(
+    imported: readonly {
+      readonly conversationId: string;
+      readonly messages: readonly {
+        readonly message: Parameters<ConversationEventStore["addMessage"]>[2];
+        readonly sentAt: string;
+      }[];
+      readonly title: string;
+      readonly updatedAt: string;
+    }[],
+  ): number {
+    const known = new Set(
+      this.#allWorkspaceConversationSummaries().map(
+        (entry) => entry.conversationId,
+      ),
+    );
+    const fresh = imported.filter(({ conversationId, updatedAt }) => {
+      assertIdentifier(conversationId, "conversationId");
+      if (!Number.isFinite(Date.parse(updatedAt))) {
+        throw new TypeError("An imported conversation needs a valid date.");
+      }
+      if (known.has(conversationId)) return false;
+      known.add(conversationId);
+      return true;
+    });
+    if (fresh.length === 0) return 0;
+    for (const { conversationId } of fresh) {
+      if (this.#isConversationDeleted(conversationId)) {
+        throw new TypeError("Deleted conversation cannot be changed.");
+      }
+      this.bindConversationOrigin(conversationId);
+    }
+    this.localState.transaction((transaction) => {
+      const index =
+        transaction.latestHistory<readonly FounderConversationSummary[]>(
+          CONVERSATION_INDEX_TABLE,
+          this.scope,
+          CONVERSATION_INDEX_RESOURCE,
+        )?.payload ?? [];
+      const added: FounderConversationSummary[] = [];
+      for (const entry of fresh) {
+        let sentAt = entry.updatedAt;
+        const conversations = new ConversationEventStore({
+          now: () => new Date(sentAt),
+        });
+        for (const one of entry.messages) {
+          sentAt = one.sentAt;
+          conversations.addMessage(
+            this.scope,
+            entry.conversationId,
+            one.message,
+          );
+        }
+        this.#appendInTransaction(
+          transaction,
+          CONVERSATION_TABLE,
+          entry.conversationId,
+          conversations.exportConversationState(
+            this.scope,
+            entry.conversationId,
+          ),
+        );
+        const title = entry.title
+          .replace(/\p{Cc}+/gu, " ")
+          .replace(/\s+/gu, " ")
+          .trim()
+          .slice(0, 140);
+        added.push({
+          conversationId: entry.conversationId,
+          customTitle: true,
+          pinned: false,
+          ...(this.projectId ? { projectId: this.projectId } : {}),
+          title: title || "Untitled chat",
+          updatedAt: entry.updatedAt,
+        });
+      }
+      this.#appendInTransaction(
+        transaction,
+        CONVERSATION_INDEX_TABLE,
+        CONVERSATION_INDEX_RESOURCE,
+        [...index, ...added].sort(compareConversationSummaries),
+      );
+    });
+    return fresh.length;
+  }
+
+  /** True once a chat has been deleted; its identifier is never used again. */
+  public wasConversationDeleted(conversationId: string): boolean {
+    assertIdentifier(conversationId, "conversationId");
+    return this.#isConversationDeleted(conversationId);
+  }
+
   /** Saves a conversation checkpoint inside an owning repository transaction. */
   public saveConversationInTransaction(
     transaction: LocalStateTransaction,

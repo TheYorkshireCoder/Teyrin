@@ -470,6 +470,8 @@ export interface CompanionChatMessageDtoV1 {
   readonly id: string;
   readonly role: "user" | "assistant";
   readonly content: string;
+  /** The same answer with its charts, maps and cards, for apps that draw them. */
+  readonly richContent?: string;
   readonly createdAt: string;
   readonly thinking?: string;
   readonly modelLabel?: string;

@@ -137,6 +137,80 @@ test("the model picker shows speed, cost and where each model runs", async ({
   await expect(route).toContainText("qwen3:8b");
 });
 
+test("models are grouped by service, and each group opens and closes", async ({
+  page,
+}) => {
+  await stubTeyrin(page);
+  await page.addInitScript(() => {
+    const { provider } = (
+      window as unknown as {
+        teyrin: { provider: { getState: () => Promise<unknown> } };
+      }
+    ).teyrin;
+    const getState = provider.getState;
+    provider.getState = async () => {
+      const state = (await getState()) as { profiles: object[] };
+      const models = Array.from({ length: 60 }, (_, at) => `router-${at}`);
+      const router = {
+        ...state.profiles[0],
+        id: "openrouter",
+        model: models[0],
+        modelEntries: models.map((id) => ({ id, label: id, tier: "fast" })),
+        models,
+        provider: "OpenRouter",
+      };
+      return { ...state, profiles: [...state.profiles, router] };
+    };
+  });
+  await page.reload();
+  const route = page.getByLabel("Model route");
+  await route.click();
+  const list = page.getByRole("listbox", { name: "Models" });
+  const router = list.getByRole("button", { name: "OpenRouter 60 models" });
+  await expect(router).toHaveAttribute("aria-expanded", "false");
+  const later = list.getByRole("option", { name: /^router-30 / });
+  await expect(later).toHaveCount(0);
+
+  await router.click();
+  await expect(router).toHaveAttribute("aria-expanded", "true");
+  await expect(later).toBeVisible();
+  const last = list.getByRole("option", { name: /^router-59 / });
+  await expect(last).toHaveCount(0);
+  await list.getByRole("button", { name: "Show 20 more" }).click();
+  await expect(last).toHaveCount(1);
+
+  // A favourite moves up without leaving its service.
+  await list.getByRole("button", { name: "Favourite router-30" }).click();
+  await expect(later).toHaveCount(2);
+
+  // The open group and the favourite are there next time.
+  await page.keyboard.press("Escape");
+  await route.click();
+  await expect(router).toHaveAttribute("aria-expanded", "true");
+  await router.click();
+  await expect(later).toHaveCount(1);
+
+  // A search looks inside closed services and shows each match once.
+  const search = page.getByLabel("Search models");
+  await search.fill("router-3");
+  await expect(later).toHaveCount(1);
+  await expect(list.getByRole("option", { name: /^router-31 / })).toHaveCount(
+    1,
+  );
+  await search.fill("");
+
+  // By keyboard alone: down to the service, open it, choose from it.
+  while ((await router.getAttribute("data-selected")) !== "true") {
+    await page.keyboard.press("ArrowDown");
+  }
+  await page.keyboard.press("Enter");
+  await expect(router).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(list).toBeHidden();
+  await expect(route).toContainText("router-0");
+});
+
 test("a project opens by its name, wherever on the row you click", async ({
   page,
 }) => {

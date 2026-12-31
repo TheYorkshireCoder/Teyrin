@@ -767,8 +767,8 @@ test("Chat Code diff split-pane renders parsed diff, preserves Reviewed hunk sta
   await reviewedBtns.nth(1).click();
   await expect(reviewedBtns.nth(1)).toHaveAttribute("aria-pressed", "true");
 
-  await pane.getByRole("button", { name: "Reject hunk" }).first().click();
-  await pane.getByRole("button", { name: "Confirm reject hunk" }).click();
+  await pane.getByRole("button", { name: "Discard section" }).first().click();
+  await pane.getByRole("button", { name: "Discard this section" }).click();
   await expect(reviewedBtns).toHaveCount(1);
   await expect(reviewedBtns.first()).toHaveAttribute("aria-pressed", "true");
 

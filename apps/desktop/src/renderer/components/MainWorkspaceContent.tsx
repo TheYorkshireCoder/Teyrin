@@ -218,6 +218,7 @@ export interface MainWorkspaceContentProps {
   readonly setSelectedModelValue: (next: string) => void;
   readonly setSensitivity: Dispatch<SetStateAction<InputSensitivity>>;
   readonly setSettingsTab: Dispatch<SetStateAction<SettingsTabId>>;
+  readonly onChatsImported: () => void;
   readonly setStatusMessage: Dispatch<SetStateAction<string | null>>;
   readonly setTheme: (next: AppearancePreference) => void;
   readonly focusConnectionRequest?: {
@@ -353,6 +354,7 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
     setSelectedModelValue,
     setSensitivity,
     setSettingsTab,
+    onChatsImported,
     setStatusMessage,
     setTheme,
     focusConnectionRequest,
@@ -618,13 +620,6 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
 
       {destination === "projects" && (
         <ProjectsView
-          activeWorkspaceRoot={
-            codePane.activeWorkspace?.source.kind === "folder"
-              ? codePane.activeWorkspace.source.hostPath
-              : codePane.activeWorkspace?.source.kind === "worktree"
-                ? codePane.activeWorkspace.source.worktreePath
-                : undefined
-          }
           artifacts={artifacts}
           conversations={conversations}
           customTitles={customTitles}
@@ -694,6 +689,7 @@ export function MainWorkspaceContent(props: MainWorkspaceContentProps) {
           focusConnectionRequest={focusConnectionRequest}
           localClis={localClis}
           onChangeTheme={setTheme}
+          onChatsImported={onChatsImported}
           onLocalClisChanged={setLocalClis}
           onProviderStateChanged={setProviderState}
           onSelectTab={(nextTab) => {

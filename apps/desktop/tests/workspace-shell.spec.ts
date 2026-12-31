@@ -1342,6 +1342,10 @@ test("displays detected Subscription CLIs in Settings -> Models & Keys and chat 
   await expect(modelSelect).toContainText("Default · Balanced");
   const cliModels = await openModelSearch(modelSelect);
   await expect(cliModels).toContainText("Claude Sonnet");
+  await cliModels.getByText("Claude (Subscription)", { exact: true }).click();
+  await cliModels
+    .getByText("ChatGPT / Codex (Subscription)", { exact: true })
+    .click();
   await expect(cliModels).toContainText("Claude Opus");
   await expect(cliModels).toContainText("Claude Haiku");
   await expect(cliModels).toContainText("GPT-6.2 Sol");
@@ -1922,7 +1926,7 @@ test("renders rebuilt Code screen with file-grouped hunk diff viewer, terminal/p
     page.getByRole("heading", { level: 1, name: "demo-app" }),
   ).toBeVisible();
 
-  // Changes tab: file-grouped hunk diff viewer + Reviewed/Reject hunk
+  // Changes tab: file-grouped hunk diff viewer + Reviewed/Discard section
   await expect(page.getByText("src/calc.ts")).toBeVisible();
   await expect(page.getByText("Modified")).toBeVisible();
   const hunkReviewedBtn = page
@@ -1930,8 +1934,8 @@ test("renders rebuilt Code screen with file-grouped hunk diff viewer, terminal/p
     .getByRole("button", { name: "Reviewed" });
   await hunkReviewedBtn.click();
   await expect(hunkReviewedBtn).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "Reject hunk" }).click();
-  await page.getByRole("button", { name: "Confirm reject hunk" }).click();
+  await page.getByRole("button", { name: "Discard section" }).click();
+  await page.getByRole("button", { name: "Discard this section" }).click();
 
   // Copying the changes back shows what will change first
   await page.getByRole("button", { name: "Copy changes to my folder" }).click();

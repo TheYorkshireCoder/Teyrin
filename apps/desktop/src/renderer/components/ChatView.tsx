@@ -64,6 +64,11 @@ const UNIFIED_STARTER_ACTIONS = [
     prompt: "Help me build or fix a software feature in this project",
   },
   {
+    id: "open-project",
+    label: "Open a project",
+    prompt: "",
+  },
+  {
     id: "research",
     label: "Research a topic",
     prompt: "Research this topic thoroughly and compare the best options",
@@ -92,12 +97,10 @@ const UNIFIED_STARTER_ACTIONS = [
     prompt:
       "Compare these supplier quotes line by line, flag any missing scope, VAT or duplicate rows, and build an auditable comparison workbook and decision brief",
   },
-  {
-    id: "open-project",
-    label: "Open a project",
-    prompt: "",
-  },
 ] as const;
+
+/** Enough to show the range without pushing the message box down the window. */
+const STARTERS_SHOWN_FIRST = 4;
 
 const INCOGNITO_STARTER_PROMPTS = [
   "Brainstorm ideas without saving to memory",
@@ -393,6 +396,7 @@ export function ChatView({
     [allMessages, chosenTurn],
   );
   const [showOfflineExample, setShowOfflineExample] = useState(false);
+  const [showAllStarters, setShowAllStarters] = useState(false);
   useEffect(() => {
     if (openOfflineExampleToken > 0) {
       setShowOfflineExample(true);
@@ -2017,7 +2021,10 @@ export function ChatView({
                     </div>
                   ) : (
                     <div className="chat-welcome__prompts">
-                      {UNIFIED_STARTER_ACTIONS.map((starter) => (
+                      {(showAllStarters
+                        ? UNIFIED_STARTER_ACTIONS
+                        : UNIFIED_STARTER_ACTIONS.slice(0, STARTERS_SHOWN_FIRST)
+                      ).map((starter) => (
                         <button
                           className="chat-starter-chip"
                           data-starter-id={starter.id}
@@ -2046,6 +2053,16 @@ export function ChatView({
                           {starter.label}
                         </button>
                       ))}
+                      {!showAllStarters && (
+                        <button
+                          aria-expanded={false}
+                          className="chat-starter-chip chat-starter-chip--more"
+                          onClick={() => setShowAllStarters(true)}
+                          type="button"
+                        >
+                          More ideas
+                        </button>
+                      )}
                     </div>
                   )}
                 </section>

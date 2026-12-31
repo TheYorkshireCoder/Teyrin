@@ -683,7 +683,7 @@ export function SkillsStudioView({
               <div>
                 <h2>Run {runningSkill.title}</h2>
                 <p className="skills-runner__sub">
-                  Fill in the recipe inputs below and launch straight into Chat.
+                  Fill this in and it starts in a chat.
                 </p>
               </div>
               <button
@@ -703,18 +703,36 @@ export function SkillsStudioView({
                     {field.label}
                     {field.required ? " *" : ""}
                   </span>
-                  <input
-                    onChange={(event) =>
-                      setRunInputValues((prev) => ({
-                        ...prev,
-                        [field.key]: event.target.value,
-                      }))
-                    }
-                    placeholder={field.placeholder ?? field.defaultValue ?? ""}
-                    required={field.required}
-                    type="text"
-                    value={runInputValues[field.key] ?? ""}
-                  />
+                  {/* Something to paste in needs room; a setting does not. */}
+                  {field.required && !field.defaultValue ? (
+                    <textarea
+                      onChange={(event) =>
+                        setRunInputValues((prev) => ({
+                          ...prev,
+                          [field.key]: event.target.value,
+                        }))
+                      }
+                      placeholder={field.placeholder ?? ""}
+                      required
+                      rows={5}
+                      value={runInputValues[field.key] ?? ""}
+                    />
+                  ) : (
+                    <input
+                      onChange={(event) =>
+                        setRunInputValues((prev) => ({
+                          ...prev,
+                          [field.key]: event.target.value,
+                        }))
+                      }
+                      placeholder={
+                        field.placeholder ?? field.defaultValue ?? ""
+                      }
+                      required={field.required}
+                      type="text"
+                      value={runInputValues[field.key] ?? ""}
+                    />
+                  )}
                 </label>
               ))}
             </div>

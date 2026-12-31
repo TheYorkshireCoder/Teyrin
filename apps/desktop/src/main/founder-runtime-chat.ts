@@ -129,6 +129,12 @@ import {
   mapForAnswerV1,
   type NearbyPlacesV1,
 } from "./place-map.js";
+import {
+  answerCardPhotoPagesV1,
+  checkAnswerCardsV1,
+  wantsProductPicksV1,
+} from "./answer-cards.js";
+import { rememberCardPhotosV1 } from "./card-photos.js";
 import { extractTownSubjectV1, type TownSubjectV1 } from "./town-subject.js";
 import { computeVerifiedQuoteComparisonGuidanceV1 } from "./quote-comparison.js";
 import {
@@ -748,6 +754,8 @@ async function* streamTimedChat(
     : undefined;
   // Set once this turn's files, classification and web consent are known.
   let nativeWebSearchTurnAllowed: () => boolean = () => false;
+  // Pages the signed-in account's own search showed it during this reply.
+  const searchedPages = new Map<string, string | undefined>();
   const localCliAdapters = new Map<string, ModelFabricModule.ProviderAdapter>();
   const getLocalCliAdapter = (
     providerId: ModelFabricModule.LocalCliProviderId,
@@ -760,6 +768,13 @@ async function* streamTimedChat(
         allowNativeWebSearch: (request) =>
           nativeWebSearchTurnAllowed() &&
           requestTextAllowsNativeWebSearch(request),
+        onWebPages: (pages) => {
+          for (const { photoUrl, url } of pages.slice(0, 40)) {
+            if (searchedPages.size < 400) {
+              searchedPages.set(url, photoUrl ?? searchedPages.get(url));
+            }
+          }
+        },
         policy,
         providerId,
       });
@@ -3306,6 +3321,7 @@ async function* streamTimedChat(
               localOnlyTexts: localOnlyMemoryTexts,
               nowMs: ctx.state.now(),
               ...(preferredUnitsHint ? { preferredUnitsHint } : {}),
+              productPicks: wantsProductPicksV1(chat.prompt),
               visualAnswers:
                 !codingSessionActive && !activeCodeWorkspace && !reviewOnly,
             }),
@@ -4653,7 +4669,7 @@ async function* streamTimedChat(
           streamedResponseText += event.content;
           const proseOnly = streamedResponseText
             .replace(
-              /```(?:teyrin-weather|teyrin-gallery|teyrin-map|teyrin-bars|teyrin-chart)[\s\S]*?(?:```|$)/gu,
+              /```(?:teyrin-weather|teyrin-gallery|teyrin-map|teyrin-bars|teyrin-chart|teyrin-cards)[\s\S]*?(?:```|$)/gu,
               "",
             )
             .trim();
@@ -5146,7 +5162,7 @@ async function* streamTimedChat(
             hasUnverifiedSourceTagCandidate ||
             degradedSearchWithoutOfficialFetch ||
             (candidateStreamContent !== undefined &&
-              /```(?:teyrin-weather|teyrin-gallery|teyrin-map)\b/u.test(
+              /```(?:teyrin-weather|teyrin-gallery|teyrin-map|teyrin-cards)\b/u.test(
                 candidateStreamContent,
               ));
           const cleanedBaseContent =
@@ -5176,6 +5192,11 @@ async function* streamTimedChat(
               /```(?:teyrin-weather|teyrin-gallery|teyrin-map)\b/u.test(rawText)
                 ? mergeValidatedRichCardsIntoReply(rawText, capturedRichCards)
                 : rawText;
+            nextText = checkAnswerCardsV1(nextText, [
+              ...capturedCitations.map(({ locator }) => locator),
+              ...searchedPages.keys(),
+              ...(chat.prompt.match(/https:\/\/[^\s<>"')\]]+/gu) ?? []),
+            ]);
             nextText = sanitizeAssistantSourceTagsV1(
               nextText,
               validCompletedCitationIds,
@@ -5204,6 +5225,11 @@ async function* streamTimedChat(
             contentWithVerification !== undefined
               ? finalizeCompletedReplyText(contentWithVerification)
               : undefined;
+          if (!isPrivate && cleanedCompletedContent !== undefined) {
+            rememberCardPhotosV1(
+              answerCardPhotoPagesV1(cleanedCompletedContent, searchedPages),
+            );
+          }
           if (
             needsRichCardPass &&
             cleanedCompletedContent !== undefined &&

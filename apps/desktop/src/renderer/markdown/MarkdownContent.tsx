@@ -10,6 +10,7 @@ import {
 import { mathFenceExpression } from "./math-fence";
 import { MathRender } from "./math-render";
 import { MermaidBlock } from "./mermaid-block";
+import { AnswerCards } from "./AnswerCards";
 import { BarsCard } from "./BarsCard";
 import { ChartCard } from "./ChartCard";
 import { MapCard } from "./MapCard";
@@ -1777,6 +1778,18 @@ const MarkdownBlockView = memo(
               closed={block.closed}
               code={block.code}
               fallback={codeBlock}
+            />
+          );
+        }
+        if (block.language.trim().toLowerCase() === "teyrin-cards") {
+          return (
+            <AnswerCards
+              closed={block.closed}
+              code={block.code}
+              fallback={codeBlock}
+              {...(callbacks.onOpenLink
+                ? { onOpenLink: callbacks.onOpenLink }
+                : {})}
             />
           );
         }

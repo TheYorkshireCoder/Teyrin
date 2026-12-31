@@ -12,11 +12,12 @@ import {
 } from "@teyrin/companion-protocol/link";
 
 /**
- * One computer and the phones talking to it.
+ * One computer and the phones talking to it. To the room, a guest's browser on
+ * a shared project is just another phone.
  *
  * The room passes frames between them and keeps nothing: no message, no
- * address, no device name. What it carries is TLS between the phone and the
- * computer, which it has no key to. It holds no state of its own between
+ * address, no device name. What it carries is encrypted between the phone and
+ * the computer, and it has no key to it. It holds no state of its own between
  * messages either, so the runtime can put it to sleep at any time.
  */
 export const MAX_CONNECTIONS = 32;
@@ -35,6 +36,9 @@ export const CLOSE_REPLACED = 4000;
 export const CLOSE_NOT_PROVEN = 4001;
 export const CLOSE_COMPUTER_GONE = 4002;
 export const CLOSE_DAILY_LIMIT = 4008;
+/** Only for guests: a web page can't see why it was refused, only a close. */
+export const CLOSE_COMPUTER_OFFLINE = 4003;
+export const CLOSE_TOO_MANY = 4009;
 
 export type RoomSocketState =
   | {

@@ -2,9 +2,11 @@ import { formatMoney } from "../../types/app";
 import { resolveRegionalDateLocale } from "../../utils/regional";
 
 export const DEFAULT_MAX_COST_CENTS = 25;
+/** Less each time for something that runs through the day. */
+export const HOURLY_MAX_COST_CENTS = 10;
 export const DEFAULT_MAX_DURATION_MS = 300_000;
 
-export type Cadence = "daily" | "one_off" | "weekly";
+export type Cadence = "daily" | "hourly" | "one_off" | "weekly";
 export type MissedRunPolicy = "coalesce" | "run_on_resume" | "skip";
 
 export const LOCAL_TIME_ZONE =
@@ -94,6 +96,11 @@ export function cadencePhrase(
   const zone = timeZone === LOCAL_TIME_ZONE ? "" : ` (${timeZone})`;
   if (cadence.kind === "one_off") {
     return `Once, ${whenPhrase(cadence.runAt, timeZone)}${zone}`;
+  }
+  if (cadence.kind === "hourly") {
+    return cadence.everyHours === 1
+      ? "Every hour"
+      : `Every ${cadence.everyHours} hours`;
   }
   const days =
     cadence.kind === "weekly"
@@ -226,6 +233,7 @@ function resolveZonedWallClock(
 export function nextRun(input: {
   readonly cadence: Cadence;
   readonly days: readonly number[];
+  readonly everyHours?: number;
   readonly localTime: string;
   readonly now?: Date;
   readonly runAt: string;
@@ -237,6 +245,20 @@ export function nextRun(input: {
     const validated = validateOneOffRunAt(input.runAt);
     if (!validated.ok) return undefined;
     return validated.iso;
+  }
+
+  if (input.cadence === "hourly") {
+    // On the hour, on hours that divide by the step.
+    const from = (Math.floor(now.getTime() / 60_000) + 1) * 60_000;
+    const { minute: past } = getZoneParts(from, input.timeZone);
+    let at = from + ((60 - past) % 60) * 60_000;
+    for (let tries = 0; tries <= 26; tries += 1, at += 3_600_000) {
+      const local = getZoneParts(at, input.timeZone);
+      if (local.minute === 0 && local.hour % (input.everyHours ?? 1) === 0) {
+        return new Date(at).toISOString();
+      }
+    }
+    return undefined;
   }
 
   const timeMatch = /^(\d{2}):(\d{2})$/u.exec(input.localTime.trim());
@@ -293,6 +315,7 @@ export function nextRun(input: {
 export function monthlyMaxCost(input: {
   readonly cadence: Cadence;
   readonly days: readonly number[];
+  readonly everyHours?: number;
   readonly maxCostCentsPerRun: number;
 }): string {
   const perRun = formatMoney(input.maxCostCentsPerRun);
@@ -300,10 +323,12 @@ export function monthlyMaxCost(input: {
   const runs =
     input.cadence === "daily"
       ? 31
-      : Math.max(
-          1,
-          Math.round(new Set(input.days.map(normalizeIsoDay)).size * 4.35),
-        );
+      : input.cadence === "hourly"
+        ? (24 / (input.everyHours ?? 1)) * 31
+        : Math.max(
+            1,
+            Math.round(new Set(input.days.map(normalizeIsoDay)).size * 4.35),
+          );
   return `Costs ${perRun} a time at most, or ${formatMoney(input.maxCostCentsPerRun * runs)} a month.`;
 }
 

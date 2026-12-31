@@ -201,6 +201,12 @@ export interface DetectLocalClisOptions {
   readonly timeoutMs?: number;
 }
 
+export interface SearchedPageV1 {
+  /** The picture the search showed beside the page, when it had one. */
+  readonly photoUrl?: string;
+  readonly url: string;
+}
+
 export interface LocalCliAdapterOptions {
   /**
    * Decides, for one request, whether the signed-in account may use its own
@@ -208,6 +214,8 @@ export interface LocalCliAdapterOptions {
    * request can only search through Teyrin's own `web.search` tool.
    */
   readonly allowNativeWebSearch?: (request: ModelRequest) => boolean;
+  /** Public pages the account's own web search returned or opened. */
+  readonly onWebPages?: (pages: readonly SearchedPageV1[]) => void;
   readonly env?: NodeJS.ProcessEnv;
   readonly fileExists?: (filePath: string) => boolean;
   readonly platform?: NodeJS.Platform;
@@ -2846,6 +2854,65 @@ function parseClaudeLine(
   return {};
 }
 
+/**
+ * The pages in one line of output from an account's own web search. Only the
+ * search's results count, never an address the model wrote itself.
+ */
+export function searchedPagesV1(line: string): readonly SearchedPageV1[] {
+  if (!line.includes("https://") || !/web_search|tool_result/u.test(line)) {
+    return [];
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(line);
+  } catch {
+    return [];
+  }
+  if (!isPlainRecord(payload)) return [];
+  const found: unknown[] = [];
+  const item = payload["item"];
+  if (
+    isPlainRecord(item) &&
+    /^web_search/u.test(String(item["type"])) &&
+    Array.isArray(item["results"])
+  ) {
+    found.push(...item["results"]);
+  }
+  const result = payload["tool_use_result"];
+  if (
+    payload["type"] === "user" &&
+    isPlainRecord(result) &&
+    typeof result["query"] === "string" &&
+    Array.isArray(result["results"])
+  ) {
+    for (const entry of result["results"]) {
+      if (isPlainRecord(entry) && Array.isArray(entry["content"])) {
+        found.push(...entry["content"]);
+      }
+    }
+  }
+  return found.flatMap((entry) =>
+    isPlainRecord(entry) && isHttpsAddress(entry["url"])
+      ? [
+          {
+            ...(isHttpsAddress(entry["thumbnail_url"])
+              ? { photoUrl: entry["thumbnail_url"] }
+              : {}),
+            url: entry["url"],
+          },
+        ]
+      : [],
+  );
+}
+
+function isHttpsAddress(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.startsWith("https://") &&
+    value.length <= 2_048
+  );
+}
+
 /** Codex's private citation marks, which mean nothing outside its own app. */
 const CODEX_CITATION_MARK = /[ \t]*\uE200[^\uE201]*\uE201/gu;
 
@@ -4231,6 +4298,10 @@ export function createLocalCliAdapter(
               item.kind === "end"
                 ? releaseHeldCodexMessage(state)
                 : parseCliOutputLine(providerId, item.value, state);
+            if (nativeWebSearch && item.kind !== "end") {
+              const pages = searchedPagesV1(item.value);
+              if (pages.length > 0) options.onWebPages?.(pages);
+            }
             if (parsed.error) {
               if (
                 !state.errorMessage ||

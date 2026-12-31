@@ -4,6 +4,15 @@ import { describe, it } from "node:test";
 import { chatName } from "./chat-name.js";
 
 describe("chatName", () => {
+  it("names a chat started with a skill by what it is about", () => {
+    assert.equal(
+      chatName("/meeting-actions Sam to ring the council"),
+      "Sam to ring the council",
+    );
+    assert.equal(chatName("/morning-brief"), "Morning brief");
+    assert.match(chatName("/etc/hosts keeps changing"), /^\/etc\/hosts/u);
+  });
+
   it("says what the chat is about", () => {
     assert.equal(
       chatName("Hi Teyrin, please can you fix the login page?"),

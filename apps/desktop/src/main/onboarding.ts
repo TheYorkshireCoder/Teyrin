@@ -526,6 +526,12 @@ export async function completeOnboarding(
     listLocalClis(ctx, false),
     discoverLocalModels(ctx, false),
   ]);
+  // Local models that were offered and left out are switched off, like a plan
+  // is. With none installed there was nothing to refuse.
+  const usesLocal = approvedProviders.includes("ollama");
+  if (usesLocal || localDiscovery.models.length > 0) {
+    await ctx.runtime.setProviderDisabled("ollama", !usesLocal);
+  }
   const { routes } = buildOnboardingWorkforceRoutes({
     approvedProviders,
     clis,

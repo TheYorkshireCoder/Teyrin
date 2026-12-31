@@ -10,6 +10,12 @@
     "isolatedModules": true,
     "types": ["vite/client"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts"],
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "../desktop/src/renderer/global.d.ts",
+    "vite.config.ts",
+    "vite.share.config.ts"
+  ],
   "exclude": ["src/collab-web.test.ts"]
 }

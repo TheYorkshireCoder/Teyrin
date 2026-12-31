@@ -241,6 +241,7 @@ import type {
   ChromeAccessV1,
   PersistedExtendedChatRunMetadataV1,
 } from "./founder-runtime-types.js";
+import { SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR } from "./founder-runtime-types.js";
 import { rtHostGitClient } from "./founder-runtime-workspaces.js";
 import * as buildReleaseOps from "./founder-runtime-build-release.js";
 import * as chatOps from "./founder-runtime-chat.js";
@@ -1047,6 +1048,9 @@ export class FounderDesktopRuntime {
             : execCtx.classification,
           googleWorkspaceIsolated: toolResults.googleWorkspaceIsolated,
           maxCompletionTokens: 1_200,
+          ownPlan:
+            !execCtx.isUnattended ||
+            ctx.state.founderState.loadAllowSubscriptionCliUnattended(),
           purpose: "checkpoint",
           system,
           user,
@@ -1057,7 +1061,10 @@ export class FounderDesktopRuntime {
             costUsdCents: 0,
             status: "blocked",
             blockedReason:
-              "No eligible AI model is configured for background specialist runs. Add an API key or local Ollama model in Models & Keys.",
+              execCtx.isUnattended &&
+              !ctx.state.founderState.loadAllowSubscriptionCliUnattended()
+                ? SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR
+                : "None of your AI models can do this one. Add an API key or a model on this computer in Models & Keys.",
           };
         }
         const afterUsd = ctx.state.usageLog.summary().today.costUsd;
@@ -1950,6 +1957,15 @@ export class FounderDesktopRuntime {
     );
   }
 
+  /** A project's chats and files, for the owner to choose what to share. */
+  public listShareableItems(projectId: string) {
+    return executionOps.listShareableItems(this.#ctx, projectId);
+  }
+
+  public readShareableFile(projectId: string, fileId: string) {
+    return executionOps.readShareableFile(this.#ctx, projectId, fileId);
+  }
+
   public setConversationArchived(
     conversationId: unknown,
     archived: unknown,
@@ -2372,6 +2388,7 @@ export class FounderDesktopRuntime {
   }
 
   public createScheduledTaskExecutor(options?: {
+    readonly lastReport?: (scheduleId: string) => string | undefined;
     readonly searchSources?: (
       query: string,
       sourceIds: readonly string[],
@@ -3233,7 +3250,7 @@ export class FounderDesktopRuntime {
   }
 
   public async readVoiceProviderCredential(
-    providerId: "google" | "openai",
+    providerId: "google" | "openai" | "openrouter",
   ): Promise<string | null> {
     return providerOps.readVoiceProviderCredential(this.#ctx, providerId);
   }
@@ -3288,6 +3305,11 @@ export class FounderDesktopRuntime {
 
   public getSubscriptionCliGuardrail(): { readonly blockUnattended: boolean } {
     return integrationOps.getSubscriptionCliGuardrail(this.#ctx);
+  }
+
+  /** True when the only models set up are plans kept out of automations. */
+  public async automationsWaitForPlan(): Promise<boolean> {
+    return providerOps.automationsWaitForPlan(this.#ctx);
   }
 
   public setSubscriptionCliGuardrail(blockUnattended: unknown): {

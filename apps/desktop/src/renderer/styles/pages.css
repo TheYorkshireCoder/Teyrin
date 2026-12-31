@@ -1076,12 +1076,16 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 0 12px 12px 38px;
   padding: 7px 8px 7px 12px;
   border-radius: var(--teyrin-radius-sm);
   background: var(--teyrin-warning-soft);
   color: var(--teyrin-warning);
   font-size: var(--teyrin-text-sm);
+}
+
+/* Under an automation, in line with its name. */
+.schedule > .notice {
+  margin: 0 12px 12px 38px;
 }
 
 .notice[data-tone="danger"] {

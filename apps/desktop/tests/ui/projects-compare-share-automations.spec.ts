@@ -236,7 +236,31 @@ test("F6/U3 Model Compare: handles 0 models, 1 model, and >=2 models with distin
     Object.defineProperty(window, "teyrin", {
       configurable: true,
       value: {
-        chat: { listConversations: async () => [] },
+        chat: {
+          listConversations: async () => [],
+          start: async (
+            input: Record<string, unknown>,
+            onEvent: (event: unknown) => void,
+          ) => {
+            const w = window as unknown as {
+              __compareStarts?: Record<string, unknown>[];
+            };
+            (w.__compareStarts ??= []).push(input);
+            onEvent({
+              chatEvent: {
+                type: "chat.routed",
+                route: { model: "raw-model-id" },
+              },
+            });
+            onEvent({
+              chatEvent: { type: "chat.delta", content: "An answer" },
+            });
+            onEvent({
+              chatEvent: { type: "chat.completed", usage: { costUsd: 0 } },
+            });
+            return { dispose: () => undefined, stop: async () => true };
+          },
+        },
         models: { listLocalClis: async () => [] },
         provider: {
           getState: async () => ({
@@ -298,6 +322,19 @@ test("F6/U3 Model Compare: handles 0 models, 1 model, and >=2 models with distin
     exact: true,
   });
   await expect(compareBtn).toBeEnabled();
+
+  // Both runs stay out of the chat list, keep the friendly name and show no $0.
+  await compareBtn.click();
+  await expect(dialog2.getByText("An answer")).toHaveCount(2);
+  await expect(dialog2).not.toContainText("raw-model-id");
+  await expect(dialog2.getByText(/^\$0/u)).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      (
+        window as unknown as { __compareStarts: { privacyMode?: string }[] }
+      ).__compareStarts.map(({ privacyMode }) => privacyMode),
+    ),
+  ).toEqual(["incognito", "incognito"]);
 
   // Choosing the same concrete model for both disables Compare with clear notice
   await selectB.selectOption(initialA);
@@ -569,94 +606,228 @@ test("an empty Automations page starts with ideas", async ({ page }) => {
   );
 });
 
-test("U4/W7 Share Project Modal: Invitation + hosting/relay fields appear first, Advanced grants start collapsed, blank URL focuses error cleanly", async ({
+test("sharing a project: choose what is seen, send a link, and take it back", async ({
   page,
 }) => {
   await page.addInitScript(() => {
-    const catalogue = {
-      projects: [
-        {
-          id: "proj-share",
-          name: "Shared Workspace",
-          status: "active",
-          updatedAt: "2026-12-01T10:00:00.000Z",
-        },
-      ],
-      selectedProjectId: "proj-share",
+    interface Shared {
+      excluded: string[];
+      included: string[];
+      newItems: boolean;
+    }
+    const at = "2026-12-30T10:00:00.000Z";
+    const calls: unknown[] = [];
+    const listeners = new Set<(change: object) => void>();
+    let share: Record<string, unknown> | null = null;
+    let invites: object[] = [];
+    let messages: object[] = [];
+    const view = () =>
+      share && {
+        invites,
+        link: invites.length > 0 ? "online" : "off",
+        members:
+          invites.length > 0
+            ? [
+                {
+                  connected: true,
+                  displayName: "Sam",
+                  id: "guest-1",
+                  inviteId: "invite-1",
+                  joinedAt: at,
+                  removed: false,
+                  role: "editor",
+                },
+              ]
+            : [],
+        name: "Kitchen",
+        paused: false,
+        projectId: "kitchen",
+        unreadMessages: 0,
+        ...share,
+      };
+    const tell = () => {
+      for (const listener of listeners) listener({ projectId: "kitchen" });
     };
-
+    Object.assign(window, {
+      shareCalls: calls,
+      writeAsGuest: (text: string) => {
+        messages = [
+          ...messages,
+          { at, authorName: "Sam", fromOwner: false, id: text, text },
+        ];
+        tell();
+      },
+    });
     Object.defineProperty(window, "teyrin", {
       configurable: true,
       value: {
         chat: { listConversations: async () => [] },
         collab: {
-          createInvite: async () => ({
-            invite: { id: "inv-1" },
-            link: "https://relay.example.com/#invite=test",
-          }),
-          createOrUpdateShare: async () => ({}),
-          getState: async () => ({
-            activeRuns: [],
-            audit: [],
-            pendingProposals: [],
-            server: null,
-            shares: [],
-          }),
-          onStateChanged: () => () => undefined,
+          createInvite: async (input: { role: string }) => {
+            calls.push(["invite", input]);
+            invites = [
+              {
+                active: true,
+                createdAt: at,
+                expiresAt: "2027-01-07T10:00:00.000Z",
+                id: "invite-1",
+                memberCount: 1,
+                role: input.role,
+              },
+            ];
+            return { link: "https://teyrin.app/share/#link=abc&token=xyz" };
+          },
+          createOrUpdateShare: async (input: { shared: Shared }) => {
+            if (input.shared.excluded.includes("chat-fail")) {
+              throw new Error("The disk is full.");
+            }
+            calls.push(["share", input.shared]);
+            share = { shared: input.shared };
+            return view();
+          },
+          endShare: async () => {
+            calls.push(["end"]);
+            share = null;
+            invites = [];
+          },
+          getState: async () => {
+            const current = view();
+            return current && { messages, share: current };
+          },
+          listItems: async () => [
+            { id: "chat-a", kind: "chat", title: "Quotes", updatedAt: at },
+            { id: "chat-b", kind: "chat", title: "My budget", updatedAt: at },
+            { id: "chat-fail", kind: "chat", title: "Colours", updatedAt: at },
+            {
+              chatIds: ["chat-b"],
+              id: "file-b",
+              kind: "file",
+              title: "Budget sheet",
+              updatedAt: at,
+            },
+            {
+              id: "file-c",
+              kind: "file",
+              title: "Bank letter.pdf",
+              updatedAt: at,
+              uploaded: true,
+            },
+          ],
+          listShares: async () => [view()].filter(Boolean),
+          markRead: async () => undefined,
+          onChanged: (listener: (change: object) => void) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          pauseLiveHost: async (_id: string, paused: boolean) => {
+            share = { ...share, paused };
+            tell();
+            return view();
+          },
+          postMessage: async (_id: string, text: string) => {
+            messages = [
+              ...messages,
+              { at, authorName: "Owner", fromOwner: true, id: text, text },
+            ];
+          },
+          revokeInvite: async (_id: string, inviteId: string) => {
+            calls.push(["revoke", inviteId]);
+            invites = [];
+          },
         },
         decisions: { list: async () => [] },
         files: { list: async () => [] },
-        project: { getCatalogue: async () => catalogue },
-        projectSettings: {
-          get: async (projectId: string) => ({
-            instructions: "",
-            linkedFiles: [],
-            linkedFolders: [],
-            projectId,
-            updatedAt: "2026-12-01T10:00:00.000Z",
+        project: {
+          getCatalogue: async () => ({
+            projects: [
+              {
+                id: "kitchen",
+                name: "Kitchen",
+                status: "active",
+                updatedAt: at,
+              },
+            ],
+            selectedProjectId: undefined,
           }),
         },
       },
     });
   });
+  const calls = () =>
+    page.evaluate(
+      () => (window as unknown as { shareCalls: unknown[][] }).shareCalls,
+    );
 
   await page.goto("/");
   await page
     .getByRole("navigation", { name: "Primary" })
     .getByRole("button", { name: "Projects" })
     .click();
-
-  await page
-    .getByRole("button", { name: "More actions for Shared Workspace" })
-    .click();
+  await page.getByRole("button", { name: "More actions for Kitchen" }).click();
   await page.getByRole("menuitem", { name: "Share" }).click();
+  const dialog = page.getByRole("dialog", { name: "Share Kitchen" });
 
-  const shareDialog = page.getByRole("dialog", {
-    name: "Share Shared Workspace",
-  });
-  await expect(shareDialog).toBeVisible();
+  // The owner's own upload is never shared unless they tick it themself.
+  await expect(dialog.getByLabel("Quotes")).toBeChecked();
+  await expect(dialog.getByLabel("Budget sheet")).toBeChecked();
+  await expect(dialog.getByLabel("Bank letter.pdf")).not.toBeChecked();
+  await expect(dialog.getByLabel(/Also share new chats/u)).not.toBeChecked();
 
-  // Invitation + hosting/tunnel controls are immediately visible at top
-  const inviteHeading = shareDialog.getByRole("heading", {
-    name: "Invite collaborators",
-  });
-  const hostInput = shareDialog.getByLabel("Live Tunnel URL (required)");
-  await expect(inviteHeading).toBeVisible();
-  await expect(hostInput).toBeVisible();
+  // Keeping a chat back keeps back what was made in it.
+  await dialog.getByLabel("My budget").uncheck();
+  await expect(dialog.getByLabel(/Budget sheet/u)).not.toBeChecked();
+  await expect(dialog.getByLabel(/Budget sheet/u)).toBeDisabled();
+  expect(await calls(), "choosing alone shares nothing").toEqual([]);
 
-  // Advanced resource grants starts collapsed
-  const advancedDetails = shareDialog.locator("details.collab-share__details");
-  await expect(advancedDetails).toBeVisible();
-  await expect(advancedDetails).not.toHaveAttribute("open", "");
-  await expect(shareDialog.getByLabel("GitHub repository")).toBeHidden();
+  await dialog.getByLabel("They can").selectOption("editor");
+  await dialog.getByRole("button", { name: "Create link" }).click();
+  await expect(dialog.getByLabel("Link to send")).toHaveValue(
+    "https://teyrin.app/share/#link=abc&token=xyz",
+  );
+  const [[, chosen], [, invited]] = (await calls()) as [
+    [string, { excluded: string[]; included: string[]; newItems: boolean }],
+    [string, { expiresInHours: number; role: string }],
+  ];
+  expect(chosen.excluded).toEqual(["chat-b"]);
+  expect(chosen.included).not.toContain("file-c");
+  expect(chosen.newItems).toBe(false);
+  expect(invited).toMatchObject({ expiresInHours: 168, role: "editor" });
+  await expect(dialog.getByText("Sam (here)")).toBeVisible();
 
-  // Clicking Create Invite Link with blank URL focuses the invalid field and displays inline alert
-  await shareDialog.getByRole("button", { name: "Create Invite Link" }).click();
-  const hostError = shareDialog.locator("#collab-host-url-error");
-  await expect(hostError).toBeVisible();
-  await expect(hostError).toContainText("Live Tunnel URL");
-  await expect(hostInput).toHaveAttribute("aria-invalid", "true");
-  await expect(hostInput).toBeFocused();
+  // Now it is shared, a choice applies at once. One that fails is put back.
+  await dialog.getByLabel("Quotes").uncheck();
+  await expect.poll(async () => (await calls()).length).toBe(3);
+  await dialog.getByLabel("Colours").click();
+  await expect(dialog.getByRole("alert")).toHaveText("The disk is full.");
+  await expect(dialog.getByLabel("Colours")).toBeChecked();
+
+  await page.evaluate(() =>
+    (
+      window as unknown as { writeAsGuest: (text: string) => void }
+    ).writeAsGuest("Which oven?"),
+  );
+  await expect(dialog.getByText("Which oven?")).toBeVisible();
+  await dialog.getByLabel("Write to everybody invited").fill("The black one");
+  await dialog.getByRole("button", { name: "Send" }).click();
+  await expect(dialog.getByText("The black one")).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Pause" }).click();
+  await expect(dialog.getByRole("status")).toContainText("Paused");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(
+    page.getByRole("listitem").filter({ hasText: "Kitchen" }),
+  ).toContainText("Sharing paused");
+
+  await page.getByRole("button", { name: "More actions for Kitchen" }).click();
+  await page.getByRole("menuitem", { name: "Share" }).click();
+  await dialog.getByRole("button", { name: "End link" }).click();
+  await expect(dialog.getByText("Links in use")).toBeHidden();
+  await dialog.getByRole("button", { name: "Stop sharing…" }).click();
+  await dialog
+    .getByRole("button", { exact: true, name: "Stop sharing" })
+    .click();
+  await expect(dialog).toBeHidden();
+  expect((await calls()).slice(-2)).toEqual([["revoke", "invite-1"], ["end"]]);
 });
 
 test("an empty Projects page has one clear button, which makes a project", async ({

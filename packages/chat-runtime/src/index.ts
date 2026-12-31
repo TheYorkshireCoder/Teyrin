@@ -628,6 +628,7 @@ export {
 export {
   AgentHookRegistryV1,
   PLAN_CHECKLIST_V1_VERSION,
+  asksForCommitV1,
   assertPlanChecklistV1,
   createCodingCompletionStopHookV1,
   createPlanChecklistStopHookV1,

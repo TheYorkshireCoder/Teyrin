@@ -54,6 +54,9 @@ importers:
       '@teyrin/collab-protocol':
         specifier: workspace:*
         version: link:../../packages/collab-protocol
+      '@teyrin/companion-protocol':
+        specifier: workspace:*
+        version: link:../../packages/companion-protocol
       react:
         specifier: 19.2.8
         version: 19.2.8

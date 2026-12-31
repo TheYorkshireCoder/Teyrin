@@ -193,6 +193,7 @@
     "tests-main/approval-safety-floor.test.ts",
     "tests-main/approval-broker.test.ts",
     "tests-main/phase4-persistence-and-preflight.test.ts",
+    "src/renderer/utils/chat-export-file.ts",
     "src/renderer/markdown/inline-parser.ts",
     "src/renderer/types/run-errors.ts",
     "src/renderer/markdown/math-fence.ts",
@@ -230,6 +231,9 @@
     "tests-main/voice-runtime.test.ts",
     "src/main/collab-grants.ts",
     "src/main/collab-host.ts",
+    "src/main/collab-share-link.ts",
+    "tests-main/collab-share-fixture.ts",
+    "tests-main/collab-share-link.test.ts",
     "tests-main/phase55-collab-security.test.ts",
     "tests-main/codex-audit-fixes.test.ts",
     "tests-main/review-hardening.test.ts",
@@ -250,8 +254,6 @@
     "src/main/browser-control.ts",
     "src/main/browser-tools.ts",
     "src/main/weather-tools.ts",
-    "src/main/subagent-orchestrator.ts",
-    "src/main/subagent-tools.ts",
     "tests-main/autonomous-shipping.test.ts",
     "tests-main/autonomy-presets.test.ts",
     "tests-main/deploy-tools.test.ts",
@@ -321,6 +323,7 @@
     "src/main/autonomous-model-eval.ts",
     "tests-main/autonomous-model-eval.test.ts",
     "src/main/onboarding.ts",
+    "tests-main/chat-export-import.test.ts",
     "tests-main/onboarding.test.ts",
     "src/main/build-release-runtime.ts",
     "src/main/build-release-tools.ts",
@@ -424,6 +427,8 @@
     "src/main/place-images.ts",
     "src/main/place-map.ts",
     "src/main/map-tiles.ts",
+    "src/main/answer-cards.ts",
+    "src/main/card-photos.ts",
     "src/main/places-service.ts",
     "src/main/town-subject.ts",
     "src/main/quote-comparison.ts",
@@ -433,6 +438,7 @@
     "tests-main/messy-human-multiturn-stress.test.ts",
     "tests-main/memory-steps-3-6.test.ts",
     "tests-main/memory-saving-flow.test.ts",
-    "tests-main/place-map.test.ts"
+    "tests-main/place-map.test.ts",
+    "tests-main/answer-cards.test.ts"
   ]
 }

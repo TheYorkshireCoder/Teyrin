@@ -83,7 +83,7 @@ const FULL_SAMPLE_CATALOG: readonly SampleToolV1[] = [
   tool("decision_record", "read"),
   tool("web.search", "read"),
   tool("web.fetch", "read"),
-  tool("agent.spawn_parallel", "read"),
+  tool("agents.run", "read"),
   // Deploy & connectors (10)
   tool("cloudflare.list_projects", "read"),
   tool("cloudflare.deploy_pages", "write"),
@@ -120,9 +120,7 @@ test("profile definitions use exact repo tool names and readOnly flags", () => {
     TOOL_PROFILE_DEFINITIONS_V1.inspect.preferredTools.includes("web.search"),
   );
   assert.ok(
-    TOOL_PROFILE_DEFINITIONS_V1.inspect.preferredTools.includes(
-      "agent.spawn_parallel",
-    ),
+    TOOL_PROFILE_DEFINITIONS_V1.inspect.preferredTools.includes("agents.run"),
   );
   assert.ok(
     TOOL_PROFILE_DEFINITIONS_V1.ui_debug.preferredTools.includes(

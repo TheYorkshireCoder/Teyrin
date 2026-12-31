@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { CompanionAuthStoreV1 } from "../src/main/companion-auth.js";
@@ -21,15 +22,15 @@ export interface LocalLink {
 }
 
 /** The real service, running on this computer. */
-export async function startLink(): Promise<LocalLink> {
-  const helpers = join(
-    __dirname,
-    "../../../../services/phone-link/test/helpers.mjs",
-  );
+export async function startLink(shareOrigin?: string): Promise<LocalLink> {
+  // Run from here by the browser tests, and from test-dist by the others.
+  let root = __dirname;
+  while (!existsSync(join(root, "pnpm-workspace.yaml"))) root = dirname(root);
+  const helpers = join(root, "services/phone-link/test/helpers.mjs");
   const module = (await import(pathToFileURL(helpers).href)) as {
-    startLink: () => Promise<LocalLink>;
+    startLink: (shareOrigin?: string) => Promise<LocalLink>;
   };
-  return module.startLink();
+  return module.startLink(shareOrigin);
 }
 
 /** By name, because an address like `<id>.127.0.0.1` isn't a valid one. */

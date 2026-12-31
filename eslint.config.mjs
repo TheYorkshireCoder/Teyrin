@@ -14,6 +14,7 @@ export default tseslint.config(
       "release-artifacts/**",
       "node_modules.*/**",
       "scripts/**",
+      "site/share/**",
       "tmp/**",
     ],
   },

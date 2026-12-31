@@ -219,6 +219,12 @@ test("FounderDesktopRuntime fresh-profile onboarding discovers authenticated Cla
 async function withRuntime(
   clis: () => readonly LocalCliDetectionV1[],
   run: (runtime: FounderDesktopRuntime) => Promise<void>,
+  ollamaModels: readonly {
+    readonly digest: string;
+    readonly modifiedAt: string;
+    readonly name: string;
+    readonly sizeBytes: number;
+  }[] = [],
 ): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "teyrin-onboarding-connect-"));
   const runtime = await FounderDesktopRuntime.create(
@@ -229,7 +235,7 @@ async function withRuntime(
     undefined,
     {
       detectLocalClis: async () => [...clis()],
-      discoverOllamaModels: async () => [],
+      discoverOllamaModels: async () => ollamaModels,
       encryption: TEST_ENCRYPTION,
     },
   );
@@ -329,6 +335,51 @@ test("an AI the owner left out of setup shows as off, and its switch turns it on
       assert.equal(await usable(runtime), true);
       const [now] = await runtime.listLocalClis(false);
       assert.equal(now?.disabled, undefined);
+    },
+  );
+});
+
+test("local models left out of setup are off until switched on, and none installed is no refusal", async () => {
+  const off = async (runtime: FounderDesktopRuntime) =>
+    (await runtime.getProviderState()).profiles.find(
+      ({ id }) => id === "ollama",
+    )?.disabled === true;
+  const installed = [
+    {
+      digest: "sha256:local",
+      modifiedAt: "2026-12-01T00:00:00.000Z",
+      name: "qwen3:8b",
+      sizeBytes: 5_000_000_000,
+    },
+  ];
+  const setup = (approvedProviders: readonly string[]) => ({
+    approvedProviders,
+    confidentialCloudProviders: [],
+    dismiss: false,
+  });
+  await withRuntime(
+    () => [CLAUDE_READY],
+    async (runtime) => {
+      await runtime.completeOnboarding(setup(["claude-cli"]));
+      assert.equal(await off(runtime), true);
+      await runtime.setProviderDisabled("ollama", false);
+      assert.equal(await off(runtime), false);
+    },
+    installed,
+  );
+  await withRuntime(
+    () => [CLAUDE_READY],
+    async (runtime) => {
+      await runtime.completeOnboarding(setup(["claude-cli", "ollama"]));
+      assert.equal(await off(runtime), false);
+    },
+    installed,
+  );
+  await withRuntime(
+    () => [CLAUDE_READY],
+    async (runtime) => {
+      await runtime.completeOnboarding(setup(["claude-cli"]));
+      assert.equal(await off(runtime), false);
     },
   );
 });

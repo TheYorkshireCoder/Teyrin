@@ -153,12 +153,12 @@ const LOCAL_FULL_CORE_TOOLS: readonly string[] = [
   "code.lookup",
   "code.semantic_search",
   "code.definition",
-  "agent.spawn_parallel",
+  "agents.run",
 ];
 
 /**
  * Exact repo tool names verified against `code-tools.ts`, `chat-tools.ts`,
- * `browser-tools.ts`, `web-research-session.ts`, `subagent-tools.ts`,
+ * `browser-tools.ts`, `web-research-session.ts`, `subagents.ts`,
  * `project-linked-tools.ts`, and `deploy-tools.ts`.
  */
 export const TOOL_PROFILE_DEFINITIONS_V1: Readonly<
@@ -192,7 +192,7 @@ export const TOOL_PROFILE_DEFINITIONS_V1: Readonly<
       "memory_search",
       "web.search",
       "web.fetch",
-      "agent.spawn_parallel",
+      "agents.run",
       "project.list_linked",
       "project.read_linked",
       "documents.read",
@@ -233,7 +233,7 @@ export const TOOL_PROFILE_DEFINITIONS_V1: Readonly<
       "files.read",
       "files.search",
       "memory_search",
-      "agent.spawn_parallel",
+      "agents.run",
       "files.list",
       "code.process_start",
       "code.process_output",

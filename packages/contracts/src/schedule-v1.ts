@@ -38,8 +38,20 @@ export interface ScheduleWeeklyCadenceV1 {
   readonly localTime: string;
 }
 
+/** Through the day, on the hours that divide by `everyHours` (0, 3, 6…). */
+export interface ScheduleHourlyCadenceV1 {
+  readonly everyHours: number;
+  readonly kind: "hourly";
+  readonly minute: number;
+}
+
+export const SCHEDULE_HOURLY_STEPS_V1 = [1, 2, 3, 4, 6, 8, 12] as const;
+
 export type ScheduleCadenceV1 =
-  ScheduleDailyCadenceV1 | ScheduleOneOffCadenceV1 | ScheduleWeeklyCadenceV1;
+  | ScheduleDailyCadenceV1
+  | ScheduleHourlyCadenceV1
+  | ScheduleOneOffCadenceV1
+  | ScheduleWeeklyCadenceV1;
 
 export interface ScheduleBudgetV1 {
   readonly maxCostUsdCentsPerRun: number;
@@ -359,6 +371,20 @@ function assertScheduleCadenceV1(
   if (value.kind === "daily") {
     assertExactKeys(value, ["kind", "localTime"], "Daily cadence");
     assertLocalTime(value.localTime);
+    return;
+  }
+  if (value.kind === "hourly") {
+    assertExactKeys(value, ["everyHours", "kind", "minute"], "Hourly cadence");
+    if (
+      !(SCHEDULE_HOURLY_STEPS_V1 as readonly unknown[]).includes(
+        value.everyHours,
+      )
+    ) {
+      throw new TypeError(
+        "Hourly cadence must be every 1, 2, 3, 4, 6, 8 or 12 hours.",
+      );
+    }
+    assertBoundedInteger(value.minute, "Hourly cadence minute", 0, 59);
     return;
   }
   if (value.kind === "weekly") {

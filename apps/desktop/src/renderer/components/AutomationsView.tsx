@@ -16,6 +16,7 @@ import {
   ScheduleForm,
   type ScheduleIdea,
 } from "./automations/ScheduleForm";
+import { PlanForAutomations } from "./automations/PlanForAutomations";
 import { ScheduleRow } from "./automations/ScheduleRow";
 import { MissionControlView } from "./MissionControlView";
 import { PersistentAgentsPanel } from "./PersistentAgentsPanel";
@@ -605,6 +606,8 @@ export function AutomationsView({
         <NeedsYou inbox={inbox} />
 
         <CloudBriefingsPanel />
+
+        {!form && <PlanForAutomations />}
 
         {rows.length > 0 && (
           <section aria-labelledby="schedules-heading" className="block">

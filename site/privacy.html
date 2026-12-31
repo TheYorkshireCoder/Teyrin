@@ -135,7 +135,7 @@
       <article class="policy">
         <p class="eyebrow-plain">Legal</p>
         <h1>Teyrin privacy policy</h1>
-        <p class="policy-updated">Last updated: 30 December 2026.</p>
+        <p class="policy-updated">Last updated: 31 December 2026.</p>
         <p>
           Teyrin is made by FIELDRADAR LTD, a company registered in England and
           Wales (number 17347198). In this policy, "we" means FIELDRADAR LTD.
@@ -319,6 +319,18 @@
             GitHub or MCP servers, when you or a task you started uses them.
           </li>
           <li>
+            <strong>Making pictures.</strong> When you ask for a picture on
+            Desktop, your description, and any picture you ask to change, go to
+            whichever of these you have: the ChatGPT account you signed in with,
+            your own OpenAI, Google or OpenRouter key, or your Teyrin plan. This
+            can be a different service from the one answering the chat.
+            OpenRouter is told not to use pictures for training, and not to keep
+            private ones. The Teyrin plan only makes new pictures, as described
+            under paid-plan image generation below, so your own pictures are
+            never sent to it. Desktop never does this in Incognito, Private
+            Vault or Local-only chats.
+          </li>
+          <li>
             <strong>Web search, place photos and browsing.</strong> Unless you
             connect your own search provider (Brave Search, Perplexity, Tavily,
             Firecrawl or OpenRouter — any optional API key you add on Desktop
@@ -330,9 +342,11 @@
             when public web facts are needed and constructs short, public search
             queries — Teyrin never puts your saved memories or private history
             into outgoing web or weather queries, and skips public search for
-            Incognito or Local-only chats. When you chat on desktop through your
-            own signed-in Claude or ChatGPT account, that account may search the
-            web itself, under its provider's own privacy terms — including in
+            Local-only chats and, on a phone, for Incognito ones. An Incognito
+            chat on desktop can still look things up unless you keep it local;
+            its searches aren't saved. When you chat on desktop through your own
+            signed-in Claude or ChatGPT account, that account may search the web
+            itself, under its provider's own privacy terms — including in
             Project chats and when saved memories are active. Teyrin instructs
             the model never to put personal names, health conditions linked to a
             person, savings or financial figures, private details or file
@@ -390,12 +404,17 @@
             server (places.teyrin.app, hosted on Cloudflare Workers), which
             keeps public answers so it can share them, keeps no request logs and
             stores nothing about who asked. If that server is not available,
-            they go to Wikipedia and OpenStreetMap directly. Pages you or Teyrin
-            open load from their own sites as they would in any browser (on
-            standalone mobile Cloud Chat, clean public HTTPS page reads go
-            through <code>/v1/fetch</code> on <code>billing.teyrin.app</code>,
-            which strips common tracking parameters and blocks local or private
-            network addresses).
+            they go to Wikipedia and OpenStreetMap directly. When a desktop
+            answer shows product cards, Teyrin opens the product page the answer
+            used and the photo that page shares, straight from this computer.
+            When a shop refuses, it uses the picture your AI plan's own web
+            search showed for that page. The photos are kept encrypted on this
+            computer, never synced, and never fetched in private or Incognito
+            chats. Pages you or Teyrin open load from their own sites as they
+            would in any browser (on standalone mobile Cloud Chat, clean public
+            HTTPS page reads go through <code>/v1/fetch</code> on
+            <code>billing.teyrin.app</code>, which strips common tracking
+            parameters and blocks local or private network addresses).
           </li>
           <li>
             <strong>Weather.</strong> Asking about the weather sends the
@@ -427,12 +446,11 @@
             zero audio or transcripts on Teyrin or Cloudflare servers.
           </li>
           <li>
-            <strong>Your phone and invited people.</strong> The phone apps and
-            shared projects can connect to your computer directly or through a
-            tunnel you set up. Some of those tunnels are run by other companies,
-            such as Tailscale or Cloudflare. When your phone is paired directly
-            with your computer, portable personal memories,
-            <strong>Undo</strong> removals and
+            <strong>Your phone.</strong> The phone apps can connect to your
+            computer directly or through a tunnel you set up. Some of those
+            tunnels are run by other companies, such as Tailscale or Cloudflare.
+            When your phone is paired directly with your computer, portable
+            personal memories, <strong>Undo</strong> removals and
             <strong>“Remember this?”</strong> decisions sync directly over that
             encrypted paired link without requiring a paid Cloud Sync
             subscription — strictly excluding local-only memories, restricted
@@ -447,6 +465,20 @@
             service sees both network addresses while they are connected. It
             keeps a daily count of how much each computer sends, under a
             random-looking number and not your name.
+          </li>
+          <li>
+            <strong>People you share a project with</strong>, only once you make
+            a link in Projects → Share. They open it in their browser, and what
+            you ticked goes from your computer to theirs through the same
+            service. It is encrypted between the two, so neither we nor
+            Cloudflare can read it on the way. Nothing is stored there, and it
+            works only while Teyrin is open on your computer. Teyrin tries to
+            take passwords and keys out of chats first, but check what you
+            share: people can copy what they see. Your computer keeps the names
+            they give and the messages you write to each other until you stop
+            sharing. Private Vault, Incognito and Google Workspace isolated
+            chats are never offered, and files you added are shared only if you
+            tick each one.
           </li>
           <li>
             <strong>Reporting a reply.</strong> If you report a reply, your

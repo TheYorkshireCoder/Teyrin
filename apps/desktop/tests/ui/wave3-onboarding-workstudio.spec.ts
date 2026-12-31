@@ -132,7 +132,7 @@ test("offline quote example works from onboarding and handles ties, leads, unres
   expect(overflow).toBeLessThanOrEqual(1);
 });
 
-test("FirstLaunchOnboarding unticking all detected providers skips cleanly", async ({
+test("FirstLaunchOnboarding unticking all detected providers uses none of them", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -207,7 +207,10 @@ test("FirstLaunchOnboarding unticking all detected providers skips cleanly", asy
   const calls = await page.evaluate(
     () => (window as unknown as { __onboardCalls: unknown[] }).__onboardCalls,
   );
-  expect(calls).toEqual([{ dismiss: true }]);
+  // Saved as a no to each, not as "decide later", which would still use them.
+  expect(calls).toEqual([
+    { approvedProviders: [], confidentialCloudProviders: [], dismiss: false },
+  ]);
 });
 
 test("Work Studio preserves unsaved drafts across workbook switches and reload", async ({

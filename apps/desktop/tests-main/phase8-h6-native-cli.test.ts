@@ -771,7 +771,7 @@ test("Unattended and scheduled runs strictly block consumer subscription interac
         },
         { scheduledReadOnly: true },
       ),
-      /subscription|unattended|scheduled/i,
+      /not used while you are away/u,
     );
 
     // 2. Even if owner toggles off scheduled guardrail, native interactive CLI
@@ -1154,7 +1154,7 @@ test("Opt-in local Claude CLI MCP connectors default OFF, persist safely, route 
         },
         { scheduledReadOnly: true },
       ),
-      /subscription|unattended|scheduled/iu,
+      /not used while you are away/u,
     );
 
     runtime.setSubscriptionCliGuardrail(false);

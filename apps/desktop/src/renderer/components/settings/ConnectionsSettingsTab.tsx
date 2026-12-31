@@ -1832,11 +1832,11 @@ export function ConnectionsSettingsTab({
       <div className="conn-toolbar">
         <label className="conn-search">
           <Icon name="search" />
-          <span className="sr-only">Search connections</span>
+          <span className="sr-only">Filter apps</span>
           <input
-            aria-label="Search connections"
+            aria-label="Filter apps"
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search"
+            placeholder="Filter apps"
             type="search"
             value={search}
           />

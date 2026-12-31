@@ -33,6 +33,12 @@ const DEFAULT_GEMINI_BASE_URL =
   "https://generativelanguage.googleapis.com/v1beta";
 /** The Imagen models were switched off in 2025 and 2026. */
 const DEFAULT_GEMINI_MODEL = "gemini-nano-banana-3";
+const OPENROUTER_IMAGES_URL = "https://openrouter.ai/api/v1/images";
+/** Both take the same fields. https://openrouter.ai/api/v1/images/models */
+const OPENROUTER_MODELS = {
+  best: "openai/gpt-image-2.6-sunburst",
+  standard: "google/gemini-nano-banana-3",
+} as const;
 const DEFAULT_MAX_RESULT_BYTES = 8_000;
 const MAX_PROMPT_LENGTH = 8_000;
 const MAX_SOURCE_PICTURES = 8;
@@ -81,6 +87,11 @@ export interface GeneratedImageArtifactResultV1 {
   readonly width?: number;
 }
 
+export interface TeyrinPlanAccessV1 {
+  readonly bearerToken: string;
+  readonly serviceUrl: string;
+}
+
 export interface MediaToolContextV1 {
   /** Makes the picture with the ChatGPT plan signed in on this computer. */
   readonly createPlanPicture?: (request: {
@@ -99,6 +110,12 @@ export interface MediaToolContextV1 {
     Promise<string | undefined> | string | undefined;
   readonly getOpenAiApiKey?: () =>
     Promise<string | undefined> | string | undefined;
+  /** The Teyrin plan's own picture service, for someone on a paid plan. */
+  readonly getTeyrinPlan?: () => Promise<TeyrinPlanAccessV1 | undefined>;
+  readonly getOpenRouterApiKey?: () =>
+    Promise<string | undefined> | string | undefined;
+  /** True when this chat is private, so nothing may be kept by the service. */
+  readonly isConfidentialTurn?: () => boolean;
   /** Optional runtime guard returning true when the active turn is restricted / Local-only (F01). */
   readonly isRestrictedTurn?: () => boolean;
   readonly maxResultBytes?: number;
@@ -164,8 +181,10 @@ async function failure(service: string, response: Response): Promise<Error> {
     .then((body) => {
       const parsed = JSON.parse(body) as {
         readonly error?: { readonly message?: unknown };
+        readonly message?: unknown;
       };
-      const message = parsed.error?.message;
+      // The Teyrin plan's service puts its reason beside the error code.
+      const message = parsed.error?.message ?? parsed.message;
       return typeof message === "string"
         ? message.replace(/\s+/gu, " ").slice(0, 300)
         : "";
@@ -306,6 +325,98 @@ async function generateWithGemini(
   );
 }
 
+/** The shapes the plan's service makes, with the nearest for the others. */
+const TEYRIN_RATIOS: Readonly<Record<ImageAspectRatioV1, string>> = {
+  "1:1": "1:1",
+  "16:9": "16:9",
+  "2:3": "3:4",
+  "3:2": "4:3",
+  "3:4": "3:4",
+  "4:3": "4:3",
+  "9:16": "9:16",
+};
+
+/** Made with the plan's included AI, and kept nowhere (`/v1/images`). */
+async function generateWithTeyrinPlan(
+  options: Pick<
+    PictureRequestV1,
+    "aspectRatio" | "fetchImpl" | "prompt" | "signal"
+  > & { readonly best: boolean; readonly plan: TeyrinPlanAccessV1 },
+): Promise<Uint8Array> {
+  const response = await options.fetchImpl(
+    `${options.plan.serviceUrl.replace(/\/+$/u, "")}/v1/images`,
+    {
+      body: JSON.stringify({
+        aspectRatio: TEYRIN_RATIOS[options.aspectRatio ?? "1:1"],
+        model: options.best ? "flux-dev" : "flux-schnell",
+        prompt: options.prompt.slice(0, 2_000),
+      }),
+      headers: {
+        Authorization: `Bearer ${options.plan.bearerToken}`,
+        "Content-Type": "application/json",
+      },
+      method: "POST",
+      // The plan's proof is never passed on to another address.
+      redirect: "error",
+      ...(options.signal ? { signal: options.signal } : {}),
+    },
+  );
+  if (!response.ok) throw await failure("Your Teyrin plan", response);
+  const { imageBase64 } = (await response.json()) as {
+    readonly imageBase64?: unknown;
+  };
+  if (typeof imageBase64 !== "string" || imageBase64.length === 0) {
+    throw new Error("Your Teyrin plan sent back no picture.");
+  }
+  return new Uint8Array(Buffer.from(imageBase64, "base64"));
+}
+
+async function generateWithOpenRouter(
+  options: Omit<PictureRequestV1, "baseUrl"> & { readonly private: boolean },
+): Promise<Uint8Array> {
+  const response = await options.fetchImpl(OPENROUTER_IMAGES_URL, {
+    body: JSON.stringify({
+      ...(options.aspectRatio || options.sources.length === 0
+        ? { aspect_ratio: options.aspectRatio ?? "1:1" }
+        : {}),
+      ...(options.transparent ? { background: "transparent" } : {}),
+      ...(options.sources.length > 0
+        ? {
+            input_references: options.sources.map((source) => ({
+              image_url: {
+                url: `data:${source.mediaType};base64,${Buffer.from(source.bytes).toString("base64")}`,
+              },
+              type: "image_url",
+            })),
+          }
+        : {}),
+      model: options.model,
+      prompt: options.prompt,
+      // Never trained on; for a private chat, never kept either.
+      provider: {
+        data_collection: "deny",
+        ...(options.private ? { zdr: true } : {}),
+      },
+      response_format: "b64_json",
+    }),
+    headers: {
+      Authorization: `Bearer ${options.apiKey}`,
+      "Content-Type": "application/json",
+    },
+    method: "POST",
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  if (!response.ok) throw await failure("OpenRouter", response);
+  const payload = (await response.json()) as {
+    readonly data?: readonly { readonly b64_json?: string }[];
+  };
+  const b64 = payload.data?.[0]?.b64_json;
+  if (typeof b64 !== "string" || b64.length === 0) {
+    throw new Error("OpenRouter sent back no picture.");
+  }
+  return new Uint8Array(Buffer.from(b64, "base64"));
+}
+
 function readStringArg(
   args: JsonObject,
   key: string,
@@ -325,7 +436,7 @@ function readStringArg(
 
 /**
  * Builds the inline media generation toolset (`media.generate_image`) backed
- * by main-process OpenAI or Gemini credentials.
+ * by main-process OpenAI, Gemini or OpenRouter credentials.
  */
 export function buildMediaTools(
   context: MediaToolContextV1,
@@ -355,7 +466,14 @@ export function buildMediaTools(
             type: "string",
           },
           provider: {
-            enum: ["auto", "chatgpt", "openai", "gemini"],
+            enum: [
+              "auto",
+              "chatgpt",
+              "openai",
+              "gemini",
+              "teyrin",
+              "openrouter",
+            ],
             type: "string",
           },
           quality: {
@@ -427,25 +545,38 @@ export function buildMediaTools(
         argumentsValue,
         "provider",
         16,
-      ) ?? "auto") as "auto" | "chatgpt" | "gemini" | "openai";
+      ) ?? "auto") as
+        "auto" | "chatgpt" | "gemini" | "openai" | "openrouter" | "teyrin";
 
-      const [openAiKeyRaw, geminiKeyRaw] = await Promise.all([
-        context.getOpenAiApiKey?.(),
-        context.getGeminiApiKey?.(),
-      ]);
+      const [openAiKeyRaw, geminiKeyRaw, openRouterKeyRaw, teyrinPlan] =
+        await Promise.all([
+          context.getOpenAiApiKey?.(),
+          context.getGeminiApiKey?.(),
+          context.getOpenRouterApiKey?.(),
+          context.getTeyrinPlan?.(),
+        ]);
       const openAiKey = openAiKeyRaw?.trim() || undefined;
       const geminiKey = geminiKeyRaw?.trim() || undefined;
-      const activeSecrets = [openAiKey, geminiKey].filter(
-        (value): value is string => Boolean(value),
-      );
+      const openRouterKey = openRouterKeyRaw?.trim() || undefined;
+      const activeSecrets = [
+        openAiKey,
+        geminiKey,
+        openRouterKey,
+        teyrinPlan?.bearerToken,
+      ].filter((value): value is string => Boolean(value));
 
-      let chosenProvider: "gemini" | "openai" | undefined;
+      let chosenProvider:
+        "gemini" | "openai" | "openrouter" | "teyrin" | undefined;
       if (requestedProvider === "chatgpt") {
         chosenProvider = undefined;
       } else if (requestedProvider === "openai") {
         chosenProvider = openAiKey ? "openai" : undefined;
       } else if (requestedProvider === "gemini") {
         chosenProvider = geminiKey ? "gemini" : undefined;
+      } else if (requestedProvider === "openrouter") {
+        chosenProvider = openRouterKey ? "openrouter" : undefined;
+      } else if (requestedProvider === "teyrin") {
+        chosenProvider = teyrinPlan ? "teyrin" : undefined;
       } else if (context.preferredProvider === "gemini") {
         chosenProvider = geminiKey
           ? "gemini"
@@ -459,6 +590,16 @@ export function buildMediaTools(
             ? "gemini"
             : undefined;
       }
+      // Then the Teyrin plan, which is already paid for but only makes new
+      // pictures, and OpenRouter, which can change one too.
+      if (requestedProvider === "auto" && !chosenProvider) {
+        chosenProvider =
+          teyrinPlan && (sources.length === 0 || !openRouterKey)
+            ? "teyrin"
+            : openRouterKey
+              ? "openrouter"
+              : undefined;
+      }
 
       // The plan they already pay for comes first; a key is the way back.
       const planPicture =
@@ -468,7 +609,7 @@ export function buildMediaTools(
       if (!chosenProvider && !planPicture) {
         return {
           content:
-            "Nothing that makes pictures is connected. The person can sign in to ChatGPT, or add an OpenAI or Gemini key, in Settings → Models & Keys.",
+            "Nothing that makes pictures is connected. The person can sign in to ChatGPT, use a Teyrin Plus or Pro plan, or add an OpenAI, Gemini or OpenRouter key, in Settings → Models & Keys.",
           status: "error",
         };
       }
@@ -482,6 +623,11 @@ export function buildMediaTools(
           sources,
           transparent: argumentsValue["transparentBackground"] === true,
         };
+        if (chosenProvider === "teyrin" && sources.length > 0 && !planPicture) {
+          throw new Error(
+            "The Teyrin plan makes new pictures but cannot change one. Offer to make a new picture from a description, or say that signing in to ChatGPT, or an OpenAI, Gemini or OpenRouter key in Settings → Models & Keys, lets Teyrin change pictures.",
+          );
+        }
         let received: Uint8Array | undefined;
         if (planPicture) {
           try {
@@ -493,7 +639,10 @@ export function buildMediaTools(
               transparent: request.transparent,
             });
           } catch (error) {
-            if (!chosenProvider || signal?.aborted) throw error;
+            const noWayBack =
+              !chosenProvider ||
+              (chosenProvider === "teyrin" && sources.length > 0);
+            if (noWayBack || signal?.aborted) throw error;
           }
         }
         received ??=
@@ -506,12 +655,30 @@ export function buildMediaTools(
                   context.openAiModel ??
                   OPENAI_MODELS[best ? "best" : "standard"],
               })
-            : await generateWithGemini({
-                ...request,
-                apiKey: geminiKey!,
-                baseUrl: context.geminiBaseUrl ?? DEFAULT_GEMINI_BASE_URL,
-                model: context.geminiModel ?? DEFAULT_GEMINI_MODEL,
-              });
+            : chosenProvider === "teyrin"
+              ? await generateWithTeyrinPlan({
+                  ...request,
+                  best,
+                  plan: teyrinPlan!,
+                })
+              : chosenProvider === "openrouter"
+                ? await generateWithOpenRouter({
+                    ...request,
+                    apiKey: openRouterKey!,
+                    model: OPENROUTER_MODELS[best ? "best" : "standard"],
+                    private:
+                      context.isConfidentialTurn?.() === true ||
+                      sources.some(
+                        ({ classification }) =>
+                          classification === "confidential",
+                      ),
+                  })
+                : await generateWithGemini({
+                    ...request,
+                    apiKey: geminiKey!,
+                    baseUrl: context.geminiBaseUrl ?? DEFAULT_GEMINI_BASE_URL,
+                    model: context.geminiModel ?? DEFAULT_GEMINI_MODEL,
+                  });
         const bytes = readPngDimensions(received)
           ? received
           : context.toPng?.(received);

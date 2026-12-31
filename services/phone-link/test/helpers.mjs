@@ -9,8 +9,11 @@ import {
 } from "@teyrin/companion-protocol/link";
 import { unstable_dev } from "wrangler";
 
+/** Stands in for the website a guest's page is on. */
+export const SHARE_ORIGIN = "http://localhost:4199";
+
 /** The service itself, in Cloudflare's own runtime, on this computer. */
-export async function startLink() {
+export async function startLink(shareOrigin = SHARE_ORIGIN) {
   const worker = await unstable_dev(
     fileURLToPath(new URL("../dist/worker.js", import.meta.url)),
     {
@@ -20,7 +23,7 @@ export async function startLink() {
       local: true,
       logLevel: "error",
       persist: false,
-      vars: { REPORT_TO: "reports@example.com" },
+      vars: { REPORT_TO: "reports@example.com", SHARE_ORIGIN: shareOrigin },
     },
   );
   const host = `127.0.0.1:${worker.port}`;
@@ -35,8 +38,8 @@ export function computerKey() {
 }
 
 /** A socket whose messages can be waited for one at a time. */
-export function openSocket(url) {
-  const socket = new WebSocket(url);
+export function openSocket(url, options) {
+  const socket = new WebSocket(url, options);
   socket.binaryType = "arraybuffer";
   const queue = [];
   const waiting = [];
@@ -97,4 +100,11 @@ export async function connectPhone(link, linkId) {
   const phone = openSocket(`${link.url}/v1/phone/${linkId}`);
   await phone.opened;
   return phone;
+}
+
+/** A guest's browser, which always says which website it is on. */
+export function connectGuest(link, linkId, origin = SHARE_ORIGIN) {
+  return openSocket(`${link.url}/v1/guest/${linkId}`, {
+    headers: { Origin: origin },
+  });
 }

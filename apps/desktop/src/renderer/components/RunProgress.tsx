@@ -257,7 +257,7 @@ export function ResultCard({
     checksPassed.length > 0
       ? `Passed: ${checksPassed.join(", ")}`
       : needsVerification || stopped
-        ? "Not checked yet"
+        ? "No checks have passed yet"
         : undefined;
   return (
     <section

@@ -232,7 +232,7 @@ test("Connections app directory renders 25+ SVG brand logos, filters by category
   ).toBeVisible();
 
   await filterGroup.getByRole("button", { name: "All" }).click();
-  const search = page.getByLabel("Search connections");
+  const search = page.getByLabel("Filter apps");
   await search.fill("Figma");
   await expect(rows).toHaveCount(1);
   await expect(

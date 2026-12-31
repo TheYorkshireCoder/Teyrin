@@ -58,7 +58,7 @@ export const COMPLETED_TOOL_LABELS: Readonly<Record<string, string>> = {
   "Creating the event": "Created event",
   "Listing MCP resources": "Listed MCP resources",
   "Reading MCP resource": "Read MCP resource",
-  "Running isolated subagent task": "Completed subagent task",
+  "Working with helpers": "Helpers finished",
 };
 
 const COMPLETED_BY_TOOL_NAME: Readonly<Record<string, string>> = {

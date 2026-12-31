@@ -84,6 +84,7 @@ import com.teyrin.companion.data.MissionControlCampaignDto
 import com.teyrin.companion.data.MissionControlDiffResponseDto
 import com.teyrin.companion.data.MissionControlResourcePressureDto
 import com.teyrin.companion.data.MissionControlStepDto
+import com.teyrin.companion.data.ModelOptionDto
 import com.teyrin.companion.ui.theme.LocalTeyrinColors
 import java.io.File
 import java.util.Locale
@@ -546,6 +547,8 @@ internal fun MissionControlDiffBottomSheet(
 fun NewObjectiveBottomSheet(
     state: CompanionUiState,
     onDismiss: () -> Unit,
+    onToggleFavouriteModel: (String) -> Unit,
+    onToggleModelProvider: (String) -> Unit,
     onLaunch: (
         prompt: String,
         projectId: String?,
@@ -704,38 +707,23 @@ fun NewObjectiveBottomSheet(
                     value = selectedModelLabel,
                     onClick = { showModelMenu = true },
                 )
-                DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
-                    val options = state.models.ifEmpty {
-                        listOf(
-                            com.teyrin.companion.data.ModelOptionDto(
-                                value = "auto",
-                                routeId = "auto",
-                                label = "Auto",
-                                provider = "Auto",
-                            ),
-                        )
-                    }
-                    options.forEach { opt ->
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(opt.label)
-                                    Text(
-                                        opt.provider,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            },
-                            trailingIcon = if (selectedModel == opt.value) {
-                                { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                            } else null,
-                            onClick = {
-                                selectedModel = opt.value
-                                showModelMenu = false
-                            },
-                        )
-                    }
+            }
+            if (showModelMenu) {
+                TeyrinSheet(title = "Model", onDismiss = { showModelMenu = false }) {
+                    ModelChoices(
+                        models = state.models.ifEmpty {
+                            listOf(ModelOptionDto("auto", "auto", label = "Auto", provider = "Auto"))
+                        },
+                        selectedValue = selectedModel,
+                        favourites = state.preferences.favouriteModels,
+                        openProviders = state.preferences.openModelProviders,
+                        onSelect = {
+                            selectedModel = it
+                            showModelMenu = false
+                        },
+                        onToggleFavourite = onToggleFavouriteModel,
+                        onToggleProvider = onToggleModelProvider,
+                    )
                 }
             }
 

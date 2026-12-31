@@ -1,16 +1,16 @@
-import { app, dialog, shell } from "electron";
+import { app, dialog, safeStorage, shell } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 import type {
-  CollabAuditInputV1,
   CollabInviteInputV1,
-  CollabShareInputV1,
+  CollabSharedItemsV1,
 } from "./collab-host.js";
 import { configureTailscaleServe } from "./companion-tailscale.js";
 import { normaliseSafeExternalUrl } from "./context-menu.js";
+import { createCardPhotoStoreV1, useCardPhotosV1 } from "./card-photos.js";
 import { createMapTileStoreV1, parseMapTileRequestV1 } from "./map-tiles.js";
 import {
   placesServiceAddressV1,
@@ -55,16 +55,17 @@ export function registerCollabIpc(ctx: MainIpcContext): void {
   secureHandle(
     "teyrin:collab:create-or-update-share",
     "workspace.configure",
-    (input: unknown) =>
-      requireCollabHost().createOrUpdateShare(
-        requireRecord(input) as unknown as CollabShareInputV1,
-      ),
-  );
-  secureHandle(
-    "teyrin:collab:get-project-share",
-    "workspace.read",
-    (projectId: unknown) =>
-      requireCollabHost().getProjectShare(collabString(projectId, "projectId")),
+    (input: unknown) => {
+      const { projectId, projectName, shared } = requireRecord(input);
+      return requireCollabHost().createOrUpdateShare({
+        hostingMode: "pc_live",
+        projectId: collabString(projectId, "projectId"),
+        projectName: collabString(projectName, "projectName"),
+        ...(shared === undefined
+          ? {}
+          : { shared: shared as CollabSharedItemsV1 }),
+      });
+    },
   );
   secureHandle("teyrin:collab:list-shares", "workspace.read", () =>
     requireCollabHost().listShares(),
@@ -102,42 +103,33 @@ export function registerCollabIpc(ctx: MainIpcContext): void {
       ),
   );
   secureHandle(
-    "teyrin:collab:stop-active-run",
+    "teyrin:collab:list-items",
+    "workspace.read",
+    (projectId: unknown) =>
+      requireCollabHost().listItems(collabString(projectId, "projectId")),
+  );
+  secureHandle(
+    "teyrin:collab:post-message",
+    "workspace.configure",
+    (projectId: unknown, text: unknown) =>
+      requireCollabHost().postOwnerMessage(
+        collabString(projectId, "projectId"),
+        requireText(text, "message"),
+      ),
+  );
+  secureHandle(
+    "teyrin:collab:mark-read",
     "workspace.configure",
     (projectId: unknown) =>
-      requireCollabHost().stopActiveRun(collabString(projectId, "projectId")),
-  );
-  secureHandle(
-    "teyrin:collab:approve-proposal",
-    "workspace.configure",
-    (projectId: unknown, proposalId: unknown) =>
-      requireCollabHost().approveProposal(
+      requireCollabHost().markMessagesRead(
         collabString(projectId, "projectId"),
-        collabString(proposalId, "proposalId"),
       ),
   );
   secureHandle(
-    "teyrin:collab:deny-proposal",
+    "teyrin:collab:end-share",
     "workspace.configure",
-    (projectId: unknown, proposalId: unknown) =>
-      requireCollabHost().denyProposal(
-        collabString(projectId, "projectId"),
-        collabString(proposalId, "proposalId"),
-      ),
-  );
-  secureHandle(
-    "teyrin:collab:record-audit-entry",
-    "workspace.configure",
-    (input: unknown) =>
-      requireCollabHost().recordAuditEntry(
-        requireRecord(input) as unknown as CollabAuditInputV1,
-      ),
-  );
-  secureHandle("teyrin:collab:start-server", "workspace.configure", () =>
-    requireCollabHost().startServer(),
-  );
-  secureHandle("teyrin:collab:stop-server", "workspace.configure", () =>
-    requireCollabHost().stopServer(),
+    (projectId: unknown) =>
+      requireCollabHost().endShare(collabString(projectId, "projectId")),
   );
 }
 
@@ -186,6 +178,14 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
   const mapTiles = createMapTileStoreV1({
     directory: join(app.getPath("userData"), "map-tiles"),
   });
+  const cardPhotos = createCardPhotoStoreV1({
+    directory: join(app.getPath("userData"), "card-photos"),
+    encryption: safeStorage,
+  });
+  useCardPhotosV1(cardPhotos);
+  secureHandle("teyrin:cards:photo", "workspace.read", (url: unknown) =>
+    cardPhotos.photo(url),
+  );
   secureHandle("teyrin:map:tile", "workspace.read", (value: unknown) => {
     const request = parseMapTileRequestV1(value);
     return request ? mapTiles.picture(request) : null;
@@ -819,7 +819,13 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
   secureHandle(
     "teyrin:safety:subscription-guardrail:get",
     "preferences.write",
-    () => requireFounderRuntime().getSubscriptionCliGuardrail(),
+    async () => {
+      const runtime = requireFounderRuntime();
+      return {
+        ...runtime.getSubscriptionCliGuardrail(),
+        automationsBlocked: await runtime.automationsWaitForPlan(),
+      };
+    },
   );
   secureHandle(
     "teyrin:safety:subscription-guardrail:set",

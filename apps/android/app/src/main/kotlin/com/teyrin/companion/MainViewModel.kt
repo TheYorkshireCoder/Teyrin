@@ -145,6 +145,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removePendingAttachment(localId: String) =
         repository.removePendingAttachment(localId)
     fun setSelectedModel(value: String) = repository.setSelectedModel(value)
+    fun toggleFavouriteModel(value: String) = repository.toggleFavouriteModel(value)
+    fun toggleModelProvider(provider: String) = repository.toggleModelProvider(provider)
     fun setSelectedChatMode(value: String) = repository.setSelectedChatMode(value)
     fun setThemeMode(mode: ThemeMode) = repository.setThemeMode(mode)
     fun setUnitSystem(unitSystem: String) = repository.setUnitSystem(unitSystem)

@@ -254,7 +254,22 @@ export function FirstLaunchOnboarding({
     setSubmitting(true);
     setErrorText(null);
     try {
-      await completeFn({ dismiss: true });
+      // Unticking an account is a no, whichever way someone leaves this screen.
+      // With nothing unticked there is nothing to save yet.
+      const turnedDown = ready.some((entry) => !approvedIds.includes(entry.id));
+      await completeFn(
+        turnedDown
+          ? {
+              approvedProviders: approvedIds,
+              confidentialCloudProviders: confidentialIds.filter((id) =>
+                approvedIds.includes(id),
+              ),
+              dismiss: false,
+            }
+          : { dismiss: true },
+      );
+      // The model list still shows what was just turned down.
+      if (turnedDown) await onCompleted();
       then();
     } catch (error) {
       setErrorText(errorMessage(error, "Could not skip setup."));
@@ -698,7 +713,12 @@ export function FirstLaunchOnboarding({
             </button>
           )}
           <button
-            className="primary-button"
+            // With no AI yet, connecting one above is the way forward.
+            className={
+              chosen || step === "capabilities"
+                ? "primary-button"
+                : "secondary-button"
+            }
             disabled={submitting || refreshing}
             // Only complete onboarding when at least one provider stays ticked.
             onClick={() => void (chosen ? handleComplete() : handleSkip())}

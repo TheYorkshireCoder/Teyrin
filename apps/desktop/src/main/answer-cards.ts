@@ -1,0 +1,326 @@
+/**
+ * Product and setup cards inside an answer (```teyrin-cards). The model writes
+ * the facts; Teyrin checks the shape, keeps only links to pages this answer
+ * really used, and adds the photo itself. Pure, so the window can use it too.
+ */
+
+export type AnswerCardToneV1 = "accent" | "amber" | "green" | "muted" | "red";
+
+export interface CardPhotoPageV1 {
+  /** The picture a search showed beside this page, for shops that refuse. */
+  readonly photoUrl?: string;
+  readonly url: string;
+}
+
+export interface AnswerCardItemV1 {
+  readonly badge?: string;
+  readonly chips?: readonly string[];
+  readonly points?: readonly string[];
+  readonly price?: string;
+  readonly priceNote?: string;
+  readonly subtitle?: string;
+  readonly title: string;
+  readonly tone?: AnswerCardToneV1;
+  readonly url?: string;
+}
+
+export interface AnswerCardsPayloadV1 {
+  readonly items: readonly AnswerCardItemV1[];
+  /** What joins the items, such as "Tailscale": draws them as one set-up. */
+  readonly link?: string;
+  readonly linkNote?: string;
+  /** Only Teyrin writes this, once the links have been checked. */
+  readonly schemaVersion?: 1;
+  readonly title?: string;
+}
+
+const MAX_ITEMS = 6;
+const CARDS_BLOCK_RE = /```teyrin-cards[^\n]*\n([\s\S]*?)(?:```|$)/gu;
+const TONES: ReadonlySet<string> = new Set([
+  "accent",
+  "amber",
+  "green",
+  "muted",
+  "red",
+]);
+
+const UNSURE_BADGE_RE =
+  /\b(?:unconfirmed|not\s+confirmed|unknown|check\s+(?:stock|price|availability)|limited|low\s+stock|few\s+left|out\s+of\s+stock|sold\s+out|unavailable|pre-?order)\b/iu;
+
+function words(value: unknown, limit: number): string | undefined {
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
+  const text = String(value)
+    // Cards show plain words, so any Markdown marks would be left on screen.
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/\[\[(?:source|cite):[^\]]*\]\]/giu, "")
+    .replace(/\*\*|__|`/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (text.length <= limit) return text || undefined;
+  return `${text.slice(0, limit - 1).trimEnd()}…`;
+}
+
+function list(value: unknown, count: number, limit: number) {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.flatMap((entry) => words(entry, limit) ?? []);
+  return items.length > 0 ? items.slice(0, count) : undefined;
+}
+
+function pageUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 2_048) return undefined;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "https:" || url.username || url.password) {
+      return undefined;
+    }
+    url.hash = "";
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The same page, whatever tracking or "www." a link carries. */
+/**
+ * The address to link to, when the answer really used that page. Answers often
+ * drop or change the part after "?". Dropping it is harmless; where the answer
+ * added one, the address that was really read is used instead.
+ */
+function usedPageFor(
+  url: string,
+  known: ReadonlyMap<string, string>,
+): string | undefined {
+  const key = samePageKey(url);
+  if (!key) return undefined;
+  if (known.has(key)) return url;
+  const [path = "", query] = key.split("?");
+  // A front page, or a page told apart only by its query, is not a match.
+  if (!path.includes("/")) return undefined;
+  if (query) return known.get(path);
+  const variants = [...known.keys()].filter((page) =>
+    page.startsWith(`${path}?`),
+  );
+  return variants.length === 1 ? url : undefined;
+}
+
+function samePageKey(value: string): string | undefined {
+  const href = pageUrl(value);
+  if (!href) return undefined;
+  const url = new URL(href);
+  for (const name of [...url.searchParams.keys()]) {
+    if (/^(?:utm_|gclid|fbclid|msclkid|ref$|srsltid)/iu.test(name)) {
+      url.searchParams.delete(name);
+    }
+  }
+  url.searchParams.sort();
+  return `${url.hostname.replace(/^www\./u, "")}${url.pathname.replace(/\/+$/u, "")}${url.search}`;
+}
+
+function parseLoosely(raw: string): unknown {
+  const text = raw.trim();
+  for (const attempt of [
+    text,
+    // Slips models make: curly quotes around names, and a comma too many.
+    text
+      .replace(/([{,[:]\s*)[“”]/gu, '$1"')
+      .replace(/[“”](\s*[:,}\]])/gu, '"$1')
+      .replace(/,(\s*[}\]])/gu, "$1"),
+  ]) {
+    try {
+      return JSON.parse(attempt) as unknown;
+    } catch {
+      // Try the next reading.
+    }
+  }
+  return undefined;
+}
+
+export function parseAnswerCardsV1(
+  raw: string,
+): AnswerCardsPayloadV1 | undefined {
+  const parsed = parseLoosely(raw);
+  const record = (
+    Array.isArray(parsed) ? { items: parsed } : (parsed ?? {})
+  ) as Record<string, unknown>;
+  if (!Array.isArray(record["items"])) return undefined;
+  const items: AnswerCardItemV1[] = [];
+  for (const entry of record["items"].slice(0, MAX_ITEMS)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    const title = words(item["title"] ?? item["name"], 90);
+    if (!title) continue;
+    const badge = words(item["badge"], 48);
+    const chips = list(item["chips"], 6, 36);
+    const points = list(item["points"], 5, 180);
+    const price = words(item["price"], 40);
+    const priceNote = words(item["priceNote"], 120);
+    const subtitle = words(item["subtitle"], 140);
+    // Green says "good to go", which an unsure badge is not.
+    const tone =
+      badge && UNSURE_BADGE_RE.test(badge) && item["tone"] !== "red"
+        ? "amber"
+        : item["tone"];
+    const url = pageUrl(item["url"]);
+    items.push({
+      ...(badge ? { badge } : {}),
+      ...(chips ? { chips } : {}),
+      ...(points ? { points } : {}),
+      ...(price ? { price } : {}),
+      ...(priceNote ? { priceNote } : {}),
+      ...(subtitle ? { subtitle } : {}),
+      title,
+      ...(typeof tone === "string" && TONES.has(tone)
+        ? { tone: tone as AnswerCardToneV1 }
+        : {}),
+      ...(url ? { url } : {}),
+    });
+  }
+  if (items.length === 0) return undefined;
+  const link = items.length > 1 ? words(record["link"], 60) : undefined;
+  const linkNote = link ? words(record["linkNote"], 90) : undefined;
+  const title = words(record["title"], 90);
+  return {
+    items,
+    ...(link ? { link } : {}),
+    ...(linkNote ? { linkNote } : {}),
+    ...(record["schemaVersion"] === 1 ? { schemaVersion: 1 as const } : {}),
+    ...(title ? { title } : {}),
+  };
+}
+
+export function hasAnswerCardsV1(content: string): boolean {
+  return /```teyrin-cards\b/u.test(content);
+}
+
+/**
+ * Settles the cards in a finished answer. A link stays only when it goes to a
+ * page this answer used or the person gave, so a card never sends anyone to
+ * an address a model made up. Cards that cannot be read are left out.
+ */
+export function checkAnswerCardsV1(
+  content: string,
+  usedPages: readonly string[],
+): string {
+  if (!hasAnswerCardsV1(content)) return content;
+  const known = new Map<string, string>();
+  for (const page of usedPages) {
+    const key = samePageKey(page);
+    if (key && !known.has(key)) known.set(key, page);
+  }
+  return content
+    .replace(CARDS_BLOCK_RE, (_block, body: string) => {
+      const cards = parseAnswerCardsV1(body);
+      if (!cards) return readableTitles(body);
+      const checked: AnswerCardsPayloadV1 = {
+        ...cards,
+        items: cards.items.map(({ url, ...item }) => {
+          const page = url ? usedPageFor(url, known) : undefined;
+          return page ? { ...item, url: page } : item;
+        }),
+        schemaVersion: 1,
+      };
+      return `\`\`\`teyrin-cards\n${JSON.stringify(checked)}\n\`\`\``;
+    })
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
+/** What can still be told from a card that was cut short or badly written. */
+function readableTitles(body: string): string {
+  return [
+    ...body.matchAll(/"(?:title|name)"\s*:\s*"((?:[^"\\]|\\.){1,120})"/gu),
+  ]
+    .flatMap(([, title]) => words(title, 90) ?? [])
+    .map((title) => `- ${title}`)
+    .join("\n");
+}
+
+/** Pages whose photo belongs on a card: its own page, and no other card's. */
+export function answerCardPhotoPagesV1(
+  content: string,
+  searched: ReadonlyMap<string, string | undefined> = new Map(),
+): readonly CardPhotoPageV1[] {
+  const pages: string[] = [];
+  for (const [, body] of content.matchAll(CARDS_BLOCK_RE)) {
+    const cards = parseAnswerCardsV1(body ?? "");
+    if (cards?.schemaVersion === 1) pages.push(...cardPhotoPagesV1(cards));
+  }
+  return [...new Set(pages)].map((url) => {
+    const key = samePageKey(url);
+    const photoUrl = [...searched].find(
+      ([page, photo]) => photo && samePageKey(page) === key,
+    )?.[1];
+    return photoUrl ? { photoUrl, url } : { url };
+  });
+}
+
+export function cardPhotoPagesV1(
+  cards: AnswerCardsPayloadV1,
+): readonly string[] {
+  const urls = cards.items.flatMap(({ url }) => url ?? []);
+  return urls.filter(
+    (url) =>
+      urls.filter((other) => other === url).length === 1 &&
+      // A home page's picture is the shop's, not the product's.
+      new URL(url).pathname.length > 1,
+  );
+}
+
+/** The same facts as ordinary text, for screens that cannot draw cards. */
+export function answerCardsAsTextV1(content: string): string {
+  if (!hasAnswerCardsV1(content)) return content;
+  return content.replace(CARDS_BLOCK_RE, (_block, body: string) => {
+    const cards = parseAnswerCardsV1(body);
+    if (!cards) return "";
+    const blocks = cards.items.map((item) => {
+      const name =
+        item.url && cards.schemaVersion === 1
+          ? `[${item.title}](${item.url})`
+          : item.title;
+      const price = [item.price, item.priceNote].filter(Boolean).join(" · ");
+      return [
+        `**${name}**${price ? ` – ${price}` : ""}${item.badge ? ` (${item.badge})` : ""}`,
+        ...[item.subtitle, item.chips?.join(" · ")].flatMap((line) =>
+          line ? ["", line] : [],
+        ),
+        ...(item.points
+          ? ["", ...item.points.map((point) => `- ${point}`)]
+          : []),
+      ].join("\n");
+    });
+    const join = cards.link
+      ? `\n\n⇅ ${[cards.link, cards.linkNote].filter(Boolean).join(" · ")}\n\n`
+      : "\n\n";
+    return [...(cards.title ? [`**${cards.title}**`] : []), blocks.join(join)]
+      .join("\n\n")
+      .trim();
+  });
+}
+
+const SHOPPING_CUE_RE =
+  /\b(?:to\s+buy|buy(?:ing)?|purchase|in\s+stock|for\s+sale|deals?|cheap(?:est|er)?|refurb(?:ished)?|second[- ]hand|(?:gift|present)s?\s+(?:for|ideas?)|budget\s+(?:of|is|around))\b|\b(?:under|below|around|up\s+to|less\s+than|max(?:imum)?)\s*(?:[£$€¥₹]\s?\d|\d[\d,.]*\s?(?:pounds|quid|dollars|euros?|[a-z]{0,2}[£$€¥₹]))/iu;
+const STAY_CUE_RE =
+  /\b(?:hotels?|b\s?&\s?bs?|guest\s?houses?|hostels?|holiday\s+(?:lets?|cottages?)|(?:places?|somewhere)\s+to\s+stay)\b/iu;
+const WANTS_PICKS_RE =
+  /\b(?:best|good|better|recommend\w*|suggest\w*|find|which|what(?:'s|’s)?|where|looking\s+for|need|want|show|options?|ideas?|cheapest|should\s+i)\b/iu;
+/** Money matters and paperwork that only sound like shopping. */
+const NOT_SHOPPING_RE =
+  /\b(?:shares?|stocks|crypto\w*|bitcoin|invest\w*|isa|pension|mortgage|(?:buy|buying|purchase|sell(?:ing)?)\s+(?:a|my|our|the|this|another)?\s*(?:(?:first|new|second)\s+)?(?:house|home|flat|property|business|company)|stamp\s+duty|purchase\s+orders?|deal\s+with|big\s+deal|letter|e-?mail|essay|contract|invoice|spreadsheet|code|function|script|website|app)\b/iu;
+
+/** True when someone wants particular things to buy or book picked for them. */
+export function wantsProductPicksV1(prompt: string): boolean {
+  return (
+    prompt.length <= 1_200 &&
+    WANTS_PICKS_RE.test(prompt) &&
+    (SHOPPING_CUE_RE.test(prompt) || STAY_CUE_RE.test(prompt)) &&
+    !NOT_SHOPPING_RE.test(prompt)
+  );
+}
+
+export const PRODUCT_PICKS_GUIDANCE_V1 = [
+  "This person wants something picked for them, so give picks in this reply. Never answer with a question about dates, postcode, budget or taste: assume the usual (delivery at home; the lowest price shown for a stay, for two people), say what you assumed in a few words, and offer to narrow it down at the end.",
+  "Search once or twice, then open the seller's or hotel's own page for each of your 2–4 picks (with your own web search if it can open pages, otherwise web.fetch, all in one go) before you answer, so the price and availability are today's.",
+  'Many shops turn page readers away: when a page will not open or shows no price, search again and try other sellers, and only then use the price in a search result and say so in that card\'s priceNote, such as "Price from a review, check the shop"; never guess, and never send the person off to check what you can look up.',
+  "Coming back with no picks is the worst answer: always show the best real ones you found, clearly marked with anything you could not confirm.",
+  "Then answer: one or two sentences naming your pick and why, one ```teyrin-cards block with the picks, best first (at least two when you found two worth having, each priceNote under 60 characters), and one short closing line only if it helps them decide.",
+].join(" ");

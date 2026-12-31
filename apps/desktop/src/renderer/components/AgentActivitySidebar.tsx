@@ -788,8 +788,8 @@ export function AgentActivitySidebar({
           >
             <Icon name="memory" />
             <p>
-              No agents have run in this chat yet. Start an Orchestrate task or
-              subagent run to watch live activity here.
+              Nothing running yet. When Teyrin brings in helpers or a coding
+              team for this chat, you can watch them here.
             </p>
           </div>
         ) : (

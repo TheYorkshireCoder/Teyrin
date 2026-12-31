@@ -505,7 +505,9 @@ export function createChatOperations(
       const artifacts = runtime.artifactsForTask(execution.taskId);
       // After Stop, whatever the interrupted step threw (often a model
       // route or network error) is not the story: the owner stopped it.
-      const userSafeError = signal.aborted ? "Stopped." : safeChatError(error);
+      const userSafeError = signal.aborted
+        ? "Stopped."
+        : safeChatError(error, failureContext.providerId);
       const loopErrorCode =
         error instanceof Error &&
         error.name === "ChatLoopFailureError" &&

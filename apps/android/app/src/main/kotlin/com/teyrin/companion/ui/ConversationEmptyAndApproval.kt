@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -69,6 +71,7 @@ internal fun ConversationEmptyState(
     isStandaloneCloudMode: Boolean = false,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val largeText = stacksChoices(LocalDensity.current.fontScale)
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
@@ -94,7 +97,7 @@ internal fun ConversationEmptyState(
         if (isIncognito) {
             Icon(Icons.Outlined.VisibilityOff, contentDescription = null, tint = muted, modifier = Modifier.size(44.dp))
         } else {
-            TeyrinLogoMark(size = 56.dp, cornerRadius = 17.dp)
+            TeyrinLogoMark(size = if (largeText) 40.dp else 56.dp, cornerRadius = if (largeText) 12.dp else 17.dp)
         }
         Text(
             text = if (isIncognito) "Incognito chat" else "What can I help with?",
@@ -137,7 +140,7 @@ internal fun ConversationEmptyState(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                for (pair in starters.chunked(2)) {
+                for (pair in starters.chunked(if (largeText) 1 else 2)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -286,20 +289,21 @@ fun InlineApprovalCard(
             )
         }
         val actionsEnabled = !isOffline && !isSubmitting
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FilledTonalButton(
-                onClick = { onDecision("deny") },
-                enabled = actionsEnabled,
-                modifier = Modifier.weight(1f).heightIn(min = 50.dp),
-            ) { Text("Deny", maxLines = 1) }
-            Button(
-                onClick = { onDecision("allow_once") },
-                enabled = actionsEnabled,
-                modifier = Modifier.weight(1f).heightIn(min = 50.dp),
-            ) { Text(if (isSubmitting) "Sending…" else "Allow once", maxLines = 1) }
+        val allowLabel = if (isSubmitting) "Sending…" else "Allow once"
+        // Large text gets one button per line, so neither answer is ever cut short.
+        if (stacksChoices(LocalDensity.current.fontScale)) {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DenyButton(actionsEnabled, Modifier.fillMaxWidth()) { onDecision("deny") }
+                AllowOnceButton(allowLabel, actionsEnabled, Modifier.fillMaxWidth()) { onDecision("allow_once") }
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DenyButton(actionsEnabled, Modifier.weight(1f)) { onDecision("deny") }
+                AllowOnceButton(allowLabel, actionsEnabled, Modifier.weight(1f)) { onDecision("allow_once") }
+            }
         }
         if (allowSessionPermitted || onOpenChat != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.offset(x = (-12).dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.offset(x = (-12).dp)) {
                 if (allowSessionPermitted) {
                     TextButton(onClick = { onDecision("allow_session") }, enabled = actionsEnabled) {
                         Text("Allow for this session")
@@ -312,6 +316,19 @@ fun InlineApprovalCard(
         }
     }
 }
+
+@Composable
+private fun DenyButton(enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    FilledTonalButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 50.dp)) { Text("Deny") }
+}
+
+@Composable
+private fun AllowOnceButton(label: String, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 50.dp)) { Text(label) }
+}
+
+/** From here two short choices no longer sit side by side on a phone without being cut. */
+internal fun stacksChoices(fontScale: Float): Boolean = fontScale >= 1.3f
 
 internal fun isApprovalPayloadRedundant(
     summary: String,

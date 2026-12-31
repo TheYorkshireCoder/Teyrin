@@ -4,6 +4,8 @@ import type { FormEvent } from "react";
 import "../styles/pages.css";
 
 import { Icon } from "../components";
+import { MarkdownContent } from "../markdown/MarkdownContent";
+import { openSafeExternalUrl } from "../services/use-chat-helpers";
 import { errorMessage, formatMoney, relativeTimeInline } from "../types/app";
 import {
   FALLBACK_TEMPLATES,
@@ -106,6 +108,7 @@ export function PersistentAgentsPanel({
     Readonly<Record<string, string>>
   >({});
 
+  const [askingId, setAskingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -237,6 +240,7 @@ export function PersistentAgentsPanel({
     const objective = (objectiveByAgent[agent.id] ?? "").trim();
     if (!api || !objective) return;
     setBusy(true);
+    setAskingId(agent.id);
     setStatusMessage(null);
     try {
       const result = await api.run(agent.id, objective);
@@ -252,6 +256,7 @@ export function PersistentAgentsPanel({
     } catch (error) {
       setStatusMessage(errorMessage(error, `Could not run "${agent.name}".`));
     } finally {
+      setAskingId(null);
       setBusy(false);
     }
   }
@@ -590,14 +595,22 @@ export function PersistentAgentsPanel({
                         }
                         type="submit"
                       >
-                        Ask
+                        {askingId === agent.id ? "Working…" : "Ask"}
                       </button>
                     </form>
-                    {result && (
-                      <p className="schedule__prompt" role="status">
-                        {result.blockedReason ?? result.outputText}
-                      </p>
-                    )}
+                    {result &&
+                      (result.blockedReason ? (
+                        <p className="schedule__prompt" role="status">
+                          {result.blockedReason}
+                        </p>
+                      ) : (
+                        <div className="run-result__body" role="status">
+                          <MarkdownContent
+                            content={result.outputText}
+                            onOpenLink={openSafeExternalUrl}
+                          />
+                        </div>
+                      ))}
                     <section aria-label={`Notes for ${agent.name}`}>
                       <h3>Notes it keeps</h3>
                       {memories.map((memory) => (

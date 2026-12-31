@@ -2349,6 +2349,7 @@ export class PersistentAgentsServiceV1 {
 
     if (
       input.isUnattended &&
+      !this.#founderState.loadAllowSubscriptionCliUnattended() &&
       agent.modelPreference &&
       isSubscriptionBackedCliProvider(agent.modelPreference.providerId)
     ) {

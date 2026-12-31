@@ -133,8 +133,6 @@ import { buildProjectLinkedTools } from "./project-linked-tools.js";
 import type { ProjectSettingsV1 } from "./project-settings-store.js";
 import { classifyUserPrompt } from "./prompt-classification.js";
 import type { FounderProviderId } from "./provider-profiles.js";
-import { SubagentOrchestrator } from "./subagent-orchestrator.js";
-import { buildSubagentTools } from "./subagent-tools.js";
 import {
   type ToolProfileModelTierV1,
   type ToolProfileRecentMessageV1,
@@ -164,6 +162,7 @@ import {
   buildCodingWorkflowSystemPrompt,
   classifyPersonalChatContextV1,
   conversationFilesContext,
+  createEphemeralLoopPersistence,
   escapeUntrustedBoundaryTags,
   highestDataClassification,
   promptSupportsStatement,
@@ -325,8 +324,8 @@ export interface AssembleChatTurnToolsInput {
 }
 
 /** A request for something to happen at a time or on a repeat. */
-const SCHEDULE_INTENT_RE =
-  /\b(?:every (?:day|morning|evening|night|week|weekday|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each (?:day|morning|week)|daily|weekly|weekdays|remind me|schedule|recurring|automat\w*|tomorrow at|at \d{1,2}(?::\d{2})?\s*(?:am|pm)?\s+(?:every|each|on))\b/iu;
+export const SCHEDULE_INTENT_RE =
+  /\b(?:every (?:\d+ |two |three |four |six |twelve |few |couple of )?(?:hours?|minutes?)|hourly|always[- ]on|keep(?:ing)? (?:an eye|watch|checking)|monitor(?:ing)? (?:the|this|my|it|for)|watch(?:ing)? (?:out )?for|(?:let me know|tell me|notify me|alert me) (?:if|when|whenever)\b[^.!?\n]{0,60}\b(?:chang(?:e|es|ed)|drops?|updated|in stock|available|goes (?:up|down|on sale))|every (?:day|morning|evening|night|week|weekday|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each (?:day|morning|week)|daily|weekly|weekdays|remind me|schedule|recurring|automat\w*|tomorrow at|at \d{1,2}(?::\d{2})?\s*(?:am|pm)?\s+(?:every|each|on))\b/iu;
 
 /** The coding tools a chat gets once it opens a folder part-way through a turn. */
 const LATE_FOLDER_CODE_TOOLS: ReadonlySet<string> = new Set([
@@ -569,7 +568,6 @@ const ACTIVE_CODING_PROJECT_LINKED_RE =
   /\b(?:project\.(?:list_linked|read_linked)|linked\s+(?:folders?|files?|resources?|projects?))\b/iu;
 const ACTIVE_CODING_MEMORY_RE =
   /\b(?:memory_(?:search|save|forget)|decision_record|(?:remember|forget)\s+(?:that|this|my)\b|search\s+(?:my\s+)?memor(?:y|ies)|saved\s+memor(?:y|ies)|record\s+(?:a\s+|this\s+)?(?:project\s+)?decision)\b/iu;
-const ACTIVE_CODING_SPAWN_PARALLEL_RE = /\bagent\.spawn_parallel\b/iu;
 const ACTIVE_CODING_GITHUB_CONNECTOR_RE = /\bgithub\b/iu;
 const ACTIVE_CODING_NOTION_RE = /\bnotion\b/iu;
 const ACTIVE_CODING_DRIVE_RE = /\b(?:google\s+drive|drive\.)\b/iu;
@@ -846,7 +844,7 @@ export interface ActiveCodingSessionFilterOptionsV1 {
 /**
  * Excludes non-coding tool families (`documents.*`, `browser.*`, `mail.*`,
  * `calendar.*`, `weather.*`, `media.*`, `workspace.*`, `web.*`, `project.*`,
- * `memory_*`, `decision_record`, duplicate `agent.spawn_parallel`, and
+ * `memory_*`, `decision_record`, and
  * unrequested connectors/MCP tools) during an active coding session unless
  * the owner's prompt explicitly requests that specific capability.
  */
@@ -866,7 +864,6 @@ export function filterActiveCodingSessionTools<
   const allowWeb = ACTIVE_CODING_WEB_RE.test(prompt);
   const allowProjectLinked = ACTIVE_CODING_PROJECT_LINKED_RE.test(prompt);
   const allowMemory = ACTIVE_CODING_MEMORY_RE.test(prompt);
-  const allowSpawnParallel = ACTIVE_CODING_SPAWN_PARALLEL_RE.test(prompt);
   const allowGithubConnector =
     ACTIVE_CODING_GITHUB_SHIPPING_RE.test(prompt) ||
     ACTIVE_CODING_GITHUB_CONNECTOR_RE.test(prompt);
@@ -894,7 +891,6 @@ export function filterActiveCodingSessionTools<
     if (name.startsWith("memory_") || name === "decision_record") {
       return allowMemory;
     }
-    if (name === "agent.spawn_parallel") return allowSpawnParallel;
     if (name.startsWith("notion.")) return allowNotion;
     if (name.startsWith("drive.") || name.startsWith("google.")) {
       return allowDrive;
@@ -920,7 +916,7 @@ export function filterActiveCodingSessionTools<
 }
 
 const DEEP_GENERAL_PROMPT_RE =
-  /\b(?:deep(?:ly)?|in[- ]depth|comprehensive|architecture|architectural|legal|contract|audit|security review|mathematical proof|prove that|step[- ]by[- ]step proof|whitepaper|specification)\b/iu;
+  /\b(?:deep(?:ly)?|in[- ]depth|comprehensive|architecture|architectural|legal|contract|audit|security review|mathematical proof|prove that|step[- ]by[- ]step proof|translat(?:e|ion|ing)|whitepaper|specification)\b/iu;
 
 export function hasComplexPriorUserTurnV1(
   priorTurns: readonly { readonly role: string; readonly content: string }[],
@@ -1529,6 +1525,17 @@ export async function assembleChatTurnToolsAndContext(
     (await rtConfiguredProviders(ctx, { waitForOpenRouter: false })).some(
       ({ id, manualOnly }) => id === "codex-cli" && manualOnly !== true,
     );
+  // A paid Teyrin plan can too. The free models have no picture service.
+  const teyrinPlanMakesPictures =
+    ctx.state.planModels
+      ?.current()
+      ?.models.some((model) => !model.endsWith("-free")) === true;
+  // Gmail, Calendar and Drive chats stay with approved services, and private
+  // ones with those the owner allows.
+  const maySendPictureTo = (provider: "openrouter" | "teyrin"): boolean =>
+    getTurnGoogleWorkspaceIsolated?.() !== true &&
+    (turnState.observedClassification !== "confidential" ||
+      ctx.runtime.getConfidentialCloudProviders().includes(provider));
   const baseTools: ChatRuntimeModule.TrustedChatToolV1[] = toolsAvailable
     ? [
         ...(webSession &&
@@ -2377,8 +2384,10 @@ export async function assembleChatTurnToolsAndContext(
         (!isActiveCodingWorkspaceTurn ||
           ACTIVE_CODING_MEDIA_RE.test(chat.prompt)) &&
         (planMakesPictures ||
+          teyrinPlanMakesPictures ||
           rtHasProviderCredential(ctx, "openai") ||
-          rtHasProviderCredential(ctx, "google"))
+          rtHasProviderCredential(ctx, "google") ||
+          rtHasProviderCredential(ctx, "openrouter"))
           ? buildMediaTools({
               ...(planMakesPictures
                 ? {
@@ -2409,6 +2418,29 @@ export async function assembleChatTurnToolsAndContext(
                 ctx.runtime
                   .readVoiceProviderCredential("openai")
                   .then((k) => k ?? undefined),
+              getOpenRouterApiKey: () =>
+                maySendPictureTo("openrouter")
+                  ? ctx.runtime
+                      .readVoiceProviderCredential("openrouter")
+                      .then((k) => k ?? undefined)
+                  : undefined,
+              getTeyrinPlan: async () => {
+                const plan = ctx.state.planModels;
+                const endpoint = plan?.current()?.endpoint;
+                if (
+                  !plan ||
+                  !endpoint ||
+                  !teyrinPlanMakesPictures ||
+                  !maySendPictureTo("teyrin")
+                ) {
+                  return undefined;
+                }
+                const serviceUrl = new URL(endpoint).origin;
+                if (!serviceUrl.startsWith("https://")) return undefined;
+                return { bearerToken: await plan.licence(), serviceUrl };
+              },
+              isConfidentialTurn: () =>
+                turnState.observedClassification === "confidential",
               isRestrictedTurn: () =>
                 turnState.observedClassification === "restricted",
               maxResultBytes,
@@ -2585,37 +2617,6 @@ export async function assembleChatTurnToolsAndContext(
                 testCopy: rtTestCopyContext(ctx, activeCodeWorkspace),
               }),
             )
-          : []),
-        ...(!isPrivate &&
-        !options?.scheduledReadOnly &&
-        (!isActiveCodingWorkspaceTurn ||
-          ACTIVE_CODING_SPAWN_PARALLEL_RE.test(chat.prompt))
-          ? buildSubagentTools({
-              currentClassification: () => turnState.observedClassification,
-              maxResultBytes,
-              orchestrator: new SubagentOrchestrator({
-                runSubtask: async (task, subSignal) => {
-                  if (subSignal.aborted) {
-                    throw new Error("Sub-agent aborted.");
-                  }
-                  const reply = await completeInBackground(ctx, {
-                    classification: task.classification,
-                    maxCompletionTokens: 2_048,
-                    purpose: "checkpoint",
-                    system: `You are a focused Teyrin sub-agent (${task.role}). Return concise, factual findings only.`,
-                    user: task.focusPaths?.length
-                      ? `Focus paths: ${task.focusPaths.join(", ")}\n\n${task.prompt}`
-                      : task.prompt,
-                  });
-                  return {
-                    classification: task.classification,
-                    text:
-                      reply?.text ??
-                      "(No eligible background route available.)",
-                  };
-                },
-              }),
-            })
           : []),
         ...(!options?.scheduledReadOnly && options?.approveWrite
           ? await (async () => {
@@ -3176,7 +3177,26 @@ export async function assembleChatTurnToolsAndContext(
               loopRunStore.limits.maxToolCallsPerRound,
             ),
           },
+          // Kept in memory: a helper's working is not a chat to list or sync.
+          isolatedStores: ({
+            classification,
+            conversationId: id,
+            limits,
+            prompt,
+          }) =>
+            createEphemeralLoopPersistence({
+              conversationId: id,
+              ConversationEventStore:
+                ctx.state.contextEngine.ConversationEventStore,
+              inputClassification: classification,
+              limits,
+              nowIso: new Date(ctx.state.now()).toISOString(),
+              priorMessages: [],
+              prompt,
+              scope: rtActiveSession(ctx).scope,
+            }),
           localState: ctx.state.localState,
+          ...(onStepDetail ? { onProgress: onStepDetail } : {}),
           // Child subagents only ever receive read-only tools from parent.
           parentRegistry: composeChatToolRegistry(
             modeFilteredBaseTools.filter(
@@ -3564,6 +3584,9 @@ export async function assembleChatTurnToolsAndContext(
             options.isApprovalDenied,
           ),
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          waitsForPlan: async () =>
+            (await rtLoadProvidersForRun(ctx, true))
+              .blockedOnlySubscriptionClis,
         })
       : [];
   const autoRequested =
@@ -3777,7 +3800,7 @@ export async function assembleChatTurnToolsAndContext(
   const noPictureNote =
     wantsPicture &&
     !baseTools.some(({ name }) => name === "media.generate_image")
-      ? "Nothing that makes photo-like pictures is connected. If the owner asks for a new picture, make a simple drawing as an SVG file if that suits, and say in one friendly sentence that it is a simple drawing, and that signing in to ChatGPT or adding an OpenAI or Gemini key in Settings → Models & Keys lets you make real pictures."
+      ? "Nothing that makes photo-like pictures is connected. If the owner asks for a new picture, make a simple drawing as an SVG file if that suits, and say in one friendly sentence that it is a simple drawing, and that signing in to ChatGPT, a Teyrin Plus or Pro plan, or adding an OpenAI, Gemini or OpenRouter key in Settings → Models & Keys lets you make real pictures."
       : undefined;
   // What the owner just told Teyrin to remember is saved before the answer.
   const savedNote =
@@ -3823,6 +3846,26 @@ export async function assembleChatTurnToolsAndContext(
     tools.some(({ name }) => name === "code.start_worktree");
   const projectContextMessages: ChatRuntimeModule.BoundedChatLoopContextMessageV1[] =
     [
+      ...(activeCodeWorkspace &&
+      /\bcommit/iu.test(chat.prompt) &&
+      tools.some(({ name }) => name === "git.commit")
+        ? [
+            {
+              classification: "internal" as const,
+              message: {
+                content: [
+                  {
+                    text: "If the person asks you to commit, that is your go-ahead: make only the change they asked for, then call git.commit in this same turn. A check that was already failing before your change does not hold the commit up, and code they did not ask about stays as it is; mention both in your reply. If your own change broke something, fix that first. If they say not to commit, or to ask first, do as they say.",
+                    type: "text" as const,
+                  },
+                ],
+                id: "commit_when_asked",
+                role: "system" as const,
+                sourceTrust: "system" as const,
+              },
+            },
+          ]
+        : []),
       ...(offersWorktree
         ? [
             {

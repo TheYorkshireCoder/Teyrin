@@ -1205,7 +1205,12 @@ export class CollabConnection {
         options.fetchImpl,
       );
       const last = snapshot.events.at(-1);
-      let expected = this.cursor + 1;
+      // A busy room forgets its oldest events, so the first one may have moved
+      // on. After that, none may be missing.
+      let expected = Math.max(
+        this.cursor + 1,
+        snapshot.events[0]?.seq ?? this.cursor + 1,
+      );
       for (const event of snapshot.events) {
         if (event.seq !== expected) {
           throw new ProtocolFailure(

@@ -373,6 +373,7 @@ export interface SettingsViewProps {
   readonly onLocalClisChanged?: (
     next: readonly LocalCliDetectionView[],
   ) => void;
+  readonly onChatsImported?: (() => void) | undefined;
   readonly onSelectTab: (tab: SettingsTabId) => void;
   readonly providerState: FounderProviderStateView | null;
   readonly onProviderStateChanged: (next: FounderProviderStateView) => void;
@@ -390,6 +391,7 @@ export function SettingsView({
   focusConnectionRequest,
   localClis,
   onLocalClisChanged,
+  onChatsImported,
   onSelectTab,
   providerState,
   onProviderStateChanged,
@@ -632,7 +634,10 @@ export function SettingsView({
             )}
             {effectiveTab === "safety" && <SafetySettingsTab />}
             {effectiveTab === "backup" && (
-              <BackupSettingsTab onOpenPlansTab={() => onSelectTab("plans")} />
+              <BackupSettingsTab
+                onChatsImported={onChatsImported}
+                onOpenPlansTab={() => onSelectTab("plans")}
+              />
             )}
             {effectiveTab === "mobile" && <MobileSettingsTab />}
             {effectiveTab === "appearance" && (

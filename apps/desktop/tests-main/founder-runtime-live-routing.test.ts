@@ -2406,8 +2406,131 @@ test("a Teyrin plan's models answer chats, and its licence goes only to its serv
       ended.profiles.some(({ id }) => id === "teyrin"),
       false,
     );
+
+    // The plan makes pictures as well; the free models cannot.
+    for (const [models, offered] of [
+      [["glm-5.3"], true],
+      [["glm-5.3-free"], false],
+    ] as const) {
+      harness.runtime.setPlanModels({
+        current: () => ({
+          endpoint: "https://billing.example/v1/chat/completions",
+          models,
+        }),
+        licence: async () => LICENCE,
+      });
+      await collectChat(harness.runtime, {
+        conversationId: `conversation_plan_picture_${offered}`,
+        prompt: "Make a picture of a lighthouse at sunset",
+        routeId: "teyrin",
+      });
+      assert.equal(
+        JSON.stringify(harness.calls.at(-1)?.body).includes(
+          "media__generate_image",
+        ),
+        offered,
+        models[0],
+      );
+    }
   } finally {
     harness.cleanup();
+  }
+});
+
+test("DeepSeek, OpenRouter, AllModels and a Teyrin plan are asked the same way and show the same answer", async () => {
+  const card = JSON.stringify({
+    items: [
+      { price: "£79.99", title: "Air fryer", url: "https://shop.example/one" },
+      { price: "£50", title: "Made up", url: "https://nowhere.example/x" },
+    ],
+    schemaVersion: 1,
+  });
+  const seen: { answer: string; asked: string[]; effort: unknown }[] = [];
+  for (const routeId of ["deepseek", "openrouter", "allmodels", "teyrin"]) {
+    const harness = await createRuntimeHarness({
+      duckDuckGoFetch: async () =>
+        new Response(
+          '<html><body><div class="result results_links web-result"><h2 class="result__title"><a class="result__a" href="https://shop.example/one">Air fryer</a></h2><a class="result__snippet" href="https://shop.example/one">Air fryer £79.99 in stock</a></div></body></html>',
+          { headers: { "content-type": "text/html" } },
+        ),
+      fetchPublicResearchSource: async () => {
+        throw new Error("The shop is closed to page readers.");
+      },
+      respond: (call, index) => {
+        const model = call.body.model ?? "fixture";
+        return index === 0
+          ? toolCallReplyResponse(model, "call_search", "web__search", {
+              query: "best air fryer under 100",
+            })
+          : textReplyResponse(
+              model,
+              `This one.\n\n\`\`\`teyrin-cards\n${card}\n\`\`\``,
+            );
+      },
+    });
+    try {
+      if (routeId === "teyrin") {
+        harness.runtime.setPlanModels({
+          current: () => ({
+            endpoint: "https://billing.example/v1/chat/completions",
+            models: ["glm-5.3"],
+          }),
+          licence: async () => "teyrin1.fixture.licence",
+        });
+      } else {
+        await harness.runtime.configureProvider(
+          routeId,
+          `${routeId}-fixture-key-01234567890`,
+        );
+      }
+      const chat = await collectChat(
+        harness.runtime,
+        {
+          conversationId: "conversation_same_everywhere",
+          prompt: "Recommend an air fryer under £100",
+          routeId,
+        },
+        { allowAutomaticWebSearch: true, confirmWebQuery: async () => true },
+      );
+      const completed = chat.events.findLast(
+        (event) => (event as { type?: string }).type === "chat.completed",
+      ) as { content?: string } | undefined;
+      const first = harness.calls[0]!.body as unknown as {
+        messages: { content: string | { text: string }[]; role: string }[];
+        reasoning?: { effort?: string };
+        reasoning_effort?: string;
+        tools: { function: { name: string } }[];
+      };
+      assert.equal(harness.calls.length, 2, routeId);
+      seen.push({
+        answer: completed?.content ?? "",
+        asked: [
+          ...first.messages.map(
+            ({ content, role }) =>
+              `${role}: ${typeof content === "string" ? content : content.map(({ text }) => text).join("\n")}`,
+          ),
+          // OpenRouter and the plan make pictures too; the others have none.
+          ...first.tools
+            .map((tool) => tool.function.name)
+            .filter((name) => name !== "media__generate_image"),
+        ],
+        effort: first.reasoning_effort ?? first.reasoning?.effort,
+      });
+    } finally {
+      harness.cleanup();
+    }
+  }
+  assert.match(seen[0]!.answer, /https:\/\/shop\.example\/one/u);
+  assert.doesNotMatch(seen[0]!.answer, /nowhere\.example/u);
+  assert.ok(seen[0]!.asked.includes("web__search"));
+  const minute = /\bat \d\d:\d\d\b/gu;
+  for (const other of seen.slice(1)) {
+    assert.equal(other.answer, seen[0]!.answer);
+    assert.equal(other.effort, seen[0]!.effort);
+    assert.deepEqual(
+      other.asked.map((text) => text.replace(minute, "now")),
+      seen[0]!.asked.map((text) => text.replace(minute, "now")),
+    );
   }
 });
 
@@ -3662,6 +3785,19 @@ test("Follow-ups B, C, D end-to-end replay: confidential screenshot web research
     ).messages.find((m) => m.role === "assistant")?.content;
     assert.ok(persistedOmit?.includes("```teyrin-weather"));
     assert.ok(persistedOmit?.includes("Take a towel for the dog."));
+
+    // The same card shows in an Incognito chat.
+    turnCall = 0;
+    const incognitoRes = await collectChat(harness.runtime, {
+      conversationId: harness.runtime.reserveAttachmentConversation(),
+      privacyMode: "incognito",
+      prompt: "What is the weather like in Hexham tomorrow?",
+      routeId: "openai",
+    });
+    const incognitoCompleted = incognitoRes.events.find(
+      (ev) => (ev as { type?: string }).type === "chat.completed",
+    ) as { content?: string } | undefined;
+    assert.ok(incognitoCompleted?.content?.includes("```teyrin-weather"));
 
     // 3. Malformed closed weather card replaced cleanly in live stream AND persisted DB
     scenarioMode = "weather-malformed";

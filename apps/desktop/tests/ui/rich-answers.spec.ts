@@ -123,6 +123,10 @@ async function openSavedAnswer(
             listConversations: async () => [conversation],
           },
           ...(shapes ? { mapShapes: async () => Uint8Array.from(shapes) } : {}),
+          cardPhoto: async (url: string) => {
+            opened.push(`photo ${url}`);
+            return tile || null;
+          },
           mapTile: async () => {
             opened.push("picture");
             return tile || null;
@@ -154,6 +158,25 @@ test("a chart can be switched, filtered and read as a table", async ({
   await chart.getByRole("button", { exact: true, name: "Table" }).click();
   await expect(chart.getByRole("cell", { name: "£260" })).toBeVisible();
   await expect(chart).not.toContainText("teyrin-chart");
+});
+
+test("a chart names a unit in words and shows whole labels when they fit", async ({
+  page,
+}) => {
+  await openSavedAnswer(
+    page,
+    `Here it is.\n\n\`\`\`teyrin-chart\n${JSON.stringify({
+      labels: ["Induction (2.2 kW)", "Gas (3.3 kW)", "Ceramic"],
+      series: [{ name: "Time", values: [2.5, 4.8, 6] }],
+      title: "Time to boil",
+      type: "bar",
+      unit: "minutes",
+    })}\n\`\`\``,
+    "",
+  );
+  const chart = page.getByTestId("chart-card");
+  await expect(chart).toContainText("Time to boil (minutes)");
+  await expect(chart.locator("svg")).toContainText("Induction (2.2 kW)");
 });
 
 test("a map shows its places, moves, and credits OpenStreetMap", async ({
@@ -288,6 +311,14 @@ test("photos appear before the first word and stay under the first paragraph", a
                 ...identity,
                 chatEvent: { content, type: "chat.delta" },
               });
+            (window as unknown as Record<string, unknown>).__finish = () =>
+              onEvent({
+                ...identity,
+                chatEvent: {
+                  content: `York is compact.\n\n${card}\n\nStart at the Minster.`,
+                  type: "chat.completed",
+                },
+              });
             return {
               dispose: () => undefined,
               identity,
@@ -314,6 +345,15 @@ test("photos appear before the first word and stay under the first paragraph", a
   const photoTop = (await photo.boundingBox())!.y;
   expect(await top("York is compact.")).toBeLessThan(photoTop);
   expect(await top("Start at the Minster.")).toBeGreaterThan(photoTop);
+
+  // Nothing is saved here, as in an Incognito chat, and the photo still stays.
+  await page.evaluate(() =>
+    (window as unknown as { __finish: () => void }).__finish(),
+  );
+  await expect(
+    page.getByRole("button", { name: "Send message" }),
+  ).toBeVisible();
+  await expect(photo).toBeVisible();
 });
 
 test("a bold title stays on its own line and tick boxes show once", async ({
@@ -331,4 +371,92 @@ test("a bold title stays on its own line and tick boxes show once", async ({
     "Heat moves from warm to cold.",
   );
   await expect(page.locator(".msg--assistant")).not.toContainText("[ ]");
+});
+
+const cardsBlock = (value: object) =>
+  `Here you go.\n\n\`\`\`teyrin-cards\n${JSON.stringify(value)}\n\`\`\``;
+
+/** A plain square picture, big enough to pass for a product photo. */
+const SQUARE = `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect x="70" y="60" width="160" height="180" rx="20" fill="#445"/></svg>')}`;
+
+const PICKS = {
+  items: [
+    {
+      badge: "My pick · In stock",
+      points: ["2-year warranty", "Free delivery"],
+      price: "£89",
+      priceNote: "3 × £29.67 interest-free",
+      subtitle: "Shop · 4.7 litres",
+      title: "Air fryer A",
+      tone: "green",
+      url: "https://www.shop.example/fryer-a",
+    },
+    { badge: "Stock unconfirmed", price: "£99", title: "Air fryer B" },
+  ],
+  title: "Best picks",
+};
+
+test("product cards show the photo, price and a way to the shop", async ({
+  page,
+}) => {
+  await openSavedAnswer(
+    page,
+    cardsBlock({ ...PICKS, schemaVersion: 1 }),
+    SQUARE,
+  );
+  const cards = page.getByRole("region", { name: "Best picks" });
+  await expect(cards.getByRole("article")).toHaveCount(2);
+  await expect(cards).toContainText("£89");
+  await expect(cards).toContainText("3 × £29.67 interest-free");
+  await expect(cards.locator(".answer-card__photo")).toHaveCount(1);
+  await expect(cards.locator(".answer-card__photo img")).toBeVisible();
+  await expect(cards.getByText("Stock unconfirmed")).toHaveClass(/--amber/u);
+  await cards.getByRole("button", { name: "View at shop.example" }).click();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __opened: string[] }).__opened,
+    ),
+  ).toEqual([
+    "photo https://www.shop.example/fryer-a",
+    "https://www.shop.example/fryer-a",
+  ]);
+});
+
+test("cards still being checked offer no link and ask for no photo", async ({
+  page,
+}) => {
+  await openSavedAnswer(page, cardsBlock(PICKS), SQUARE);
+  const cards = page.getByRole("region", { name: "Best picks" });
+  await expect(cards).toContainText("Air fryer A");
+  await expect(cards.getByRole("button")).toHaveCount(0);
+  await expect(cards.locator(".answer-card__photo")).toHaveCount(0);
+});
+
+test("a set-up joins its parts in one card, on a phone-sized window too", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 800, width: 420 });
+  await openSavedAnswer(
+    page,
+    cardsBlock({
+      items: [
+        {
+          chips: ["Development", "Everyday work"],
+          price: "£450–£520",
+          subtitle: "Goes with you",
+          title: "Laptop",
+        },
+        { chips: ["Local models"], title: "Home server" },
+      ],
+      link: "Tailscale",
+      linkNote: "Home Wi-Fi or mobile",
+      title: "Your ideal set-up",
+    }),
+    "",
+  );
+  const setup = page.getByRole("region", { name: "Your ideal set-up" });
+  await expect(setup).toContainText("Tailscale");
+  await expect(setup.getByRole("article")).toHaveCount(0);
+  const box = await setup.boundingBox();
+  expect((box?.x ?? 0) + (box?.width ?? 999)).toBeLessThanOrEqual(420);
 });

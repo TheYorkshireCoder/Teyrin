@@ -1,462 +1,206 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 
 import "../styles/collab-share.css";
-import "../styles/workspace-views-polish.css";
 
 import { Dialog, Icon } from "../components";
-import { errorMessage } from "../types/app";
+import { errorMessage, relativeTime } from "../types/app";
 import { THIS_COMPUTER } from "../utils/platform-copy";
-import { formatRegionalDateTime } from "../utils/regional";
+import { formatRegionalDate } from "../utils/regional";
 
-/**
- * Share Project modal (Phase 5.5, Stages C1/C3/C5).
- *
- * Talks directly to the typed main-process collaboration bridge
- * (`window.teyrin?.collab`), mirroring `CollabHostService` one to one.
- */
+type Item = CollabItemGlobalView;
+type Shared = CollabSharedItemsGlobalView;
+type State = Awaited<ReturnType<CollabBridgeGlobalView["getState"]>>;
 
-type HostingMode = CollabHostingModeGlobalView;
-type Role = CollabRoleGlobalView;
-type Grants = CollabProjectResourceGrantsGlobalView;
-type ShareView = CollabShareGlobalView;
-type HostState = CollabHostStateGlobalView;
+const EXPIRIES = [
+  { hours: 24, label: "1 day" },
+  { hours: 24 * 7, label: "1 week" },
+  { hours: 24 * 30, label: "30 days" },
+] as const;
 
-export interface ShareProjectModalProps {
-  readonly open: boolean;
-  readonly projectId: string;
-  readonly projectName: string;
-  readonly activeWorkspaceRoot?: string;
-  readonly onClose: () => void;
+const CONNECTION = {
+  connecting: "Connecting…",
+  off: "Nobody can open it yet. Create a link to share it.",
+  offline: "Not connected just now. Check this computer is online.",
+  online: "Ready. People with a link can open it now.",
+  unavailable: "Sharing isn't available in this copy of Teyrin.",
+} as const;
+
+function isChosen({ id, uploaded }: Item, shared: Shared): boolean {
+  return (
+    !shared.excluded.includes(id) &&
+    (shared.included.includes(id) || (!uploaded && shared.newItems))
+  );
 }
 
-const MODES: readonly {
-  readonly id: HostingMode;
-  readonly label: string;
-  readonly hint: string;
-}[] = [
-  {
-    id: "cloud",
-    label: "Cloud Sync",
-    hint: `Chats and files stay available 24/7, even when ${THIS_COMPUTER} is off.`,
-  },
-  {
-    id: "pc_live",
-    label: "Hosted live from this computer",
-    hint: `Co-build in this project's sandbox while Teyrin runs on ${THIS_COMPUTER}.`,
-  },
-  {
-    id: "hybrid",
-    label: "Hybrid",
-    hint: `Cloud Sync always on, live sandbox lights up when ${THIS_COMPUTER} is online.`,
-  },
-];
-
-const ROLES: readonly {
-  readonly id: Role;
-  readonly label: string;
-  readonly hint: string;
-}[] = [
-  {
-    id: "viewer",
-    label: "Viewer",
-    hint: "Read-only: chats, files and live diffs.",
-  },
-  {
-    id: "editor",
-    label: "Editor",
-    hint: "Edit and test in the sandbox; pushes, deploys and SQL wait for your approval.",
-  },
-  {
-    id: "trusted_collaborator",
-    label: "Trusted Collaborator",
-    hint: "Also auto-approved for feature branches, preview deploys and safe dev-database changes.",
-  },
-];
-
-const EXPIRIES: readonly { readonly hours: number; readonly label: string }[] =
-  [
-    { hours: 1, label: "1 hour" },
-    { hours: 24, label: "1 day" },
-    { hours: 24 * 7, label: "7 days" },
-    { hours: 24 * 30, label: "30 days" },
-  ];
-
-const DEFAULT_BRANCH_GLOB = "collab/*";
-const REPOSITORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
-
-function formatWhen(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return formatRegionalDateTime(date, undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+/** A document made in a chat goes with it, so it can't be shared without one. */
+function isShared(item: Item, items: readonly Item[], shared: Shared): boolean {
+  return (
+    isChosen(item, shared) &&
+    (item.kind === "chat" ||
+      item.uploaded === true ||
+      items.some(
+        (chat) => item.chatIds?.includes(chat.id) && isChosen(chat, shared),
+      ))
+  );
 }
 
-interface ShareFieldErrors {
-  readonly githubRepo?: string;
-  readonly hostUrl?: string;
-  readonly relayUrl?: string;
+/** Everything but the owner's own uploads, and nothing added later. */
+function firstChoice(items: readonly Item[]): Shared {
+  return {
+    excluded: [],
+    included: items.filter(({ uploaded }) => !uploaded).map(({ id }) => id),
+    newItems: false,
+  };
 }
 
-function omitFieldError(
-  prev: ShareFieldErrors,
-  field: keyof ShareFieldErrors,
-): ShareFieldErrors {
-  const next: {
-    githubRepo?: string;
-    hostUrl?: string;
-    relayUrl?: string;
-  } = { ...prev };
-  delete next[field];
-  return next;
-}
-
-function validateEndpointUrl(raw: string, label: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return `Enter a ${label} before creating an invite.`;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
-      !parsed.hostname
-    ) {
-      return `Enter a valid ${label} starting with https:// or http://.`;
-    }
-    return null;
-  } catch {
-    return `Enter a valid ${label} starting with https:// or http://.`;
-  }
-}
-
-function workspaceIdFor(projectId: string): string {
-  const cleaned = projectId
-    .replace(/[^A-Za-z0-9_.-]/g, "-")
-    .replace(/^[^A-Za-z0-9]+/, "");
-  return (cleaned || "workspace").slice(0, 120);
-}
-
+/** Lets other people open a project's chats and files in their browser. */
 export function ShareProjectModal({
-  open,
+  onClose,
   projectId,
   projectName,
-  activeWorkspaceRoot,
-  onClose,
-}: ShareProjectModalProps) {
+}: {
+  readonly onClose: () => void;
+  readonly projectId: string;
+  readonly projectName: string;
+}) {
   const bridge = window.teyrin?.collab;
-  const [state, setState] = useState<HostState | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const [mode, setMode] = useState<HostingMode>("pc_live");
-  const [relayUrl, setRelayUrl] = useState("");
-  const [hostUrl, setHostUrl] = useState("");
-  const [githubRepo, setGithubRepo] = useState("");
-  const [branchGlob, setBranchGlob] = useState(DEFAULT_BRANCH_GLOB);
-  const [cloudflareProject, setCloudflareProject] = useState("");
-  const [allowPreview, setAllowPreview] = useState(false);
-  const [supabaseRef, setSupabaseRef] = useState("");
-  const [allowDevBranch, setAllowDevBranch] = useState(false);
-  const [shareWorkspace, setShareWorkspace] = useState(false);
-  const [workspaceReadOnly, setWorkspaceReadOnly] = useState(false);
-
-  const [role, setRole] = useState<Role>("editor");
-  const [expiryHours, setExpiryHours] = useState(24 * 7);
-  const [inviteLabel, setInviteLabel] = useState("");
-  const [createdLink, setCreatedLink] = useState<string | null>(null);
+  const [items, setItems] = useState<readonly Item[]>();
+  const [state, setState] = useState<State>(null);
+  const [shared, setShared] = useState<Shared>();
+  const [role, setRole] = useState<"editor" | "viewer">("viewer");
+  const [hours, setHours] = useState<number>(EXPIRIES[1].hours);
+  const [link, setLink] = useState("");
   const [copied, setCopied] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [fieldErrors, setFieldErrors] = useState<ShareFieldErrors>({});
+  const [busy, setBusy] = useState(false);
+  const [isEnding, setIsEnding] = useState(false);
+  const [error, setError] = useState("");
+  /** Choices are saved one after another, so the last one made wins. */
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
 
-  const relayInputRef = useRef<HTMLInputElement | null>(null);
-  const hostInputRef = useRef<HTMLInputElement | null>(null);
-  const githubInputRef = useRef<HTMLInputElement | null>(null);
-
-  const applyShare = useCallback((share: ShareView) => {
-    setMode(share.hostingMode);
-    setRelayUrl(share.relayUrl ?? "");
-    setHostUrl(share.hostUrl ?? "");
-    setGithubRepo(share.grants?.github?.repository ?? "");
-    setBranchGlob(
-      share.grants?.github?.allowedBranchGlobs[0] ?? DEFAULT_BRANCH_GLOB,
-    );
-    setCloudflareProject(share.grants?.cloudflare?.projectName ?? "");
-    setAllowPreview(share.grants?.cloudflare?.allowPreviewDeploy ?? false);
-    setSupabaseRef(share.grants?.supabase?.projectRef ?? "");
-    setAllowDevBranch(share.grants?.supabase?.allowDevBranch ?? false);
-    setShareWorkspace(share.grants?.codingSandbox !== undefined);
-    setWorkspaceReadOnly(share.grants?.codingSandbox?.readOnly ?? false);
-  }, []);
-
-  const refresh = useCallback(
-    async (initial: boolean) => {
-      if (!bridge) return;
-      try {
-        const next = await bridge.getState(projectId);
-        setState(next);
-        if (initial && next) applyShare(next.share);
-      } catch (cause) {
-        setError(errorMessage(cause, "Could not load sharing state."));
-      }
-    },
-    [applyShare, bridge, projectId],
-  );
+  const refresh = useCallback(async () => {
+    if (!bridge) return;
+    const next = await bridge.getState(projectId);
+    setState(next);
+    if (next?.share.unreadMessages) await bridge.markRead(projectId);
+  }, [bridge, projectId]);
 
   useEffect(() => {
-    if (!open) return undefined;
-    setError(null);
-    setNotice(null);
-    setFieldErrors({});
-    setCreatedLink(null);
-    setAdvancedOpen(false);
-    setLoading(true);
-    void refresh(true).finally(() => setLoading(false));
-    const timer = window.setInterval(() => void refresh(false), 3_000);
-    return () => window.clearInterval(timer);
-  }, [open, refresh]);
-
-  const run = useCallback(
-    async (work: () => Promise<void>) => {
-      setBusy(true);
-      setError(null);
-      setNotice(null);
-      try {
-        await work();
-        await refresh(false);
-      } catch (cause) {
-        setError(errorMessage(cause, "That did not work."));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [refresh],
-  );
-
-  const usesRelay = mode === "cloud" || mode === "hybrid";
-  const usesLive = mode === "pc_live" || mode === "hybrid";
-  const share = state?.share;
-  const hostStatus = share?.hostStatus ?? "offline";
-
-  const grants = useMemo((): Grants => {
-    const repo = githubRepo.trim();
-    const glob = branchGlob.trim() || DEFAULT_BRANCH_GLOB;
-    return {
-      ...(repo
-        ? {
-            github: {
-              repository: repo,
-              allowedBranchGlobs: [glob],
-              protectDefaultBranch: true as const,
-            },
-          }
-        : {}),
-      ...(cloudflareProject.trim()
-        ? {
-            cloudflare: {
-              projectName: cloudflareProject.trim(),
-              allowPreviewDeploy: allowPreview,
-              allowProductionDeploy: false as const,
-            },
-          }
-        : {}),
-      ...(supabaseRef.trim()
-        ? {
-            supabase: {
-              projectRef: supabaseRef.trim(),
-              allowDevBranch,
-              allowProductionWrite: false as const,
-            },
-          }
-        : {}),
-      ...(shareWorkspace && activeWorkspaceRoot
-        ? {
-            codingSandbox: {
-              workspaceId: workspaceIdFor(projectId),
-              readOnly: workspaceReadOnly,
-            },
-          }
-        : {}),
-      personalConnectorsAllowed: false as const,
-    };
-  }, [
-    activeWorkspaceRoot,
-    allowDevBranch,
-    allowPreview,
-    branchGlob,
-    cloudflareProject,
-    githubRepo,
-    projectId,
-    shareWorkspace,
-    supabaseRef,
-    workspaceReadOnly,
-  ]);
-
-  const focusInvalidField = useCallback((field: keyof ShareFieldErrors) => {
-    if (field === "githubRepo") {
-      setAdvancedOpen(true);
-      window.requestAnimationFrame(() => {
-        githubInputRef.current?.scrollIntoView({ block: "center" });
-        githubInputRef.current?.focus();
+    if (!bridge) return undefined;
+    let isOpen = true;
+    void Promise.all([bridge.listItems(projectId), bridge.getState(projectId)])
+      .then(([listed, current]) => {
+        if (!isOpen) return;
+        setItems(listed);
+        setState(current);
+        setShared(current?.share.shared ?? firstChoice(listed));
+        if (current?.share.unreadMessages) void bridge.markRead(projectId);
+      })
+      .catch((cause) => {
+        if (isOpen) {
+          setError(errorMessage(cause, "This project could not be read."));
+        }
       });
-      return;
-    }
-    const target =
-      field === "relayUrl" ? relayInputRef.current : hostInputRef.current;
-    target?.scrollIntoView({ block: "center" });
-    target?.focus();
-  }, []);
-
-  const validateShareFields = useCallback(
-    (requireAddress: boolean): boolean => {
-      const nextErrors: {
-        githubRepo?: string;
-        hostUrl?: string;
-        relayUrl?: string;
-      } = {};
-      if (usesRelay && (requireAddress || relayUrl.trim().length > 0)) {
-        const msg = validateEndpointUrl(relayUrl, "Cloud Relay URL");
-        if (msg) nextErrors.relayUrl = msg;
+    const stop = bridge.onChanged((change) => {
+      if (isOpen && change.projectId === projectId) {
+        void refresh().catch(() => undefined);
       }
-      if (usesLive && (requireAddress || hostUrl.trim().length > 0)) {
-        const msg = validateEndpointUrl(hostUrl, "Live Tunnel URL");
-        if (msg) nextErrors.hostUrl = msg;
-      }
-      const repo = githubRepo.trim();
-      if (repo && !REPOSITORY_PATTERN.test(repo)) {
-        nextErrors.githubRepo = "GitHub repository must look like owner/name.";
-      }
-      setFieldErrors(nextErrors);
-      if (nextErrors.relayUrl) {
-        focusInvalidField("relayUrl");
-        return false;
-      }
-      if (nextErrors.hostUrl) {
-        focusInvalidField("hostUrl");
-        return false;
-      }
-      if (nextErrors.githubRepo) {
-        focusInvalidField("githubRepo");
-        return false;
-      }
-      return true;
-    },
-    [focusInvalidField, githubRepo, hostUrl, relayUrl, usesLive, usesRelay],
-  );
-
-  const saveShare = useCallback(async () => {
-    if (!bridge) return;
-    if (!validateShareFields(false)) return;
-    await bridge.createOrUpdateShare({
-      projectId,
-      projectName,
-      hostingMode: mode,
-      ...(usesRelay && relayUrl.trim() ? { relayUrl: relayUrl.trim() } : {}),
-      ...(usesLive && hostUrl.trim() ? { hostUrl: hostUrl.trim() } : {}),
-      grants,
-      ...(shareWorkspace && activeWorkspaceRoot
-        ? { workspaceRoot: activeWorkspaceRoot }
-        : {}),
     });
-    if (usesLive && bridge.startServer && !state?.server)
-      await bridge.startServer();
-    setNotice("Sharing settings saved.");
-  }, [
-    activeWorkspaceRoot,
-    bridge,
-    grants,
-    hostUrl,
-    mode,
-    projectId,
-    projectName,
-    relayUrl,
-    shareWorkspace,
-    state?.server,
-    usesLive,
-    usesRelay,
-    validateShareFields,
-  ]);
+    return () => {
+      isOpen = false;
+      stop();
+    };
+  }, [bridge, projectId, refresh]);
 
-  const createInvite = useCallback(async () => {
-    if (!bridge) return;
-    if (!validateShareFields(true)) return;
-    await saveShare();
-    const created = await bridge.createInvite({
-      projectId,
-      role,
-      expiresInHours: expiryHours,
-      ...(inviteLabel.trim() ? { label: inviteLabel.trim() } : {}),
-    });
-    setCreatedLink(created.link);
-    setCopied(false);
-    setInviteLabel("");
-    setNotice("Invite created. Copy the link now: it is shown only once.");
-  }, [
-    bridge,
-    expiryHours,
-    inviteLabel,
-    projectId,
-    role,
-    saveShare,
-    validateShareFields,
-  ]);
-
-  const copyLink = useCallback(async () => {
-    if (!createdLink) return;
+  async function run(failed: string, action: () => Promise<unknown>) {
+    setBusy(true);
+    setError("");
     try {
-      await navigator.clipboard.writeText(createdLink);
+      await action();
+      await refresh();
+      return true;
+    } catch (cause) {
+      setError(errorMessage(cause, failed));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function save(next: Shared): Promise<unknown> {
+    const saved = saving.current
+      .catch(() => undefined)
+      .then(() =>
+        bridge!.createOrUpdateShare({ projectId, projectName, shared: next }),
+      );
+    saving.current = saved;
+    return saved;
+  }
+
+  /** Applies straight away once the project is shared. */
+  function choose(next: Shared) {
+    const before = shared;
+    setShared(next);
+    if (!state) return;
+    setError("");
+    void save(next).catch((cause) => {
+      // Never leave a box unticked for something people can still open.
+      setShared((now) => (now === next ? before : now));
+      setError(errorMessage(cause, "That choice could not be saved."));
+    });
+  }
+
+  function tick(changed: readonly Item[], isTicked: boolean) {
+    if (!shared) return;
+    const ids = new Set(changed.map(({ id }) => id));
+    const without = (list: readonly string[]) =>
+      list.filter((id) => !ids.has(id));
+    choose({
+      ...shared,
+      excluded: [...without(shared.excluded), ...(isTicked ? [] : ids)],
+      included: [...without(shared.included), ...(isTicked ? ids : [])],
+    });
+  }
+
+  function createLink(event: FormEvent) {
+    event.preventDefault();
+    if (!shared) return;
+    setCopied(false);
+    void run("The link could not be made.", async () => {
+      await save(shared);
+      const made = await bridge!.createInvite({
+        expiresInHours: hours,
+        projectId,
+        role,
+      });
+      setLink(made.link);
+    });
+  }
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(link);
       setCopied(true);
     } catch {
-      setError(
-        "Could not copy automatically. Select the link and copy it by hand.",
-      );
+      setError("The link could not be copied. Select it and copy it yourself.");
     }
-  }, [createdLink]);
+  }
 
-  if (!open) return null;
-
-  const pending = state?.pendingProposals ?? [];
-  const invites = share?.invites ?? [];
-  const members = (share?.members ?? []).filter((member) => !member.removed);
-  const audit = (state?.audit ?? []).slice(0, 30);
-
-  const missingRelay = usesRelay && !relayUrl.trim();
-  const missingLive = usesLive && !hostUrl.trim();
-  const missingPrerequisiteHint =
-    missingRelay && missingLive
-      ? "Enter a Cloud Relay URL and Live Tunnel URL above before creating an invite."
-      : missingRelay
-        ? "Enter a Cloud Relay URL above before creating an invite."
-        : missingLive
-          ? "Enter a Live Tunnel URL above before creating an invite."
-          : null;
-
-  const configuredGrantCount = [
-    Boolean(githubRepo.trim()),
-    Boolean(cloudflareProject.trim()),
-    Boolean(supabaseRef.trim()),
-    Boolean(shareWorkspace && activeWorkspaceRoot),
-  ].filter(Boolean).length;
+  const invites = state?.share.invites.filter(({ active }) => active) ?? [];
+  const sharedCount =
+    items && shared
+      ? items.filter((item) => isShared(item, items, shared)).length
+      : 0;
+  const isPaused = state?.share.paused === true;
 
   return (
     <Dialog
       ariaLabel={`Share ${projectName}`}
-      className="collab-share"
+      className="page-dialog share-dialog"
       onClose={onClose}
     >
-      <header className="collab-share__header">
-        <div>
-          <h2 className="collab-share__title">Share “{projectName}”</h2>
-          <p className="collab-share__subtitle">
-            Invite people to work on this project. Everyone brings their own AI
-            model and keys.
-          </p>
-        </div>
+      <header className="page-dialog__head">
+        <h2>Share {projectName}</h2>
         <button
           aria-label="Close"
           className="icon-button"
@@ -466,631 +210,360 @@ export function ShareProjectModal({
           <Icon name="close" />
         </button>
       </header>
-
-      <div className="collab-share__body">
-        {!bridge ? (
-          <p
-            className="collab-share__banner collab-share__banner--warning"
-            role="status"
-          >
-            Sharing is not available in this build yet.
-          </p>
-        ) : null}
-        {error ? (
-          <p
-            className="collab-share__banner collab-share__banner--danger"
-            role="alert"
-          >
-            {error}
-          </p>
-        ) : null}
-        {notice ? (
-          <p
-            className="collab-share__banner collab-share__banner--success"
-            role="status"
-          >
-            {notice}
-          </p>
-        ) : null}
-
-        {/* Primary top section: Invitation + Required hosting choice & tunnel/relay address together (U4/W7) */}
-        <section
-          aria-labelledby="collab-invites-title"
-          className="collab-share__section"
+      <p className="form__summary">
+        People open a link in their browser, with no account needed. They see
+        only what you tick, while Teyrin is open on {THIS_COMPUTER}.
+      </p>
+      {state && (
+        <p
+          className="share-dialog__state"
+          data-state={isPaused ? "paused" : state.share.link}
+          role="status"
         >
-          <div className="collab-share__section-head">
-            <h3 id="collab-invites-title">Invite collaborators</h3>
-            {usesLive ? (
-              <span className="collab-share__pill" data-status={hostStatus}>
-                {hostStatus === "online"
-                  ? "Live host online"
-                  : hostStatus === "paused"
-                    ? "Live host paused"
-                    : "Live host offline"}
-              </span>
-            ) : null}
-          </div>
+          {isPaused
+            ? "Paused. Nobody can open it until you carry on."
+            : CONNECTION[state.share.link]}
+        </p>
+      )}
+      {error && (
+        <p className="form__error" role="alert">
+          {error}
+        </p>
+      )}
+      {!bridge && <p className="form__error">{CONNECTION.unavailable}</p>}
 
-          <div className="collab-share__grid">
-            <label className="collab-share__field">
-              <span>Role</span>
-              <select
-                onChange={(event) => setRole(event.target.value as Role)}
-                value={role}
-              >
-                {ROLES.map((entry) => (
-                  <option key={entry.id} value={entry.id}>
-                    {entry.label}
-                  </option>
-                ))}
-              </select>
-              <small>{ROLES.find((entry) => entry.id === role)?.hint}</small>
-            </label>
-            <label className="collab-share__field">
-              <span>Expires after</span>
-              <select
-                onChange={(event) => setExpiryHours(Number(event.target.value))}
-                value={expiryHours}
-              >
-                {EXPIRIES.map((entry) => (
-                  <option key={entry.hours} value={entry.hours}>
-                    {entry.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="collab-share__field collab-share__field--wide">
-              <span>Label (optional)</span>
-              <input
-                maxLength={80}
-                onChange={(event) => setInviteLabel(event.target.value)}
-                placeholder="For example: Sam's laptop"
-                value={inviteLabel}
-              />
-            </label>
-          </div>
-
-          <div className="collab-share__subhead">
-            <span
-              className="collab-share__subhead-title"
-              id="collab-mode-title"
-            >
-              Required hosting &amp; connection address
-            </span>
-          </div>
-
-          <div
-            aria-label="Hosting mode"
-            className="collab-share__tabs"
-            role="tablist"
-          >
-            {MODES.map((entry) => (
-              <button
-                aria-selected={mode === entry.id}
-                className="collab-share__tab"
-                data-active={mode === entry.id ? "true" : "false"}
-                key={entry.id}
-                onClick={() => {
-                  setMode(entry.id);
-                  setFieldErrors((prev) => ({
-                    ...(prev.githubRepo ? { githubRepo: prev.githubRepo } : {}),
-                  }));
-                }}
-                role="tab"
-                type="button"
-              >
-                {entry.label}
-              </button>
-            ))}
-          </div>
-          <p className="collab-share__hint">
-            {MODES.find((entry) => entry.id === mode)?.hint}
-          </p>
-
-          <div className="collab-share__grid">
-            {usesRelay ? (
-              <label
-                className={
-                  usesLive
-                    ? "collab-share__field"
-                    : "collab-share__field collab-share__field--wide"
-                }
-              >
-                <span>Cloud Relay URL (required)</span>
-                <input
-                  aria-describedby={
-                    fieldErrors.relayUrl ? "collab-relay-url-error" : undefined
-                  }
-                  aria-invalid={fieldErrors.relayUrl ? "true" : undefined}
-                  className={
-                    fieldErrors.relayUrl
-                      ? "collab-share__input--invalid"
-                      : undefined
-                  }
-                  onChange={(event) => {
-                    setRelayUrl(event.target.value);
-                    if (fieldErrors.relayUrl) {
-                      setFieldErrors((prev) =>
-                        omitFieldError(prev, "relayUrl"),
-                      );
-                    }
-                  }}
-                  placeholder="https://relay.example.com"
-                  ref={relayInputRef}
-                  spellCheck={false}
-                  type="url"
-                  value={relayUrl}
-                />
-                {fieldErrors.relayUrl ? (
-                  <p
-                    className="collab-share__field-error"
-                    id="collab-relay-url-error"
-                    role="alert"
-                  >
-                    {fieldErrors.relayUrl}
-                  </p>
-                ) : null}
-              </label>
-            ) : null}
-            {usesLive ? (
-              <label
-                className={
-                  usesRelay
-                    ? "collab-share__field"
-                    : "collab-share__field collab-share__field--wide"
-                }
-              >
-                <span>Live Tunnel URL (required)</span>
-                <input
-                  aria-describedby={
-                    fieldErrors.hostUrl
-                      ? "collab-host-url-error"
-                      : "collab-host-url-hint"
-                  }
-                  aria-invalid={fieldErrors.hostUrl ? "true" : undefined}
-                  className={
-                    fieldErrors.hostUrl
-                      ? "collab-share__input--invalid"
-                      : undefined
-                  }
-                  onChange={(event) => {
-                    setHostUrl(event.target.value);
-                    if (fieldErrors.hostUrl) {
-                      setFieldErrors((prev) => omitFieldError(prev, "hostUrl"));
-                    }
-                  }}
-                  placeholder="https://my-pc.tailnet.ts.net"
-                  ref={hostInputRef}
-                  spellCheck={false}
-                  type="url"
-                  value={hostUrl}
-                />
-                {fieldErrors.hostUrl ? (
-                  <p
-                    className="collab-share__field-error"
-                    id="collab-host-url-error"
-                    role="alert"
-                  >
-                    {fieldErrors.hostUrl}
-                  </p>
-                ) : (
-                  <small id="collab-host-url-hint">
-                    Tailscale Funnel or Cloudflare Tunnel pointing at{" "}
-                    {THIS_COMPUTER}.
-                  </small>
-                )}
-              </label>
-            ) : null}
-          </div>
-
-          <div className="collab-share__row">
-            <button
-              className="primary-button"
-              disabled={busy || !bridge}
-              onClick={() => void run(createInvite)}
-              type="button"
-            >
-              <Icon name="plus" />
-              <span>Create Invite Link</span>
-            </button>
-            {missingPrerequisiteHint ? (
-              <p className="collab-share__prereq-hint" role="status">
-                {missingPrerequisiteHint}
+      {items && shared && (
+        <>
+          <section className="share-dialog__part">
+            <h3>What they can see</h3>
+            {items.length === 0 ? (
+              <p className="muted">
+                There are no chats or files in this project yet.
               </p>
-            ) : null}
-          </div>
-
-          {usesLive && share ? (
-            <div className="collab-share__row">
-              <button
-                className="secondary-button"
-                disabled={busy || !bridge}
-                onClick={() =>
-                  void run(
-                    async () =>
-                      void (await bridge?.pauseLiveHost(
-                        projectId,
-                        !share.paused,
-                      )),
-                  )
-                }
-                type="button"
-              >
-                <Icon name={share.paused ? "play" : "clock"} />
-                <span>
-                  {share.paused ? "Resume Live Host" : "Pause Live Host"}
-                </span>
-              </button>
-              <button
-                className="danger-button"
-                disabled={busy || !bridge}
-                onClick={() =>
-                  void run(
-                    async () => void (await bridge?.stopActiveRun(projectId)),
-                  )
-                }
-                type="button"
-              >
-                <Icon name="stop" />
-                <span>
-                  Stop Active Run
-                  {state && state.activeRuns.length > 0
-                    ? ` (${state.activeRuns.length})`
-                    : ""}
-                </span>
-              </button>
-            </div>
-          ) : null}
-
-          {createdLink ? (
-            <div
-              className="collab-share__link"
-              role="group"
-              aria-label="New invite link"
-            >
+            ) : (
+              <div className="share-dialog__items">
+                <ItemList
+                  items={items}
+                  kind="chat"
+                  onTick={tick}
+                  shared={shared}
+                />
+                <ItemList
+                  items={items}
+                  kind="file"
+                  onTick={tick}
+                  shared={shared}
+                />
+              </div>
+            )}
+            <label className="share-dialog__tick">
               <input
-                aria-label="Invite link"
-                onFocus={(event) => event.currentTarget.select()}
-                readOnly
-                value={createdLink}
+                checked={shared.newItems}
+                onChange={({ target }) => {
+                  // What is ticked now stays ticked, and the rest doesn't.
+                  const ids = (isTicked: boolean) =>
+                    items
+                      .filter((item) => isChosen(item, shared) === isTicked)
+                      .map(({ id }) => id);
+                  choose({
+                    excluded: [...new Set([...shared.excluded, ...ids(false)])],
+                    included: [...new Set([...shared.included, ...ids(true)])],
+                    newItems: target.checked,
+                  });
+                }}
+                type="checkbox"
               />
+              <span>Also share new chats, and what Teyrin makes in them</span>
+            </label>
+          </section>
+
+          <form className="form" onSubmit={createLink}>
+            <h3>Invite somebody</h3>
+            <div className="form__row">
+              <label className="field">
+                <span>They can</span>
+                <select
+                  onChange={({ target }) =>
+                    setRole(target.value === "editor" ? "editor" : "viewer")
+                  }
+                  value={role}
+                >
+                  <option value="viewer">Read</option>
+                  <option value="editor">Read and send messages</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>The link lasts</span>
+                <select
+                  onChange={({ target }) => setHours(Number(target.value))}
+                  value={hours}
+                >
+                  {EXPIRIES.map((expiry) => (
+                    <option key={expiry.hours} value={expiry.hours}>
+                      {expiry.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="form__actions">
               <button
-                className="secondary-button"
-                onClick={() => void copyLink()}
-                type="button"
+                className="primary-button"
+                disabled={busy || isPaused || sharedCount === 0}
+                type="submit"
               >
-                <Icon name={copied ? "check" : "copy"} />
-                <span>{copied ? "Copied" : "Copy"}</span>
+                {link ? "Create another link" : "Create link"}
               </button>
             </div>
-          ) : null}
+          </form>
+          {link && (
+            <div className="share-dialog__link">
+              <div>
+                <input
+                  aria-label="Link to send"
+                  onFocus={({ target }) => target.select()}
+                  readOnly
+                  value={link}
+                />
+                <button
+                  className="secondary-button"
+                  onClick={() => void copyLink()}
+                  type="button"
+                >
+                  <Icon name={copied ? "check" : "copy"} />
+                  <span>{copied ? "Copied" : "Copy"}</span>
+                </button>
+              </div>
+              <p className="muted">
+                Anybody with this link can get in, so send it only to the people
+                you mean. It isn&rsquo;t shown again.
+              </p>
+            </div>
+          )}
+        </>
+      )}
 
-          {invites.length === 0 && members.length === 0 ? (
-            <p className="collab-share__empty">No invites yet.</p>
-          ) : null}
-          <ul className="collab-share__list">
-            {invites.map((invite) => (
-              <li
-                className="collab-share__item"
-                data-inactive={invite.active ? "false" : "true"}
-                key={invite.id}
-              >
-                <div className="collab-share__item-main">
-                  <strong>{invite.label || "Invite link"}</strong>
-                  <span>
-                    {ROLES.find((entry) => entry.id === invite.role)?.label} ·{" "}
-                    {invite.revoked
-                      ? "Revoked"
-                      : invite.expired
-                        ? "Expired"
-                        : `Expires ${formatWhen(invite.expiresAt)}`}{" "}
-                    · {invite.memberCount} joined
-                  </span>
-                </div>
-                {invite.active ? (
-                  <button
-                    className="danger-button"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(
-                        async () =>
-                          void (await bridge?.revokeInvite(
-                            projectId,
-                            invite.id,
-                          )),
-                      )
-                    }
-                    type="button"
-                  >
-                    <Icon name="trash" />
-                    <span>Revoke</span>
-                  </button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-          {members.length > 0 ? (
-            <ul aria-label="Collaborators" className="collab-share__list">
-              {members.map((member) => (
-                <li className="collab-share__item" key={member.id}>
-                  <div className="collab-share__item-main">
-                    <strong>{member.displayName}</strong>
-                    <span>
-                      {ROLES.find((entry) => entry.id === member.role)?.label}
-                    </span>
+      {state && invites.length > 0 && (
+        <section className="share-dialog__part">
+          <h3>Links in use</h3>
+          <ul className="share-dialog__links">
+            {invites.map((invite) => {
+              const people = state.share.members.filter(
+                ({ inviteId, removed }) => inviteId === invite.id && !removed,
+              );
+              return (
+                <li key={invite.id}>
+                  <div>
+                    <strong>
+                      {people.length > 0
+                        ? people
+                            .map(({ connected, displayName }) =>
+                              connected ? `${displayName} (here)` : displayName,
+                            )
+                            .join(", ")
+                        : "Not opened yet"}
+                    </strong>
+                    <small>
+                      {invite.role === "viewer"
+                        ? "Can read"
+                        : "Can read and send messages"}{" "}
+                      · until {formatRegionalDate(new Date(invite.expiresAt))}
+                    </small>
                   </div>
-                  <span
-                    className="collab-share__pill"
-                    data-status={member.connected ? "online" : "offline"}
-                  >
-                    {member.connected ? "Connected" : "Away"}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </section>
-
-        {/* Collapsible Advanced resource grants (U4/W7) */}
-        <details
-          className="collab-share__details"
-          onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
-          open={advancedOpen}
-        >
-          <summary className="collab-share__summary">
-            <span>Advanced resource grants</span>
-            <span className="collab-share__summary-meta">
-              {configuredGrantCount > 0
-                ? `${configuredGrantCount} configured · GitHub, deploy & database`
-                : "Optional · GitHub, deploy & database"}
-            </span>
-          </summary>
-          <div className="collab-share__details-body">
-            <p className="collab-share__callout">
-              <Icon name="shield" />
-              <span>
-                Personal email, calendar, Drive, Private Vault, and other
-                projects stay completely unreachable.
-              </span>
-            </p>
-            <div className="collab-share__grid">
-              <label className="collab-share__field">
-                <span>GitHub repository</span>
-                <input
-                  aria-describedby={
-                    fieldErrors.githubRepo
-                      ? "collab-github-repo-error"
-                      : undefined
-                  }
-                  aria-invalid={fieldErrors.githubRepo ? "true" : undefined}
-                  className={
-                    fieldErrors.githubRepo
-                      ? "collab-share__input--invalid"
-                      : undefined
-                  }
-                  onChange={(event) => {
-                    setGithubRepo(event.target.value);
-                    if (fieldErrors.githubRepo) {
-                      setFieldErrors((prev) =>
-                        omitFieldError(prev, "githubRepo"),
-                      );
-                    }
-                  }}
-                  placeholder="owner/name"
-                  ref={githubInputRef}
-                  spellCheck={false}
-                  value={githubRepo}
-                />
-                {fieldErrors.githubRepo ? (
-                  <p
-                    className="collab-share__field-error"
-                    id="collab-github-repo-error"
-                    role="alert"
-                  >
-                    {fieldErrors.githubRepo}
-                  </p>
-                ) : null}
-              </label>
-              <label className="collab-share__field">
-                <span>Allowed branches</span>
-                <input
-                  disabled={!githubRepo.trim()}
-                  onChange={(event) => setBranchGlob(event.target.value)}
-                  spellCheck={false}
-                  value={branchGlob}
-                />
-                <small>
-                  Pushes to main or master always need your approval.
-                </small>
-              </label>
-              <label className="collab-share__field">
-                <span>Cloudflare project</span>
-                <input
-                  onChange={(event) => setCloudflareProject(event.target.value)}
-                  placeholder="project-name"
-                  spellCheck={false}
-                  value={cloudflareProject}
-                />
-              </label>
-              <label className="collab-share__toggle">
-                <input
-                  checked={allowPreview}
-                  disabled={!cloudflareProject.trim()}
-                  onChange={(event) => setAllowPreview(event.target.checked)}
-                  type="checkbox"
-                />
-                <span>
-                  Trusted collaborators may deploy previews without asking.
-                  Production always asks.
-                </span>
-              </label>
-              <label className="collab-share__field">
-                <span>Supabase project ref</span>
-                <input
-                  onChange={(event) => setSupabaseRef(event.target.value)}
-                  placeholder="abcdefghijklmnop"
-                  spellCheck={false}
-                  value={supabaseRef}
-                />
-              </label>
-              <label className="collab-share__toggle">
-                <input
-                  checked={allowDevBranch}
-                  disabled={!supabaseRef.trim()}
-                  onChange={(event) => setAllowDevBranch(event.target.checked)}
-                  type="checkbox"
-                />
-                <span>
-                  Trusted collaborators may run safe dev-branch migrations.
-                  Destructive SQL and production always ask.
-                </span>
-              </label>
-              <label className="collab-share__toggle">
-                <input
-                  checked={shareWorkspace}
-                  disabled={!activeWorkspaceRoot}
-                  onChange={(event) => setShareWorkspace(event.target.checked)}
-                  type="checkbox"
-                />
-                <span>
-                  {activeWorkspaceRoot
-                    ? "Share this project's coding workspace"
-                    : "Open a coding workspace to share it"}
-                </span>
-              </label>
-              <label className="collab-share__toggle">
-                <input
-                  checked={workspaceReadOnly}
-                  disabled={!shareWorkspace}
-                  onChange={(event) =>
-                    setWorkspaceReadOnly(event.target.checked)
-                  }
-                  type="checkbox"
-                />
-                <span>
-                  Read-only: collaborators can look but not edit or run
-                </span>
-              </label>
-            </div>
-            <div className="collab-share__row">
-              <button
-                className="secondary-button"
-                disabled={busy || !bridge}
-                onClick={() => void run(saveShare)}
-                type="button"
-              >
-                <Icon name="check" />
-                <span>Save sharing settings</span>
-              </button>
-            </div>
-          </div>
-        </details>
-
-        <section
-          aria-labelledby="collab-proposals-title"
-          className="collab-share__section"
-        >
-          <div className="collab-share__section-head">
-            <h3 id="collab-proposals-title">Waiting for your approval</h3>
-            {pending.length > 0 ? (
-              <span className="collab-share__count">{pending.length}</span>
-            ) : null}
-          </div>
-          {loading ? <p className="collab-share__empty">Loading…</p> : null}
-          {!loading && pending.length === 0 ? (
-            <p className="collab-share__empty">Nothing is waiting.</p>
-          ) : null}
-          <ul className="collab-share__list">
-            {pending.map((proposal) => (
-              <li className="collab-share__proposal" key={proposal.id}>
-                <div className="collab-share__item-main">
-                  <strong>
-                    {proposal.actor.displayName} wants to{" "}
-                    {proposal.actionKind.replace(/[._]/g, " ")}
-                  </strong>
-                  <span>{proposal.target}</span>
-                  <span className="collab-share__reason">
-                    {proposal.reason}
-                  </span>
-                </div>
-                <pre className="collab-share__preview" tabIndex={0}>
-                  {proposal.preview.text}
-                </pre>
-                {proposal.executionError ? (
-                  <p className="collab-share__banner collab-share__banner--danger">
-                    {proposal.executionError}
-                  </p>
-                ) : null}
-                <div className="collab-share__row">
-                  <button
-                    className="primary-button"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(
-                        async () =>
-                          void (await bridge?.approveProposal(
-                            projectId,
-                            proposal.id,
-                          )),
-                      )
-                    }
-                    type="button"
-                  >
-                    <Icon name="check" />
-                    <span>{proposal.executionError ? "Retry" : "Approve"}</span>
-                  </button>
                   <button
                     className="secondary-button"
                     disabled={busy}
                     onClick={() =>
-                      void run(
-                        async () =>
-                          void (await bridge?.denyProposal(
-                            projectId,
-                            proposal.id,
-                          )),
-                      )
+                      void run("The link could not be ended.", async () => {
+                        await bridge!.revokeInvite(projectId, invite.id);
+                        setLink("");
+                      })
                     }
                     type="button"
                   >
-                    <Icon name="close" />
-                    <span>Deny</span>
+                    End link
                   </button>
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         </section>
+      )}
 
-        <section
-          aria-labelledby="collab-audit-title"
-          className="collab-share__section"
-        >
-          <div className="collab-share__section-head">
-            <h3 id="collab-audit-title">Action audit log</h3>
-          </div>
-          {audit.length === 0 ? (
-            <p className="collab-share__empty">No activity yet.</p>
-          ) : null}
-          <ul className="collab-share__list collab-share__audit">
-            {audit.map((entry) => (
-              <li className="collab-share__audit-row" key={entry.id}>
-                <time dateTime={entry.at}>{formatWhen(entry.at)}</time>
-                <span className="collab-share__audit-text">
-                  <strong>{entry.actorName}</strong> · {entry.action}
-                  {entry.target ? ` · ${entry.target}` : ""}
-                </span>
-                <span
-                  className="collab-share__pill"
-                  data-outcome={entry.outcome}
-                >
-                  {entry.outcome}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      </div>
+      {state && (invites.length > 0 || state.messages.length > 0) && (
+        <Messages
+          messages={state.messages}
+          onSend={(text) =>
+            run("The message could not be sent.", () =>
+              bridge!.postMessage(projectId, text),
+            )
+          }
+        />
+      )}
+
+      {state && (
+        <footer className="share-dialog__foot">
+          {isEnding ? (
+            <>
+              <p>Every link stops working and the messages are deleted.</p>
+              <button
+                className="secondary-button"
+                onClick={() => setIsEnding(false)}
+                type="button"
+              >
+                Keep sharing
+              </button>
+              <button
+                className="danger-button"
+                disabled={busy}
+                onClick={() =>
+                  void run("Sharing could not be stopped.", () =>
+                    bridge!.endShare(projectId),
+                  ).then((done) => done && onClose())
+                }
+                type="button"
+              >
+                Stop sharing
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                className="secondary-button"
+                disabled={busy}
+                onClick={() =>
+                  void run("That could not be changed.", () =>
+                    bridge!.pauseLiveHost(projectId, !isPaused),
+                  )
+                }
+                type="button"
+              >
+                {isPaused ? "Carry on sharing" : "Pause"}
+              </button>
+              <button
+                className="secondary-button"
+                onClick={() => setIsEnding(true)}
+                type="button"
+              >
+                Stop sharing…
+              </button>
+            </>
+          )}
+        </footer>
+      )}
     </Dialog>
+  );
+}
+
+function ItemList({
+  items,
+  kind,
+  onTick,
+  shared,
+}: {
+  readonly items: readonly Item[];
+  readonly kind: Item["kind"];
+  readonly onTick: (items: readonly Item[], isTicked: boolean) => void;
+  readonly shared: Shared;
+}) {
+  const listed = items.filter((item) => item.kind === kind);
+  if (listed.length === 0) return null;
+  const areAllTicked = listed.every((item) => isShared(item, items, shared));
+  const title = kind === "chat" ? "Chats" : "Files";
+  return (
+    <fieldset>
+      <legend>{title}</legend>
+      <button
+        aria-label={`${areAllTicked ? "Untick" : "Tick"} all ${title.toLowerCase()}`}
+        className="text-button"
+        onClick={() => onTick(listed, !areAllTicked)}
+        type="button"
+      >
+        {areAllTicked ? "Untick all" : "Tick all"}
+      </button>
+      {listed.map((item) => {
+        const needsChat =
+          kind === "file" &&
+          !item.uploaded &&
+          !items.some(
+            (chat) => item.chatIds?.includes(chat.id) && isChosen(chat, shared),
+          );
+        return (
+          <label className="share-dialog__tick" key={item.id}>
+            <input
+              checked={isShared(item, items, shared)}
+              disabled={needsChat}
+              onChange={({ target }) => onTick([item], target.checked)}
+              type="checkbox"
+            />
+            <span>
+              {item.title}
+              {needsChat && <small> Shared only with its chat</small>}
+              {item.uploaded && <small> Added by you</small>}
+            </span>
+          </label>
+        );
+      })}
+    </fieldset>
+  );
+}
+
+function Messages({
+  messages,
+  onSend,
+}: {
+  readonly messages: readonly CollabMessageGlobalView[];
+  readonly onSend: (text: string) => Promise<boolean>;
+}) {
+  const [text, setText] = useState("");
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    list.current?.scrollTo({ top: list.current.scrollHeight });
+  }, [messages.length]);
+
+  return (
+    <section className="share-dialog__part">
+      <h3>Messages</h3>
+      {messages.length === 0 ? (
+        <p className="muted">
+          Anything you write here is seen by everybody you&rsquo;ve invited.
+        </p>
+      ) : (
+        <ol className="share-dialog__messages" ref={list}>
+          {messages.map((message) => (
+            <li key={message.id}>
+              <small>
+                {message.fromOwner ? "You" : message.authorName} ·{" "}
+                {relativeTime(message.at)}
+              </small>
+              <p>{message.text}</p>
+            </li>
+          ))}
+        </ol>
+      )}
+      <form
+        className="share-dialog__write"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!text.trim()) return;
+          void onSend(text.trim()).then((sent) => sent && setText(""));
+        }}
+      >
+        <input
+          aria-label="Write to everybody invited"
+          maxLength={4_000}
+          onChange={({ target }) => setText(target.value)}
+          placeholder="Write a message"
+          value={text}
+        />
+        <button
+          className="secondary-button"
+          disabled={!text.trim()}
+          type="submit"
+        >
+          Send
+        </button>
+      </form>
+    </section>
   );
 }

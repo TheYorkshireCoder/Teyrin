@@ -5032,6 +5032,75 @@ test("Teyrin plan models classify into distinct tiers so Auto picks DeepSeek eve
   assert.equal(vision[0]?.model, "deepseek-v4.1-flash");
 });
 
+test("Auto uses the plan before a key that costs extra, and moves on when it is spent", () => {
+  const plan = (model: string): AvailableModelV1 => ({
+    completionPerMillionTokens: 0,
+    isSubscription: true,
+    model,
+    promptPerMillionTokens: 0,
+    providerId: "teyrin",
+    supportsImageInput: model !== "glm-5.3",
+  });
+  const metered = (
+    providerId: string,
+    model: string,
+    prompt: number,
+    completion: number,
+  ): AvailableModelV1 => ({
+    completionPerMillionTokens: completion,
+    model,
+    promptPerMillionTokens: prompt,
+    providerId,
+    supportsImageInput: true,
+  });
+  const models = [
+    plan("deepseek-v4.1-flash"),
+    plan("glm-5.3"),
+    plan("kimi-k3.1-pro"),
+    plan("nemotron-3.5-lightning-free"),
+    metered("openrouter", "mistralai/mistral-5-flash", 0.2, 0.6),
+    metered("deepseek", "deepseek-v4.1-flash", 0.14, 0.28),
+    metered("openai", "gpt-6-luna", 1, 5),
+  ];
+  const paidPlan = models.slice(0, 3).map(({ model }) => `teyrin::${model}`);
+  for (const kind of ["quick", "general", "coding", "vision"] as const) {
+    for (const preset of ["balanced", "cheapest_verified"] as const) {
+      const order = (cooldownKeys: ReadonlySet<string>) => {
+        const ordered = orderCandidates(kind, models, {}, [], {
+          cooldownKeys,
+          preset,
+        });
+        return preset === "balanced"
+          ? applyTwoLaneAutoRouting(ordered, {
+              cooldownKeys,
+              heavyWorkflow: false,
+              mode: "balanced",
+              taskKind: kind,
+              zeroRetentionProviderIds: new Set(["teyrin"]),
+            })
+          : ordered;
+      };
+      const label = `${kind}, ${preset}`;
+      const first = order(new Set())[0];
+      assert.equal(first?.providerId, "teyrin", label);
+      assert.equal(first?.model, "deepseek-v4.1-flash", label);
+      const spent = order(new Set(paidPlan))[0];
+      assert.ok(
+        spent && !paidPlan.includes(`${spent.providerId}::${spent.model}`),
+        label,
+      );
+    }
+  }
+  // The owner's own choice for a kind of job still comes first.
+  const pinned = { model: "gpt-6-luna", providerId: "openai" };
+  assert.equal(
+    orderCandidates("quick", models, { quick: pinned }, [], {
+      preset: "cheapest_verified",
+    })[0]?.model,
+    "gpt-6-luna",
+  );
+});
+
 test("a small on-device model never answers everyday chat ahead of a connected cloud model", async () => {
   const chat = classifyNaturalLanguageTaskV1({
     hasProjectFolder: false,

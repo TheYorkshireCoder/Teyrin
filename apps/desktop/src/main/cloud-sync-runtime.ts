@@ -15,7 +15,7 @@ import {
   listCloudBriefings,
   saveCloudBriefing,
 } from "./cloud-briefings-client.js";
-import { phoneReadableAnswerV1 } from "./rich-answer-cards.js";
+import { answerForOtherDevicesV1, drawnAnswerV1 } from "./rich-answer-cards.js";
 import {
   CloudOwnerMigrateError,
   deriveCloudOwnerId,
@@ -3585,7 +3585,10 @@ export class CloudSyncRuntime {
             }
             messages.push({
               ...(citations.length > 0 ? { citations } : {}),
-              content: entry["content"],
+              content:
+                entry["role"] === "assistant"
+                  ? drawnAnswerV1(entry["content"], entry["richContent"])
+                  : entry["content"],
               role: entry["role"],
               ...(sensitivity ? { sensitivity } : {}),
               ...(sourceTrust ? { sourceTrust } : {}),
@@ -3943,7 +3946,7 @@ export class CloudSyncRuntime {
         msg.role === "assistant"
           ? {
               ...msg,
-              content: phoneReadableAnswerV1(
+              ...answerForOtherDevicesV1(
                 stripLegacyDataImagesForCloudSync(msg.content),
               ),
             }

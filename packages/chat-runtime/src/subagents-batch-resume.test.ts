@@ -16,6 +16,7 @@ import { LocalStateStore } from "@teyrin/local-state";
 import { TransactionalTaskEventStoreV2 } from "@teyrin/task-runtime";
 
 import { createSubagentToolsV1 } from "./index.js";
+import { describeHelperProgress } from "./subagents.js";
 
 const NOW_ISO = "2026-12-26T12:00:00.000Z";
 
@@ -171,4 +172,25 @@ test("agents.run batchId skips completed items on retry without re-running or re
   assert.equal(callsByPrompt.get("Item 1"), 1);
   assert.equal(callsByPrompt.get("Item 2"), 1);
   assert.equal(callsByPrompt.get("Item 3"), 2);
+});
+
+test("helper progress names who is still working", () => {
+  const tasks = ["Notion", "Obsidian", "Apple Notes"].map((label) => ({
+    label,
+    prompt: `Look into ${label}`,
+  }));
+  assert.equal(
+    describeHelperProgress(tasks, new Set(tasks)),
+    "Notion, Obsidian, Apple Notes",
+  );
+  assert.equal(
+    describeHelperProgress(tasks, new Set(tasks.slice(2))),
+    "2 of 3 done, still on Apple Notes",
+  );
+  assert.equal(describeHelperProgress(tasks, new Set()), "3 of 3 done");
+  const unnamed = [{ prompt: "a" }, { prompt: "b" }];
+  assert.equal(
+    describeHelperProgress(unnamed, new Set(unnamed)),
+    "2 helpers at once",
+  );
 });

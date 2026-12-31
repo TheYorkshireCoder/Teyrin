@@ -51,7 +51,15 @@ export function chatName(
   message: string | undefined,
   others: readonly string[] = [],
 ): string {
-  const whole = gist(message ?? "") || message?.replace(/\s+/gu, " ").trim();
+  // "/meeting-actions Sam to ring…" is about Sam, not the command. A command
+  // on its own is all there is to go on. A path such as /etc/hosts is not one.
+  const command = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]+))?$/iu.exec(
+    message?.trim() ?? "",
+  );
+  const text = command
+    ? command[2] || command[1]?.replace(/-/gu, " ")
+    : message;
+  const whole = gist(text ?? "") || text?.replace(/\s+/gu, " ").trim();
   if (!whole) return "Untitled chat";
   const own = words(whole);
   // How many opening words another chat already starts with.

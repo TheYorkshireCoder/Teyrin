@@ -2994,6 +2994,7 @@ test("lighter reasoning reaches DeepSeek's own service and no other host", async
     url: string,
     profileId: string,
     reasoningEffort?: "high" | "low",
+    model = "deepseek-flash",
   ): Promise<Record<string, unknown>> => {
     let body: Record<string, unknown> = {};
     const adapter = createBoundedProviderAdapter({
@@ -3004,7 +3005,7 @@ test("lighter reasoning reaches DeepSeek's own service and no other host", async
           { headers: { "Content-Type": "text/event-stream" }, status: 200 },
         );
       },
-      policy: makePolicy(url, profileId, ["deepseek-flash"]),
+      policy: makePolicy(url, profileId, [model]),
     });
     for await (const _event of adapter.stream(
       {
@@ -3018,7 +3019,7 @@ test("lighter reasoning reaches DeepSeek's own service and no other host", async
             sourceTrust: "user",
           },
         ],
-        model: "deepseek-flash",
+        model,
         ...(reasoningEffort ? { reasoningEffort } : {}),
         requirements: {
           dataClassifications: ["internal"],
@@ -3043,6 +3044,19 @@ test("lighter reasoning reaches DeepSeek's own service and no other host", async
     "reasoning_effort" in (await send(direct, "deepseek", "high")),
     false,
   );
+  // AllModels thinks hard by default too, but a few models there refuse "low".
+  const allModels = "https://api.allmodels.io/oai/chat/completions";
+  for (const [model, expected] of [
+    ["deepseek/deepseek-v4.1-flash-abliterated", "low"],
+    ["z-ai/glm-5.3-flash-abliterated", "low"],
+    ["moonshotai/kimi-k3.1-pro-abliterated:nitro", "low"],
+    ["qwen/qwen3.8-27b-abliterated", undefined],
+    ["amazon/ergo-abliterated", undefined],
+    ["deepseek/deepseek-v4.1-flash-ultrafast", undefined],
+  ] as const) {
+    const body = await send(allModels, "allmodels", "low", model);
+    assert.equal(body["reasoning_effort"], expected, model);
+  }
   const openRouter = "https://openrouter.ai/api/v1/chat/completions";
   for (const effort of ["low", "high"] as const) {
     assert.deepEqual(

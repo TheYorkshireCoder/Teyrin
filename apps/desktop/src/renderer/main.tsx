@@ -705,6 +705,7 @@ function App() {
       />
 
       <MainWorkspaceContent
+        onChatsImported={() => void refreshConversations()}
         activeChatProjectId={activeChatProjectId}
         activeChatProjectName={activeChatProjectName}
         activeConversationId={activeConversationId}
@@ -888,11 +889,16 @@ function App() {
                 ?.getState()
                 .then(setProviderState)
                 .catch(() => undefined),
+              // What was just chosen shows at once; looking again takes seconds.
               window.teyrin?.models
-                ?.listLocalClis?.(true)
+                ?.listLocalClis?.(false)
                 .then(setLocalClis)
                 .catch(() => undefined),
             ]);
+            void window.teyrin?.models
+              ?.listLocalClis?.(true)
+              .then(setLocalClis)
+              .catch(() => undefined);
           }}
           onDismissed={() => setOnboardingState(null)}
           onTryExample={() => {

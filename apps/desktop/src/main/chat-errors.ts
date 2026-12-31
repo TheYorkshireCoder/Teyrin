@@ -220,8 +220,8 @@ const KNOWN_EXACT_MESSAGES = new Map<string, string>([
     "This request contains restricted data, which can only be sent to a local model. Switch to a local model in Models and try again.",
   ],
   [
-    "Consumer subscription CLI routes (Claude, Codex, Gemini, Antigravity) are blocked for unattended scheduled tasks by default to protect your accounts. Configure an API key or local Ollama model, or change this guardrail in Settings → Safety.",
-    "Signed-in subscription tool routes (Claude, Codex, Gemini, Antigravity) are blocked for unattended scheduled tasks by default to protect your accounts. Configure an API key or local Ollama model, or change this guardrail in Settings → Safety.",
+    "Your Claude, ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.",
+    "Your Claude, ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.",
   ],
   [
     "Provider endpoint is not eligible for confidential data.",
@@ -797,7 +797,27 @@ function matchSafeProviderStreamErrorDetail(
 }
 
 /** Maps only known user-safe failures. Provider diagnostics can contain secrets. */
-export function safeChatError(error: unknown): string {
+/** What went wrong with the plan itself, for someone who never had a key. */
+const TEYRIN_PLAN_STATUS_MESSAGES = new Map<string, string>([
+  [
+    "401",
+    "Teyrin could not confirm your plan. Check it in Settings → Plans & Usage, or choose another model.",
+  ],
+  [
+    "402",
+    "You have used the AI included in your Teyrin plan for now. See when it resets in Settings → Plans & Usage, or choose another model.",
+  ],
+]);
+
+export function safeChatError(error: unknown, providerId?: string): string {
+  if (providerId === "teyrin" && error instanceof Error) {
+    const status = /^Provider request failed with status (\d{3})\b/u.exec(
+      error.message,
+    )?.[1];
+    const planMessage = status && TEYRIN_PLAN_STATUS_MESSAGES.get(status);
+    if (planMessage) return planMessage;
+  }
+
   if (isAbortError(error)) {
     return "The request was cancelled.";
   }

@@ -58,20 +58,16 @@ export function IncognitoBanner({
             className="incognito-banner__concept"
             data-testid="incognito-retention-info"
           >
-            <span className="incognito-banner__concept-label">
-              Session retention:
-            </span>
-            <span>Not saved to history, search, or memory.</span>
+            <span>Not saved to your chats, search or memory.</span>
           </span>
           <span
             className="incognito-banner__concept"
             data-testid="incognito-routing-info"
           >
-            <span className="incognito-banner__concept-label">Routing:</span>
             <span>
               {localOnly
-                ? "Local-only (prompts stay on this machine)"
-                : "Selected model (cloud or local)"}
+                ? "What you type stays on this computer."
+                : "An online model still receives what you type."}
             </span>
           </span>
         </div>
@@ -99,14 +95,14 @@ export function IncognitoBanner({
           onClick={() => onToggleLocalOnly(!localOnly)}
           title={
             localOnly
-              ? "Local-only routing enabled — prompts stay on this machine"
-              : "Switch to local-only routing to keep prompts on this machine"
+              ? "On: only models on this computer answer"
+              : "Only use models on this computer, so nothing you type leaves it"
           }
           type="button"
         >
           <Icon name="shield" />
           <span>
-            {localOnly ? "Local-only routing: On" : "Local-only routing"}
+            {localOnly ? "This computer only: On" : "This computer only"}
           </span>
         </button>
 

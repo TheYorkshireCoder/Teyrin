@@ -377,6 +377,9 @@ internal sealed interface RichCardRenderDecision {
     data class Bars(val card: BarsCardModel) : RichCardRenderDecision
     data class GeneratedImage(val card: GeneratedImageCardModel) : RichCardRenderDecision
     data class StreamingPlaceholder(val kind: String) : RichCardRenderDecision
+    data class Chart(val card: ChartCardModel) : RichCardRenderDecision
+    data class Products(val card: ProductCardsModel) : RichCardRenderDecision
+    data class Places(val card: MapCardModel) : RichCardRenderDecision
     data class HiddenInvalidRichCard(val kind: String) : RichCardRenderDecision
     data class StandardCodeBlock(val language: String, val code: String) : RichCardRenderDecision
 }
@@ -422,6 +425,16 @@ internal fun resolveRichCardRenderDecision(
                 else -> RichCardRenderDecision.HiddenInvalidRichCard(kind)
             }
         }
+        "teyrin-chart", "teyrin-cards", "teyrin-map" ->
+            when (kind) {
+                "teyrin-chart" -> parseChartCard(code)?.let(RichCardRenderDecision::Chart)
+                "teyrin-cards" -> parseProductCards(code)?.let(RichCardRenderDecision::Products)
+                else -> parseMapCard(code)?.let(RichCardRenderDecision::Places)
+            } ?: if (isStreaming) {
+                RichCardRenderDecision.StreamingPlaceholder(kind)
+            } else {
+                RichCardRenderDecision.HiddenInvalidRichCard(kind)
+            }
         else -> RichCardRenderDecision.StandardCodeBlock(language, code)
     }
 }
@@ -532,6 +545,9 @@ fun MarkdownContent(
                         is RichCardRenderDecision.Gallery -> ImageGalleryCard(decision.card)
                         is RichCardRenderDecision.Bars -> BarsComparisonCard(decision.card)
                         is RichCardRenderDecision.GeneratedImage -> GeneratedImageCard(decision.card)
+                        is RichCardRenderDecision.Chart -> AnswerChartCard(decision.card)
+                        is RichCardRenderDecision.Products -> ProductCardsBlock(decision.card)
+                        is RichCardRenderDecision.Places -> AnswerPlacesCard(decision.card)
                         is RichCardRenderDecision.StreamingPlaceholder -> RichCardPlaceholder(decision.kind)
                         is RichCardRenderDecision.HiddenInvalidRichCard -> Unit
                         is RichCardRenderDecision.StandardCodeBlock -> CodeBlockCard(decision.language, decision.code)

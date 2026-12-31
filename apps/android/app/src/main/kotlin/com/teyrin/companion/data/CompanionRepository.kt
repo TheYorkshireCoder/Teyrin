@@ -65,6 +65,7 @@ private const val SYNC_PENDING_STATUS = "Sync pending — will retry when connec
 private const val LEGACY_STANDALONE_CLOUD_CACHE_ID = "teyrin_standalone_cloud_v1"
 private val CITE_MARKER_REGEX = Regex("\\[\\[cite:[^\\]]*\\]\\]|\\[\\[source:[^\\]]*\\]\\]|(?<!\\[)\\[source:[^\\s\\]]*\\](?!\\]|\\()|(?i)(?<!\\[)\\[source\\](?!\\]|\\()", RegexOption.IGNORE_CASE)
 
+private const val MAX_SAVED_MODEL_NAMES = 64
 private const val MEMORY_ACTION_REMOVED = "removed"
 private const val MEMORY_EXTRACTION_QUIET_MS = 20_000L
 
@@ -1706,6 +1707,7 @@ class CompanionRepository(
             _uiState.update {
                 it.copy(
                     activeConversationId = conversationId,
+                    folderChosenForConversationId = null,
                     activeConversationTitle = summaryTitle,
                     activeMessages = msgs,
                     activeMessageOrigins = stampedOrigins(msgs, TranscriptOrigin.Demo),
@@ -1784,6 +1786,7 @@ class CompanionRepository(
             }
             state.copy(
                 activeConversationId = conversationId,
+                folderChosenForConversationId = null,
                 activeConversationTitle = cached?.title ?: summaryTitle ?: "Chat",
                 activeMessages = cachedMessages + queuedForThis,
                 activeMessageOrigins = nextOrigins,
@@ -2093,7 +2096,7 @@ class CompanionRepository(
             canUseCloudChat &&
             (creds == null || stateSnapshot.preferCloudChat || !computerOnline)
         ) {
-            val activeWorkspaceId = effectiveCodeWorkspaceId(stateSnapshot)
+            val activeWorkspaceId = stateSnapshot.chatCodeWorkspaceId
             if (creds != null && !computerOnline && !stateSnapshot.preferCloudChat && activeWorkspaceId != null) {
                 val wsName = stateSnapshot.codeWorkspaces.find { it.id == activeWorkspaceId }?.name ?: "code folder"
                 _uiState.update {
@@ -2245,8 +2248,8 @@ class CompanionRepository(
         val item = OutboxItem(
             id = "out_${UUID.randomUUID()}",
             conversationId = currentConvId,
-            projectId = stateSnapshot.activeProjectId,
-            codeWorkspaceId = effectiveCodeWorkspaceId(stateSnapshot),
+            projectId = stateSnapshot.chatProjectId,
+            codeWorkspaceId = stateSnapshot.chatCodeWorkspaceId,
             prompt = effectivePrompt,
             routeId = routeId,
             modelId = modelId,
@@ -2528,7 +2531,7 @@ class CompanionRepository(
                     title = convTitle,
                     updatedAt = nowIso,
                     pinned = state.conversations.find { it.id == convId }?.pinned ?: false,
-                    projectId = state.activeProjectId,
+                    projectId = state.chatProjectId,
                     preview = MobileCloudResearch.formatChatPreview(replyMsg.content),
                     hasActiveRun = false,
                 )
@@ -3158,12 +3161,14 @@ class CompanionRepository(
             _uiState.update {
                 it.copy(
                     activeCodeWorkspaceId = codeWorkspaceId,
+                    folderChosenForConversationId = it.activeConversationId,
                     statusMessage = if (label != null) "Folder: $label (demo)." else "No folder (demo).",
                 )
             }
             return
         }
         val creds = credentialStore.loadCredentials() ?: return
+        val chosenInChat = _uiState.value.activeConversationId
         scope.launch {
             try {
                 val res = api.selectCodeWorkspace(creds, codeWorkspaceId)
@@ -3175,6 +3180,7 @@ class CompanionRepository(
                 _uiState.update { state ->
                     state.copy(
                         activeCodeWorkspaceId = res.activeCodeWorkspaceId,
+                        folderChosenForConversationId = chosenInChat,
                         statusMessage = if (selectedName != null) {
                             "Folder: $selectedName."
                         } else if (res.activeCodeWorkspaceId == null) {
@@ -4558,6 +4564,23 @@ class CompanionRepository(
                 ),
             )
         }
+    }
+
+    fun toggleFavouriteModel(value: String) = savePreferences { prefs ->
+        prefs.copy(favouriteModels = toggled(prefs.favouriteModels, value))
+    }
+
+    fun toggleModelProvider(provider: String) = savePreferences { prefs ->
+        prefs.copy(openModelProviders = toggled(prefs.openModelProviders, provider))
+    }
+
+    private fun toggled(list: List<String>, entry: String): List<String> =
+        if (entry in list) list - entry else (list + entry).takeLast(MAX_SAVED_MODEL_NAMES)
+
+    private fun savePreferences(transform: (CompanionPreferences) -> CompanionPreferences) {
+        val nextPrefs = transform(_uiState.value.preferences)
+        credentialStore.savePreferences(nextPrefs)
+        _uiState.update { it.copy(preferences = nextPrefs) }
     }
 
     fun setSelectedChatMode(value: String) {
@@ -7444,8 +7467,8 @@ class CompanionRepository(
         val item = OutboxItem(
             id = "out_${UUID.randomUUID()}",
             conversationId = stateSnapshot.activeConversationId,
-            projectId = stateSnapshot.activeProjectId,
-            codeWorkspaceId = effectiveCodeWorkspaceId(stateSnapshot),
+            projectId = stateSnapshot.chatProjectId,
+            codeWorkspaceId = stateSnapshot.chatCodeWorkspaceId,
             prompt = pending.prompt,
             routeId = routeId,
             modelId = modelId,
@@ -8923,8 +8946,8 @@ class CompanionRepository(
                     allowImageGeneration = allowImageGeneration,
                 )
 
-                val existingConvProjectId = stateSnapshot.conversations.find { it.id == convId }?.projectId
-                    ?: stateSnapshot.activeProjectId.takeUnless { it == "workspace_root" }
+                val existingConvProjectId = stateSnapshot.projectIdForChat(convId)
+                    .takeUnless { it == "workspace_root" }
                 val assignedProject = account.standaloneProjects.firstOrNull { proj ->
                     !proj.deleted && (
                         (existingConvProjectId != null && proj.projectId == existingConvProjectId) ||
@@ -9090,6 +9113,8 @@ class CompanionRepository(
         turnProjectId: String? = null,
         turnProjectName: String? = null,
     ) {
+        // Where the chat was when the reply began, so switching project meanwhile cannot move it.
+        val startedFrom = _uiState.value
         val cloudOrigin = TranscriptOrigin.Cloud(startedDeviceId, startedVaultNs)
         var securityState = initialSecurityState
         var conversationGoogleIsolated = initialGoogleIsolated
@@ -9829,11 +9854,13 @@ class CompanionRepository(
                                         } else {
                                             state.activeMessages
                                         }
-                                        val summary = ConversationSummaryDto(
-                                            id = convId,
-                                            title = nextTitle,
-                                            updatedAt = waitIso,
-                                            preview = waitMsg.content.take(120),
+                                        val summary = waitingSummary(
+                                            state.conversations.find { it.id == convId },
+                                            startedFrom,
+                                            convId,
+                                            nextTitle,
+                                            waitIso,
+                                            waitMsg.content,
                                         )
                                         val nextOrigins = if (isViewing) {
                                             pruneOrigins(replaced, (state.activeMessageOrigins - assistantMsgId) + (waitMsg.id to cloudOrigin))
@@ -9855,13 +9882,16 @@ class CompanionRepository(
                                                 id = convId,
                                                 title = nextTitle,
                                                 updatedAt = waitIso,
+                                                projectId = startedFrom.projectIdForChat(convId).takeUnless { it == "workspace_root" },
                                                 messages = persistedWaitMessages,
                                             )
-                                            val cloudSummary = ConversationSummaryDto(
-                                                id = convId,
-                                                title = nextTitle,
-                                                updatedAt = waitIso,
-                                                preview = waitMsg.content.take(120),
+                                            val cloudSummary = waitingSummary(
+                                                cloudConversations.find { it.id == convId },
+                                                startedFrom,
+                                                convId,
+                                                nextTitle,
+                                                waitIso,
+                                                waitMsg.content,
                                             )
                                             cloudConversations = listOf(cloudSummary) + cloudConversations.filterNot { it.id == convId }
                                             cacheStore.saveConversationForComputer(startedCloudScopeId, detail)
@@ -9975,13 +10005,16 @@ class CompanionRepository(
                         id = convId,
                         title = nextTitle,
                         updatedAt = waitIso,
+                        projectId = startedFrom.projectIdForChat(convId).takeUnless { it == "workspace_root" },
                         messages = persistedWaitMessages,
                     )
-                    val cloudSummary = ConversationSummaryDto(
-                        id = convId,
-                        title = nextTitle,
-                        updatedAt = waitIso,
-                        preview = waitMsg.content.take(120),
+                    val cloudSummary = waitingSummary(
+                        cloudConversations.find { it.id == convId },
+                        startedFrom,
+                        convId,
+                        nextTitle,
+                        waitIso,
+                        waitMsg.content,
                     )
                     cloudConversations = listOf(cloudSummary) + cloudConversations.filterNot { it.id == convId }
                     cacheStore.saveConversationForComputer(startedCloudScopeId, detail)
@@ -9994,11 +10027,13 @@ class CompanionRepository(
                     } else {
                         state.activeMessages
                     }
-                    val summary = ConversationSummaryDto(
-                        id = convId,
-                        title = nextTitle,
-                        updatedAt = waitIso,
-                        preview = waitMsg.content.take(120),
+                    val summary = waitingSummary(
+                        state.conversations.find { it.id == convId },
+                        startedFrom,
+                        convId,
+                        nextTitle,
+                        waitIso,
+                        waitMsg.content,
                     )
                     val nextOrigins = if (isViewing) {
                         pruneOrigins(replaced, (state.activeMessageOrigins - assistantMsgId) + (waitMsg.id to cloudOrigin))
@@ -10102,7 +10137,7 @@ class CompanionRepository(
         val preservedPinned = existingSummary?.pinned == true
         val preservedArchived = existingSummary?.archived == true
         val preservedProjectId = existingSummary?.projectId
-            ?: _uiState.value.activeProjectId.takeUnless { it == "workspace_root" }
+            ?: startedFrom.projectIdForChat(convId).takeUnless { it == "workspace_root" }
         val persistedMessages = confirmedBaseMessages + userMsg + finalAssistantMsg
         _uiState.update { state ->
             val isViewing = state.activeConversationId == convId
@@ -10858,6 +10893,7 @@ class CompanionRepository(
                                             text = msg.content,
                                         ),
                                     )
+                                    msg.richContent?.let { put("richContent", it) }
                                     if (msg.citations.isNotEmpty()) {
                                         put(
                                             "citations",
@@ -11238,6 +11274,8 @@ class CompanionRepository(
                                     id = "sync_${rec.id}_$idx",
                                     role = role,
                                     content = content,
+                                    richContent = (obj["richContent"] as? JsonPrimitive)?.contentOrNull
+                                        ?.takeIf { role == "assistant" && it.length <= 40_000 },
                                     createdAt = rec.updatedAt,
                                     citations = syncedCitations,
                                 )
@@ -12026,13 +12064,16 @@ class CompanionRepository(
             val updated = when (eventType) {
                 "chat.delta" -> {
                     val delta = chatEvent["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    existing.copy(content = existing.content + delta)
+                    existing.copy(
+                        content = existing.content + delta,
+                        richContent = existing.richContent?.plus(delta),
+                    )
                 }
                 "chat.thinking_delta" -> {
                     val delta = chatEvent["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     existing.copy(thinking = (existing.thinking.orEmpty()) + delta)
                 }
-                "chat.response_reset" -> existing.copy(content = "")
+                "chat.response_reset" -> existing.copy(content = "", richContent = null)
                 "chat.tool_progress" -> {
                     val tp = chatEvent["toolProgress"] as? JsonObject
                     val label = tp?.get("label")?.jsonPrimitive?.contentOrNull
@@ -12156,12 +12197,23 @@ class CompanionRepository(
             queuedForRun = item.waitForRun,
         )
 
-    private fun effectiveCodeWorkspaceId(state: CompanionUiState): String? {
-        val selectedId = state.activeCodeWorkspaceId ?: return null
-        if (state.codeWorkspaces.isEmpty()) return selectedId
-        val ws = state.codeWorkspaces.find { it.id == selectedId } ?: return null
-        return if (ws.projectId == null || ws.projectId == state.activeProjectId) ws.id else null
-    }
+    /** A reply that pauses for approval must not drop the chat's project, pin or archive mark. */
+    private fun waitingSummary(
+        existing: ConversationSummaryDto?,
+        startedFrom: CompanionUiState,
+        conversationId: String,
+        title: String,
+        updatedAt: String,
+        content: String,
+    ): ConversationSummaryDto =
+        (
+            existing ?: ConversationSummaryDto(
+                id = conversationId,
+                title = title,
+                updatedAt = updatedAt,
+                projectId = startedFrom.projectIdForChat(conversationId).takeUnless { it == "workspace_root" },
+            )
+            ).copy(title = title, updatedAt = updatedAt, preview = content.take(120))
 
     private fun formatSyncWarning(error: Throwable): String = when (error) {
         is CompanionHttpException ->

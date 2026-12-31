@@ -1,5 +1,6 @@
 package com.teyrin.companion.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Folder
@@ -382,12 +384,14 @@ internal fun TeyrinSheet(
     title: String?,
     onDismiss: () -> Unit,
     subtitle: String? = null,
+    /** Set on a page opened from another one: Back goes there, not out. */
+    onBack: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (LocalInspectionMode.current) {
         // Previews cannot run the slide-in, so show the sheet's contents in place.
         Column(Modifier.background(MaterialTheme.colorScheme.background).padding(top = 24.dp)) {
-            SheetBody(title, subtitle, content)
+            SheetBody(title, subtitle, onBack, content)
         }
         return
     }
@@ -396,7 +400,7 @@ internal fun TeyrinSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.background,
     ) {
-        SheetBody(title, subtitle, content)
+        SheetBody(title, subtitle, onBack, content)
     }
 }
 
@@ -404,8 +408,10 @@ internal fun TeyrinSheet(
 private fun SheetBody(
     title: String?,
     subtitle: String?,
+    onBack: (() -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (onBack != null && !LocalInspectionMode.current) BackHandler(onBack = onBack)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -420,11 +426,23 @@ private fun SheetBody(
                 modifier = Modifier.padding(horizontal = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.semantics { heading() },
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (onBack != null) {
+                        CircleIconButton(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            onClick = onBack,
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,

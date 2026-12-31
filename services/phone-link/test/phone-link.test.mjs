@@ -16,9 +16,11 @@ import {
 import {
   computerKey,
   connectComputer,
+  connectGuest,
   connectPhone,
   openSocket,
   prove,
+  SHARE_ORIGIN,
   startLink,
 } from "./helpers.mjs";
 
@@ -167,4 +169,40 @@ test("a computer's keep-alive is answered without waking the room", async () => 
   computer.socket.send("ping");
   assert.equal(await computer.next(), "pong");
   computer.socket.close(1000);
+});
+
+test("a guest gets in only from the share page, and is told when nobody is home", async () => {
+  const computer = await connectComputer(link);
+  const { linkId } = computer.key;
+  const guest = connectGuest(link, linkId);
+  await guest.opened;
+  assert.equal(
+    decodeComputerFrame(await computer.next()).type,
+    LINK_FRAME_OPEN,
+  );
+  guest.socket.send(encodePhoneFrame(LINK_FRAME_DATA, bytes("hello")));
+  const heard = decodeComputerFrame(await computer.next());
+  assert.equal(Buffer.from(heard.payload).toString(), "hello");
+
+  await assert.rejects(
+    connectGuest(link, linkId, "https://evil.example").opened,
+  );
+  await assert.rejects(
+    openSocket(`${link.url}/v1/guest/${linkId}`).opened,
+    undefined,
+    "a guest always says where it is",
+  );
+  // The share page can't pass itself off as a computer or a phone.
+  for (const role of ["computer", "phone"]) {
+    await assert.rejects(
+      openSocket(`${link.url}/v1/${role}/${linkId}`, {
+        headers: { Origin: SHARE_ORIGIN },
+      }).opened,
+    );
+  }
+  assert.equal(computer.pending.length, 0);
+  computer.socket.close(1000);
+
+  const alone = connectGuest(link, computerKey().linkId);
+  assert.equal(await alone.closed, 4003);
 });

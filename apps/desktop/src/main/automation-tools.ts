@@ -39,8 +39,8 @@ const DAY_INDEX: Readonly<Record<string, number>> = {
   monday: 1,
   sat: 6,
   saturday: 6,
-  sun: 0,
-  sunday: 0,
+  sun: 7,
+  sunday: 7,
   thu: 4,
   thursday: 4,
   tue: 2,
@@ -48,7 +48,10 @@ const DAY_INDEX: Readonly<Record<string, number>> = {
   wed: 3,
   wednesday: 3,
 };
-const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_NAMES = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const HOURLY_STEPS: readonly number[] = [1, 2, 3, 4, 6, 8, 12];
+/** Runs through the day add up, so each may spend less. */
+const HOURLY_COST_CAP_CENTS = 10;
 const CAPABILITIES = ["analyse", "create_artifact", "read", "search"] as const;
 type CapabilityV1 = (typeof CAPABILITIES)[number];
 
@@ -58,6 +61,8 @@ export interface AutomationToolContextV1 {
     readonly nextRunAt?: string;
   }>;
   readonly gate: ToolWriteGateV1;
+  /** The only models set up are plans the person keeps out of automations. */
+  readonly waitsForPlan?: () => Promise<boolean>;
   readonly now?: () => Date;
   readonly timeZone: string;
 }
@@ -80,15 +85,15 @@ export function parseAutomationDays(value: unknown): readonly number[] {
   const days = new Set<number>();
   for (const entry of value) {
     if (typeof entry === "number" && Number.isInteger(entry)) {
-      if (entry < 0 || entry > 6) throw new TypeError("Days run 0 (Sun) to 6.");
-      days.add(entry);
+      if (entry < 0 || entry > 7) throw new TypeError("Days run 1 (Mon) to 7.");
+      days.add(entry || 7);
       continue;
     }
     const key = typeof entry === "string" ? entry.trim().toLowerCase() : "";
     if (key === "weekdays") [1, 2, 3, 4, 5].forEach((day) => days.add(day));
-    else if (key === "weekends") [0, 6].forEach((day) => days.add(day));
+    else if (key === "weekends") [6, 7].forEach((day) => days.add(day));
     else if (key === "everyday" || key === "every day")
-      [0, 1, 2, 3, 4, 5, 6].forEach((day) => days.add(day));
+      [1, 2, 3, 4, 5, 6, 7].forEach((day) => days.add(day));
     else if (DAY_INDEX[key] !== undefined) days.add(DAY_INDEX[key]);
     else throw new TypeError(`"${String(entry)}" is not a day of the week.`);
   }
@@ -103,7 +108,11 @@ export function buildAutomationRequest(
     readonly now: Date;
     readonly timeZone: string;
   },
-): { readonly request: JsonObject; readonly when: string } {
+): {
+  readonly costCap: string;
+  readonly request: JsonObject;
+  readonly when: string;
+} {
   const name = text(args, "name", 80);
   const prompt = text(args, "instructions", 8_000);
   const repeat = text(args, "repeat", 10);
@@ -115,7 +124,18 @@ export function buildAutomationRequest(
   const taskCapability = capabilityArg as CapabilityV1;
   let cadence: JsonObject;
   let when: string;
-  if (repeat === "once") {
+  let runsPerDay = 1;
+  if (repeat === "hourly") {
+    const everyHours = args["everyHours"] ?? 1;
+    if (typeof everyHours !== "number" || !HOURLY_STEPS.includes(everyHours)) {
+      throw new TypeError(
+        `everyHours must be one of ${HOURLY_STEPS.join(", ")}.`,
+      );
+    }
+    cadence = { everyHours, kind: "hourly", minute: 0 };
+    runsPerDay = 24 / everyHours;
+    when = everyHours === 1 ? "Every hour" : `Every ${everyHours} hours`;
+  } else if (repeat === "once") {
     const runAt = text(args, "runAt", 40);
     const parsed = Date.parse(runAt);
     if (!Number.isFinite(parsed) || parsed <= options.now.getTime()) {
@@ -142,7 +162,9 @@ export function buildAutomationRequest(
       cadence = { daysOfWeek: [...days], kind: "weekly", localTime };
       when = `${days.map((day) => DAY_NAMES[day]).join(", ")} at ${localTime}`;
     } else {
-      throw new TypeError('repeat must be "once", "daily" or "weekly".');
+      throw new TypeError(
+        'repeat must be "once", "hourly", "daily" or "weekly".',
+      );
     }
   }
   const modelRouteId =
@@ -162,7 +184,9 @@ export function buildAutomationRequest(
     args["maxCostUsdCentsPerRun"] >= 0 &&
     args["maxCostUsdCentsPerRun"] <= 1_000
       ? args["maxCostUsdCentsPerRun"]
-      : AUTOMATION_COST_CAP_CENTS;
+      : repeat === "hourly"
+        ? HOURLY_COST_CAP_CENTS
+        : AUTOMATION_COST_CAP_CENTS;
   const skillId =
     typeof args["skillId"] === "string" && args["skillId"].trim().length > 0
       ? args["skillId"].trim()
@@ -176,12 +200,18 @@ export function buildAutomationRequest(
   if ((skillId !== undefined) !== (skillVersion !== undefined)) {
     throw new TypeError("skillId and skillVersion must be provided together.");
   }
+  const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
   return {
+    costCap: `${money(maxCostUsdCentsPerRun)} per run${
+      runsPerDay > 1
+        ? `, ${money(maxCostUsdCentsPerRun * runsPerDay)} a day at most`
+        : ""
+    }`,
     request: {
       budget: {
         maxCostUsdCentsPerRun,
         maxDurationMs: 300_000,
-        maxRunsPerDay: 1,
+        maxRunsPerDay: runsPerDay,
       },
       cadence,
       idempotencyKey: options.idempotencyKey,
@@ -222,7 +252,7 @@ export function buildAutomationTools(
       cancellation: "abort_signal",
       definition: {
         description:
-          "Set up a scheduled task that runs on its own later or on a repeat, such as a morning briefing or a weekly report. Use it when the person asks for something to happen at a time or regularly. They approve it first. Scheduled runs can read, search and write documents, but never send, post or delete.",
+          "Set up a scheduled task that runs on its own later or on a repeat, such as a morning briefing, a weekly report, or keeping an eye on a web page every hour. Use it when the person asks for something to happen at a time or regularly, or for an always-on helper that watches something. Each run sees what the last one reported, so it can say what changed, and it stays quiet when nothing has. Hourly is the most often it can run. They approve it first. Scheduled runs can read, search and write documents, but never send, post or delete.",
         inputSchema: {
           additionalProperties: false,
           properties: {
@@ -232,6 +262,11 @@ export function buildAutomationTools(
               items: { maxLength: 12, minLength: 2, type: "string" },
               maxItems: 7,
               type: "array",
+            },
+            everyHours: {
+              description: "For hourly: hours between runs (default 1).",
+              enum: [...HOURLY_STEPS],
+              type: "integer",
             },
             instructions: {
               description:
@@ -248,7 +283,7 @@ export function buildAutomationTools(
             },
             maxCostUsdCentsPerRun: {
               description:
-                "Optional per-run cost cap in US cents (default 25).",
+                "Optional per-run cost cap in US cents (default 25, or 10 for hourly).",
               maximum: 1000,
               minimum: 0,
               type: "integer",
@@ -258,7 +293,10 @@ export function buildAutomationTools(
               enum: ["public", "internal", "confidential"],
               type: "string",
             },
-            repeat: { enum: ["once", "daily", "weekly"], type: "string" },
+            repeat: {
+              enum: ["once", "hourly", "daily", "weekly"],
+              type: "string",
+            },
             routeId: {
               description:
                 "Optional model route (auto, auto:economy, auto:balanced, auto:maximum, auto:local, auto:custom, or approved provider id).",
@@ -313,6 +351,7 @@ export function buildAutomationTools(
         } catch (error) {
           return failure(error);
         }
+        const waits = (await context.waitsForPlan?.()) ?? false;
         const request: ToolWriteRequestV1 = {
           destination: "Automations on this computer",
           fields: [
@@ -321,8 +360,17 @@ export function buildAutomationTools(
             { label: "Instructions", value: String(built.request["prompt"]) },
             {
               label: "Cost cap",
-              value: `$${(AUTOMATION_COST_CAP_CENTS / 100).toFixed(2)} per run`,
+              value: built.costCap,
             },
+            ...(waits
+              ? [
+                  {
+                    label: "Before it can run",
+                    value:
+                      "Allow your AI plan on the Automations screen. Until then it cannot run while you are away.",
+                  },
+                ]
+              : []),
           ],
           kind: "automation.schedule",
           payload: built.request,
@@ -341,7 +389,11 @@ export function buildAutomationTools(
                   created.nextRunAt
                     ? ` First run ${new Date(created.nextRunAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: context.timeZone })}.`
                     : ""
-                } The person can pause or change it on the Automations screen.`,
+                } The person can pause or change it on the Automations screen.${
+                  waits
+                    ? " It cannot run yet: their AI plan is kept out of automations until they press Allow my plan on the Automations screen. Tell them so."
+                    : ""
+                }`,
               };
             },
             signal,

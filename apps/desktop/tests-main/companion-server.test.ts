@@ -81,6 +81,23 @@ test("companion bridge forwards projectId on uploads/chats and enforces project 
   let desktopProjectSwitches = 0;
   const runtime = {
     getActiveProjectId: () => "proj_a",
+    resolveConversationContinuationProjectId: (conversationId: string) => {
+      if (conversationId === "conv_a") return "proj_a";
+      if (conversationId === "conv_b") return "proj_b";
+      if (conversationId === "conv_loose") return null;
+      throw new TypeError("Conversation is unavailable.");
+    },
+    assertConversationContinuation: (
+      conversationId: string,
+      projectId?: string | null,
+    ) => {
+      const owner = { conv_a: "proj_a", conv_b: "proj_b", conv_loose: null }[
+        conversationId
+      ];
+      if (owner === undefined || owner !== projectId) {
+        throw new TypeError("Conversation belongs to a different workspace.");
+      }
+    },
     assertCompanionAttachments: (
       conversationId: string,
       ids: readonly string[],
@@ -254,6 +271,42 @@ test("companion bridge forwards projectId on uploads/chats and enforces project 
     conversationId: "conv_b",
     attachmentIds: ["file_b"],
   });
+
+  // With no project named, a reply stays with the chat's own project.
+  await bridge.startChat({ prompt: "carry on", conversationId: "conv_b" });
+  await bridge.startChat({ prompt: "carry on", conversationId: "conv_loose" });
+  assert.deepEqual(
+    started.slice(1).map((entry) => entry.projectId),
+    ["proj_b", "workspace_root"],
+  );
+  await bridge.uploadAttachment({
+    fileName: "b.txt",
+    mimeType: "text/plain",
+    dataBase64: "Yg==",
+    conversationId: "conv_b",
+  });
+  assert.deepEqual(uploadedFor.at(-1), {
+    conversationId: "conv_b",
+    projectId: "proj_b",
+  });
+  // Naming the wrong project for a chat is refused, not quietly corrected.
+  await assert.rejects(
+    bridge.startChat({
+      prompt: "carry on",
+      projectId: "proj_a",
+      conversationId: "conv_b",
+    }),
+    /different workspace/u,
+  );
+  // A chat this computer does not hold is still refused.
+  await assert.rejects(
+    bridge.startChat({
+      prompt: "carry on",
+      projectId: "proj_a",
+      conversationId: "conv_unknown",
+    }),
+    /different workspace/u,
+  );
   assert.equal(desktopProjectSwitches, 0);
 });
 

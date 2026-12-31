@@ -346,7 +346,7 @@ test("U1: Connections header has zero badge/button collision and zero horizontal
 
     const badge = page.getByTestId("connected-count");
     const more = page.getByRole("button", { name: "More for connections" });
-    const search = page.getByLabel("Search connections");
+    const search = page.getByLabel("Filter apps");
 
     await expect(badge).toBeVisible();
     await expect(more).toBeVisible();
@@ -1216,6 +1216,111 @@ test("Settings → Models & Keys: pausing Antigravity CLI and connected API prov
     { providerId: "openrouter", disabled: true },
     { providerId: "antigravity-cli", disabled: false },
   ]);
+});
+
+test("Settings → Models & Keys: models on this computer can be switched off and on", async ({
+  page,
+}) => {
+  await page.addInitScript(mockSettingsTeyrin);
+  await page.addInitScript(() => {
+    let off = false;
+    const calls: unknown[] = [];
+    (window as unknown as { __localCalls: unknown[] }).__localCalls = calls;
+    const state = () => ({
+      configured: true,
+      disabledProviders: off ? ["ollama"] : [],
+      endpoint: "http://127.0.0.1:11434",
+      model: "llama3.2:latest",
+      profiles: [
+        {
+          configured: true,
+          disabled: off,
+          endpoint: "http://127.0.0.1:11434",
+          guidance: {
+            capabilities: ["chat"],
+            description: "Local models",
+            recommendedFor: "Private work",
+          },
+          id: "ollama",
+          local: true,
+          model: "llama3.2:latest",
+          models: ["llama3.2:latest"],
+          provider: "Ollama (Local)",
+          requiresCredential: false,
+        },
+      ],
+      provider: "Ollama (Local)",
+      researchConfigured: false,
+    });
+    const teyrin = (
+      window as unknown as { teyrin: { provider: Record<string, unknown> } }
+    ).teyrin;
+    teyrin.provider = {
+      ...teyrin.provider,
+      getState: async () => state(),
+      setDisabled: async (input: { disabled: boolean; providerId: string }) => {
+        calls.push(input);
+        off = input.disabled;
+        return state();
+      },
+    };
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "Models & Keys" }).click();
+  const local = page.getByRole("switch", { name: /^Use models on /u });
+  await expect(local).toBeChecked();
+  await local.click();
+  await expect(local).not.toBeChecked();
+  await expect(
+    page.getByText("Off. Teyrin leaves them out of every chat."),
+  ).toBeVisible();
+  await local.click();
+  await expect(local).toBeChecked();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __localCalls: unknown[] }).__localCalls,
+    ),
+  ).toEqual([
+    { providerId: "ollama", disabled: true },
+    { providerId: "ollama", disabled: false },
+  ]);
+});
+
+test("Automations say before the first run that they wait for the owner's plan", async ({
+  page,
+}) => {
+  await page.addInitScript(mockSettingsTeyrin);
+  await page.addInitScript(() => {
+    let blocked = true;
+    const approvals = (
+      window as unknown as {
+        teyrin: { toolApprovals: Record<string, unknown> };
+      }
+    ).teyrin.toolApprovals;
+    approvals.subscriptionGuardrail = {
+      get: async () => ({
+        automationsBlocked: blocked,
+        blockUnattended: blocked,
+      }),
+      set: async (next: boolean) => {
+        blocked = next;
+        return { blockUnattended: next };
+      },
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Automations", exact: true }).click();
+  await expect(page.getByText(/^Automations cannot run yet/u)).toHaveCount(1);
+  await page.getByRole("button", { name: "New automation" }).click();
+  const form = page.getByRole("dialog");
+  await form.getByLabel("Repeat").selectOption("hourly");
+  await expect(page.getByTestId("schedule-summary")).toContainText(
+    "$0.10 a time",
+  );
+  await form.getByRole("button", { name: "Allow my plan" }).click();
+  await expect(page.getByText(/^Automations cannot run yet/u)).toHaveCount(0);
 });
 
 /** The model picker's rows, read as a person would: open, look, close. */

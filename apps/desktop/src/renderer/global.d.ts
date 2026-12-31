@@ -667,6 +667,11 @@ declare global {
       | { readonly kind: "one_off"; readonly runAt: string }
       | { readonly kind: "daily"; readonly localTime: string }
       | {
+          readonly everyHours: number;
+          readonly kind: "hourly";
+          readonly minute: number;
+        }
+      | {
           readonly daysOfWeek: readonly number[];
           readonly kind: "weekly";
           readonly localTime: string;
@@ -708,6 +713,11 @@ declare global {
     readonly cadence:
       | { readonly kind: "one_off"; readonly runAt: string }
       | { readonly kind: "daily"; readonly localTime: string }
+      | {
+          readonly everyHours: number;
+          readonly kind: "hourly";
+          readonly minute: number;
+        }
       | {
           readonly daysOfWeek: readonly number[];
           readonly kind: "weekly";
@@ -2433,6 +2443,8 @@ declare global {
           } | null,
         ) => Promise<void>;
       };
+      /** The photo for a card, for a page the answer used, or null. */
+      readonly cardPhoto?: (url: string) => Promise<string | null>;
       /** The shapes in one square of Teyrin's own map, or null without it. */
       readonly mapShapes?: (tile: {
         readonly x: number;
@@ -3614,7 +3626,11 @@ declare global {
           enabled: boolean,
         ) => Promise<readonly string[]>;
         readonly subscriptionGuardrail?: {
-          readonly get: () => Promise<{ readonly blockUnattended: boolean }>;
+          readonly get: () => Promise<{
+            /** The only models set up are plans kept out of automations. */
+            readonly automationsBlocked?: boolean;
+            readonly blockUnattended: boolean;
+          }>;
           readonly set: (
             blockUnattended: boolean,
           ) => Promise<{ readonly blockUnattended: boolean }>;
@@ -4509,53 +4525,14 @@ declare global {
     };
   }
 
-  type CollabHostingModeGlobalView = "cloud" | "hybrid" | "pc_live";
   type CollabRoleGlobalView = "editor" | "trusted_collaborator" | "viewer";
-  type CollabHostStatusGlobalView = "offline" | "online" | "paused";
-  type CollabAuditOutcomeGlobalView =
-    | "allowed"
-    | "approved"
-    | "denied"
-    | "executed"
-    | "failed"
-    | "info"
-    | "queued"
-    | "rejected"
-    | "stopped";
-
-  interface CollabProjectResourceGrantsGlobalView {
-    readonly cloudflare?: {
-      readonly allowPreviewDeploy: boolean;
-      readonly allowProductionDeploy: false;
-      readonly projectName: string;
-    };
-    readonly codingSandbox?: {
-      readonly readOnly: boolean;
-      readonly workspaceId: string;
-    };
-    readonly github?: {
-      readonly allowedBranchGlobs: readonly string[];
-      readonly protectDefaultBranch: true;
-      readonly repository: string;
-    };
-    readonly personalConnectorsAllowed: false;
-    readonly supabase?: {
-      readonly allowDevBranch: boolean;
-      readonly allowProductionWrite: false;
-      readonly projectRef: string;
-    };
-  }
 
   interface CollabInviteGlobalView {
     readonly active: boolean;
     readonly createdAt: string;
-    readonly expired: boolean;
     readonly expiresAt: string;
     readonly id: string;
-    readonly label: string;
     readonly memberCount: number;
-    readonly revoked: boolean;
-    readonly revokedAt?: string;
     readonly role: CollabRoleGlobalView;
   }
 
@@ -4569,144 +4546,62 @@ declare global {
     readonly role: CollabRoleGlobalView;
   }
 
+  interface CollabSharedItemsGlobalView {
+    readonly excluded: readonly string[];
+    readonly included: readonly string[];
+    readonly newItems: boolean;
+  }
+
+  interface CollabItemGlobalView {
+    readonly chatIds?: readonly string[];
+    readonly id: string;
+    readonly kind: "chat" | "file";
+    readonly title: string;
+    readonly updatedAt: string;
+    readonly uploaded?: boolean;
+  }
+
   interface CollabShareGlobalView {
-    readonly createdAt: string;
-    readonly grants?: CollabProjectResourceGrantsGlobalView;
-    readonly hostStatus: CollabHostStatusGlobalView;
-    readonly hostUrl?: string;
-    readonly hostingMode: CollabHostingModeGlobalView;
     readonly invites: readonly CollabInviteGlobalView[];
+    readonly link: "connecting" | "off" | "offline" | "online" | "unavailable";
     readonly members: readonly CollabMemberGlobalView[];
     readonly name: string;
     readonly paused: boolean;
     readonly projectId: string;
-    readonly relayUrl?: string;
-    readonly roomId: string;
-    readonly workspaceBound: boolean;
+    readonly shared?: CollabSharedItemsGlobalView;
+    readonly unreadMessages: number;
   }
 
-  interface CollabProposalGlobalView {
-    readonly actionKind: string;
-    readonly actor: {
-      readonly displayName: string;
-      readonly id: string;
-      readonly kind: "collaborator" | "owner";
-      readonly role: CollabRoleGlobalView;
-    };
-    readonly createdAt: string;
-    readonly executionError?: string;
-    readonly id: string;
-    readonly idempotencyKey: string;
-    readonly payloadDigest: string;
-    readonly preview: {
-      readonly kind: string;
-      readonly text: string;
-    };
-    readonly reason: string;
-    readonly resolvedAt?: string;
-    readonly resolvedBy?: string;
-    readonly roomId: string;
-    readonly status: string;
-    readonly target: string;
-    readonly tool: string;
-  }
-
-  interface CollabAuditEntryGlobalView {
-    readonly action: string;
-    readonly actorId: string;
-    readonly actorName: string;
-    readonly actorRole: CollabRoleGlobalView;
+  interface CollabMessageGlobalView {
     readonly at: string;
-    readonly detail?: string;
+    readonly authorName: string;
+    readonly fromOwner: boolean;
     readonly id: string;
-    readonly outcome: CollabAuditOutcomeGlobalView;
-    readonly payloadDigest?: string;
-    readonly projectId: string;
-    readonly target: string;
-  }
-
-  interface CollabHostAddressGlobalView {
-    readonly host: string;
-    readonly port: number;
-    readonly url: string;
-  }
-
-  interface CollabHostStateGlobalView {
-    readonly activeRuns: readonly {
-      readonly actorName: string;
-      readonly runId: string;
-      readonly startedAt: string;
-      readonly tool: string;
-    }[];
-    readonly audit: readonly CollabAuditEntryGlobalView[];
-    readonly latestSeq: number;
-    readonly pendingProposals: readonly CollabProposalGlobalView[];
-    readonly resolvedProposals: readonly CollabProposalGlobalView[];
-    readonly server: CollabHostAddressGlobalView | null;
-    readonly share: CollabShareGlobalView;
-  }
-
-  interface CollabShareInputGlobalView {
-    readonly grants?: CollabProjectResourceGrantsGlobalView;
-    readonly hostUrl?: string;
-    readonly hostingMode: CollabHostingModeGlobalView;
-    readonly projectId: string;
-    readonly projectName: string;
-    readonly relayUrl?: string;
-    readonly workspaceRoot?: string;
-  }
-
-  interface CollabInviteInputGlobalView {
-    readonly expiresInHours: number;
-    readonly label?: string;
-    readonly projectId: string;
-    readonly role: CollabRoleGlobalView;
-  }
-
-  interface CollabAuditInputGlobalView {
-    readonly action: string;
-    readonly actor:
-      | "host"
-      | {
-          readonly displayName: string;
-          readonly id: string;
-          readonly role: CollabRoleGlobalView;
-        };
-    readonly detail?: string;
-    readonly outcome: CollabAuditOutcomeGlobalView;
-    readonly payloadDigest?: string;
-    readonly projectId: string;
-    readonly target?: string;
+    readonly text: string;
   }
 
   interface CollabBridgeGlobalView {
-    readonly approveProposal: (
+    readonly createInvite: (input: {
+      readonly expiresInHours: number;
+      readonly projectId: string;
+      readonly role: "editor" | "viewer";
+    }) => Promise<{ readonly link: string }>;
+    readonly createOrUpdateShare: (input: {
+      readonly projectId: string;
+      readonly projectName: string;
+      readonly shared: CollabSharedItemsGlobalView;
+    }) => Promise<CollabShareGlobalView>;
+    readonly endShare: (projectId: string) => Promise<void>;
+    readonly getState: (projectId: string) => Promise<{
+      readonly messages: readonly CollabMessageGlobalView[];
+      readonly share: CollabShareGlobalView;
+    } | null>;
+    readonly listItems: (
       projectId: string,
-      proposalId: string,
-    ) => Promise<{
-      readonly output: string;
-      readonly proposal: CollabProposalGlobalView;
-    }>;
-    readonly createInvite: (input: CollabInviteInputGlobalView) => Promise<{
-      readonly invite: CollabInviteGlobalView;
-      readonly link: string;
-      readonly rawToken: string;
-    }>;
-    readonly createOrUpdateShare: (
-      input: CollabShareInputGlobalView,
-    ) => Promise<CollabShareGlobalView>;
-    readonly denyProposal: (
-      projectId: string,
-      proposalId: string,
-    ) => Promise<CollabProposalGlobalView>;
-    readonly getProjectShare: (
-      projectId: string,
-    ) => Promise<CollabShareGlobalView | null>;
-    readonly getState: (
-      projectId: string,
-    ) => Promise<CollabHostStateGlobalView | null>;
+    ) => Promise<readonly CollabItemGlobalView[]>;
     readonly listShares: () => Promise<readonly CollabShareGlobalView[]>;
-    readonly onChanged?: (
+    readonly markRead: (projectId: string) => Promise<void>;
+    readonly onChanged: (
       listener: (change: {
         readonly projectId: string;
         readonly reason: string;
@@ -4716,18 +4611,11 @@ declare global {
       projectId: string,
       paused: boolean,
     ) => Promise<CollabShareGlobalView>;
-    readonly recordAuditEntry: (
-      input: CollabAuditInputGlobalView,
-    ) => Promise<CollabAuditEntryGlobalView>;
+    readonly postMessage: (projectId: string, text: string) => Promise<void>;
     readonly revokeInvite: (
       projectId: string,
       inviteId: string,
-    ) => Promise<CollabInviteGlobalView>;
-    readonly startServer?: () => Promise<CollabHostAddressGlobalView>;
-    readonly stopActiveRun: (
-      projectId: string,
-    ) => Promise<{ readonly stopped: number }>;
-    readonly stopServer?: () => Promise<void>;
+    ) => Promise<unknown>;
   }
 
   interface SkillStudioInputFieldView {

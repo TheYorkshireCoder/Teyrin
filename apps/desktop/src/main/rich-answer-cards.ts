@@ -1,6 +1,7 @@
 import type { ModelRequest } from "@teyrin/contracts" with {
   "resolution-mode": "import",
 };
+import { answerCardsAsTextV1 } from "./answer-cards.js";
 import {
   normalizeWeatherCardSummaryForRainPct,
   normalizeWeatherIconForRainPct,
@@ -327,12 +328,12 @@ function tableCell(value: unknown): string {
 }
 
 /**
- * Phones cannot draw the chart and map cards yet, so they get the same facts
+ * Phones cannot draw the chart, map and product cards yet, so they get the same facts
  * as an ordinary table and list instead of a block of code.
  */
 export function phoneReadableAnswerV1(content: string): string {
-  if (!/```teyrin-(?:chart|map)\b/u.test(content)) return content;
-  return content
+  if (!/```teyrin-(?:cards|chart|map)\b/u.test(content)) return content;
+  return answerCardsAsTextV1(content)
     .replace(
       /```teyrin-(chart|map)[^\n]*\n([\s\S]*?)(?:```|$)/gu,
       (_block, kind: string, body: string) => {
@@ -388,6 +389,33 @@ export function phoneReadableAnswerV1(content: string): string {
     )
     .replace(/\n{3,}/gu, "\n\n")
     .trim();
+}
+
+/** Past this size only the words travel; a chart or a few cards are far smaller. */
+const MAX_RICH_CONTENT_CHARS = 40_000;
+
+/**
+ * An answer as it leaves for a phone or another computer. `content` is always
+ * readable words, so an older app shows something sensible. `richContent` is
+ * there only when the answer holds a drawing, for the apps that can draw it.
+ */
+export function answerForOtherDevicesV1(content: string): {
+  readonly content: string;
+  readonly richContent?: string;
+} {
+  const words = phoneReadableAnswerV1(content);
+  return words === content || content.length > MAX_RICH_CONTENT_CHARS
+    ? { content: words }
+    : { content: words, richContent: content };
+}
+
+/** The answer to keep from another device: drawn, if both versions agree. */
+export function drawnAnswerV1(content: string, richContent: unknown): string {
+  return typeof richContent === "string" &&
+    richContent.length <= MAX_RICH_CONTENT_CHARS &&
+    phoneReadableAnswerV1(richContent) === content
+    ? richContent
+    : content;
 }
 
 export function formatRichCardBlock(card: ValidatedRichCardV1): string {
@@ -582,7 +610,7 @@ export function mergeValidatedRichCardsIntoReply(
   // closing ``` anywhere after its opening marker), preserving all closed
   // cards and any prose that follows them.
   cleaned = cleaned.replace(
-    /```(?:teyrin-weather|teyrin-gallery|teyrin-map|teyrin-bars|teyrin-chart)(?:(?!```)[\s\S])*$/u,
+    /```(?:teyrin-weather|teyrin-gallery|teyrin-map|teyrin-bars|teyrin-chart|teyrin-cards)(?:(?!```)[\s\S])*$/u,
     "",
   );
 

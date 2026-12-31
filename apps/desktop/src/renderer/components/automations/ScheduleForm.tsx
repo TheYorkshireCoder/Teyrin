@@ -3,9 +3,11 @@ import type { FormEvent } from "react";
 
 import { Dialog, Icon } from "../../components";
 import { errorMessage } from "../../types/app";
+import { PlanForAutomations } from "./PlanForAutomations";
 import {
   cadencePhrase,
   DEFAULT_MAX_COST_CENTS,
+  HOURLY_MAX_COST_CENTS,
   DEFAULT_MAX_DURATION_MS,
   formatLocalDateTimeInput,
   LOCAL_TIME_ZONE,
@@ -72,12 +74,13 @@ export const SCHEDULE_IDEAS: readonly ScheduleIdea[] = [
   },
 ];
 
-type Repeat = "daily" | "once" | "weekdays" | "weekly";
+type Repeat = "daily" | "hourly" | "once" | "weekdays" | "weekly";
 type Result = "document" | "summary";
 
 function repeatOf(cadence: ScheduledTaskView["cadence"]): Repeat {
   if (cadence.kind === "one_off") return "once";
   if (cadence.kind === "daily") return "daily";
+  if (cadence.kind === "hourly") return "hourly";
   const days = [...new Set(cadence.daysOfWeek.map(normalizeIsoDay))].sort();
   return days.join() === WEEKDAYS.join() ? "weekdays" : "weekly";
 }
@@ -86,7 +89,7 @@ function nameFrom(prompt: string): string {
   const first =
     prompt
       .trim()
-      .split(/[\n.!?]/u)[0]
+      .split(/[\n!?]|\.(?=\s|$)/u)[0]
       ?.trim() ?? "";
   if (first.length <= 48) return first;
   return `${first.slice(0, 48).replace(/\s+\S*$/u, "")}…`;
@@ -128,9 +131,12 @@ export function ScheduleForm({
       : (idea?.days ?? [1]),
   );
   const [localTime, setLocalTime] = useState(
-    cadence && cadence.kind !== "one_off"
+    cadence?.kind === "daily" || cadence?.kind === "weekly"
       ? cadence.localTime
       : (idea?.localTime ?? "09:00"),
+  );
+  const [everyHours, setEveryHours] = useState(
+    cadence?.kind === "hourly" ? cadence.everyHours : 1,
   );
   const [runAt, setRunAt] = useState(() =>
     formatLocalDateTimeInput(
@@ -159,9 +165,7 @@ export function ScheduleForm({
   const [privacy, setPrivacy] = useState<"confidential" | "internal">(
     editing?.privacyCeiling === "confidential" ? "confidential" : "internal",
   );
-  const [cost, setCost] = useState(
-    editing?.budget.maxCostUsdCentsPerRun ?? DEFAULT_MAX_COST_CENTS,
-  );
+  const [chosenCost, setCost] = useState(editing?.budget.maxCostUsdCentsPerRun);
   const [minutes, setMinutes] = useState(
     Math.round(
       (editing?.budget.maxDurationMs ?? DEFAULT_MAX_DURATION_MS) / 60_000,
@@ -172,12 +176,23 @@ export function ScheduleForm({
   const [error, setError] = useState<string | null>(null);
 
   const kind =
-    repeat === "once" ? "one_off" : repeat === "daily" ? "daily" : "weekly";
+    repeat === "once"
+      ? "one_off"
+      : repeat === "daily" || repeat === "hourly"
+        ? repeat
+        : "weekly";
   const pickedDays = repeat === "weekdays" ? WEEKDAYS : days;
   const next = useMemo(
     () =>
-      nextRun({ cadence: kind, days: pickedDays, localTime, runAt, timeZone }),
-    [kind, pickedDays, localTime, runAt, timeZone],
+      nextRun({
+        cadence: kind,
+        days: pickedDays,
+        everyHours,
+        localTime,
+        runAt,
+        timeZone,
+      }),
+    [kind, pickedDays, everyHours, localTime, runAt, timeZone],
   );
   const once = kind === "one_off" ? validateOneOffRunAt(runAt) : null;
   const chosenCadence: ScheduledTaskView["cadence"] | undefined =
@@ -187,13 +202,22 @@ export function ScheduleForm({
         : undefined
       : kind === "daily"
         ? { kind, localTime }
-        : pickedDays.length > 0
+        : kind === "hourly"
           ? {
-              daysOfWeek: [...new Set(pickedDays)].sort((a, b) => a - b),
+              everyHours,
               kind,
-              localTime,
+              minute: cadence?.kind === "hourly" ? cadence.minute : 0,
             }
-          : undefined;
+          : pickedDays.length > 0
+            ? {
+                daysOfWeek: [...new Set(pickedDays)].sort((a, b) => a - b),
+                kind,
+                localTime,
+              }
+            : undefined;
+  const cost =
+    chosenCost ??
+    (kind === "hourly" ? HOURLY_MAX_COST_CENTS : DEFAULT_MAX_COST_CENTS);
   const problem =
     once && !once.ok
       ? once.message
@@ -214,7 +238,8 @@ export function ScheduleForm({
         budget: {
           maxCostUsdCentsPerRun: cost,
           maxDurationMs: minutes * 60_000,
-          maxRunsPerDay: perDay,
+          maxRunsPerDay:
+            kind === "hourly" ? Math.max(perDay, 24 / everyHours) : perDay,
         },
         cadence: chosenCadence,
         idempotencyKey: `schedule_${editing ? "update" : "create"}_${crypto.randomUUID()}`,
@@ -296,6 +321,7 @@ export function ScheduleForm({
               onChange={(event) => setRepeat(event.target.value as Repeat)}
               value={repeat}
             >
+              <option value="hourly">Through the day</option>
               <option value="daily">Every day</option>
               <option value="weekdays">Weekdays</option>
               <option value="weekly">Certain days</option>
@@ -313,6 +339,21 @@ export function ScheduleForm({
                 type="datetime-local"
                 value={runAt}
               />
+            </label>
+          ) : repeat === "hourly" ? (
+            <label className="field">
+              <span>How often</span>
+              <select
+                aria-label="How often"
+                onChange={(event) => setEveryHours(Number(event.target.value))}
+                value={everyHours}
+              >
+                {[1, 2, 3, 4, 6, 8, 12].map((hours) => (
+                  <option key={hours} value={hours}>
+                    {hours === 1 ? "Every hour" : `Every ${hours} hours`}
+                  </option>
+                ))}
+              </select>
             </label>
           ) : (
             <label className="field">
@@ -554,12 +595,14 @@ export function ScheduleForm({
             {monthlyMaxCost({
               cadence: kind,
               days: pickedDays,
+              everyHours,
               maxCostCentsPerRun: cost,
             })}{" "}
             It can read and draft, but it cannot send, publish, delete or buy
             anything.
           </p>
         )}
+        <PlanForAutomations />
         {error && (
           <p className="form__error" role="alert">
             {error}

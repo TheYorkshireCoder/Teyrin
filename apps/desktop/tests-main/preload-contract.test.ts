@@ -146,23 +146,25 @@ test("sandboxed preload is self-contained and exposes the fixed Microsoft bridge
   }
   assert.match(source, /collab:\s*\{/);
   for (const collabChannel of [
-    "teyrin:collab:create-or-update-share",
-    "teyrin:collab:get-project-share",
-    "teyrin:collab:list-shares",
-    "teyrin:collab:get-state",
-    "teyrin:collab:create-invite",
-    "teyrin:collab:revoke-invite",
-    "teyrin:collab:pause-live-host",
-    "teyrin:collab:stop-active-run",
-    "teyrin:collab:approve-proposal",
-    "teyrin:collab:deny-proposal",
-    "teyrin:collab:record-audit-entry",
-    "teyrin:collab:start-server",
-    "teyrin:collab:stop-server",
     "teyrin:collab:changed",
+    "teyrin:collab:create-invite",
+    "teyrin:collab:create-or-update-share",
+    "teyrin:collab:end-share",
+    "teyrin:collab:get-state",
+    "teyrin:collab:list-items",
+    "teyrin:collab:list-shares",
+    "teyrin:collab:mark-read",
+    "teyrin:collab:pause-live-host",
+    "teyrin:collab:post-message",
+    "teyrin:collab:revoke-invite",
   ]) {
-    assert.match(source, new RegExp(collabChannel));
+    assert.match(source, new RegExp(`"${collabChannel}"`));
   }
+  // The window cannot open a server, or run or approve work for a guest.
+  assert.doesNotMatch(
+    source,
+    /teyrin:collab:(?:start-server|stop-server|approve-proposal|deny-proposal|stop-active-run|record-audit-entry)/,
+  );
   assert.match(source, /teyrin:shell:open-external/);
   assert.match(source, /teyrin:map:tile/);
   assert.match(source, /teyrin:files:import-pasted-image/);

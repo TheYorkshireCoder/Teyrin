@@ -281,15 +281,24 @@ export function CodeDiffViewer({
                     className="code-diff-confirm"
                     data-testid="confirm-reject-file"
                     role="group"
-                    aria-label={`Confirm revert ${file.displayPath}`}
+                    aria-label={`Discard all changes in ${file.displayPath}?`}
                   >
                     <span className="code-diff-confirm__label">
+                      Discard all changes in {file.displayPath}?
                       {workspaceMode === "direct"
-                        ? "Revert real file?"
-                        : "Revert file?"}
+                        ? " This is your own file."
+                        : ""}
                     </span>
                     <button
-                      aria-label={`Confirm reject ${file.displayPath}`}
+                      className="secondary-button"
+                      disabled={busy}
+                      onClick={() => setConfirmRejectFile(null)}
+                      type="button"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      aria-label={`Discard all changes in ${file.displayPath}`}
                       className="secondary-button danger-button"
                       disabled={busy}
                       onClick={() => {
@@ -298,15 +307,7 @@ export function CodeDiffViewer({
                       }}
                       type="button"
                     >
-                      Confirm reject
-                    </button>
-                    <button
-                      className="text-button"
-                      disabled={busy}
-                      onClick={() => setConfirmRejectFile(null)}
-                      type="button"
-                    >
-                      Cancel
+                      Discard all
                     </button>
                   </div>
                 ) : (
@@ -316,7 +317,7 @@ export function CodeDiffViewer({
                     onClick={() => setConfirmRejectFile(file.displayPath)}
                     type="button"
                   >
-                    Reject file
+                    Discard file
                   </button>
                 )}
               </div>
@@ -366,10 +367,17 @@ export function CodeDiffViewer({
                                 className="code-diff-confirm"
                                 data-testid="confirm-reject-hunk"
                                 role="group"
-                                aria-label="Confirm revert hunk"
+                                aria-label="Discard this section?"
                               >
                                 <button
-                                  aria-label="Confirm reject hunk"
+                                  className="code-mini-btn"
+                                  disabled={busy}
+                                  onClick={() => setConfirmRejectHunk(null)}
+                                  type="button"
+                                >
+                                  Cancel
+                                </button>
+                                <button
                                   className="code-mini-btn code-mini-btn--danger"
                                   disabled={busy}
                                   onClick={() => {
@@ -378,15 +386,7 @@ export function CodeDiffViewer({
                                   }}
                                   type="button"
                                 >
-                                  Confirm reject
-                                </button>
-                                <button
-                                  className="code-mini-btn"
-                                  disabled={busy}
-                                  onClick={() => setConfirmRejectHunk(null)}
-                                  type="button"
-                                >
-                                  Cancel
+                                  Discard this section
                                 </button>
                               </div>
                             ) : (
@@ -396,7 +396,7 @@ export function CodeDiffViewer({
                                 onClick={() => setConfirmRejectHunk(hunkKey)}
                                 type="button"
                               >
-                                Reject hunk
+                                Discard section
                               </button>
                             )}
                           </div>

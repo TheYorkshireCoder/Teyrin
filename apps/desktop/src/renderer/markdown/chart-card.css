@@ -20,6 +20,10 @@
   font-weight: 600;
   line-height: var(--teyrin-leading-tight);
 }
+.chart-card__unit {
+  color: var(--teyrin-muted);
+  font-weight: 400;
+}
 .chart-card__views {
   display: inline-flex;
   margin-left: auto;

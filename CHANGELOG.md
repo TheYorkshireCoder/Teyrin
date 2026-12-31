@@ -4,6 +4,31 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.32 (31 December 2026)
+
+### Added
+
+- **End-to-end encrypted project sharing by link (`apps/collab-web`, `packages/collab-protocol`, `services/phone-link`, `apps/desktop`):**
+  - Owners can share a project by link, choose what to show, allow read-only or read-and-message access, and set a 1-, 7- or 30-day expiry. Guests open the share page at `teyrin.app/share/` via the phone link's new `/v1/guest/` route; guest messages never run anything.
+- **Model picker, product/set-up cards & Android `1.5.17` (`apps/desktop`, `apps/android`):**
+  - Added collapsible service groups, search and favourites in the model picker on Desktop and Android `1.5.17 (31)`.
+  - Added verified product and set-up cards (`teyrin-cards`) drawn on Desktop and Android (`DrawnAnswerCards.kt`), alongside drawn charts and place lists on Android.
+- **Hourly checks, picture generation, chat import & text sizing (`apps/desktop`, `packages/scheduler`):**
+  - Added hourly recurring automations (every 1 to 12 hours) with per-run and daily cost caps and quiet repeat checks when nothing changed.
+  - Added picture generation and editing via OpenRouter keys (`data_collection: "deny"`, zero-data-retention when confidential) and picture generation on Desktop via the paid Teyrin plan (`/v1/images`).
+  - Chat import now accepts ChatGPT and Claude `.zip` exports directly (up to 10,000 chats, keeping original dates and skipping duplicates).
+  - Restored desktop text to its designed 14px / 15px / 13px scale and added a Compact option in Settings → Appearance.
+
+### Fixed
+
+- **Android project routing & visual design audit (`apps/android`, `apps/desktop`):**
+  - Fixed Android replies going to the currently selected project instead of the chat's own project and code folder.
+  - Applied visual design audit improvements including stacked approval buttons and starters at large text, a scrolling Android welcome screen, a centred jump arrow, file-named Cancel-first discard prompts, no green "Reconciled" label on interrupted merges, reduced-motion fade removal, and active page markers.
+- **Everyday reliability & consistent AI services (`apps/desktop`, `packages/chat-runtime`, `packages/model-fabric`):**
+  - Auto now prefers the Teyrin plan first across quality levels (except where pinned, or where Maximum chooses a stronger paid model).
+  - Kept cards visible in Incognito and Private chats (`finalContent`), kept instructions/tools and responses consistent across DeepSeek, OpenRouter, AllModels and the Teyrin plan, and ensured unticked welcome-screen accounts stay off.
+  - Fixed `agents.run` helpers using isolated memory stores with returned source links, removed sidebar clutter and `$0` plan labels from Compare, routed translation off the quick model, allowed specialists to use the owner's plan on direct asks, prompted up front for `"Allow my plan"` on plan-only automations, saw commits through when asked (`asksForCommitV1`), eliminated duplicate `"(sync copy)"` chats, clarified offline and 401/402 Teyrin plan errors, and updated `docs/PRIVACY.md` and `site/privacy.html`.
+
 ## 0.10.31 (30 December 2026)
 
 ### Added

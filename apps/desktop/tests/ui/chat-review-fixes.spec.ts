@@ -312,7 +312,7 @@ test("F4: interrupted orchestration exposes Review pending action and resolves c
   ).toHaveCount(0);
   await expect(
     page.getByTestId("orchestration-reconciliation-resolved"),
-  ).toContainText("confirmed already landed");
+  ).toContainText("already landed");
 
   const resolutions = await page.evaluate(
     () =>
@@ -503,10 +503,10 @@ test("U5, U8, U9, W5, W6: compact 944x615 Sources + Composer, single artifact ex
 
   await expect(composer).toHaveValue("");
   await expect(page.getByTestId("incognito-retention-info")).toContainText(
-    "Session retention:",
+    "Not saved to your chats, search or memory.",
   );
   await expect(page.getByTestId("incognito-routing-info")).toContainText(
-    "Routing:",
+    "An online model still receives what you type.",
   );
   await expect(
     page.getByRole("button", {
@@ -841,7 +841,7 @@ test("Move Chat to Project, back to General, and Move Chat to Private Vault (loc
     .click();
   const confirmBox = page.getByTestId("move-to-private-confirm");
   await expect(confirmBox).toContainText(
-    "Encrypt into your Private Vault and delete the regular copy?",
+    "to your Private Vault? It is encrypted there and the regular copy is deleted.",
   );
   await confirmBox.getByRole("button", { name: "Move to Private" }).click();
 

@@ -396,7 +396,9 @@ fun parseGeneratedImageCard(raw: String): GeneratedImageCardModel? = runCatching
 internal fun canonicalRichCardKind(language: String): String? {
     val firstToken = language.trim().lowercase().split(Regex("\\s+")).firstOrNull().orEmpty()
     return when (firstToken) {
-        "teyrin-weather", "teyrin-gallery", "teyrin-bars", "teyrin-generated-image" -> firstToken
+        "teyrin-weather", "teyrin-gallery", "teyrin-bars", "teyrin-generated-image",
+        "teyrin-chart", "teyrin-cards", "teyrin-map",
+        -> firstToken
         else -> null
     }
 }
@@ -413,6 +415,9 @@ fun RichCardPlaceholder(language: String) {
         "teyrin-gallery" -> "Loading photos…"
         "teyrin-bars" -> "Loading comparison…"
         "teyrin-generated-image" -> "Generating image…"
+        "teyrin-chart" -> "Drawing chart…"
+        "teyrin-cards" -> "Setting out the picks…"
+        "teyrin-map" -> "Finding the places…"
         else -> "Loading card…"
     }
     Box(

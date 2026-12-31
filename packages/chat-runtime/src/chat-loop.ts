@@ -42,6 +42,7 @@ import {
   errorCode,
   extractFailingAssertionSignatureV1,
   fallbackFailureCode,
+  looksOfflineV1,
   getErrorStatus,
   inspectCitationMarkers,
   isAnchorActive,
@@ -1024,9 +1025,13 @@ export class BoundedDesktopChatLoopV1 {
           : isEmptyReply && isTransientUnavailable
             ? // Asking the same model again and again only wastes time.
               ([1_000] as const)
-            : isTransientNetwork || isTransientUnavailable
-              ? ([1_000, 3_000, 6_000] as const)
-              : undefined;
+            : dispatch.round === 1 && looksOfflineV1(error)
+              ? // Offline, with nothing done yet: say so quickly. Work under way
+                // still waits longer, in case the connection comes back.
+                ([1_000] as const)
+              : isTransientNetwork || isTransientUnavailable
+                ? ([1_000, 3_000, 6_000] as const)
+                : undefined;
         const retryIndex = context.rateLimitRetriesInRound ?? 0;
         const rawRetryAfterMs =
           error && typeof error === "object" && "retryAfterMs" in error
@@ -2212,7 +2217,7 @@ export class BoundedDesktopChatLoopV1 {
             context.lastVerificationHint = key;
             const next = remaining.length
               ? `Still required: ${remaining.join(", ")}. Run the remaining checks at their requested scope together where possible.`
-              : "Compare the diff with the requested behaviours, including edge cases and protected files. If every requirement is covered, finish now. Use git.commit only if requested and authorised. Report any gaps.";
+              : "Compare the diff with the requested behaviours, including edge cases and protected files. If every requirement is covered, finish now. Use git.commit only if requested; being asked is the go-ahead. Report any gaps.";
             anchorLoopRecoveryHint(
               context,
               dispatch.round,

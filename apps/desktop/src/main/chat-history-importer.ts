@@ -75,6 +75,11 @@ export interface ChatHistoryImportResultV1 {
 export const CHAT_HISTORY_DEFAULT_MAX_CONVERSATIONS = 500;
 export const CHAT_HISTORY_DEFAULT_MAX_MESSAGES_PER_CONVERSATION = 500;
 export const CHAT_HISTORY_MAX_INPUT_CHARS = 50 * 1024 * 1024;
+/** What the app itself uses: years of chats, each one to its end. */
+export const CHAT_HISTORY_IMPORT_LIMITS = {
+  maxConversations: 10_000,
+  maxMessagesPerConversation: 5_000,
+} as const;
 export const CHAT_HISTORY_MAX_MESSAGE_CHARS = 50_000;
 const SAMPLE_TITLES_LIMIT = 8;
 const MEMORY_CANDIDATE_MAX_LINES = 600;

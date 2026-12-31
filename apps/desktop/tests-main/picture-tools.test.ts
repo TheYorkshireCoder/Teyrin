@@ -143,6 +143,91 @@ test("Google edits a photo too, and its rough thinking pictures are ignored", as
   assert.equal(saved[0]!.width, 64);
 });
 
+test("an OpenRouter key alone makes and edits pictures, never kept for a private one", async () => {
+  const sent: { body: Record<string, unknown>; url: string }[] = [];
+  const [tool] = buildMediaTools({
+    fetchImplementation: async (input, init) => {
+      sent.push({
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+        url: String(input),
+      });
+      return Response.json({
+        data: [{ b64_json: png(64, 64).toString("base64") }],
+      });
+    },
+    findPicture: find,
+    getOpenRouterApiKey: () => "test-key-value",
+    saveImageArtifact: async () => ({ artifactId: "artifact_new" }),
+  });
+  const made = await tool!.execute({ prompt: "A red bicycle" }, undefined);
+  assert.equal(made.status, "success");
+  assert.equal(sent[0]!.url, "https://openrouter.ai/api/v1/images");
+  assert.deepEqual(sent[0]!.body["provider"], { data_collection: "deny" });
+  assert.equal(sent[0]!.body["aspect_ratio"], "1:1");
+
+  await tool!.execute(
+    { imageIds: ["file_1"], prompt: "Make it sunny", quality: "best" },
+    undefined,
+  );
+  assert.deepEqual(sent[1]!.body["provider"], {
+    data_collection: "deny",
+    zdr: true,
+  });
+  assert.equal(sent[1]!.body["model"], "openai/gpt-image-2.6-sunburst");
+  assert.equal((sent[1]!.body["input_references"] as unknown[]).length, 1);
+  assert.doesNotMatch(JSON.stringify(sent), /Holiday with Sam/u);
+});
+
+test("a paid Teyrin plan makes new pictures, and says so when it cannot change one", async () => {
+  const sent: { body: Record<string, unknown>; init: RequestInit }[] = [];
+  let refuse = false;
+  const [tool] = buildMediaTools({
+    fetchImplementation: async (input, init) => {
+      assert.equal(String(input), "https://billing.example/v1/images");
+      sent.push({
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+        init: init!,
+      });
+      return refuse
+        ? Response.json(
+            { error: "allowance_used", message: "Resets for test-licence" },
+            { status: 402 },
+          )
+        : Response.json({ imageBase64: png(64, 64).toString("base64") });
+    },
+    findPicture: find,
+    getTeyrinPlan: async () => ({
+      bearerToken: "test-licence",
+      serviceUrl: "https://billing.example",
+    }),
+    saveImageArtifact: async () => ({ artifactId: "artifact_new" }),
+  });
+  const made = await tool!.execute(
+    { aspectRatio: "3:2", prompt: "A red bicycle" },
+    undefined,
+  );
+  assert.equal(made.status, "success");
+  assert.deepEqual(sent[0]!.body, {
+    aspectRatio: "4:3",
+    model: "flux-schnell",
+    prompt: "A red bicycle",
+  });
+  assert.equal(sent[0]!.init.redirect, "error");
+
+  const changed = await tool!.execute(
+    { imageIds: ["file_1"], prompt: "Make it sunny" },
+    undefined,
+  );
+  assert.equal(changed.status, "error");
+  assert.match(changed.content, /cannot change one/u);
+  assert.equal(sent.length, 1);
+
+  refuse = true;
+  const refused = await tool!.execute({ prompt: "A lighthouse" }, undefined);
+  assert.match(refused.content, /status 402.*Resets for/u);
+  assert.doesNotMatch(refused.content, /test-licence/u);
+});
+
 test("a picture that must stay on this computer is never sent", async () => {
   const { requests, run } = mediaTool();
   const refused = await run({ imageIds: ["file_private"], prompt: "Brighten" });

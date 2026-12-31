@@ -1625,7 +1625,7 @@ export function rtWebResearchSession(
  */
 export async function readVoiceProviderCredential(
   ctx: FounderRuntimeContext,
-  providerId: "google" | "openai",
+  providerId: "google" | "openai" | "openrouter",
 ): Promise<string | null> {
   if (!rtHasProviderCredential(ctx, providerId)) return null;
   try {
@@ -1759,6 +1759,13 @@ export async function rtLoadProvidersForRun(
     blockSubscriptionCli,
     configured,
   };
+}
+
+/** True when the only models set up are plans kept out of automations. */
+export async function automationsWaitForPlan(
+  ctx: FounderRuntimeContext,
+): Promise<boolean> {
+  return (await rtLoadProvidersForRun(ctx, true)).blockedOnlySubscriptionClis;
 }
 
 export async function rtConfigureCredentialledProvider(

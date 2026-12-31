@@ -288,6 +288,8 @@ fun TeyrinApp(
                         onTryAgain = viewModel::retryStoppedReply,
                         onStop = viewModel::stopActiveRun,
                         onSelectModel = viewModel::setSelectedModel,
+                        onToggleFavouriteModel = viewModel::toggleFavouriteModel,
+                        onToggleModelProvider = viewModel::toggleModelProvider,
                         onSelectChatMode = viewModel::setSelectedChatMode,
                         onSelectProject = viewModel::selectProject,
                         onSelectCodeWorkspace = viewModel::selectCodeWorkspace,
@@ -468,6 +470,8 @@ fun TeyrinApp(
                             AppTab.AUTOMATIONS -> AutomationsScreen(
                                 state = state,
                                 showBuilds = showBuilds,
+                                onToggleFavouriteModel = viewModel::toggleFavouriteModel,
+                                onToggleModelProvider = viewModel::toggleModelProvider,
                                 onSetShowBuilds = { showBuilds = it },
                                 highlightedGoalRunId = highlightedGoalRunId,
                                 onClearHighlightedGoal = { highlightedGoalRunId = null },

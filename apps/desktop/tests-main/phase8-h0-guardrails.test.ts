@@ -340,6 +340,8 @@ test("Stage H0 subscription CLI guardrail blocks unattended scheduled runs by de
       timeZone: "Europe/London",
     };
     const schedule = repo.create(createReq);
+    // The app can say so before the first run instead of after it.
+    assert.equal(await runtime.automationsWaitForPlan(), true);
     const blockedRes = await engine.runScheduleNow(schedule.scheduleId);
     assert.equal(blockedRes.run.status, "failed");
     assert.equal(
@@ -364,6 +366,7 @@ test("Stage H0 subscription CLI guardrail blocks unattended scheduled runs by de
 
     // 4. Once an API key provider is configured, scheduled Auto routes around subscription CLIs to the API provider.
     await runtime.configureProvider("openai", "sk-test-h0-api-key-1234567890");
+    assert.equal(await runtime.automationsWaitForPlan(), false);
     const apiRes = await engine.runScheduleNow(schedule.scheduleId);
     assert.equal(apiRes.run.status, "completed");
     assert.ok(apiCalls.length >= 1);

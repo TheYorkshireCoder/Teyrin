@@ -1802,9 +1802,12 @@ function isPrivateHostname(hostname: string): boolean {
 export {
   PUBLIC_TEXT_EXTRACTION_VERSION_V1,
   extractReadablePublicTextV1,
+  type PublicPagePhotoV1,
   type PublicReadableTextV1,
   assertPublicResearchFetchUrlV1,
+  fetchPublicPagePhotoV1,
   fetchPublicResearchSourceV1,
+  findPagePhotoUrlV1,
   pinnedPublicResearchLookupV1,
   type PublicResearchFetchInputV1,
   type PublicResearchFetchOptionsV1,

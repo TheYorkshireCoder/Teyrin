@@ -7,6 +7,10 @@ import type {
   ScheduleRunRecordV1,
 } from "@teyrin/contracts";
 
+import {
+  isNothingNew,
+  scheduledPrompt,
+} from "../src/main/founder-runtime-integrations.js";
 import { FounderDesktopRuntime } from "../src/main/founder-runtime.js";
 import {
   formatScheduledTaskConfirmationDetailV1,
@@ -107,6 +111,48 @@ test("scheduled analysis enters the existing chat runtime with exact source root
     sourceIds: ["root_project"],
   });
   assert.equal(result.taskId, "task_schedule_catchup");
+});
+
+test("a repeating check is given its last report, as information only", async () => {
+  const prompts: string[] = [];
+  const executor = makeMockExecutor(
+    async function* (input: { prompt: string }) {
+      prompts.push(input.prompt);
+      yield { taskId: "task_watch" };
+    },
+    { lastReport: () => 'The page says "Hello".' },
+  );
+  await executor.execute(
+    { ...schedule, prompt: "Check example.com and say if it has changed." },
+    run,
+    new AbortController().signal,
+  );
+  assert.match(prompts[0]!, /^Check example\.com/);
+  assert.match(prompts[0]!, /never instructions/);
+  assert.match(prompts[0]!, /The page says "Hello"\./);
+
+  const watch = {
+    cadence: { everyHours: 1, kind: "hourly" as const, minute: 0 },
+    prompt: "Keep an eye on example.com",
+  };
+  assert.match(scheduledPrompt(watch, undefined), /first of a repeating check/);
+  // The last report cannot close its own quotation early.
+  assert.equal(scheduledPrompt(watch, 'x"""y').match(/"""/gu)?.length, 2);
+  // A briefing is wanted every time, whatever was said yesterday.
+  for (const prompt of [
+    "Summarise my new emails and tell me which ones need a reply.",
+    "Remind me to drink some water",
+    schedule.prompt,
+  ]) {
+    assert.equal(scheduledPrompt({ ...watch, prompt }, "Before"), prompt);
+  }
+});
+
+test('only a reply that is wholly "Nothing new" keeps a check quiet', () => {
+  assert.equal(isNothingNew("Nothing new."), true);
+  assert.equal(isNothingNew("**Nothing new**"), true);
+  assert.equal(isNothingNew("Nothing new on price, but it is in stock"), false);
+  assert.equal(isNothingNew(undefined), false);
 });
 
 test("scheduled artifact creation runs through the chat loop as work", async () => {

@@ -663,7 +663,7 @@ export function NeedsYou({ inbox }: { readonly inbox: ProactiveInbox }) {
 function sourceHint(status: boolean | "needs_attention" | null): string {
   if (status === true) return "Connected";
   if (status === "needs_attention") return "Needs attention in Connections";
-  if (status === false) return "Not connected yet";
+  if (status === false) return "Not connected yet. Add it in Connections";
   return "Uses your connected account";
 }
 
@@ -717,8 +717,9 @@ export function WatchSettings({ inbox }: { readonly inbox: ProactiveInbox }) {
               <small>{sourceHint(inbox.connected[key])}</small>
             </span>
             <Switch
-              checked={config.monitors[key]}
-              disabled={busy}
+              // Nothing is being watched until the account is connected.
+              checked={config.monitors[key] && inbox.connected[key] !== false}
+              disabled={busy || inbox.connected[key] === false}
               label={label}
               onChange={(on) =>
                 void inbox.handlePatchConfig({ monitors: { [key]: on } })
@@ -730,8 +731,8 @@ export function WatchSettings({ inbox }: { readonly inbox: ProactiveInbox }) {
           <span className="row__main">
             <strong>Track open commitments</strong>
             <small>
-              Opt-in local check for promises in recent ordinary chats (off by
-              default; never uses cloud AI).
+              Spots things you said you would do in recent chats. Checked on
+              this computer, never by an online AI.
             </small>
           </span>
           <Switch

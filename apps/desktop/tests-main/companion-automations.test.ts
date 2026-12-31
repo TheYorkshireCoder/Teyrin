@@ -27,6 +27,13 @@ test("the phone says when an automation runs in plain words", () => {
     } as ScheduleRecordV1),
     "Once, Thu 24 Dec at 09:30",
   );
+  const hourly = (everyHours: number) =>
+    automationTiming({
+      cadence: { everyHours, kind: "hourly", minute: 0 },
+      timeZone,
+    } as ScheduleRecordV1);
+  assert.equal(hourly(1), "Every hour");
+  assert.equal(hourly(6), "Every 6 hours");
 });
 
 test("the phone is never sent what an automation is told to do", () => {

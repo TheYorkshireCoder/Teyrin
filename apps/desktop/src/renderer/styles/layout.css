@@ -111,6 +111,12 @@ select optgroup {
   color: var(--teyrin-ink);
 }
 
+/* Sizes are set in rem, so html keeps the browser's own 16px: setting one there
+   shrinks every other size in the app by the same amount. */
+body {
+  font-size: var(--teyrin-text-base);
+}
+
 html,
 body,
 #root {
@@ -120,7 +126,6 @@ body,
   background: var(--teyrin-canvas);
   color: var(--teyrin-ink);
   font-family: var(--teyrin-font-ui);
-  font-size: var(--teyrin-text-base);
   line-height: var(--teyrin-leading-normal);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
@@ -320,7 +325,9 @@ button:disabled {
 
 .sidebar__nav-item[aria-current="page"] {
   background: var(--teyrin-fill-active);
+  box-shadow: inset 2px 0 0 var(--teyrin-accent);
   color: var(--teyrin-ink);
+  font-weight: 600;
 }
 
 .sidebar__nav-item--waiting,

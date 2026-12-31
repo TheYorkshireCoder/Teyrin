@@ -7,9 +7,6 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { TrustedActionRepositoryV1 } from "@teyrin/actions";
-import type { DataClassification, JsonObject } from "@teyrin/contracts" with {
-  "resolution-mode": "import",
-};
 import { LocalStateStore } from "@teyrin/local-state";
 
 import { ApprovalBrokerV1 } from "../src/main/approval-broker.js";
@@ -40,12 +37,6 @@ import {
   previewChatHistoryImport,
 } from "../src/main/chat-history-importer.js";
 import type { ToolWriteRequestV1 } from "../src/main/connector-tools.js";
-import {
-  SUBAGENT_MAX_PARALLEL_TASKS,
-  SubagentOrchestrator,
-  type SubagentProgressEventV1,
-} from "../src/main/subagent-orchestrator.js";
-import { buildSubagentTools } from "../src/main/subagent-tools.js";
 import {
   ToolWriteGate,
   type ToolApprovalDecisionV1,
@@ -1593,140 +1584,6 @@ test("Real headless Playwright loopback fixture exercises navigate -> readPage -
     gateHarness.cleanup();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-});
-
-/* ====================================================================== */
-/* 3. Parallel Sub-Agent Orchestrator & agent.spawn_parallel               */
-/* ====================================================================== */
-
-test("agent.spawn_parallel runs 3 tasks concurrently, emits live progress, and preserves highest F01 classification", async () => {
-  let activeCount = 0;
-  let maxConcurrent = 0;
-  const seenTaskClassifications: DataClassification[] = [];
-  const progressEvents: SubagentProgressEventV1[] = [];
-
-  const orchestrator = new SubagentOrchestrator({
-    maxOutputBytesPerTask: 4_000,
-    runSubtask: async (task) => {
-      activeCount += 1;
-      maxConcurrent = Math.max(maxConcurrent, activeCount);
-      seenTaskClassifications.push(task.classification);
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      activeCount -= 1;
-      if (task.id === "t3") {
-        return {
-          classification: "restricted",
-          text: `Found credential reference in ${task.role}.`,
-        };
-      }
-      return {
-        classification: "internal",
-        text: `Findings from ${task.role}.`,
-      };
-    },
-    timeoutMs: 5_000,
-  });
-
-  const [spawnTool] = buildSubagentTools({
-    currentClassification: "confidential",
-    maxResultBytes: 16_000,
-    onProgress: (event) => progressEvents.push(event),
-    orchestrator,
-  });
-  assert.ok(spawnTool);
-  assert.equal(spawnTool.name, "agent.spawn_parallel");
-
-  const result = await spawnTool.execute(
-    {
-      tasks: [
-        { id: "t1", prompt: "Inspect auth module", role: "Auth Auditor" },
-        { id: "t2", prompt: "Inspect UI layout", role: "UI Reviewer" },
-        { id: "t3", prompt: "Inspect env secrets", role: "Secret Scanner" },
-      ],
-    },
-    undefined,
-  );
-
-  assert.equal(result.status, "success");
-  // All 3 ran concurrently
-  assert.equal(maxConcurrent, 3);
-  // Every task inherited parent "confidential" classification (F01: never downgraded!)
-  assert.deepEqual(seenTaskClassifications, [
-    "confidential",
-    "confidential",
-    "confidential",
-  ]);
-  // One task returned "restricted", raising the overall tool result to "restricted"
-  assert.equal(result.classification, "restricted");
-  assert.match(result.content, /Completed 3\/3 parallel sub-agents/);
-  assert.match(result.content, /Auth Auditor/);
-  assert.match(result.content, /UI Reviewer/);
-  assert.match(result.content, /Secret Scanner/);
-  assert.ok(
-    progressEvents.some((e) => e.label === "Running 3 parallel agents…"),
-  );
-});
-
-test("agent.spawn_parallel caps at 3 tasks and propagates parent AbortSignal immediately", async () => {
-  const abortedTaskIds: string[] = [];
-  const orchestrator = new SubagentOrchestrator({
-    runSubtask: async (task, signal) => {
-      await new Promise<void>((_resolve, reject) => {
-        signal.addEventListener(
-          "abort",
-          () => {
-            abortedTaskIds.push(task.id);
-            reject(signal.reason ?? new Error("aborted"));
-          },
-          { once: true },
-        );
-      });
-      return "unreachable";
-    },
-    timeoutMs: 10_000,
-  });
-
-  const [spawnTool] = buildSubagentTools({
-    currentClassification: "internal",
-    maxResultBytes: 16_000,
-    orchestrator,
-  });
-  assert.ok(spawnTool);
-
-  // 4 tasks rejected cleanly (cap is 3)
-  const tooMany = await spawnTool.execute(
-    {
-      tasks: Array.from(
-        { length: SUBAGENT_MAX_PARALLEL_TASKS + 1 },
-        (_, i) => ({
-          id: `t${i + 1}`,
-          prompt: "Do work",
-          role: `Worker ${i + 1}`,
-        }),
-      ) as unknown as JsonObject[],
-    },
-    undefined,
-  );
-  assert.equal(tooMany.status, "error");
-  assert.match(tooMany.content, /At most 3/);
-
-  // Parent AbortSignal propagates to all running sub-agents
-  const parentAbort = new AbortController();
-  const running = spawnTool.execute(
-    {
-      tasks: [
-        { id: "a1", prompt: "Long task 1", role: "Researcher A" },
-        { id: "a2", prompt: "Long task 2", role: "Researcher B" },
-      ],
-    },
-    parentAbort.signal,
-  );
-  setTimeout(() => parentAbort.abort(new Error("Owner clicked Stop")), 20);
-
-  const abortedResult = await running;
-  assert.equal(abortedResult.status, "error");
-  assert.deepEqual(abortedTaskIds.sort(), ["a1", "a2"]);
-  assert.match(abortedResult.content, /ABORTED/);
 });
 
 test("Browser driver opens a visible window on Teyrin's own saved profile and falls back to a throwaway one when it is locked", async () => {

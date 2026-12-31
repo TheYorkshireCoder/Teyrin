@@ -176,6 +176,7 @@ async function startChatStream(
 }
 
 contextBridge.exposeInMainWorld("teyrin", {
+  cardPhoto: (url: string) => ipcRenderer.invoke("teyrin:cards:photo", url),
   mapShapes: (tile: {
     readonly x: number;
     readonly y: number;
@@ -2212,34 +2213,29 @@ contextBridge.exposeInMainWorld("teyrin", {
     }) => ipcRenderer.invoke("teyrin:proactive:update-config", patch),
   },
   collab: {
-    approveProposal: (projectId: string, proposalId: string) =>
-      ipcRenderer.invoke(
-        "teyrin:collab:approve-proposal",
-        projectId,
-        proposalId,
-      ),
     createInvite: (input: {
       readonly expiresInHours: number;
-      readonly label?: string;
       readonly projectId: string;
-      readonly role: "editor" | "trusted_collaborator" | "viewer";
+      readonly role: "editor" | "viewer";
     }) => ipcRenderer.invoke("teyrin:collab:create-invite", input),
     createOrUpdateShare: (input: {
-      readonly grants?: unknown;
-      readonly hostUrl?: string;
-      readonly hostingMode: "cloud" | "hybrid" | "pc_live";
       readonly projectId: string;
       readonly projectName: string;
-      readonly relayUrl?: string;
-      readonly workspaceRoot?: string;
+      readonly shared: {
+        readonly excluded: readonly string[];
+        readonly included: readonly string[];
+        readonly newItems: boolean;
+      };
     }) => ipcRenderer.invoke("teyrin:collab:create-or-update-share", input),
-    denyProposal: (projectId: string, proposalId: string) =>
-      ipcRenderer.invoke("teyrin:collab:deny-proposal", projectId, proposalId),
-    getProjectShare: (projectId: string) =>
-      ipcRenderer.invoke("teyrin:collab:get-project-share", projectId),
+    endShare: (projectId: string) =>
+      ipcRenderer.invoke("teyrin:collab:end-share", projectId),
     getState: (projectId: string) =>
       ipcRenderer.invoke("teyrin:collab:get-state", projectId),
+    listItems: (projectId: string) =>
+      ipcRenderer.invoke("teyrin:collab:list-items", projectId),
     listShares: () => ipcRenderer.invoke("teyrin:collab:list-shares"),
+    markRead: (projectId: string) =>
+      ipcRenderer.invoke("teyrin:collab:mark-read", projectId),
     onChanged: (listener: (event: unknown) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, value: unknown) =>
         listener(value);
@@ -2248,36 +2244,10 @@ contextBridge.exposeInMainWorld("teyrin", {
     },
     pauseLiveHost: (projectId: string, paused: boolean) =>
       ipcRenderer.invoke("teyrin:collab:pause-live-host", projectId, paused),
-    recordAuditEntry: (input: {
-      readonly action: string;
-      readonly actor:
-        | "host"
-        | {
-            readonly displayName: string;
-            readonly id: string;
-            readonly role: "editor" | "trusted_collaborator" | "viewer";
-          };
-      readonly detail?: string;
-      readonly outcome:
-        | "allowed"
-        | "approved"
-        | "denied"
-        | "executed"
-        | "failed"
-        | "info"
-        | "queued"
-        | "rejected"
-        | "stopped";
-      readonly payloadDigest?: string;
-      readonly projectId: string;
-      readonly target?: string;
-    }) => ipcRenderer.invoke("teyrin:collab:record-audit-entry", input),
+    postMessage: (projectId: string, text: string) =>
+      ipcRenderer.invoke("teyrin:collab:post-message", projectId, text),
     revokeInvite: (projectId: string, inviteId: string) =>
       ipcRenderer.invoke("teyrin:collab:revoke-invite", projectId, inviteId),
-    startServer: () => ipcRenderer.invoke("teyrin:collab:start-server"),
-    stopActiveRun: (projectId: string) =>
-      ipcRenderer.invoke("teyrin:collab:stop-active-run", projectId),
-    stopServer: () => ipcRenderer.invoke("teyrin:collab:stop-server"),
   },
   cliSessions: {
     close: (input?: { readonly all?: boolean; readonly sessionKey?: string }) =>

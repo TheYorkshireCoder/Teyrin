@@ -6,12 +6,14 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -p tsconfig.json --noEmit --incremental false && vite build",
+    "build:site": "vite build --config vite.share.config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit --incremental false && tsc -p tsconfig.test.json --noEmit --incremental false",
     "test": "tsc -p tsconfig.test.json && node --test test-dist/collab-web.test.js",
     "test:run": "tsc -p tsconfig.test.json && node --test test-dist/collab-web.test.js"
   },
   "dependencies": {
     "@teyrin/collab-protocol": "workspace:*",
+    "@teyrin/companion-protocol": "workspace:*",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },

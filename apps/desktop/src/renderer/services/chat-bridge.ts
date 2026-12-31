@@ -1315,6 +1315,11 @@ export async function startChatTurn(
           : undefined;
       chatStore.applyStreamEvent(completedConvId, completedRunId, {
         type: "completed",
+        // The finished answer, with its cards in place and its links checked.
+        // An Incognito or Private chat has no saved copy to load it from.
+        ...(typeof ev.content === "string" && ev.content.trim().length > 0
+          ? { finalContent: ev.content }
+          : {}),
         ...(completedMemorySaved.length > 0
           ? { memorySaved: completedMemorySaved }
           : {}),

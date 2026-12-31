@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   ResearchProviderError,
   assertPublicResearchFetchUrlV1,
+  fetchPublicPagePhotoV1,
   fetchPublicResearchSourceV1,
   extractReadablePublicTextV1,
   pinnedPublicResearchLookupV1,
@@ -624,4 +625,129 @@ test("the pinned socket lookup answers both the single and the list form Node as
     req.end();
   });
   assert.notEqual(failure.code, "ERR_INVALID_IP_ADDRESS");
+});
+
+const JPEG = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4);
+
+function photoSite(
+  pages: Readonly<Record<string, PublicResearchHttpResponseV1>>,
+  asked: string[] = [],
+) {
+  return {
+    lookup: async (hostname: string) => [
+      {
+        address: hostname === "inside.example" ? "10.0.0.5" : "93.184.216.34",
+        family: 4 as const,
+      },
+    ],
+    request: async (url: URL) => {
+      asked.push(url.href);
+      return pages[url.href] ?? response(["gone"], { statusCode: 404 });
+    },
+  };
+}
+
+const page = (head: string) =>
+  response([`<html><head>${head}</head><body>x</body></html>`], {
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+const picture = (bytes: Uint8Array) => ({
+  body: (async function* () {
+    yield bytes;
+  })(),
+  headers: { "content-type": "image/jpeg" },
+  statusCode: 200,
+});
+
+test("a page's own photo is found and fetched through the same checks", async () => {
+  const asked: string[] = [];
+  const photo = await fetchPublicPagePhotoV1(
+    { url: "https://shop.example/kettle" },
+    photoSite(
+      {
+        "https://cdn.example/kettle.jpg?w=600&h=600": picture(JPEG),
+        "https://shop.example/kettle": page(
+          `<meta content="/shop-logo.png" property="og:image"><meta property='og:image' content='https://cdn.example/kettle.jpg?w=600&amp;h=600'>`,
+        ),
+      },
+      asked,
+    ),
+  );
+  assert.equal(photo?.contentType, "image/jpeg");
+  assert.deepEqual([...(photo?.bytes ?? [])], [...JPEG]);
+  assert.deepEqual(asked, [
+    "https://shop.example/kettle",
+    "https://cdn.example/kettle.jpg?w=600&h=600",
+  ]);
+});
+
+test("a page cannot use its photo to reach a private address or pass off other files", async () => {
+  for (const [image, answer] of [
+    ["https://inside.example/a.jpg", picture(JPEG)],
+    ["https://127.0.0.1/a.jpg", picture(JPEG)],
+    ["https://cdn.example/a.jpg", picture(new TextEncoder().encode("<svg/>"))],
+    ["https://cdn.example/b.jpg", picture(new Uint8Array(4 * 1_024 * 1_024))],
+  ] as const) {
+    const asked: string[] = [];
+    const photo = await fetchPublicPagePhotoV1(
+      { url: "https://shop.example/kettle" },
+      photoSite(
+        {
+          [image]: answer,
+          "https://shop.example/kettle": page(
+            `<meta property="og:image" content="${image}">`,
+          ),
+        },
+        asked,
+      ),
+    );
+    assert.equal(photo, undefined, image);
+    if (!image.includes("cdn")) assert.equal(asked.length, 1, image);
+  }
+});
+
+test("a very long page is read only as far as its photo", async () => {
+  const filler = "y".repeat(400 * 1_024);
+  const photo = await fetchPublicPagePhotoV1(
+    { url: "https://shop.example/long" },
+    photoSite({
+      "https://cdn.example/a.jpg": picture(JPEG),
+      "https://shop.example/long": response(
+        [
+          '<meta property="og:image" content="https://cdn.example/a.jpg">',
+          filler,
+          filler,
+          filler,
+        ],
+        { headers: { "content-type": "text/html" } },
+      ),
+    }),
+  );
+  assert.equal(photo?.contentType, "image/jpeg");
+});
+
+test("a shop that turns page readers away still gets the search result's picture", async () => {
+  const asked: string[] = [];
+  const photo = await fetchPublicPagePhotoV1(
+    {
+      fallbackPhotoUrl: "https://pictures.example/kettle",
+      url: "https://shop.example/kettle",
+    },
+    photoSite({ "https://pictures.example/kettle": picture(JPEG) }, asked),
+  );
+  assert.equal(photo?.contentType, "image/jpeg");
+  assert.deepEqual(asked, [
+    "https://shop.example/kettle",
+    "https://pictures.example/kettle",
+  ]);
+  assert.equal(
+    await fetchPublicPagePhotoV1(
+      {
+        fallbackPhotoUrl: "https://127.0.0.1/kettle",
+        url: "https://shop.example/kettle",
+      },
+      photoSite({ "https://127.0.0.1/kettle": picture(JPEG) }, []),
+    ),
+    undefined,
+  );
 });

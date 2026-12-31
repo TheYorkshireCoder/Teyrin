@@ -193,6 +193,7 @@
 
 .code-diff-confirm {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -201,7 +202,7 @@
   font-size: var(--teyrin-text-xs);
   font-weight: 600;
   color: var(--teyrin-danger);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .code-diff-stat {

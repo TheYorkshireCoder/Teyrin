@@ -57,6 +57,7 @@ import {
   type PlaceGalleryLookupDiagnosticV1,
 } from "../src/main/place-images.js";
 import {
+  phoneReadableAnswerV1,
   sanitizeModelRequestInlineDataImages,
   stripInlineDataImagesFromText,
   stripLegacyDataImageUrls,
@@ -4567,4 +4568,57 @@ test("Fix 5: frozen-clock opening-hours matrix rejects today/yesterday/irrelevan
     requestedDay: "tomorrow",
   });
   assert.equal(unconfirmed.status, "hours_unconfirmed");
+});
+
+test("a chat with a chart comes back from a phone without a duplicate", async () => {
+  const chartAnswer =
+    'Costs rose.\n\n```teyrin-chart\n{"labels":["2024","2025"],"series":[{"name":"Rent","values":[900,950]}],"title":"Rent","type":"line","unit":"£"}\n```';
+  const directory = mkdtempSync(join(tmpdir(), "teyrin-chart-sync-"));
+  try {
+    const runtime = await FounderDesktopRuntime.create(
+      directory,
+      testSession,
+      undefined,
+      1,
+      undefined,
+      {
+        discoverOllamaModels: async () => [],
+        encryption: testEncryption,
+      },
+    );
+    const chat = {
+      archived: false,
+      id: "conv_chart",
+      messages: [
+        { content: "Chart my rent", role: "user" as const },
+        { content: chartAnswer, role: "assistant" as const },
+      ],
+      pinned: false,
+      projectId: null,
+      title: "Rent",
+      updatedAt: "2026-12-31T10:00:00.000Z",
+    };
+    runtime.applyCloudSyncConversation(chat);
+    const back = runtime.applyCloudSyncConversation({
+      ...chat,
+      messages: [
+        chat.messages[0]!,
+        {
+          content: phoneReadableAnswerV1(chartAnswer),
+          role: "assistant" as const,
+        },
+        { content: "And next year?", role: "user" as const },
+      ],
+      updatedAt: "2026-12-31T10:05:00.000Z",
+    });
+    assert.equal(back.action, "updated");
+    const kept = runtime
+      .exportCloudSyncConversations([])
+      .conversations.filter(({ id }) => id.startsWith("conv_chart"));
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0]?.messages.length, 3);
+    assert.equal(kept[0]?.messages[1]?.content, chartAnswer);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
 });

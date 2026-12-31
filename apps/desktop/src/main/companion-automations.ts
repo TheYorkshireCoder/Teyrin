@@ -49,6 +49,11 @@ export function automationTiming(
       at.find((entry) => entry.type === type)?.value ?? "";
     return `Once, ${part("weekday")} ${part("day")} ${part("month")} at ${part("hour")}:${part("minute")}`;
   }
+  if (cadence.kind === "hourly") {
+    return cadence.everyHours === 1
+      ? "Every hour"
+      : `Every ${cadence.everyHours} hours`;
+  }
   return `${cadence.kind === "weekly" ? days(cadence.daysOfWeek) : "Every day"} at ${cadence.localTime}`;
 }
 

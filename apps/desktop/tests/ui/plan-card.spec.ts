@@ -556,6 +556,7 @@ test("chat model picker labels Teyrin plan and free models clearly", async ({
   await page.locator("[data-model-picker]").click();
   const popup = page.getByRole("dialog", { name: "Choose a model" });
   await expect(popup).toContainText("In your plan");
+  await popup.getByText("Teyrin plan", { exact: true }).click();
   await expect(popup).toContainText("Included free");
   await expect(popup).toContainText("Teyrin (zero retention)");
   await expect(popup).not.toContainText("Pay as you go");

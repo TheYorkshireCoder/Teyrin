@@ -1681,6 +1681,17 @@ function collectErrorCauseChain(
   return chain;
 }
 
+/** True when the service's name could not be looked up: this computer is offline. */
+export function looksOfflineV1(error: unknown): boolean {
+  return collectErrorCauseChain(error).some(
+    (item) =>
+      item !== null &&
+      typeof item === "object" &&
+      "code" in item &&
+      (item.code === "ENOTFOUND" || item.code === "EAI_AGAIN"),
+  );
+}
+
 /** Extracts an HTTP status code defensively from an error or its bounded cause chain. */
 export function getErrorStatus(error: unknown): number | undefined {
   for (const item of collectErrorCauseChain(error)) {

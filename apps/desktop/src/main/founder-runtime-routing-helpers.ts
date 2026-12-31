@@ -1,3 +1,4 @@
+import { wantsProductPicksV1 } from "./answer-cards.js";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { wantsVisualReview } from "./computer-intent.js";
@@ -51,6 +52,7 @@ import {
   isCandidateCooledDown,
   isDirectStrongCloudCodingModel,
   isFreeAggregatorVariant,
+  isPlanEverydayModel,
   isPlanOverflowModel,
   isSmallLocalModel,
   isWebsiteReviewRequest,
@@ -1842,6 +1844,19 @@ export function classifyTurnTaskKind(input: {
     // calls tools reliably, not the smallest fast one.
     return baseKind === "quick" ? "general" : baseKind;
   }
+  // Whoever asks for a translation usually cannot check it, and the smallest
+  // models invent words in the less common languages.
+  if (
+    baseKind === "quick" &&
+    /\btranslat(?:e|ion|ing)\b/iu.test(input.prompt)
+  ) {
+    return "general";
+  }
+  // Picking things to buy means opening several shop pages and comparing them,
+  // which the smallest models skip.
+  if (baseKind === "quick" && wantsProductPicksV1(input.prompt)) {
+    return "general";
+  }
   return baseKind;
 }
 
@@ -2029,7 +2044,8 @@ function isLightLaneAffordable(candidate: AvailableModelV1): boolean {
 /**
  * Two-Lane Auto Routing for Balanced mode:
  * - Lane 1 (everyday chat & quick web research): a warm persistent
- *   subscription session first, then cheap fast streaming APIs, ahead of
+ *   subscription session first, then the Teyrin plan, then cheap fast
+ *   streaming APIs, ahead of
  *   spawning slow one-shot subscription CLI subprocesses. Metered APIs above
  *   `LIGHT_LANE_MAX_PRICE_PER_MILLION` or with unknown price come after the
  *   free CLIs, then local models.
@@ -2093,6 +2109,8 @@ export function applyTwoLaneAutoRouting(
     context.taskKind === "vision";
 
   if (!isHeavyLane) {
+    // The plan answers as quickly as any API and is already paid for.
+    const planApi: AvailableModelV1[] = [];
     const trustedStreamingApi: AvailableModelV1[] = [];
     const lowerTrustStreamingApi: AvailableModelV1[] = [];
     // Metered APIs that cost more than a light-lane reply is worth, or whose
@@ -2102,7 +2120,9 @@ export function applyTwoLaneAutoRouting(
     const otherClis: AvailableModelV1[] = [];
     const localModels: AvailableModelV1[] = [];
     for (const candidate of healthy) {
-      if (candidate.isSubscription === true) {
+      if (isPlanEverydayModel(candidate)) {
+        planApi.push(candidate);
+      } else if (candidate.isSubscription === true) {
         if (context.activeNativeCliProviders?.has(candidate.providerId)) {
           activePersistentClis.push(candidate);
         } else {
@@ -2139,6 +2159,7 @@ export function applyTwoLaneAutoRouting(
         activePersistentClis,
         context.latencyMsByRoute,
       ),
+      ...planApi,
       ...trustedStreamingApi,
       ...lowerTrustStreamingApi,
       ...sortClisByChatResponsiveness(otherClis, context.latencyMsByRoute),

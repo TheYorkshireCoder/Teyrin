@@ -19,6 +19,8 @@ release-*/
 coverage/
 test-results/
 test-dist/
+# Built into the website when it is published: see site.wrangler.toml.
+/site/share/
 tmp/
 .turbo/
 *.tsbuildinfo

@@ -46,7 +46,8 @@ import { readStandingToolPermissions } from "./standing-tool-permissions.js";
 import { HIGH_RISK_ALWAYS_ALLOW_TOOLS_V1 } from "./autonomy-presets.js";
 import { setChatDiagnosticsDirectory } from "./chat-diagnostics.js";
 import { setStepTimingDirectory } from "./step-timing.js";
-import { CollabHostService } from "./collab-host.js";
+import type { CollabHostService } from "./collab-host.js";
+import { startCollabSharing, type CollabSharingV1 } from "./collab-sharing.js";
 import { createReloadLimit, recordCrash } from "./crash-log.js";
 import { connectedServices } from "./connected-services.js";
 import { connectorSignIn } from "./connector-auth.js";
@@ -174,7 +175,7 @@ let emergencyStopShortcutRegistered = false;
 let proactiveHeartbeat: ProactiveHeartbeatService | undefined;
 let proactiveHeartbeatError: Error | undefined;
 let privateVault: PrivateVaultService | undefined;
-let collabHost: CollabHostService | undefined;
+let collabSharing: CollabSharingV1 | undefined;
 let collabHostError: Error | undefined;
 let voiceRuntime: DesktopVoiceRuntime | undefined;
 let developerRuntime: DeveloperDesktopRuntime | undefined;
@@ -2478,12 +2479,10 @@ function requireFounderRuntime(): FounderDesktopRuntime {
 }
 
 function closeCollabHost(): void {
-  const previous = collabHost;
-  collabHost = undefined;
+  const previous = collabSharing;
+  collabSharing = undefined;
   collabHostError = undefined;
-  if (previous) {
-    void previous.close().catch(() => undefined);
-  }
+  void previous?.close().catch(() => undefined);
 }
 
 async function restartCollabHost(
@@ -2491,12 +2490,7 @@ async function restartCollabHost(
 ): Promise<void> {
   closeCollabHost();
   try {
-    collabHost = await CollabHostService.create({
-      encryption: {
-        available: () => safeStorage.isEncryptionAvailable(),
-        decrypt: (encrypted) => safeStorage.decryptString(encrypted),
-        encrypt: (plaintext) => safeStorage.encryptString(plaintext),
-      },
+    collabSharing = await startCollabSharing({
       onChanged: (change) => {
         if (
           primaryWindow &&
@@ -2506,12 +2500,14 @@ async function restartCollabHost(
           primaryWindow.webContents.send("teyrin:collab:changed", change);
         }
       },
+      onOpen: () => {
+        primaryWindow?.show();
+        primaryWindow?.focus();
+      },
+      runtime: requireFounderRuntime,
       scope,
-      userDataDirectory: app.getPath("userData"),
     });
-    collabHostError = undefined;
   } catch (error) {
-    collabHost = undefined;
     collabHostError =
       error instanceof Error
         ? error
@@ -2520,7 +2516,7 @@ async function restartCollabHost(
 }
 
 function requireCollabHost(): CollabHostService {
-  if (collabHost) return collabHost;
+  if (collabSharing) return collabSharing.host;
   throw collabHostError ?? new Error("Project sharing host is unavailable.");
 }
 

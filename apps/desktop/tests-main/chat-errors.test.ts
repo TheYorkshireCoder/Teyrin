@@ -534,10 +534,10 @@ test("safeChatError maps model-fabric, classification, cancellation, and network
   assert.match(
     safeChatError(
       new Error(
-        "Consumer subscription CLI routes (Claude, Codex, Gemini, Antigravity) are blocked for unattended scheduled tasks by default to protect your accounts. Configure an API key or local Ollama model, or change this guardrail in Settings → Safety.",
+        "Your Claude, ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.",
       ),
     ),
-    /Signed-in subscription tool routes/i,
+    /not used while you are away/u,
   );
   assert.equal(
     safeChatError(new Error("Provider rate limit reached.")),
@@ -758,4 +758,13 @@ test("safeChatError surfaces RollingSpendCapExceededError actionably instead of 
   );
   err.name = "RollingSpendCapExceededError";
   assert.equal(safeChatError(err), err.message);
+});
+
+test("a Teyrin plan's own problems never mention an API key", () => {
+  for (const status of [401, 402]) {
+    const error = new Error(`Provider request failed with status ${status}.`);
+    assert.match(safeChatError(error, "teyrin"), /Plans & Usage/u);
+    assert.doesNotMatch(safeChatError(error, "teyrin"), /API/u);
+    assert.doesNotMatch(safeChatError(error, "deepseek"), /Plans & Usage/u);
+  }
 });

@@ -648,6 +648,41 @@ export function lastResortModelsLast(
   ];
 }
 
+/** A plan model for everyday use: neither the overflow model nor a flagship. */
+export function isPlanEverydayModel(model: AvailableModelV1): boolean {
+  return (
+    model.providerId === "teyrin" &&
+    !isPlanOverflowModel(model) &&
+    (model.tier ?? inferModelTier(model)) !== "flagship"
+  );
+}
+
+/**
+ * Puts the plan's everyday model ahead of models billed per use, so nobody pays
+ * twice. A resting, struggling or unsuitable plan model keeps its own place.
+ */
+function planBeforeMetered(
+  ordered: readonly AvailableModelV1[],
+  isSuitable: (model: AvailableModelV1) => boolean,
+): readonly AvailableModelV1[] {
+  const firstMetered = ordered.findIndex(
+    (model) =>
+      model.providerId !== "teyrin" &&
+      !isLocalModel(model) &&
+      !isSubscriptionModel(model),
+  );
+  if (firstMetered < 0) return ordered;
+  const late = ordered
+    .slice(firstMetered)
+    .filter((model) => isPlanEverydayModel(model) && isSuitable(model));
+  if (late.length === 0) return ordered;
+  return [
+    ...ordered.slice(0, firstMetered),
+    ...late,
+    ...ordered.slice(firstMetered).filter((model) => !late.includes(model)),
+  ];
+}
+
 /** True for OpenRouter / aggregator `:free` variants (e.g. `z-ai/glm-5.3:free`). */
 export function isFreeAggregatorVariant(
   model: Pick<AvailableModelV1, "model" | "providerId">,
@@ -2001,6 +2036,16 @@ export function orderCandidates(
     economy: mode === "lowest_cost",
     overflowOnly: true,
   });
+  if (mode === "lowest_cost" || kind === "quick") {
+    ordered = planBeforeMetered(
+      ordered,
+      (model) =>
+        (kind !== "vision" || model.supportsImageInput === true) &&
+        !isCandidateCooledDown(model, cooldownKeys) &&
+        !isScorecardDegraded(model, scorecard, options?.engineId) &&
+        candidateQuotaPressure(model, options?.quotaPressure) === 0,
+    );
+  }
 
   if (campaignPin) {
     const chosenCampaign = ordered.find(

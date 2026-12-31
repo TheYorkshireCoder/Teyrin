@@ -26,6 +26,7 @@ import type {
 import type * as TaskRuntimeModule from "@teyrin/task-runtime" with {
   "resolution-mode": "import",
 };
+import type { CollabItemV1 } from "./collab-host.js";
 import { serviceForSourceId } from "./connector-tools.js";
 import { repairConversationClassifications } from "./conversation-classification-repair.js";
 import type { DesktopArtifactViewV1 } from "./document-runtime.js";
@@ -36,7 +37,10 @@ import {
   PrivateVaultLockedError,
   type PrivateVaultService,
 } from "./private-vault.js";
-import { stripInlineDataImagesFromText } from "./rich-answer-cards.js";
+import {
+  phoneReadableAnswerV1,
+  stripInlineDataImagesFromText,
+} from "./rich-answer-cards.js";
 import { classifyUserPrompt } from "./prompt-classification.js";
 import {
   ALLOWED_PASTED_IMAGE_MIME_TYPES,
@@ -2107,6 +2111,101 @@ export async function getConversation(
   };
 }
 
+/**
+ * What an owner could share from one project. Archived chats, and chats kept
+ * apart because they read the owner's Google account, are never offered.
+ * Private and Incognito chats aren't stored here at all.
+ */
+export function listShareableItems(
+  ctx: FounderRuntimeContext,
+  projectId: string,
+): readonly CollabItemV1[] {
+  const { documentRuntime, founderState, workspaceFileRuntime } =
+    resolveProjectContext(ctx, projectId).state;
+  const chats = getConversationSummaries(ctx, false, projectId).filter(
+    (chat) =>
+      chat.projectId === projectId &&
+      !chat.archived &&
+      !chat.googleWorkspaceIsolated,
+  );
+  const madeIn = new Map<string, Set<string>>();
+  for (const { id } of chats) {
+    for (const run of founderState.listChatRuns(id)) {
+      for (const { artifactLocators } of run.attempts) {
+        for (const { artifactId } of artifactLocators) {
+          const from = madeIn.get(artifactId);
+          if (from) from.add(id);
+          else madeIn.set(artifactId, new Set([id]));
+        }
+      }
+    }
+  }
+  return [
+    ...chats.map(({ id, title, updatedAt }) => ({
+      id,
+      kind: "chat" as const,
+      title,
+      updatedAt,
+    })),
+    ...documentRuntime.listArtifacts().flatMap((file) => {
+      const from = madeIn.get(file.artifactId);
+      return from
+        ? [
+            {
+              chatIds: [...from],
+              fileName: `${file.title}.${file.format}`,
+              id: file.artifactId,
+              kind: "file" as const,
+              sizeBytes: file.sizeBytes,
+              title: file.title,
+              updatedAt: file.createdAt,
+            },
+          ]
+        : [];
+    }),
+    ...workspaceFileRuntime.listFiles().map((file) => ({
+      fileName: file.displayName,
+      id: file.fileId,
+      kind: "file" as const,
+      sizeBytes: file.sizeBytes,
+      title: file.displayName,
+      updatedAt: file.createdAt,
+      uploaded: true,
+    })),
+  ];
+}
+
+export function readShareableFile(
+  ctx: FounderRuntimeContext,
+  projectId: string,
+  fileId: string,
+): {
+  readonly bytes: Uint8Array;
+  readonly fileName: string;
+  readonly mimeType: string;
+} {
+  const { documentRuntime, workspaceFileRuntime } = resolveProjectContext(
+    ctx,
+    projectId,
+  ).state;
+  const made = documentRuntime
+    .listArtifacts()
+    .find(({ artifactId }) => artifactId === fileId);
+  if (made) {
+    return documentRuntime.getArtifactDownload({
+      artifactId: made.artifactId,
+      versionId: made.versionId,
+    });
+  }
+  const uploaded = workspaceFileRuntime.readProjectFileBytes(fileId);
+  if (!uploaded) throw new TypeError("That file is unavailable.");
+  return {
+    bytes: uploaded.bytes,
+    fileName: uploaded.displayName,
+    mimeType: uploaded.mediaType,
+  };
+}
+
 export function setConversationArchived(
   ctx: FounderRuntimeContext,
   conversationId: unknown,
@@ -3321,7 +3420,9 @@ function normalizeSyncMessageContentForComparison(
   msg: Pick<CloudSyncConversationMessageV1, "content" | "role">,
 ): string {
   return msg.role === "assistant"
-    ? stripLegacyDataImagesForCloudSync(msg.content)
+    ? // Charts, maps and cards travel as words too, so the drawn and the worded
+      // copy of one answer are the same answer.
+      phoneReadableAnswerV1(stripLegacyDataImagesForCloudSync(msg.content))
     : msg.content;
 }
 

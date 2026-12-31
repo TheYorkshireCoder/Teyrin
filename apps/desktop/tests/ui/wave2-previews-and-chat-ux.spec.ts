@@ -420,14 +420,14 @@ test("W2-#10 & UI Design: plain Chat default, + Tools popover, 16px 720px column
 
   await openFolderPage(page, "real-project");
 
-  // CodeDiffViewer displays baseline header + Direct folder badge + requires confirmation before Reject file
+  // CodeDiffViewer displays baseline header + Direct folder badge + requires confirmation before Discard file
   await expect(page.getByTestId("code-diff-baseline")).toContainText(
     "Changes since the last commit",
   );
   await expect(page.getByTestId("code-diff-direct-badge")).toHaveText(
     "Your own files",
   );
-  await page.getByRole("button", { name: "Reject file" }).click();
+  await page.getByRole("button", { name: "Discard file" }).click();
   await expect(page.getByTestId("confirm-reject-file")).toBeVisible();
   // Before confirming, zero revert calls have fired
   let revertCalls = await page.evaluate(
@@ -437,7 +437,7 @@ test("W2-#10 & UI Design: plain Chat default, + Tools popover, 16px 720px column
   );
   expect(revertCalls).toEqual([]);
   await page
-    .getByRole("button", { name: "Confirm reject src/index.ts" })
+    .getByRole("button", { name: "Discard all changes in src/index.ts" })
     .click();
   revertCalls = await page.evaluate(
     () =>
@@ -487,7 +487,7 @@ test("W2-#10 & UI Design: plain Chat default, + Tools popover, 16px 720px column
   });
   expect(typography.fontSize).toBe("16px");
   expect(typography.maxWidth).toBe("720px");
-  await expect(page.getByText("Needs verification")).toBeVisible();
+  await expect(page.getByText("Not checked yet")).toBeVisible();
 });
 
 test("A made picture shows large with plain buttons, an unconnected inbox offers Connections, plan answers show no $0, and the browser bar goes once Teyrin has stopped using it", async ({

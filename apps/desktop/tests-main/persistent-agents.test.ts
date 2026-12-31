@@ -262,7 +262,10 @@ test("consumer subscription CLIs are blocked for unattended, triggered, and sche
         },
       );
       assert.equal(unattendedRes.activity.status, "blocked");
-      assert.match(unattendedRes.blockedReason ?? "", /subscription CLI/i);
+      assert.match(
+        unattendedRes.blockedReason ?? "",
+        /not used while you are away/u,
+      );
 
       const schedRes = await harness.service.fireTrigger(
         agent.id,

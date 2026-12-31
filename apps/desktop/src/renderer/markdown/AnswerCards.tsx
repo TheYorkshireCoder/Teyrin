@@ -1,0 +1,198 @@
+import { Fragment, memo, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
+
+import {
+  cardPhotoPagesV1,
+  parseAnswerCardsV1,
+  type AnswerCardItemV1,
+} from "../../main/answer-cards";
+import "./answer-cards.css";
+
+// Shared by every card, so scrolling back to one does not load it again.
+const loadedPhotos = new Map<string, Promise<string | null>>();
+
+function loadPhoto(url: string): Promise<string | null> {
+  const known = loadedPhotos.get(url);
+  if (known) return known;
+  const request = (
+    window.teyrin?.cardPhoto?.(url) ?? Promise.resolve(null)
+  ).catch(() => null);
+  if (loadedPhotos.size >= 40) {
+    const oldest = loadedPhotos.keys().next().value;
+    if (oldest) loadedPhotos.delete(oldest);
+  }
+  loadedPhotos.set(url, request);
+  void request.then((photo) => {
+    if (!photo) loadedPhotos.delete(url);
+  });
+  return request;
+}
+
+/** A banner or a tiny picture is the site's artwork, not the product. */
+function looksLikeAPhoto(image: HTMLImageElement): boolean {
+  const { naturalHeight: height, naturalWidth: width } = image;
+  return Math.min(width, height) >= 120 && width / height < 2.6;
+}
+
+function CardPhoto({ url }: { readonly url: string }) {
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let current = true;
+    setPhoto(null);
+    setReady(false);
+    void loadPhoto(url).then((found) => {
+      if (current) setPhoto(found);
+    });
+    return () => {
+      current = false;
+    };
+  }, [url]);
+  if (!photo) return null;
+  return (
+    <div className="answer-card__photo" hidden={!ready}>
+      <img
+        // The title beside it already names what this shows.
+        alt=""
+        decoding="async"
+        onError={() => setPhoto(null)}
+        onLoad={(event) => {
+          if (looksLikeAPhoto(event.currentTarget)) setReady(true);
+          else setPhoto(null);
+        }}
+        src={photo}
+      />
+    </div>
+  );
+}
+
+function shopName(url: string): string {
+  return new URL(url).hostname.replace(/^(?:www|m|shop)\./u, "");
+}
+
+function CardBody({
+  item,
+  onOpenLink,
+  photoUrl,
+  showLink,
+}: {
+  readonly item: AnswerCardItemV1;
+  readonly onOpenLink?: (url: string) => void;
+  readonly photoUrl?: string;
+  readonly showLink: boolean;
+}) {
+  const { badge, chips, points, price, priceNote, subtitle, title, url } = item;
+  return (
+    <>
+      <div className="answer-card__main">
+        {photoUrl && <CardPhoto url={photoUrl} />}
+        <div className="answer-card__facts">
+          {badge && (
+            <span
+              className={`answer-card__badge answer-card__badge--${item.tone ?? "green"}`}
+            >
+              {badge}
+            </span>
+          )}
+          <h4 className="answer-card__title">{title}</h4>
+          {subtitle && <p className="answer-card__subtitle">{subtitle}</p>}
+          {price && <p className="answer-card__price">{price}</p>}
+          {priceNote && <p className="answer-card__price-note">{priceNote}</p>}
+          {chips && (
+            <ul className="answer-card__chips">
+              {chips.map((chip) => (
+                <li key={chip}>{chip}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+      {points && (
+        <ul className="answer-card__points">
+          {points.map((point) => (
+            <li key={point}>{point}</li>
+          ))}
+        </ul>
+      )}
+      {showLink && url && onOpenLink && (
+        <button
+          className="secondary-button answer-card__open"
+          onClick={() => onOpenLink(url)}
+          title={url}
+          type="button"
+        >
+          View at {shopName(url)}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** The things an answer recommends, or the parts of a set-up, as cards. */
+export const AnswerCards = memo(function AnswerCards({
+  closed,
+  code,
+  fallback,
+  onOpenLink,
+}: {
+  readonly closed: boolean;
+  readonly code: string;
+  readonly fallback: ReactNode;
+  readonly onOpenLink?: (url: string) => void;
+}) {
+  const cards = useMemo(
+    () => (closed ? parseAnswerCardsV1(code) : undefined),
+    [closed, code],
+  );
+  if (!closed) {
+    return (
+      <div className="rich-card-loading" role="status">
+        Putting the cards together…
+      </div>
+    );
+  }
+  if (!cards) return <>{fallback}</>;
+  // Links and photos appear once Teyrin has checked where they go.
+  const checked = cards.schemaVersion === 1;
+  const photoPages = new Set(checked ? cardPhotoPagesV1(cards) : []);
+  const body = (item: AnswerCardItemV1) => (
+    <CardBody
+      item={item}
+      showLink={checked}
+      {...(onOpenLink ? { onOpenLink } : {})}
+      {...(item.url && photoPages.has(item.url) ? { photoUrl: item.url } : {})}
+    />
+  );
+  return (
+    <section
+      aria-label={cards.title ?? (cards.link ? "Set-up" : "Picks")}
+      className="answer-cards"
+    >
+      {cards.title && <h3 className="answer-cards__title">{cards.title}</h3>}
+      {cards.link ? (
+        <div className="answer-card answer-card--setup">
+          {cards.items.map((item, index) => (
+            <Fragment key={`${index}-${item.title}`}>
+              {index > 0 && (
+                <div className="answer-card__link">
+                  <span aria-hidden="true" className="answer-card__link-mark">
+                    ⇅
+                  </span>
+                  <strong>{cards.link}</strong>
+                  {cards.linkNote && <span>{cards.linkNote}</span>}
+                </div>
+              )}
+              <div className="answer-card__part">{body(item)}</div>
+            </Fragment>
+          ))}
+        </div>
+      ) : (
+        cards.items.map((item, index) => (
+          <article className="answer-card" key={`${index}-${item.title}`}>
+            {body(item)}
+          </article>
+        ))
+      )}
+    </section>
+  );
+});

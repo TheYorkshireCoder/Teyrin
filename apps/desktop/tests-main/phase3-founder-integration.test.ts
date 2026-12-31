@@ -202,10 +202,15 @@ test("FounderDesktopRuntime registers agents.run, restricts child subagents to r
     name: "notes.write",
   };
 
+  // The app always has the account's own store, which knows every chat.
+  const account = new Map<string, unknown>();
   const runtime = await FounderDesktopRuntime.create(
     dir,
     session,
-    undefined,
+    {
+      load: <T>(resource: string) => account.get(resource) as T | undefined,
+      save: (resource, payload) => void account.set(resource, payload),
+    },
     1,
     "project_alpha",
     {
@@ -312,6 +317,11 @@ test("FounderDesktopRuntime registers agents.run, restricts child subagents to r
     );
     assert.equal(readToolCalls, 1, "subagent must invoke read-only tool");
     assert.match(finalText, /Launch is Friday/u);
+    assert.deepEqual(
+      runtime.getConversationSummaries().map((entry) => entry.id),
+      ["conv_p3_subagent_steer"],
+      "a helper's working must not become one of the owner's chats",
+    );
 
     // Parent calls advertise agents.run and both parent tools (encoded on wire).
     const parentCalls = calls.filter((entry) =>

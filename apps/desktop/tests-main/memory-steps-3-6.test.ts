@@ -660,6 +660,57 @@ test("M3: completeInBackground allows signed-in claude-cli (haiku) & codex-cli (
         }),
         undefined,
       );
+
+      // A specialist the owner asks uses their plan, whatever memory is set to,
+      // but never for Google, confidential or local-only work.
+      const asked = {
+        classification: "internal",
+        maxCompletionTokens: 200,
+        ownPlan: true,
+        purpose: "checkpoint",
+        system: "You are a chief of staff.",
+        user: "What comes first today?",
+      } as const;
+      assert.ok(await runtime.completeInBackground(asked));
+      assert.equal(cliCalls.at(-1)?.model, "sonnet");
+      const before = cliCalls.length;
+      for (const kept of [
+        { googleWorkspaceIsolated: true },
+        { classification: "confidential" },
+        { localOnly: true },
+        { ownPlan: false },
+      ] as const) {
+        assert.equal(
+          await runtime.completeInBackground({ ...asked, ...kept }),
+          undefined,
+        );
+      }
+
+      // Asked by the owner it answers; set off by itself it waits for a yes.
+      const agent = runtime.persistentAgents.create({
+        name: "Chief of Staff",
+        roleTemplate: "chief_of_staff",
+      });
+      const attended = await runtime.persistentAgents.run(
+        agent.id,
+        "What comes first today?",
+      );
+      assert.equal(attended.activity.status, "completed");
+      assert.equal(cliCalls.length, before + 1);
+      const alone = await runtime.persistentAgents.run(
+        agent.id,
+        "What comes first today?",
+        { unattended: true },
+      );
+      assert.match(alone.blockedReason ?? "", /not used while you are away/u);
+      assert.equal(cliCalls.length, before + 1);
+      runtime.setSubscriptionCliGuardrail(false);
+      const allowed = await runtime.persistentAgents.run(
+        agent.id,
+        "What comes first today?",
+        { unattended: true },
+      );
+      assert.equal(allowed.activity.status, "completed");
     } finally {
       runtime.close();
     }

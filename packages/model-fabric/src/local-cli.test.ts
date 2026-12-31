@@ -33,7 +33,7 @@ import {
   type LocalCliSpawnImplementation,
   requestPermitsNativeWebSearch,
 } from "./index.js";
-import { describeToolSchema } from "./local-cli.js";
+import { describeToolSchema, searchedPagesV1 } from "./local-cli.js";
 
 class MockChildProcess extends EventEmitter implements LocalCliChildProcess {
   readonly stdin = new PassThrough();
@@ -3604,4 +3604,61 @@ test("codex-cli gets Teyrin's short brief instead of its own, and falls back to 
     runs.slice(2).map(({ brief }) => brief !== undefined),
     [true, false, false],
   );
+});
+
+test("pages come from the search's results, never from the model's own words", () => {
+  const codex = JSON.stringify({
+    item: {
+      results: [
+        {
+          thumbnail_url: "https://pictures.example/a",
+          type: "text_result",
+          url: "https://shop.example/a?x=1",
+        },
+        { type: "text_result", url: "http://plain.example/a" },
+      ],
+      type: "web_search",
+    },
+    type: "item.completed",
+  });
+  assert.deepEqual(searchedPagesV1(codex), [
+    {
+      photoUrl: "https://pictures.example/a",
+      url: "https://shop.example/a?x=1",
+    },
+  ]);
+  const claude = JSON.stringify({
+    message: { content: [{ content: "Links", type: "tool_result" }] },
+    tool_use_result: {
+      query: "kettles",
+      results: [
+        { content: [{ title: "A", url: "https://shop.example/a" }] },
+        "Some words with https://made-up.example/",
+      ],
+    },
+    type: "user",
+  });
+  assert.deepEqual(searchedPagesV1(claude), [
+    { url: "https://shop.example/a" },
+  ]);
+  for (const line of [
+    JSON.stringify({
+      item: {
+        text: 'web_search {"url":"https://made-up.example/"}',
+        type: "agent_message",
+      },
+      type: "item.completed",
+    }),
+    JSON.stringify({
+      message: {
+        content: [
+          { text: "tool_result https://made-up.example/", type: "text" },
+        ],
+      },
+      type: "assistant",
+    }),
+    "web_search https://broken",
+  ]) {
+    assert.deepEqual(searchedPagesV1(line), []);
+  }
 });

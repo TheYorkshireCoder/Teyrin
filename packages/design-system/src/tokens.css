@@ -557,3 +557,11 @@
   --teyrin-shadow-overlay:
     0 18px 44px rgb(0 0 0 / 56%), 0 4px 12px rgb(0 0 0 / 32%);
 }
+
+/* One switch for every transition that uses these, wherever it is written. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --teyrin-motion-short: 0ms;
+    --teyrin-motion-normal: 0ms;
+  }
+}

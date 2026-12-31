@@ -1143,7 +1143,7 @@ export function createCodingStopHook(
     return {
       action: "continue",
       reason: evaluation.hasUnresolvedFailure
-        ? `Code edits were made, but post-edit verification still has unresolved failures${failureDetail}. Fix the issue and re-run the failing check(s) at the required scope until they pass.`
+        ? `Code edits were made, but post-edit verification still has unresolved failures${failureDetail}. If your change caused it, or fixing it is part of the request, fix it and re-run the failing check(s) at the required scope until they pass. If it was already failing before your change and nobody asked for it to be fixed, leave that code alone and say plainly that it was failing before.`
         : evaluation.missingSummary
           ? `Code edits were made, but required checks (${evaluation.missingSummary}) have not passed after the latest edit (workspace revision ${evaluation.workspaceRevision}). Run the missing checks before finishing.${needsFullE2eGuidance}${needsAmbiguousGuidance}`
           : "Code edits were made, but no post-edit verification check passed after the latest edit. Non-verification shell commands like git status, `--list`/`--help` probes, and zero-test runs do not count; run code.test, code.diagnostics, or a verification code.run command before finishing.",

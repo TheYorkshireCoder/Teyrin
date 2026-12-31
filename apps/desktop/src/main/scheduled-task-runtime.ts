@@ -23,6 +23,7 @@ import type {
   FounderChatEvidenceSource,
   FounderDesktopRuntime,
 } from "./founder-runtime.js";
+import { isNothingNew } from "./founder-runtime-integrations.js";
 import { writePrivateFile } from "./private-files.js";
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
@@ -178,11 +179,15 @@ function formatScheduledTimingForConfirmation(
     tzShort === request.timeZone
       ? request.timeZone
       : `${tzShort} (${request.timeZone})`;
+  if (request.cadence.kind === "hourly") {
+    const { everyHours } = request.cadence;
+    return everyHours === 1 ? "Every hour" : `Every ${everyHours} hours`;
+  }
   if (request.cadence.kind === "daily") {
     return `Daily at ${request.cadence.localTime} ${tzSuffix}`;
   }
   const days = request.cadence.daysOfWeek
-    .map((day) => DAY_NAMES[day] ?? String(day))
+    .map((day) => DAY_NAMES[day % 7] ?? String(day))
     .join(", ");
   return `Weekly (${days}) at ${request.cadence.localTime} ${tzSuffix}`;
 }
@@ -333,6 +338,15 @@ export class DesktopScheduledTaskRuntime {
     });
     const repository = new ScheduledTasksRepositoryV1(store, session.scope);
     const executor = founderRuntime.createScheduledTaskExecutor({
+      lastReport: (scheduleId) =>
+        repository
+          .runLogs(scheduleId, 200)
+          .find(
+            ({ outputSummary, status }) =>
+              status === "completed" &&
+              outputSummary &&
+              !isNothingNew(outputSummary),
+          )?.outputSummary,
       searchSources,
       ...(services ? { services } : {}),
     });
@@ -349,6 +363,8 @@ export class DesktopScheduledTaskRuntime {
           scheduleName,
           status,
         } = notification;
+        // A check that found no change stays in the history and says no more.
+        if (status === "completed" && isNothingNew(outputSummary)) return;
         onRunCompleted?.({
           scheduleId,
           scheduleName,

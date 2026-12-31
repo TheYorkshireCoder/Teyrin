@@ -60,8 +60,11 @@ export interface ProjectPageProps {
   readonly onOpenFolder: (workspaceId: string) => void;
   readonly onNewInside: () => void;
   readonly onRename: (name: string) => Promise<boolean>;
+  readonly onShare: () => void;
   readonly parent?: ProjectSummary | undefined;
   readonly project: ProjectSummary;
+  /** Whether other people can open it, in a word or two. */
+  readonly sharing?: string | undefined;
   readonly showAllChats?: number;
 }
 
@@ -276,6 +279,16 @@ export function ProjectPage(props: ProjectPageProps) {
               ]}
               label={`More actions for ${project.name}`}
             />
+            {props.sharing && (
+              <button
+                className="secondary-button"
+                onClick={props.onShare}
+                type="button"
+              >
+                <Icon name="share" />
+                <span>{props.sharing}</span>
+              </button>
+            )}
             <button
               className="primary-button"
               onClick={props.onNewChat}

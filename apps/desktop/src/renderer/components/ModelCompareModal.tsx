@@ -235,6 +235,8 @@ async function runViaDesktopChatBridge(
       .start(
         {
           intent: "chat",
+          // Two runs of one question are a test, not chats to keep.
+          privacyMode: "incognito",
           prompt: input.prompt,
           routeId: (input.routeId || "auto") as ChatRouteIdParam,
           ...(input.modelId ? { modelId: input.modelId } : {}),
@@ -655,7 +657,7 @@ export function ModelCompareModal({
               {title}
             </span>
             <strong className="compare-pane__model">
-              {pane.modelLabel ?? labelFor(selectedValue)}
+              {labelFor(selectedValue)}
             </strong>
           </div>
           <div className="compare-pane__badges">
@@ -663,7 +665,7 @@ export function ModelCompareModal({
               <span className="pill pill--accent">Streaming…</span>
             )}
             {latencyLabel && <span className="pill">{latencyLabel}</span>}
-            {pane.costUsd !== undefined && (
+            {pane.costUsd !== undefined && pane.costUsd > 0 && (
               <span className="pill">{formatUsd(pane.costUsd)}</span>
             )}
             {winsCount > 0 && (

@@ -432,10 +432,18 @@
   font-size: var(--teyrin-text-sm);
 }
 
+.skills-runner__fields .skills-field:has(textarea) {
+  grid-column: 1 / -1;
+}
+
 .skills-field textarea {
   font-family: var(--teyrin-font-mono);
   line-height: var(--teyrin-leading-code);
   resize: vertical;
+}
+
+.skills-runner__fields .skills-field textarea {
+  font-family: inherit;
 }
 
 .skills-field input:focus,

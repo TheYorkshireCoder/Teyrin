@@ -134,6 +134,16 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["everyHours", "kind", "minute"],
+          "properties": {
+            "everyHours": { "enum": [1, 2, 3, 4, 6, 8, 12] },
+            "kind": { "const": "hourly" },
+            "minute": { "type": "integer", "minimum": 0, "maximum": 59 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["daysOfWeek", "kind", "localTime"],
           "properties": {
             "daysOfWeek": {

@@ -28,7 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +45,7 @@ import androidx.compose.ui.unit.dp
 import com.teyrin.companion.data.CodeWorkspaceSummaryDto
 import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ConnectionState
-import com.teyrin.companion.data.ModelOptionDto
+import com.teyrin.companion.data.chatProjectId
 
 @Composable
 internal fun ConversationTopBar(
@@ -129,6 +128,8 @@ internal fun ChatOptionsSheet(
     onPickDocument: () -> Unit,
     onRefreshModels: () -> Unit,
     onSelectModel: (String) -> Unit,
+    onToggleFavouriteModel: (String) -> Unit,
+    onToggleModelProvider: (String) -> Unit,
     onSelectChatMode: (String) -> Unit,
     onSelectProject: (String) -> Unit,
     onSelectCodeWorkspace: (String?) -> Unit,
@@ -148,6 +149,7 @@ internal fun ChatOptionsSheet(
             OptionsPage.FOLDER -> "Folder"
         },
         onDismiss = onDismiss,
+        onBack = if (page == OptionsPage.ROOT) null else ({ page = OptionsPage.ROOT }),
     ) {
         when (page) {
             OptionsPage.ROOT -> {
@@ -236,6 +238,10 @@ internal fun ChatOptionsSheet(
             OptionsPage.MODEL -> ModelChoices(
                 models = state.models,
                 selectedValue = state.selectedModelValue,
+                favourites = state.preferences.favouriteModels,
+                openProviders = state.preferences.openModelProviders,
+                onToggleFavourite = onToggleFavouriteModel,
+                onToggleProvider = onToggleModelProvider,
                 onSelect = {
                     onSelectModel(it)
                     onDismiss()
@@ -259,7 +265,7 @@ internal fun ChatOptionsSheet(
             OptionsPage.PROJECT -> GroupPanel {
                 GroupRow(
                     title = "No project",
-                    selected = state.activeProjectId == "workspace_root",
+                    selected = state.chatProjectId == "workspace_root",
                     onClick = {
                         onSelectProject("workspace_root")
                         onDismiss()
@@ -269,7 +275,7 @@ internal fun ChatOptionsSheet(
                     GroupRow(
                         title = item.project.name,
                         subtitle = item.parentName?.takeIf { item.isChild && it.isNotBlank() }?.let { "In $it" },
-                        selected = state.activeProjectId == item.project.id,
+                        selected = state.chatProjectId == item.project.id,
                         modifier = Modifier.padding(start = if (item.isChild) 18.dp else 0.dp),
                         onClick = {
                             onSelectProject(item.project.id)
@@ -281,7 +287,7 @@ internal fun ChatOptionsSheet(
 
             OptionsPage.FOLDER -> {
                 val (usable, elsewhere) = state.codeWorkspaces.partition {
-                    it.projectId == null || it.projectId == state.activeProjectId
+                    it.projectId == null || it.projectId == state.chatProjectId
                 }
                 GroupPanel {
                     GroupRow(
@@ -313,39 +319,11 @@ internal fun ChatOptionsSheet(
                 }
             }
         }
-        if (page != OptionsPage.ROOT) {
-            TextButton(onClick = { page = OptionsPage.ROOT }) { Text("All options") }
-        }
     }
 }
 
 @Composable
-private fun ModelChoices(
-    models: List<ModelOptionDto>,
-    selectedValue: String,
-    onSelect: (String) -> Unit,
-) {
-    val grouped = remember(models) { models.groupBy { it.provider } }
-    if (grouped.isEmpty()) SheetNote("Models appear here once your computer is connected.")
-    for ((provider, options) in grouped) {
-        // "Auto" is its own provider; a heading that repeats the only row says nothing.
-        if (options.size > 1 || options.first().label != provider) {
-            SectionLabel(provider, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp))
-        }
-        GroupPanel {
-            for (option in options) {
-                GroupRow(
-                    title = option.label,
-                    selected = option.value == selectedValue,
-                    onClick = { onSelect(option.value) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SheetNote(text: String) {
+internal fun SheetNote(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.bodySmall,

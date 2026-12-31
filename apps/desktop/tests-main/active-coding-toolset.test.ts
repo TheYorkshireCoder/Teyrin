@@ -810,7 +810,6 @@ test("active coding sessions exclude non-coding bloat (including browser.* on Pl
     "memory_search",
     "memory_save",
     "decision_record",
-    "agent.spawn_parallel",
     "mcp.remote.query",
     "agents.run",
   ].map((name) => ({ name }));
@@ -843,7 +842,6 @@ test("active coding sessions exclude non-coding bloat (including browser.* on Pl
     "memory_search",
     "memory_save",
     "decision_record",
-    "agent.spawn_parallel",
     "mcp.remote.query",
   ]) {
     assert.equal(

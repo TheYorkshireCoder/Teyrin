@@ -3,7 +3,10 @@ import { DurableObject } from "cloudflare:workers";
 
 import { MAX_REPORT_BYTES, readReport, reportEmail } from "./report.js";
 import {
+  CLOSE_COMPUTER_OFFLINE,
+  CLOSE_DAILY_LIMIT,
   CLOSE_NORMAL,
+  CLOSE_TOO_MANY,
   LinkRoom,
   type RoomSocket,
   type RoomSocketState,
@@ -17,9 +20,19 @@ interface Env {
   readonly REPORT_TO?: string;
   readonly REPORTS: RateLimit;
   readonly ROOMS: DurableObjectNamespace<PhoneLinkRoom>;
+  /** Only for trying it on this computer. */
+  readonly SHARE_ORIGIN?: string;
 }
 
-const ROUTE = /^\/v1\/(computer|phone)\/([^/]+)$/u;
+const ROUTE = /^\/v1\/(computer|guest|phone)\/([^/]+)$/u;
+/** The one website whose pages may connect, and only as a guest. */
+const SHARE_ORIGIN = "https://teyrin.app";
+
+const GUEST_REFUSALS: Readonly<Record<string, number>> = {
+  computer_offline: CLOSE_COMPUTER_OFFLINE,
+  daily_limit: CLOSE_DAILY_LIMIT,
+  too_many_connections: CLOSE_TOO_MANY,
+};
 
 function answer(status: number, error: string): Response {
   return Response.json(
@@ -67,8 +80,12 @@ export default {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return answer(426, "websocket_required");
     }
-    // Only the Teyrin apps connect here, and neither is a web page.
-    if (request.headers.has("Origin")) return answer(403, "no_web_pages");
+    // The Teyrin apps aren't web pages, and a guest is always on ours.
+    const allowed =
+      role === "guest" ? (env.SHARE_ORIGIN ?? SHARE_ORIGIN) : null;
+    if (request.headers.get("Origin") !== allowed) {
+      return answer(403, "no_web_pages");
+    }
     const { success } = await env.CONNECTS.limit({
       key: request.headers.get("CF-Connecting-IP") ?? "unknown",
     });
@@ -104,7 +121,15 @@ export class PhoneLinkRoom extends DurableObject<Env> {
       this.#room.admitComputer(roomSocket(pair[1]), url.host, linkId);
     } else {
       const admission = this.#room.checkPhone();
-      if (!admission.ok) return answer(admission.status, admission.error);
+      if (!admission.ok) {
+        const code = GUEST_REFUSALS[admission.error];
+        if (role !== "guest" || !code) {
+          return answer(admission.status, admission.error);
+        }
+        pair[1].accept();
+        pair[1].close(code, admission.error);
+        return new Response(null, { status: 101, webSocket: pair[0] });
+      }
       this.ctx.acceptWebSocket(pair[1]);
       this.#room.admitPhone(roomSocket(pair[1]), admission.stream);
     }

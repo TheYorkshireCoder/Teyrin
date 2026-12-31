@@ -381,6 +381,13 @@ test("P0 intent & preview parity: PDF export bug routes to build across both hel
     requirements: {},
   });
   assert.equal(emailKind, "quick");
+  const translationKind = classifyTurnTaskKind({
+    codingSessionActive: false,
+    hasActiveCodeWorkspace: false,
+    prompt: "Translate into polite Polish: please let them in",
+    requirements: {},
+  });
+  assert.equal(translationKind, "general");
   const draftEmailKind = classifyTurnTaskKind({
     codingSessionActive: false,
     hasActiveCodeWorkspace: false,

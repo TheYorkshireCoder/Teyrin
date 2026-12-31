@@ -1782,6 +1782,8 @@ class CompanionRepositoryTest {
         val cache = InMemoryCacheStore()
         val api = FakeApi().apply {
             bootstrapActiveProjectId = "proj_1"
+            // The computer lists the chat these messages start under the project they were sent to.
+            bootstrapConversations = bootstrapConversations.map { it.copy(projectId = "proj_1") }
             bootstrapProjects = listOf(
                 ProjectSummaryDto("proj_1", "Teyrin", null, "2026-12-06T08:00:00Z", 2),
                 ProjectSummaryDto("proj_2", "Other", null, "2026-12-06T08:00:00Z", 1),
@@ -1861,6 +1863,83 @@ class CompanionRepositoryTest {
         childScope.advanceUntilIdle()
         assertEquals("proj_1", api.startRequests.last().projectId)
         assertNull(api.startRequests.last().codeWorkspaceId)
+    }
+
+    @Test
+    fun `a reply stays in the chat's own project and folder whatever is selected`() = runTest {
+        val childScope = TestScope(StandardTestDispatcher(testScheduler))
+        val cache = InMemoryCacheStore()
+        val api = FakeApi().apply {
+            bootstrapActiveProjectId = "proj_1"
+            bootstrapProjects = listOf(
+                ProjectSummaryDto("proj_1", "Shop", null, "2026-12-06T08:00:00Z", 1),
+                ProjectSummaryDto("proj_2", "Garden", null, "2026-12-06T08:00:00Z", 1),
+            )
+            bootstrapCodeWorkspaces = listOf(
+                CodeWorkspaceSummaryDto("ws_1", "Shop", "proj_1"),
+                CodeWorkspaceSummaryDto("ws_1b", "Shop web", "proj_1"),
+                CodeWorkspaceSummaryDto("ws_2", "Garden", "proj_2"),
+            )
+            bootstrapActiveCodeWorkspaceId = "ws_1"
+            bootstrapConversations = listOf(
+                ConversationSummaryDto("conv_2", "Planting", "2026-12-06T08:00:00Z", projectId = "proj_2", codeWorkspaceId = "ws_2"),
+                ConversationSummaryDto("conv_1b", "Checkout page", "2026-12-06T08:00:00Z", projectId = "proj_1", codeWorkspaceId = "ws_1b"),
+                ConversationSummaryDto("conv_loose", "Dinner ideas", "2026-12-06T08:00:00Z"),
+            )
+        }
+        val socket = FakeSocket()
+        val repo = CompanionRepository(
+            scope = childScope,
+            credentialStore = InMemoryCredStore(),
+            cacheStore = cache,
+            api = api,
+            socket = socket,
+            cacheDir = File("build/tmp-test-chat-project"),
+        )
+        repo.pairManual("https://teyrin-host.example.ts.net", "pair_" + "p".repeat(18), "Pixel 11 Pro XL")
+        childScope.advanceUntilIdle()
+
+        // Another project's chat: the label, the send and the queue all name that chat's project.
+        repo.openConversation("conv_2")
+        childScope.advanceUntilIdle()
+        assertEquals("proj_1", repo.uiState.value.activeProjectId)
+        assertEquals("proj_2", repo.uiState.value.chatProjectId)
+        assertEquals("ws_2", repo.uiState.value.chatCodeWorkspaceId)
+        repo.sendMessage("Carry on")
+        childScope.advanceUntilIdle()
+        assertEquals("conv_2", api.startRequests.last().conversationId)
+        assertEquals("proj_2", api.startRequests.last().projectId)
+        assertEquals("ws_2", api.startRequests.last().codeWorkspaceId)
+
+        // A chat with no project is not pulled into the selected one.
+        repo.openConversation("conv_loose")
+        childScope.advanceUntilIdle()
+        assertEquals("workspace_root", repo.uiState.value.chatProjectId)
+        assertNull(repo.uiState.value.chatCodeWorkspaceId)
+        socket.emitState(ConnectionState.OFFLINE)
+        repo.sendMessage("And pudding")
+        childScope.advanceUntilIdle()
+        assertEquals("workspace_root", cache.listOutbox().single().projectId)
+        assertNull(cache.listOutbox().single().codeWorkspaceId)
+        socket.emitState(ConnectionState.CONNECTED)
+        childScope.advanceUntilIdle()
+        assertEquals("workspace_root", api.startRequests.last().projectId)
+
+        // Same project, different folder: the chat's own, until it is changed in that chat.
+        repo.openConversation("conv_1b")
+        childScope.advanceUntilIdle()
+        assertEquals("ws_1b", repo.uiState.value.chatCodeWorkspaceId)
+        repo.selectCodeWorkspace("ws_1")
+        childScope.advanceUntilIdle()
+        assertEquals("ws_1", repo.uiState.value.chatCodeWorkspaceId)
+        repo.openConversation("conv_1b")
+        childScope.advanceUntilIdle()
+        assertEquals("ws_1b", repo.uiState.value.chatCodeWorkspaceId)
+
+        // A new chat follows the selection.
+        repo.openConversation(null)
+        assertEquals("proj_1", repo.uiState.value.chatProjectId)
+        assertEquals("ws_1", repo.uiState.value.chatCodeWorkspaceId)
     }
 
     @Test

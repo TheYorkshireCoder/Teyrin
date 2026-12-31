@@ -95,7 +95,7 @@ corepack pnpm run eval:core                          # Core offline evaluation s
 apps/desktop/     Electron + React + TypeScript desktop workspace
 apps/android/     Native Kotlin + Jetpack Compose Android companion
 apps/ios/         Native SwiftUI iPhone companion
-apps/collab-web/  Collaborative web client
+apps/collab-web/  Page that opens a shared project
 packages/         Shared contracts, chat/task/model/release runtimes, cloud-sync, memory, office-writer & evals
 services/         Collab relay, isolated document worker, and encrypted phone-link relay
 site/             Static website source (https://teyrin.app)

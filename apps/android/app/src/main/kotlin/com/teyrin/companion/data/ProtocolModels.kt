@@ -117,6 +117,9 @@ data class CompanionPreferences(
     val backgroundAlertsEnabled: Boolean = true,
     val locationSharingEnabled: Boolean = false,
     val selectedModelValue: String = "auto",
+    val favouriteModels: List<String> = emptyList(),
+    /** Services whose models are showing in the model list. */
+    val openModelProviders: List<String> = emptyList(),
     val selectedChatMode: String = "auto",
     val enhancedCloudVoiceEnabled: Boolean = false,
     val quietHoursEnabled: Boolean = false,
@@ -351,6 +354,8 @@ data class ChatMessageDto(
     val outcome: String? = null,
     val memoriesUsed: List<MemoryUsedDto> = emptyList(),
     val memoryNotice: MemorySavedNoticeDto? = null,
+    /** The same answer with its charts, cards and places, as the computer drew it. */
+    val richContent: String? = null,
 )
 
 @Serializable
@@ -1043,6 +1048,8 @@ data class CompanionUiState(
     val activeProjectId: String = "workspace_root",
     val codeWorkspaces: List<CodeWorkspaceSummaryDto> = emptyList(),
     val activeCodeWorkspaceId: String? = null,
+    /** The open chat whose folder the person changed here, so the choice beats the chat's own. */
+    val folderChosenForConversationId: String? = null,
     val pendingApprovals: List<ApprovalItemDto> = emptyList(),
     val submittingApprovalIds: Set<String> = emptySet(),
     val briefings: List<BriefingSummaryDto> = emptyList(),
@@ -1159,6 +1166,31 @@ data class CompanionUiState(
     val shouldPromptComputerCloudImport: Boolean
         get() = canLinkToComputerPlan && dismissedComputerCloudBannerKey != computerCloudBannerKey
 }
+
+/** An open chat stays in the project it was started in; only a new one follows the selection. */
+fun CompanionUiState.projectIdForChat(conversationId: String?): String {
+    val chat = conversationId?.let { id -> conversations.find { it.id == id } } ?: return activeProjectId
+    return chat.projectId?.takeIf { it.isNotBlank() } ?: "workspace_root"
+}
+
+/** The project the next message goes to, and so the one the screen must name. */
+val CompanionUiState.chatProjectId: String
+    get() = projectIdForChat(activeConversationId)
+
+/** The coding folder the next message uses: the chat's own unless it was changed in this chat. */
+val CompanionUiState.chatCodeWorkspaceId: String?
+    get() {
+        val chat = activeConversationId?.let { id -> conversations.find { it.id == id } }
+        val own = chat?.codeWorkspaceId?.takeUnless { folderChosenForConversationId == chat.id }
+        val wanted = own ?: activeCodeWorkspaceId ?: return null
+        if (codeWorkspaces.isEmpty()) {
+            // Without a list, a selection made for another project cannot be trusted here.
+            return wanted.takeIf { own != null || chatProjectId == activeProjectId }
+        }
+        return codeWorkspaces.find { it.id == wanted }
+            ?.takeIf { it.projectId == null || it.projectId == chatProjectId }
+            ?.id
+    }
 
 data class ConversationSearchMatch(
     val conversation: ConversationSummaryDto,

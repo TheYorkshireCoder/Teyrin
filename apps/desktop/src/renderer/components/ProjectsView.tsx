@@ -9,6 +9,7 @@ import { MoveProjectDialog } from "./projects/MoveProjectDialog";
 import { NewProjectDialog } from "./projects/NewProjectDialog";
 import { ProjectCard } from "./projects/ProjectCard";
 import {
+  count,
   loadPinnedProjectIds,
   savePinnedProjectIds,
   whereIs,
@@ -20,7 +21,6 @@ import { ShareProjectModal } from "./ShareProjectModal";
 const SEARCH_FROM = 7;
 
 export interface ProjectsViewProps {
-  readonly activeWorkspaceRoot?: string | undefined;
   readonly artifacts?: readonly DesktopArtifactView[];
   readonly conversations: readonly ConversationSummary[];
   readonly customTitles?: Readonly<Record<string, string>>;
@@ -121,8 +121,29 @@ function LooseFolders({
   );
 }
 
+/** Which projects are shared, kept up to date while this is on screen. */
+function useShares(): readonly CollabShareGlobalView[] {
+  const [shares, setShares] = useState<readonly CollabShareGlobalView[]>([]);
+  useEffect(() => {
+    const bridge = window.teyrin?.collab;
+    if (!bridge) return undefined;
+    let isCurrent = true;
+    const load = () =>
+      void bridge.listShares().then(
+        (next) => isCurrent && setShares(next),
+        () => undefined,
+      );
+    load();
+    const stop = bridge.onChanged(load);
+    return () => {
+      isCurrent = false;
+      stop();
+    };
+  }, []);
+  return shares;
+}
+
 export function ProjectsView({
-  activeWorkspaceRoot,
   artifacts = [],
   conversations,
   customTitles = {},
@@ -153,6 +174,7 @@ export function ProjectsView({
   const [pinnedIds, setPinnedIds] =
     useState<readonly string[]>(loadPinnedProjectIds);
   const [shareTarget, setShareTarget] = useState<ProjectSummary | null>(null);
+  const shares = useShares();
   const projects = projectCatalogue?.projects ?? [];
   const openProject = projects.find(
     ({ id, status: state }) => id === openProjectId && state === "active",
@@ -208,6 +230,14 @@ export function ProjectsView({
       if (!/cancelled/iu.test(message)) setStatus(message);
       return false;
     }
+  }
+
+  /** Said beside a project's name, so it's never forgotten. */
+  function sharingOf(projectId: string): string | undefined {
+    const share = shares.find((item) => item.projectId === projectId);
+    if (!share?.invites.some(({ active }) => active)) return undefined;
+    if (share.unreadMessages > 0) return count(share.unreadMessages, "message");
+    return share.paused ? "Sharing paused" : "Shared";
   }
 
   function togglePin(projectId: string) {
@@ -347,6 +377,7 @@ export function ProjectsView({
         }
         pinned={pinnedIds.includes(project.id)}
         project={project}
+        sharing={sharingOf(project.id)}
       />
     );
   }
@@ -376,13 +407,14 @@ export function ProjectsView({
           project={moving}
         />
       )}
-      <ShareProjectModal
-        {...(activeWorkspaceRoot ? { activeWorkspaceRoot } : {})}
-        onClose={() => setShareTarget(null)}
-        open={shareTarget !== null}
-        projectId={shareTarget?.id ?? "workspace_root"}
-        projectName={shareTarget?.name ?? ""}
-      />
+      {shareTarget && (
+        <ShareProjectModal
+          key={shareTarget.id}
+          onClose={() => setShareTarget(null)}
+          projectId={shareTarget.id}
+          projectName={shareTarget.name}
+        />
+      )}
     </>
   );
 
@@ -411,7 +443,9 @@ export function ProjectsView({
           onNewInside={() => setCreating(openProject.id)}
           onRename={(name) => rename(openProject.id, name)}
           parent={projects.find(({ id }) => id === openProject.parentProjectId)}
+          onShare={() => setShareTarget(openProject)}
           project={openProject}
+          sharing={sharingOf(openProject.id)}
           showAllChats={showAllChats}
         >
           {insideOf(openProject.id)

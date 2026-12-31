@@ -1,3 +1,4 @@
+import { PRODUCT_PICKS_GUIDANCE_V1 } from "./answer-cards.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -1837,7 +1838,10 @@ export const VISUAL_ANSWER_GUIDANCE_V1 = [
   '{"type":"line","title":"Average price","unit":"£","labels":["2024","2025"],"series":[{"name":"UK","values":[281000,289000]}],"note":"Source and dates"}.',
   'Use "line" for change over time and "bar" to compare; 2–60 labels, up to 6 series sharing one unit, plain numbers, null for a gap. Chart only figures the person gave or a source you read, never guesses. If sources differ, chart the most official one and say so in the note; fewer points or gaps are better than no chart when one was asked for.',
   "For how something works, a process or a relationship, draw a small ```mermaid diagram in the reply. Draw in the reply itself and make a file only when the person asks for a file.",
-  "Teyrin adds photos and maps of places by itself: never write image links, ```teyrin-gallery or ```teyrin-map, and never say you cannot show them.",
+  "When the answer recommends particular things to buy, book or choose, show the 1–4 you would pick in one ```teyrin-cards block holding only JSON such as",
+  '{"title":"Best picks","items":[{"title":"Product name","badge":"My pick · In stock","tone":"green","subtitle":"Shop · key spec","price":"£520","priceNote":"3 × £173.34 interest-free","points":["12-month warranty"],"url":"https://shop.example/product-page"}]}.',
+  'Every price, stock and warranty detail must come from a page you read in this reply or from the person; leave out what you did not see, and use the address of that item\'s own page as url (no url when you have none). Do not repeat in prose what the cards say. For a set-up of parts that work together, use the same block with a "link" naming what joins them and a short "linkNote", and give each part a title, subtitle and up to 4 short "chips". No cards for general advice, a single quick fact, or a full side-by-side comparison, where a table reads better.',
+  "Teyrin adds photos and maps of places, and the photo on each product card, by itself: never write image links, ```teyrin-gallery or ```teyrin-map, and never say you cannot show them.",
 ].join(" ");
 
 export const EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1 = [
@@ -3567,6 +3571,8 @@ export function applyHouseAnswerStyleAndLocalMemoryGuard(
     readonly everydayPersonalChat?: boolean;
     /** Leave the drawing advice out of coding turns, which never need it. */
     readonly visualAnswers?: boolean;
+    /** They want things to buy or book picked for them. */
+    readonly productPicks?: boolean;
     readonly isLocalProvider: boolean;
     readonly localOnlyTexts: ReadonlySet<string>;
     readonly nowMs?: number;
@@ -3741,6 +3747,17 @@ export function applyHouseAnswerStyleAndLocalMemoryGuard(
         )
       ) {
         appendedBlocks.push({ text: VISUAL_ANSWER_GUIDANCE_V1, type: "text" });
+      }
+      if (
+        options.visualAnswers === true &&
+        options.productPicks === true &&
+        !message.content.some(
+          (block) =>
+            block.type === "text" &&
+            block.text.includes(PRODUCT_PICKS_GUIDANCE_V1),
+        )
+      ) {
+        appendedBlocks.push({ text: PRODUCT_PICKS_GUIDANCE_V1, type: "text" });
       }
       if (
         conversationalCorrectionHint &&

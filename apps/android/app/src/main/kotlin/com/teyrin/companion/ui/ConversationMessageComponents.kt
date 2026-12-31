@@ -244,7 +244,7 @@ internal fun AssistantMessageBlock(
         if (message.content.isNotBlank()) {
             val displayContent = rememberSmoothedStreamText(
                 messageId = message.id,
-                targetText = message.content,
+                targetText = message.richContent ?: message.content,
                 isStreaming = isStreaming,
             )
             if (displayContent.isNotEmpty()) {

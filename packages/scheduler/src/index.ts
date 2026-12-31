@@ -1114,6 +1114,9 @@ export function nextScheduleOccurrence(
       ? occurrence
       : undefined;
   }
+  if (cadence.kind === "hourly") {
+    return nextHourlyOccurrence(cadence, timeZone, afterExclusive);
+  }
   const start = localParts(afterExclusive, timeZone);
   const [hour, minute] = cadence.localTime.split(":").map(Number) as [
     number,
@@ -1130,6 +1133,26 @@ export function nextScheduleOccurrence(
     const occurrence = resolveLocalOccurrence(date, hour, minute, timeZone);
     if (occurrence && occurrence.getTime() > afterExclusive.getTime())
       return occurrence;
+  }
+  return undefined;
+}
+
+function nextHourlyOccurrence(
+  cadence: Extract<ScheduleCadenceV1, { readonly kind: "hourly" }>,
+  timeZone: string,
+  afterExclusive: Date,
+): Date | undefined {
+  const minuteMs = 60_000;
+  const from = (Math.floor(afterExclusive.getTime() / minuteMs) + 1) * minuteMs;
+  const local = localParts(new Date(from), timeZone).minute;
+  let at = from + ((cadence.minute - local + 60) % 60) * minuteMs;
+  // Enough for the longest step and an hour the clocks skip.
+  for (let count = 0; count <= 26; count += 1, at += 60 * minuteMs) {
+    const occurrence = new Date(at);
+    const { hour, minute } = localParts(occurrence, timeZone);
+    if (minute === cadence.minute && hour % cadence.everyHours === 0) {
+      return occurrence;
+    }
   }
   return undefined;
 }
@@ -1152,6 +1175,13 @@ function collectDueOccurrences(schedule: ScheduleRecordV1, now: Date): Date[] {
   if (!schedule.nextRunAt) return [];
   const occurrences: Date[] = [];
   let current = new Date(schedule.nextRunAt);
+  // After a long time switched off, only the latest hour matters.
+  const dayAgo = new Date(now.getTime() - 24 * 60 * 60_000);
+  if (schedule.cadence.kind === "hourly" && current < dayAgo) {
+    current =
+      nextScheduleOccurrence(schedule.cadence, schedule.timeZone, dayAgo) ??
+      current;
+  }
   for (
     let count = 0;
     count < MAX_RECOVERY_OCCURRENCES && current <= now;

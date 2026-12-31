@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./share-link": "./dist/share-link.js"
   },
   "types": "./dist/index.d.ts",
   "files": [
@@ -13,8 +14,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
-    "test": "tsc -p tsconfig.json && node --test dist/collab-protocol.test.js",
-    "test:run": "node --test dist/collab-protocol.test.js"
+    "test": "tsc -p tsconfig.json && node --test dist/collab-protocol.test.js dist/share-link.test.js",
+    "test:run": "node --test dist/collab-protocol.test.js dist/share-link.test.js"
   },
   "devDependencies": {
     "@types/node": "26.2.0"

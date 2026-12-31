@@ -785,7 +785,7 @@ export const CATALOGUE_WAIT_MS = 3_000;
 export const EMBEDDING_DISCOVERY_TTL_MS = 600_000;
 
 export const SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR =
-  "Consumer subscription CLI routes (Claude, Codex, Gemini, Antigravity) are blocked for unattended scheduled tasks by default to protect your accounts. Configure an API key or local Ollama model, or change this guardrail in Settings → Safety.";
+  "Your Claude, ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.";
 
 export const HIGH_RISK_ALWAYS_ALLOW_SET = new Set<string>(
   HIGH_RISK_ALWAYS_ALLOW_TOOLS_V1,

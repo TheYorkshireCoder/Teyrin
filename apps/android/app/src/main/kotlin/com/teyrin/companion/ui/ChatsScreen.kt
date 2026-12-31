@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -49,6 +50,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -180,6 +182,12 @@ fun ChatsScreen(
         )
     }
 
+    val listState = rememberLazyListState()
+    // The words are for arriving; further down the list the button must not hide a row.
+    val showNewChatLabel by remember {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -188,10 +196,13 @@ fun ChatsScreen(
             if (!selectMode) {
                 ExtendedFloatingActionButton(
                     onClick = onNewChat,
+                    expanded = showNewChatLabel,
                     shape = RoundedCornerShape(999.dp),
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
-                    icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                    icon = {
+                        Icon(Icons.Rounded.Add, contentDescription = if (showNewChatLabel) null else "New chat")
+                    },
                     text = { Text("New chat", style = MaterialTheme.typography.labelLarge) },
                 )
             }
@@ -356,6 +367,7 @@ fun ChatsScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp),
                 ) {

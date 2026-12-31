@@ -28,8 +28,8 @@ devices, carrying the same requests as a direct connection.
 - **Wire format:** `packages/companion-protocol/src/link.ts`. Change both ends
   and the version text together.
 
-There is no home-made encryption: only TLS, SHA-256 and Ed25519 signatures from
-the platform.
+For phones there is no home-made encryption: only TLS, SHA-256 and Ed25519
+signatures from the platform. Shared projects are different: see below.
 
 ## What the link can and can't do
 
@@ -38,6 +38,33 @@ and how much they send. It can drop a connection or refuse one. It can't read or
 change what passes, or answer as the computer. Someone who learns a computer's
 address reaches its pairing check and nothing more; the address is 160 bits of a
 key's hash, and pairing still needs a one-time code that locks after five tries.
+
+## Shared projects
+
+Somebody invited to a project has only a browser, which can't check a pinned
+certificate. So the invite carries the hash of the sharing computer's public
+key, and the page checks it itself.
+
+- **Guest page:** `apps/collab-web/src/share`, built into the website as
+  `teyrin.app/share/` when that is published. The invite is all after the `#`,
+  so it is never sent to a server, and the page takes it out of the address.
+- **Link:** `/v1/guest/<address>` takes browsers from `https://teyrin.app` only.
+  The phone route still refuses every browser.
+- **Encryption:** `packages/collab-protocol/src/share-link.ts`. It is our own
+  arrangement of standard parts from the browser's Web Crypto: ECDH on P-256,
+  HKDF-SHA-256 and AES-256-GCM, in the shape of the Noise protocol's NK pattern.
+  The computer proves it holds the key in the invite, each connection has fresh
+  keys, and every message is counted so none can be repeated, dropped or
+  reordered. **Nobody outside the project has reviewed it. Have that done before
+  relying on it for anything sensitive.**
+- **Computer:** `collab-share-link.ts` lets a guest ask for the project's own
+  pages and nothing else, and `collab-host.ts` checks the invite and what the
+  owner ticked on every request. The key is in `secure/share-link.enc`, apart
+  from the phone link's, so one can't be used for the other.
+- **What this can't stop:** whoever controls `teyrin.app` could publish a page
+  that gives a project away. That is true of any encryption done by a web page.
+- **Address:** a guest is refused if the computer is offline (4003) or has too
+  many people connected (4009). Teyrin has to be open for sharing to work.
 
 ## Limits
 
@@ -65,6 +92,9 @@ after the first week.
 - `corepack pnpm --filter @teyrin/phone-link test`: the service in Cloudflare's
   own runtime.
 - `apps/desktop/tests-main/phone-link.test.ts`: the desktop end through it.
+- `apps/desktop/tests-main/collab-share-link.test.ts` and
+  `apps/desktop/tests/ui/share-page.spec.ts`: a shared project through it, the
+  second in a real browser under the website's own security rules.
 - `corepack pnpm test:phone-link`: the phone app's own code, the real service
   and the real desktop server together, for Android and, on a Mac, iPhone. Add
   `android` or `ios` to run one. Plain test runs skip it.
@@ -84,7 +114,10 @@ moving between Wi-Fi and mobile data.
    below.
 3. Build the desktop app with `TEYRIN_PHONE_LINK_URL=https://link.teyrin.app`.
    The address is fixed in the build.
-4. Deliver a phone build with `corepack pnpm android:deliver`. Older phone apps
+4. Publish the website, which builds the page guests open:
+   `services/phone-link/node_modules/.bin/wrangler deploy --config site.wrangler.toml`.
+   Do this after the link and before the desktop app, or an invite opens nothing.
+5. Deliver a phone build with `corepack pnpm android:deliver`. Older phone apps
    can't use the link.
 
 Privacy text: "If you turn on 'Connect them privately', your phone and computer

@@ -2180,7 +2180,7 @@ export const MessageItem = memo(function MessageItem({
               <span className="pill pill--warning">
                 {message.verificationStatus === "incomplete"
                   ? "Incomplete"
-                  : "Needs verification"}
+                  : "Not checked yet"}
               </span>
               <span className="verification-note__hint">Why?</span>
             </summary>

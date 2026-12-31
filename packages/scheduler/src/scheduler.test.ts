@@ -108,6 +108,61 @@ test("IANA recurrence handles London spring gaps and autumn duplicates determini
   );
 });
 
+test("hourly recurrence keeps to its hours through clock changes", () => {
+  const next = (everyHours: number, after: string, zone = "Europe/London") =>
+    nextScheduleOccurrence(
+      { everyHours, kind: "hourly", minute: 0 },
+      zone,
+      new Date(after),
+    )?.toISOString();
+  assert.equal(next(1, "2026-12-31T10:00:00.000Z"), "2026-12-31T11:00:00.000Z");
+  assert.equal(next(6, "2026-12-31T12:30:00.000Z"), "2026-12-31T18:00:00.000Z");
+  // 01:00 is skipped in London on this night.
+  assert.equal(next(1, "2026-03-29T00:30:00.000Z"), "2026-03-29T01:00:00.000Z");
+  assert.equal(
+    next(12, "2026-03-28T12:00:00.000Z"),
+    "2026-03-29T00:00:00.000Z",
+  );
+  // India is half an hour out, so its hours start at half past in UTC.
+  assert.equal(
+    next(1, "2026-12-31T10:00:00.000Z", "Asia/Kolkata"),
+    "2026-12-31T10:30:00.000Z",
+  );
+});
+
+test("an hourly check runs once after months switched off, then carries on", async () => {
+  const state = fixture(new Date("2026-08-17T06:10:00.000Z"));
+  const calls: string[] = [];
+  const engine = new ScheduledTasksEngineV1({
+    executionContext: () => ({ deviceId: "device_a", online: true }),
+    executor: {
+      execute: async (_schedule, run) => {
+        calls.push(run.occurrenceAt);
+        return { costUsdCents: 1, taskId: `task_${calls.length}` };
+      },
+    },
+    now: state.clock,
+    repository: state.repository,
+  });
+  try {
+    state.repository.create({
+      ...baseRequest,
+      budget: { ...baseRequest.budget, maxRunsPerDay: 24 },
+      cadence: { everyHours: 1, kind: "hourly", minute: 0 },
+    });
+    state.setNow(new Date("2026-11-17T09:05:00.000Z"));
+    await engine.tick();
+    state.setNow(new Date("2026-11-17T10:00:30.000Z"));
+    await engine.tick();
+    assert.deepEqual(calls, [
+      "2026-11-17T09:00:00.000Z",
+      "2026-11-17T10:00:00.000Z",
+    ]);
+  } finally {
+    state.close();
+  }
+});
+
 test("weekday schedule runs five days without duplicate restart enqueue", async () => {
   const state = fixture(new Date("2026-08-17T06:00:00.000Z"));
   const calls: string[] = [];

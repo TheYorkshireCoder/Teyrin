@@ -434,6 +434,32 @@ const EXPLICIT_BLOCKER_RE =
 const PREMATURE_PAUSE_RE =
   /\b(?:pausing\s+(?:here\s+)?to\s+(?:ask|check|confirm|see)\s+(?:whether|if)\s+(?:you\s+want\s+me\s+)?to\s+(?:continue|proceed)|if\s+you\s+(?:want|would\s+like)\s+me\s+to\s+(?:continue|proceed|keep\s+going|finish|implement\s+the\s+(?:rest|remaining))|would\s+you\s+like\s+me\s+to\s+(?:continue|proceed|keep\s+going|finish|implement\s+the\s+(?:rest|remaining))|shall\s+i\s+(?:continue|proceed)\s+with\s+the\s+(?:remaining|next|rest)|let\s+me\s+know\s+(?:if|whether)\s+(?:you\s+want|you['’]?d\s+like)\s+(?:me\s+)?to\s+(?:continue|proceed|finish)|(?:remaining|next|other)\s+(?:layers?|phases?|steps?|tasks?|parts?)\s+(?:are|remain|have)\s+not\s+(?:yet\s+)?(?:started|implemented|completed|done)|not\s+yet\s+started|stopping\s+here\s+before\s+(?:implementing|finishing|running))\b/iu;
 
+const COMMIT_REQUEST_RE =
+  /(?:^|[.,;:!?\n]\s*|\b(?:and|then|please|also|to|you|should|must)\s+)commit\b(?!\s+(?:messages?|history|log|hash)\b)/iu;
+
+const COMMIT_HELD_BACK_RE =
+  /\b(?:(?:do\s+not|don['’]?t|never|without|not|no\s+need\s+to)\s+(?:\w+\s+){0,2}commit|(?:ask|check|wait|tell|show)\b[^.\n]*\bbefore\b[^.\n]*\bcommit)/iu;
+
+/** True when the person asked for the work to be committed. */
+export function asksForCommitV1(prompt: string): boolean {
+  return COMMIT_REQUEST_RE.test(prompt) && !COMMIT_HELD_BACK_RE.test(prompt);
+}
+
+/** Whether this run tried to commit, whatever came of it. */
+function triedToCommit(events: readonly ChatLoopEventV1[]): boolean {
+  return events.some(
+    ({ payload }) =>
+      payload.kind === "round.response_recorded" &&
+      payload.completion.content.some(
+        (block) =>
+          block.type === "tool_call" &&
+          (block.name === "git.commit" ||
+            (block.name === "code.run" &&
+              /\bgit\b[^"\n]*\bcommit\b/u.test(block.argumentsJson))),
+      ),
+  );
+}
+
 function resolveCodingStopMaxContinuations(
   optionMax: number | undefined,
   contextMax: number | undefined,
@@ -486,10 +512,10 @@ export function createCodingCompletionStopHookV1(
       return { action: "allow" };
     }
 
-    const reducerState = reduceCodingVerificationLedgerEventsV1(
-      options.getRunEvents(context.runId),
-      { prompt },
-    );
+    const events = options.getRunEvents(context.runId);
+    const reducerState = reduceCodingVerificationLedgerEventsV1(events, {
+      prompt,
+    });
     const evaluation = evaluateCodingVerificationStateV1(reducerState, {
       prompt,
     });
@@ -506,7 +532,16 @@ export function createCodingCompletionStopHookV1(
       options.maxContinuations,
       context.maxStopHookContinuations,
     );
-    const hasHeadroom = continuationsUsed < maxContinuations;
+    const commitTried = triedToCommit(events);
+    // Once the commit they asked for is made, a check that still fails is
+    // reported, not worked on: more edits would be left out of the commit.
+    const hasHeadroom =
+      continuationsUsed < maxContinuations &&
+      !(commitTried && asksForCommitV1(prompt));
+    const commitOwed = asksForCommitV1(prompt) && !commitTried;
+    const commitReminder = commitOwed
+      ? " You were asked to commit, and that is your go-ahead: once the requested change is made, call git.commit. A check that was already failing before your change does not hold the commit up."
+      : "";
 
     if (hasHeadroom && PREMATURE_PAUSE_RE.test(context.finalText)) {
       return {
@@ -530,14 +565,14 @@ export function createCodingCompletionStopHookV1(
           ? " Do not combine checks with `||`, `;`, background `&`, or un-`pipefail`ed pipes, and do not rely on discovery (`--list`/`--help`/`--collect-only`), zero-test, or skipped-only commands; run each required check separately."
           : "";
       const reason = evaluation.hasUnresolvedFailure
-        ? `Files were edited, but the latest verification check failed${evaluation.failureSummary ? ` (${evaluation.failureSummary})` : ""}. Fix the issue and re-run the failing verification check(s) at the required scope after your latest edit until they pass before wrapping up.`
+        ? `Files were edited, but the latest verification check failed${evaluation.failureSummary ? ` (${evaluation.failureSummary})` : ""}. If your change caused it, or fixing it is part of the request, fix the issue and re-run the failing verification check(s) at the required scope after your latest edit until they pass before wrapping up. If it was already failing before your change and nobody asked for it to be fixed, leave that code alone and say plainly that it was failing before.`
         : evaluation.missingSummary
           ? `Files were edited, but required verification checks (${evaluation.missingSummary}) have not passed at the current workspace revision. Run the missing verification checks after your latest edit before wrapping up.${needsFullE2eGuidance}${needsAmbiguousGuidance}`
           : "Files were edited, but no passing verification check (code.test, code.diagnostics, or a verification command via code.run) ran after the last file edit. Non-verification shell commands like git status, `--list`/`--help` probes, and zero-test runs do not count; run verification before wrapping up.";
       if (hasHeadroom) {
         return {
           action: "continue",
-          reason,
+          reason: `${reason}${commitReminder}`,
           verificationStatus: "needs_verification",
         };
       }
@@ -545,6 +580,14 @@ export function createCodingCompletionStopHookV1(
         action: "incomplete",
         reason,
         verificationStatus: "needs_verification",
+      };
+    }
+
+    if (commitOwed && hasHeadroom) {
+      return {
+        action: "continue",
+        reason: commitReminder.trim(),
+        verificationStatus: "incomplete",
       };
     }
 

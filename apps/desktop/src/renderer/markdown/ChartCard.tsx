@@ -37,8 +37,10 @@ const SERIES_COLOURS = [
 
 function shortText(value: unknown, limit: number): string | undefined {
   if (typeof value !== "string" && typeof value !== "number") return undefined;
-  const text = String(value).trim().slice(0, limit);
-  return text || undefined;
+  const text = String(value).trim();
+  if (text.length <= limit) return text || undefined;
+  // Cut between words, and show that there was more.
+  return `${text.slice(0, limit - 1).replace(/\s+\S*$/u, "")}…`;
 }
 
 export function parseChartCardData(raw: string): ChartCardData | null {
@@ -78,7 +80,7 @@ export function parseChartCardData(raw: string): ChartCardData | null {
   if (series.length === 0) return null;
   const title = shortText(record["title"], 120);
   const unit = shortText(record["unit"], 16);
-  const note = shortText(record["note"], 240);
+  const note = shortText(record["note"], 400);
   return {
     labels,
     ...(note ? { note } : {}),
@@ -246,6 +248,11 @@ function ChartFigure({ data }: { readonly data: ChartCardData }) {
     MARGIN.top + innerHeight * (1 - (value - low) / (high - low || 1));
   const stride = labelStride(data.labels, plotWidth);
   const last = data.labels.length - 1;
+  // A long label is only cut short when the next one would run into it.
+  const labelRoom = Math.max(
+    14,
+    Math.floor((band * stride) / (view === "bar" ? 6.5 : 10)),
+  );
   const describe = (index: number) =>
     `${data.labels[index]}: ${shown
       .map(({ series }) => {
@@ -305,6 +312,10 @@ function ChartFigure({ data }: { readonly data: ChartCardData }) {
         {data.title && (
           <figcaption className="chart-card__title" id={titleId}>
             {data.title}
+            {/* The scale has no room for a unit in words, so it goes here. */}
+            {data.unit && /\p{L}{2,}/u.test(data.unit) && (
+              <span className="chart-card__unit"> ({data.unit})</span>
+            )}
           </figcaption>
         )}
         <div aria-label="Chart view" className="chart-card__views" role="group">
@@ -434,7 +445,9 @@ function ChartFigure({ data }: { readonly data: ChartCardData }) {
                   x={x(index)}
                   y={PLOT_HEIGHT - 8}
                 >
-                  {label.length > 14 ? `${label.slice(0, 13)}…` : label}
+                  {label.length > labelRoom
+                    ? `${label.slice(0, labelRoom - 1)}…`
+                    : label}
                 </text>
               ) : null,
             )}

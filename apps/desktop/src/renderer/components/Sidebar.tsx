@@ -882,7 +882,8 @@ export function Sidebar({
                 role="group"
               >
                 <p className="sidebar__chat-menu-confirm-text">
-                  Encrypt into your Private Vault and delete the regular copy?
+                  Move “{conv.title}” to your Private Vault? It is encrypted
+                  there and the regular copy is deleted.
                 </p>
                 <div className="sidebar__chat-menu-confirm-actions">
                   <button

@@ -141,6 +141,8 @@ fun AutomationsScreen(
     onSaveCloudBriefing: (CloudBriefingSaveRequest) -> Unit = {},
     onDeleteCloudBriefing: (String) -> Unit = {},
     onRunCloudBriefingNow: (String) -> Unit = {},
+    onToggleFavouriteModel: (String) -> Unit = {},
+    onToggleModelProvider: (String) -> Unit = {},
     onStopActiveRun: () -> Unit,
     onDecideApproval: (approvalId: String, decision: String, payloadDigest: String?) -> Unit,
     onRunBriefingNow: (String) -> Unit,
@@ -767,6 +769,8 @@ fun AutomationsScreen(
         NewObjectiveBottomSheet(
             state = state,
             onDismiss = { showNewObjectiveSheet = false },
+            onToggleFavouriteModel = onToggleFavouriteModel,
+            onToggleModelProvider = onToggleModelProvider,
             onLaunch = { prompt, projectId, workspaceId, mode, modelValue, engineId, budgetUsd ->
                 showNewObjectiveSheet = false
                 onStartObjective(prompt, projectId, workspaceId, mode, modelValue, engineId, budgetUsd)

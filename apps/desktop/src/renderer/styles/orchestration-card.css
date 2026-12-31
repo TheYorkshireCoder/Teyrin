@@ -359,6 +359,16 @@
   flex: none;
 }
 
+/* Nothing here says the change landed, so it does not look like a success. */
+.orchestration-card__resolved--neutral {
+  border-color: var(--teyrin-border);
+  background: var(--teyrin-fill-hover);
+}
+
+.orchestration-card__resolved--neutral .orchestration-card__resolved-icon {
+  color: var(--teyrin-muted);
+}
+
 /* Progressive disclosure details */
 .orchestration-card__details {
   border-top: var(--teyrin-border-width) solid var(--teyrin-border-subtle);

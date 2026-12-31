@@ -44,6 +44,11 @@ export type BackgroundCompletion = (input: {
   readonly googleWorkspaceIsolated?: boolean;
   /** Optional parent run ID so background summary spend attributes to the active run. */
   readonly parentRunId?: string;
+  /**
+   * May use the owner's signed-in Claude or ChatGPT plan: they are asking for
+   * this themselves, or they allow plans in automations.
+   */
+  readonly ownPlan?: boolean;
   readonly purpose: "checkpoint" | "memory" | "vision";
   readonly signal?: AbortSignal;
   readonly system: string;

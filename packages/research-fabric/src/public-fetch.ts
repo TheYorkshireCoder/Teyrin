@@ -22,6 +22,8 @@ export interface PublicResearchHttpResponseV1 {
 export interface PublicResearchHttpRequestContextV1 {
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
+  /** What the caller can use. Text formats unless a picture is wanted. */
+  readonly accept?: string;
 }
 
 export type PublicResearchLookupV1 = (
@@ -108,75 +110,10 @@ export async function fetchPublicResearchSourceV1(
   try {
     assertPublicResearchActiveV1(deadline);
     const initialUrl = assertPublicResearchFetchUrlV1(input.url);
-    const lookup = options.lookup ?? defaultPublicResearchLookupV1;
-    const request = options.request ?? requestPinnedHttpsV1;
-
-    let currentUrl = initialUrl;
-    let redirectCount = 0;
-    let fetchedResponse: PublicResearchHttpResponseV1 | undefined;
-
-    for (;;) {
-      assertPublicResearchActiveV1(deadline);
-      const addresses = await awaitWithPublicResearchAbortV1(
-        Promise.resolve().then(() =>
-          lookup(currentUrl.hostname, deadline.signal),
-        ),
-        deadline.signal,
-      );
-      assertPublicResearchAddressesV1(addresses);
-      assertPublicResearchActiveV1(deadline);
-      const address = addresses[0];
-      if (!address) throw new Error("No public address was resolved.");
-      const requestTimeoutMs = deadline.remainingMs();
-      if (requestTimeoutMs < 1) {
-        deadline.expire();
-        throw publicResearchAbortErrorV1(deadline.signal);
-      }
-      const hopResponse = await awaitWithPublicResearchAbortV1(
-        Promise.resolve().then(() =>
-          request(currentUrl, address, {
-            signal: deadline.signal,
-            timeoutMs: requestTimeoutMs,
-          }),
-        ),
-        deadline.signal,
-      );
-      response = hopResponse;
-      assertPublicResearchActiveV1(deadline);
-      if (hopResponse.statusCode >= 300 && hopResponse.statusCode < 400) {
-        const location = hopResponse.headers["location"]?.trim();
-        cancelPublicResearchResponseV1(hopResponse);
-        response = undefined;
-        if (!location) {
-          throw new ResearchProviderError(
-            "Public source redirect is missing a location.",
-            "invalid_response",
-          );
-        }
-        if (redirectCount >= MAX_PUBLIC_FETCH_REDIRECTS) {
-          throw new ResearchProviderError(
-            "Public source exceeded the maximum number of redirects.",
-            "invalid_response",
-          );
-        }
-        currentUrl = resolveSafeRedirectUrlV1(location, currentUrl);
-        redirectCount += 1;
-        continue;
-      }
-      fetchedResponse = hopResponse;
-      break;
-    }
-
-    if (
-      !fetchedResponse ||
-      fetchedResponse.statusCode < 200 ||
-      fetchedResponse.statusCode >= 300
-    ) {
-      throw new ResearchProviderError(
-        "Public source could not be fetched.",
-        "provider",
-      );
-    }
+    const opened = await openPublicHttpsV1(initialUrl, options, deadline);
+    const { redirectCount, url: currentUrl } = opened;
+    const fetchedResponse = opened.response;
+    response = fetchedResponse;
     const contentTypeHeader = fetchedResponse.headers["content-type"];
     const contentType = contentTypeHeader
       ? contentTypeHeader.split(";", 1)[0].trim().toLowerCase()
@@ -245,6 +182,243 @@ export async function fetchPublicResearchSourceV1(
   } finally {
     deadline.dispose();
   }
+}
+
+/**
+ * Opens a public HTTPS address, following up to three safe redirects. Every
+ * hop is checked again: canonical hostname, public addresses only, and a
+ * connection pinned to the address that was checked.
+ */
+async function openPublicHttpsV1(
+  initialUrl: URL,
+  options: PublicResearchFetchOptionsV1,
+  deadline: PublicResearchDeadlineV1,
+  accept?: string,
+): Promise<{
+  readonly redirectCount: number;
+  readonly response: PublicResearchHttpResponseV1;
+  readonly url: URL;
+}> {
+  const lookup = options.lookup ?? defaultPublicResearchLookupV1;
+  const request = options.request ?? requestPinnedHttpsV1;
+  let currentUrl = initialUrl;
+  for (let redirectCount = 0; ; redirectCount += 1) {
+    assertPublicResearchActiveV1(deadline);
+    const hopUrl = currentUrl;
+    const addresses = await awaitWithPublicResearchAbortV1(
+      Promise.resolve().then(() => lookup(hopUrl.hostname, deadline.signal)),
+      deadline.signal,
+    );
+    assertPublicResearchAddressesV1(addresses);
+    assertPublicResearchActiveV1(deadline);
+    const address = addresses[0];
+    if (!address) throw new Error("No public address was resolved.");
+    const timeoutMs = deadline.remainingMs();
+    if (timeoutMs < 1) {
+      deadline.expire();
+      throw publicResearchAbortErrorV1(deadline.signal);
+    }
+    const response = await awaitWithPublicResearchAbortV1(
+      Promise.resolve().then(() =>
+        request(hopUrl, address, {
+          signal: deadline.signal,
+          timeoutMs,
+          ...(accept ? { accept } : {}),
+        }),
+      ),
+      deadline.signal,
+    );
+    try {
+      assertPublicResearchActiveV1(deadline);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        return { redirectCount, response, url: hopUrl };
+      }
+      if (response.statusCode < 300 || response.statusCode >= 400) {
+        throw new ResearchProviderError(
+          "Public source could not be fetched.",
+          "provider",
+        );
+      }
+      const location = response.headers["location"]?.trim();
+      if (!location) {
+        throw new ResearchProviderError(
+          "Public source redirect is missing a location.",
+          "invalid_response",
+        );
+      }
+      if (redirectCount >= MAX_PUBLIC_FETCH_REDIRECTS) {
+        throw new ResearchProviderError(
+          "Public source exceeded the maximum number of redirects.",
+          "invalid_response",
+        );
+      }
+      currentUrl = resolveSafeRedirectUrlV1(location, hopUrl);
+      cancelPublicResearchResponseV1(response);
+    } catch (error) {
+      cancelPublicResearchResponseV1(response);
+      throw error;
+    }
+  }
+}
+
+const MAX_PAGE_HEAD_BYTES = 768 * 1_024;
+const MAX_PAGE_PHOTO_BYTES = 3 * 1_024 * 1_024;
+/** Site artwork that says nothing about the thing on the page. */
+const NOT_A_PHOTO_RE =
+  /logo|favicon|sprite|placeholder|no[-_]?image|default[-_]?(?:image|share|og)|social[-_]?share|\.svg(?:$|\?)/iu;
+
+export interface PublicPagePhotoV1 {
+  readonly bytes: Uint8Array;
+  readonly contentType: "image/jpeg" | "image/png" | "image/webp";
+}
+
+/** The picture a page offers when it is shared, or undefined. */
+export function findPagePhotoUrlV1(
+  html: string,
+  pageUrl: URL,
+): URL | undefined {
+  const offered: { name: string; value: string }[] = [];
+  for (const [tag] of html.matchAll(/<meta\b[^>]{1,4000}>/giu)) {
+    const attribute = (name: string) => {
+      const match = new RegExp(
+        `\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
+        "iu",
+      ).exec(tag);
+      return match?.[1] ?? match?.[2] ?? match?.[3];
+    };
+    const name = (
+      attribute("property") ??
+      attribute("name") ??
+      ""
+    ).toLowerCase();
+    const value = attribute("content");
+    if (value) offered.push({ name, value: decodeHtmlEntitiesV1(value) });
+  }
+  for (const wanted of [
+    "og:image:secure_url",
+    "og:image",
+    "og:image:url",
+    "twitter:image",
+    "twitter:image:src",
+  ]) {
+    for (const { name, value } of offered) {
+      if (name !== wanted || NOT_A_PHOTO_RE.test(value)) continue;
+      try {
+        const url = new URL(value.trim(), pageUrl);
+        if (url.protocol === "http:") url.protocol = "https:";
+        url.hash = "";
+        return assertPublicResearchFetchUrlV1(url.toString());
+      } catch {
+        // Not a picture that can be fetched safely; try the next one.
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The photo a public page offers when it is shared, such as the product on a
+ * shop page. Both the page and the picture go through the same checks as any
+ * other public source. Undefined when there is no usable photo.
+ */
+export async function fetchPublicPagePhotoV1(
+  input: {
+    /** A picture of the page from a search result, for shops that refuse. */
+    readonly fallbackPhotoUrl?: string;
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+    readonly url: string;
+  },
+  options: PublicResearchFetchOptionsV1 = {},
+): Promise<PublicPagePhotoV1 | undefined> {
+  const own = await photoWithinV1(input, async (deadline) => {
+    const page = await openPublicHttpsV1(
+      assertPublicResearchFetchUrlV1(input.url),
+      options,
+      deadline,
+    );
+    if (!/html/iu.test(page.response.headers["content-type"] ?? "")) {
+      cancelPublicResearchResponseV1(page.response);
+      return undefined;
+    }
+    const head = await boundedBodyV1(
+      page.response,
+      MAX_PAGE_HEAD_BYTES,
+      deadline.signal,
+      "stop",
+    );
+    const photoUrl = findPagePhotoUrlV1(
+      new TextDecoder("utf-8", { fatal: false }).decode(head),
+      page.url,
+    );
+    return photoUrl ? openPhotoV1(photoUrl, options, deadline) : undefined;
+  });
+  const { fallbackPhotoUrl } = input;
+  if (own || !fallbackPhotoUrl || input.signal?.aborted) return own;
+  return photoWithinV1(input, (deadline) =>
+    openPhotoV1(
+      assertPublicResearchFetchUrlV1(fallbackPhotoUrl),
+      options,
+      deadline,
+    ),
+  );
+}
+
+async function photoWithinV1(
+  input: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
+  open: (
+    deadline: PublicResearchDeadlineV1,
+  ) => Promise<PublicPagePhotoV1 | undefined>,
+): Promise<PublicPagePhotoV1 | undefined> {
+  const deadline = createPublicResearchDeadlineV1(
+    input.signal,
+    input.timeoutMs ?? 8_000,
+  );
+  try {
+    return await open(deadline);
+  } catch {
+    // A missing photo is never worth an error: the card reads well without it.
+    return undefined;
+  } finally {
+    deadline.dispose();
+  }
+}
+
+async function openPhotoV1(
+  photoUrl: URL,
+  options: PublicResearchFetchOptionsV1,
+  deadline: PublicResearchDeadlineV1,
+): Promise<PublicPagePhotoV1 | undefined> {
+  const photo = await openPublicHttpsV1(
+    photoUrl,
+    options,
+    deadline,
+    "image/webp, image/jpeg, image/png",
+  );
+  const bytes = await boundedBodyV1(
+    photo.response,
+    MAX_PAGE_PHOTO_BYTES,
+    deadline.signal,
+  );
+  const contentType = photoTypeV1(bytes);
+  return contentType ? { bytes, contentType } : undefined;
+}
+
+/** What the bytes really are, whatever the server called them. */
+function photoTypeV1(
+  bytes: Uint8Array,
+): PublicPagePhotoV1["contentType"] | undefined {
+  const start = Buffer.from(bytes.subarray(0, 12));
+  if (start.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) {
+    return "image/jpeg";
+  }
+  if (start.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))) {
+    return "image/png";
+  }
+  return start.toString("latin1", 0, 4) === "RIFF" &&
+    start.toString("latin1", 8, 12) === "WEBP"
+    ? "image/webp"
+    : undefined;
 }
 
 function resolveSafeRedirectUrlV1(location: string, currentUrl: URL): URL {
@@ -881,6 +1055,7 @@ function requestPinnedHttpsV1(
       {
         headers: {
           accept:
+            context.accept ??
             "text/html, application/xhtml+xml, text/markdown, text/plain, application/json, application/xml, text/xml",
           "user-agent": "Teyrin/1.0 (+desktop)",
         },
@@ -930,6 +1105,7 @@ async function boundedBodyV1(
   response: PublicResearchHttpResponseV1,
   maximumBytes: number,
   signal: AbortSignal,
+  whenFull: "fail" | "stop" = "fail",
 ): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let bytes = 0;
@@ -956,6 +1132,10 @@ async function boundedBodyV1(
       bytes += chunk.byteLength;
       if (bytes > maximumBytes) {
         cancelResponse();
+        if (whenFull === "stop") {
+          bytes -= chunk.byteLength;
+          break;
+        }
         throw new ResearchProviderError(
           "Public source exceeds the byte limit.",
           "limit_exceeded",

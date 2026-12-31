@@ -283,7 +283,7 @@ export function orchestrationStatusMeta(status: OrchestrationStageViewV1): {
       };
     case "needs_verification":
       return {
-        label: "Needs verification",
+        label: "Not checked yet",
         pillClass: "pill pill--warning",
         cardVariant: "warning",
       };
@@ -355,9 +355,9 @@ function computeRailStates(
     options?.reconciliationCleared &&
     orchestration.status === "needs_reconciliation"
   ) {
-    return options.resolvedOutcome === "failed"
-      ? ["done", "done", "done", "pending"]
-      : ["done", "done", "done", "done"];
+    return options.resolvedOutcome === "committed"
+      ? ["done", "done", "done", "done"]
+      : ["done", "done", "done", "pending"];
   }
   switch (orchestration.status) {
     case "architecting":
@@ -1032,9 +1032,13 @@ export function OrchestrationCard({
             cardVariant: "neutral" as const,
           }
         : {
-            label: "Reconciled",
-            pillClass: "pill pill--success",
-            cardVariant: "completed" as const,
+            // Only the owner's own answer is known here; nothing was re-checked.
+            label:
+              resolvedOutcome === "committed"
+                ? "Marked as merged"
+                : "Already answered",
+            pillClass: "pill",
+            cardVariant: "neutral" as const,
           }
       : isPausedGoalState && effectiveStatus !== "failed"
         ? orchestrationStatusMeta("paused")
@@ -2108,7 +2112,11 @@ export function OrchestrationCard({
           {(resolvedOutcome !== null ||
             (reconciliationCleared && initiallyPendingReconciliation)) && (
             <div
-              className="orchestration-card__resolved"
+              className={
+                resolvedOutcome === "committed"
+                  ? "orchestration-card__resolved"
+                  : "orchestration-card__resolved orchestration-card__resolved--neutral"
+              }
               data-testid="orchestration-reconciliation-resolved"
               role="status"
             >
@@ -2118,10 +2126,10 @@ export function OrchestrationCard({
               />
               <span>
                 {resolvedOutcome === "committed"
-                  ? "Reconciliation recorded: confirmed already landed. External action was not repeated."
+                  ? "You said this change had already landed. Teyrin did not run it again."
                   : resolvedOutcome === "failed"
-                    ? "Reconciliation recorded: marked as not applied. External action was not repeated."
-                    : "Pending reconciliation resolved."}
+                    ? "You said this change was not applied. Teyrin did not run it again."
+                    : "This was answered earlier, so nothing is waiting. Check the branch if you are not sure the change landed."}
               </span>
             </div>
           )}

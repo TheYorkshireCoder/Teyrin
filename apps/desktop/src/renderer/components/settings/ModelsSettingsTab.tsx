@@ -445,6 +445,11 @@ export function ModelsSettingsTab({
     }
   }
 
+  const localModelsOff =
+    providerState?.profiles.some(
+      ({ disabled, id }) => id === "ollama" && disabled === true,
+    ) ?? false;
+
   async function handleToggleProviderDisabled(
     providerId: string,
     nextDisabled: boolean,
@@ -472,9 +477,11 @@ export function ModelsSettingsTab({
       );
       const label = profile?.provider ?? providerId;
       setStatus(
-        nextDisabled
-          ? `${label} paused. Credentials remain connected, and Teyrin will skip it until re-enabled.`
-          : `${label} re-enabled and available again.`,
+        providerId === "ollama"
+          ? `Models on ${THIS_COMPUTER} are ${nextDisabled ? "off" : "on"}.`
+          : nextDisabled
+            ? `${label} paused. Credentials remain connected, and Teyrin will skip it until re-enabled.`
+            : `${label} re-enabled and available again.`,
       );
     } catch (error) {
       setStatus(
@@ -918,6 +925,26 @@ export function ModelsSettingsTab({
                 {scanningLocal ? "Looking…" : "Look again"}
               </button>
             </SettingRow>
+            {runningLocalModels.length > 0 &&
+              window.teyrin?.provider?.setDisabled && (
+                <SettingRow
+                  detail={
+                    localModelsOff
+                      ? "Off. Teyrin leaves them out of every chat."
+                      : "Show them in the model list, and let Auto pick one."
+                  }
+                  title="Use these models"
+                >
+                  <Switch
+                    checked={!localModelsOff}
+                    disabled={togglingProviderId === "ollama"}
+                    label={`Use models on ${THIS_COMPUTER}`}
+                    onChange={(on) =>
+                      void handleToggleProviderDisabled("ollama", !on)
+                    }
+                  />
+                </SettingRow>
+              )}
             {runningLocalModels.length + idleLocalModels.length > 0 ? (
               <ul
                 aria-label={`Models on ${THIS_COMPUTER}`}
@@ -928,7 +955,9 @@ export function ModelsSettingsTab({
                     <span>
                       {entry.label} <small>{entry.detail}</small>
                     </span>
-                    <span className="tag tag--accent">Ready</span>
+                    {!localModelsOff && (
+                      <span className="tag tag--accent">Ready</span>
+                    )}
                   </li>
                 ))}
                 {idleLocalModels.map((entry) => (

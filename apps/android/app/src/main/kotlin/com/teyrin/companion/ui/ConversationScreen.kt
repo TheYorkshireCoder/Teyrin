@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -92,6 +93,8 @@ import com.teyrin.companion.data.PendingExternalToolApproval
 import com.teyrin.companion.data.MemorySavedNoticeDto
 import com.teyrin.companion.data.PendingSensitiveMemoryItem
 import com.teyrin.companion.data.PersonalMemoryEntryV1
+import com.teyrin.companion.data.chatCodeWorkspaceId
+import com.teyrin.companion.data.chatProjectId
 import com.teyrin.companion.data.readAttachmentFromUri
 import com.teyrin.companion.ui.theme.LocalTeyrinColors
 import java.io.File
@@ -134,6 +137,8 @@ fun ConversationScreen(
     onTryAgain: (String) -> Unit = {},
     onStop: () -> Unit,
     onSelectModel: (String) -> Unit,
+    onToggleFavouriteModel: (String) -> Unit = {},
+    onToggleModelProvider: (String) -> Unit = {},
     onSelectChatMode: (String) -> Unit,
     onSelectProject: (String) -> Unit = {},
     onSelectCodeWorkspace: (String?) -> Unit = {},
@@ -503,21 +508,20 @@ fun ConversationScreen(
     val projectNames = remember(state.projects) {
         state.projects.associate { it.id to it.name }
     }
-    val activeProjectName = remember(state.activeProjectId, projectNames) {
-        if (state.activeProjectId == "workspace_root") "No project"
-        else projectNames[state.activeProjectId] ?: "No project"
+    val chatProjectId = state.chatProjectId
+    val activeProjectName = remember(chatProjectId, projectNames) {
+        if (chatProjectId == "workspace_root") "No project"
+        else projectNames[chatProjectId] ?: "No project"
     }
-    val activeWorkspace = remember(state.codeWorkspaces, state.activeCodeWorkspaceId, state.activeProjectId) {
-        state.codeWorkspaces.find {
-            it.id == state.activeCodeWorkspaceId &&
-                (it.projectId == null || it.projectId == state.activeProjectId)
-        }
+    val chatFolderId = state.chatCodeWorkspaceId
+    val activeWorkspace = remember(state.codeWorkspaces, chatFolderId) {
+        state.codeWorkspaces.find { it.id == chatFolderId }
     }
     val canAttachNow = !state.isIncognito || state.isDemoMode || state.supportsIncognitoAttachments
     val contextLabel = buildList {
         add(selectedModelLabel)
         if (!state.isIncognito) {
-            if (state.activeProjectId != "workspace_root") add(activeProjectName)
+            if (chatProjectId != "workspace_root") add(activeProjectName)
             activeWorkspace?.name?.takeUnless { it.equals(activeProjectName, ignoreCase = true) }?.let(::add)
         }
     }.joinToString(" · ")
@@ -581,11 +585,13 @@ fun ConversationScreen(
                 )
             }
 
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
+                // At least the screen, so it is centred; taller when the text is, so it scrolls.
+                val welcomeMinHeight = maxHeight * 0.92f
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -601,7 +607,7 @@ fun ConversationScreen(
                                 onSelectStarter = { draft = it },
                                 reconnectPrompt = state.activeTranscriptReconnectPrompt,
                                 isStandaloneCloudMode = state.isStandaloneCloudMode || state.pairedComputers.isEmpty(),
-                                modifier = Modifier.fillParentMaxHeight(0.92f),
+                                modifier = Modifier.heightIn(min = welcomeMinHeight),
                             )
                         }
                     } else {
@@ -801,7 +807,8 @@ fun ConversationScreen(
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !followLatest && listState.canScrollForward,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp),
+                    // Centred, because the right-hand edge is where a table's figures are.
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
                     enter = fadeIn() + scaleIn(initialScale = 0.8f),
                     exit = fadeOut() + scaleOut(targetScale = 0.8f),
                 ) {
@@ -998,6 +1005,8 @@ fun ConversationScreen(
             },
             onRefreshModels = onRefreshModels,
             onSelectModel = onSelectModel,
+            onToggleFavouriteModel = onToggleFavouriteModel,
+            onToggleModelProvider = onToggleModelProvider,
             onSelectChatMode = onSelectChatMode,
             onSelectProject = { pid ->
                 if (state.isStandaloneCloudMode || (state.cloudChatActive && state.activeConversationId != null)) {
@@ -1026,6 +1035,8 @@ fun ConversationScreen(
         NewObjectiveBottomSheet(
             state = state,
             onDismiss = { showObjectiveSheet = false },
+            onToggleFavouriteModel = onToggleFavouriteModel,
+            onToggleModelProvider = onToggleModelProvider,
             onLaunch = { prompt, projectId, workspaceId, mode, modelValue, engineId, budgetUsd ->
                 showObjectiveSheet = false
                 draft = ""

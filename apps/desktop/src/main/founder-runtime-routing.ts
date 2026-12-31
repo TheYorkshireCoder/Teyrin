@@ -430,18 +430,19 @@ export async function completeInBackground(
 
   const hardLocalOnly =
     input.localOnly === true || isLocalOnlyPresetActive(ctx);
-  const cliMemoryEligible =
-    input.purpose === "memory" &&
+  const planEligible =
+    (input.purpose === "memory"
+      ? ctx.state.founderState.loadAutomaticMemoryPreference() === "on"
+      : input.ownPlan === true) &&
     !hardLocalOnly &&
     !input.googleWorkspaceIsolated &&
     !needsVision &&
-    (input.classification === "public" ||
-      input.classification === "internal") &&
-    ctx.state.founderState.loadAutomaticMemoryPreference() === "on";
+    (input.classification === "public" || input.classification === "internal");
   // Background memory/checkpoint work stays on API-key or local Ollama routes
   // so it never silently spawns subscription CLI subprocesses or uses manual-only routes,
   // EXCEPT signed-in claude-cli (small/Haiku) and codex-cli (small/mini) for
-  // non-private, non-Google-isolated memory extraction when automatic memory is on.
+  // non-private, non-Google-isolated memory extraction when automatic memory is on,
+  // and for a specialist the owner is asking or has allowed to use their plan.
   const allConfigured = await rtConfiguredProviders(ctx);
   const baseConfigured = allConfigured.filter(
     (definition) =>
@@ -455,14 +456,14 @@ export async function completeInBackground(
   const configured = input.googleWorkspaceIsolated
     ? filterGoogleWorkspaceCompliantProviders(baseConfigured)
     : baseConfigured;
-  const cliMemoryFallbackDefinitions = cliMemoryEligible
+  const planFallbackDefinitions = planEligible
     ? allConfigured.filter(
         (definition) =>
           (definition.id === "claude-cli" || definition.id === "codex-cli") &&
           definition.manualOnly !== true,
       )
     : [];
-  if (configured.length === 0 && cliMemoryFallbackDefinitions.length === 0) {
+  if (configured.length === 0 && planFallbackDefinitions.length === 0) {
     return undefined;
   }
 
@@ -596,28 +597,36 @@ export async function completeInBackground(
         configured,
       );
     } catch {
-      if (cliMemoryFallbackDefinitions.length === 0) {
+      if (planFallbackDefinitions.length === 0) {
         return undefined;
       }
     }
   }
 
-  let useCliMemoryAdapter = false;
-  if (!definition && cliMemoryFallbackDefinitions.length > 0) {
+  let usePlanAdapter = false;
+  if (!definition && planFallbackDefinitions.length > 0) {
     const cliDef =
-      cliMemoryFallbackDefinitions.find((d) => d.id === "claude-cli") ??
-      cliMemoryFallbackDefinitions[0];
+      planFallbackDefinitions.find((d) => d.id === "claude-cli") ??
+      planFallbackDefinitions[0];
     if (cliDef) {
-      const smallModel = cliDef.id === "claude-cli" ? "haiku" : "gpt-6-luna";
+      // Memory needs a quick reader; a specialist's answer is read by a person.
+      const planModel =
+        cliDef.id === "claude-cli"
+          ? input.ownPlan
+            ? "sonnet"
+            : "haiku"
+          : input.ownPlan
+            ? "gpt-6.1-terra"
+            : "gpt-6-luna";
       const patchedPolicy = {
         ...cliDef.policy,
         endpointProfile: {
           ...cliDef.policy.endpointProfile,
-          permittedModels: [smallModel],
+          permittedModels: [planModel],
         },
       };
       definition = { ...cliDef, policy: patchedPolicy };
-      useCliMemoryAdapter = true;
+      usePlanAdapter = true;
     }
   }
   if (!definition) return undefined;
@@ -628,7 +637,7 @@ export async function completeInBackground(
     return undefined;
   }
 
-  const apiKey = useCliMemoryAdapter
+  const apiKey = usePlanAdapter
     ? "local-cli"
     : definition.requiresCredential
       ? await rtReadProviderCredential(
@@ -637,7 +646,7 @@ export async function completeInBackground(
           definition.configurationDigest,
         )
       : "ollama-local";
-  const adapter = useCliMemoryAdapter
+  const adapter = usePlanAdapter
     ? ctx.state.createLocalCliAdapter({
         allowNativeWebSearch: () => false,
         policy: definition.policy,

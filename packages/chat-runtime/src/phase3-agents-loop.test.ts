@@ -3929,7 +3929,10 @@ test("consecutive shell-probe spam guard nudges at 5 shell-only rounds and reset
 
   assert.ok(sawSharedOutput);
   assert.equal(verificationHints.size, 1);
-  assert.match([...verificationHints][0]!, /only if requested and authorised/u);
+  assert.match(
+    [...verificationHints][0]!,
+    /only if requested; being asked is the go-ahead/u,
+  );
   const shellId = runStore.runIds(
     scope,
     makeInput("shell_probe_spam_guard").request.conversationId,
@@ -4276,6 +4279,40 @@ test("Round 1 and Round N transient network, stream-terminated, and plain-Error 
       "deepseek-flash",
       "deepseek-flash",
     ]);
+    state.close();
+  }
+
+  // 1b. Offline before anything was done: one quick retry, not ten seconds
+  {
+    const { founderState, state, taskEvents } = createTestStore(
+      "offline_first_round",
+    );
+    const sleeps: number[] = [];
+    const runtime = new DesktopChatRuntime({
+      chatLoopPolicy: createFixtureChatLoopPolicyV1({ localState: state }),
+      founderState,
+      now: () => NOW,
+      providerFabric: {
+        async *stream() {
+          yield* [];
+          throw new TypeError("fetch failed", {
+            cause: Object.assign(new Error("lookup failed"), {
+              code: "ENOTFOUND",
+            }),
+          });
+        },
+      },
+      resolveModelRoute: () => routeFor("deepseek-flash", "deepseek"),
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      taskEvents,
+    });
+    await assert.rejects(async () => {
+      const stream = runtime.stream(makeInput("offline_first_round"));
+      for await (const event of stream) void event;
+    });
+    assert.deepEqual(sleeps, [1_000]);
     state.close();
   }
 

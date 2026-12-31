@@ -591,7 +591,7 @@ function openRouterReasoning(
 }
 
 /**
- * DeepSeek's own service thinks at its high setting unless told otherwise.
+ * DeepSeek's own service, and AllModels, think hard unless told otherwise.
  * https://api-docs.deepseek.com/guides/thinking_mode
  */
 function deepSeekReasoning(
@@ -602,11 +602,22 @@ function deepSeekReasoning(
   if (routeId === "teyrin" && request.reasoningEffort !== undefined) {
     return { reasoning_effort: request.reasoningEffort };
   }
+  const host = endpoint.hostname.toLowerCase();
   return request.reasoningEffort === "low" &&
-    endpoint.hostname.toLowerCase() === "api.deepseek.com"
+    (host === "api.deepseek.com" ||
+      (host === "api.allmodels.io" &&
+        ALLMODELS_TAKES_LOW_EFFORT.test(request.model)))
     ? { reasoning_effort: "low" }
     : {};
 }
+
+/**
+ * The AllModels families whose own listing says they take a low effort. Others
+ * there take only "high", or list no efforts, and could refuse the request.
+ * https://api.allmodels.io/or/models (checked 2026-12-31)
+ */
+const ALLMODELS_TAKES_LOW_EFFORT =
+  /^(?:deepseek\/deepseek-v4\.1-flash(?!-ultrafast)|z-ai\/glm-5\.3|moonshotai\/kimi-k3\.1|qwen\/qwen4-)/iu;
 
 /**
  * OpenAI's chat completions take tools for this model only with reasoning off.

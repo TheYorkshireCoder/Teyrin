@@ -5,6 +5,7 @@ import { CloudSyncCard } from "./CloudSyncCard";
 import { SettingRow } from "./SettingRow";
 import { Icon } from "../../components";
 import { errorMessage, formatBytes } from "../../types/app";
+import { readChatExportV1 } from "../../utils/chat-export-file";
 import { SECURE_STORAGE } from "../../utils/platform-copy";
 import {
   formatRegionalDate,
@@ -141,11 +142,16 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-const MAX_CHAT_HISTORY_BYTES = 100 * 1024 * 1024;
+const EXPORT_SOURCE_NAMES: Readonly<Record<string, string>> = {
+  chatgpt: "ChatGPT",
+  claude: "Claude",
+};
 
 export function BackupSettingsTab({
+  onChatsImported,
   onOpenPlansTab,
 }: {
+  readonly onChatsImported?: (() => void) | undefined;
   readonly onOpenPlansTab?: () => void;
 } = {}) {
   useRegionalPreferences();
@@ -156,6 +162,7 @@ export function BackupSettingsTab({
   const [historyRawJson, setHistoryRawJson] = useState<string | null>(null);
   const [historyPreview, setHistoryPreview] =
     useState<ChatHistoryPreviewResult | null>(null);
+  const [historyLeftOut, setHistoryLeftOut] = useState(0);
   const [extractMemories, setExtractMemories] = useState(true);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyStatus, setHistoryStatus] = useState<string | null>(null);
@@ -178,57 +185,38 @@ export function BackupSettingsTab({
   const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
 
-  function handleHistoryFileChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (file.size > MAX_CHAT_HISTORY_BYTES) {
-      setHistoryError(
-        "File is larger than 100 MB. Export a smaller date range or split conversations.json.",
-      );
-      event.target.value = "";
-      return;
-    }
-    setHistoryError(null);
-    setHistoryStatus(null);
-    setHistoryPreview(null);
-    setHistoryFileName(file.name);
-    setHistoryFileSize(file.size);
-    void file
-      .text()
-      .then((text) => {
-        setHistoryRawJson(text);
-      })
-      .catch(() => {
-        setHistoryError("Could not read the selected JSON file.");
-      });
-    event.target.value = "";
-  }
-
-  async function handlePreviewHistory() {
-    if (!historyRawJson) return;
+  async function handleHistoryFiles(files: readonly File[]) {
+    if (files.length === 0) return;
     const bridge = getChatHistoryBridge();
     if (!bridge?.preview) {
       setHistoryError(
-        "Chat history import is not enabled in this desktop build yet.",
+        "Chats cannot be brought in from this version of Teyrin.",
       );
       return;
     }
+    const fileName =
+      files.length === 1 ? files[0]!.name : `${files.length} files`;
     setHistoryBusy(true);
     setHistoryError(null);
     setHistoryStatus(null);
+    setHistoryPreview(null);
+    setHistoryRawJson(null);
+    setHistoryLeftOut(0);
+    setHistoryFileName(fileName);
+    setHistoryFileSize(files.reduce((sum, file) => sum + file.size, 0));
     try {
-      const result = await bridge.preview({
-        ...(historyFileName ? { fileName: historyFileName } : {}),
-        rawJson: historyRawJson,
-      });
-      setHistoryPreview(result);
+      const { leftOut, rawJson } = await readChatExportV1(files);
+      const preview = await bridge.preview({ fileName, rawJson });
+      if (preview.conversationCount === 0) {
+        throw new Error(
+          "No chats were found. Choose the export ChatGPT or Claude sent you.",
+        );
+      }
+      setHistoryRawJson(rawJson);
+      setHistoryLeftOut(leftOut);
+      setHistoryPreview(preview);
     } catch (error) {
-      setHistoryError(
-        errorMessage(
-          error,
-          "Could not parse conversations.json. Make sure you selected a ChatGPT or Claude export file.",
-        ),
-      );
+      setHistoryError(errorMessage(error, "This file could not be read."));
     } finally {
       setHistoryBusy(false);
     }
@@ -239,7 +227,7 @@ export function BackupSettingsTab({
     const bridge = getChatHistoryBridge();
     if (!bridge?.commit) {
       setHistoryError(
-        "Chat history import is not enabled in this desktop build yet.",
+        "Chats cannot be brought in from this version of Teyrin.",
       );
       return;
     }
@@ -265,11 +253,17 @@ export function BackupSettingsTab({
       const memPart =
         typeof result.memoriesExtracted === "number" &&
         result.memoriesExtracted > 0
-          ? ` and extracted ${result.memoriesExtracted} ${result.memoriesExtracted === 1 ? "memory" : "memories"} into Memory Studio`
+          ? ` and remembered ${result.memoriesExtracted} ${result.memoriesExtracted === 1 ? "thing" : "things"} from them`
+          : "";
+      const already = result.skipped ?? 0;
+      const alreadyPart =
+        already > 0
+          ? ` ${already.toLocaleString()} ${already === 1 ? "was" : "were"} already here.`
           : "";
       setHistoryStatus(
-        `Imported ${convCount} ${convCount === 1 ? "conversation" : "conversations"} (${msgCount} messages)${memPart}.`,
+        `Brought in ${convCount.toLocaleString()} ${convCount === 1 ? "chat" : "chats"} (${msgCount.toLocaleString()} messages)${memPart}.${alreadyPart}`,
       );
+      onChatsImported?.();
       setHistoryPreview(null);
       setHistoryRawJson(null);
       setHistoryFileName(null);
@@ -443,16 +437,22 @@ export function BackupSettingsTab({
         className="state-card"
       >
         <SettingRow
-          detail="Export your data from ChatGPT or Claude, then choose the conversations.json file inside it. It is read on this computer."
+          detail="Ask ChatGPT or Claude to export your data, then choose the zip they send you. It is read on this computer."
           heading
           id="chat-history-import-heading"
           title="Bring in chats from ChatGPT or Claude"
         />
 
         <input
-          accept=".json,application/json"
+          accept=".zip,.json,application/zip,application/json"
+          aria-label="Choose a ChatGPT or Claude export"
           className="sr-only"
-          onChange={handleHistoryFileChange}
+          multiple
+          onChange={(event) => {
+            const files = [...(event.target.files ?? [])];
+            event.target.value = "";
+            void handleHistoryFiles(files);
+          }}
           ref={historyInputRef}
           type="file"
         />
@@ -479,17 +479,10 @@ export function BackupSettingsTab({
             </span>
           )}
 
-          {historyRawJson && (
-            <button
-              className="primary-button"
-              disabled={historyBusy}
-              onClick={() => void handlePreviewHistory()}
-              type="button"
-            >
-              {historyBusy && !historyPreview
-                ? "Reading…"
-                : "See what is in it"}
-            </button>
+          {historyBusy && !historyPreview && (
+            <span className="muted" role="status">
+              Reading…
+            </span>
           )}
         </div>
 
@@ -522,13 +515,21 @@ export function BackupSettingsTab({
               )}
               {historyPreview.source && (
                 <div className="backup-stat">
-                  <span className="backup-stat__label">Format</span>
+                  <span className="backup-stat__label">From</span>
                   <strong className="backup-stat__value">
-                    {historyPreview.source}
+                    {EXPORT_SOURCE_NAMES[historyPreview.source] ??
+                      "Another app"}
                   </strong>
                 </div>
               )}
             </div>
+
+            {historyLeftOut > 0 && (
+              <p className="muted">
+                These are your newest chats. {historyLeftOut.toLocaleString()}{" "}
+                older ones did not fit.
+              </p>
+            )}
 
             <label className="backup-checkbox">
               <input

@@ -110,12 +110,28 @@ export interface CreateSubagentToolsInputV1 {
   readonly inputClassification?: DataClassification;
   /** Optional bounded per-subagent limits (clamped to hard ceilings). */
   readonly limits?: Partial<ChatLoopLimitsV1>;
+  /**
+   * Gives each helper stores of its own, so its working is never one of the
+   * owner's conversations. Without it, helpers use the parent's stores.
+   */
+  readonly isolatedStores?: (helper: {
+    readonly classification: DataClassification;
+    readonly conversationId: string;
+    readonly limits: ChatLoopLimitsV1;
+    readonly prompt: string;
+  }) => {
+    readonly founderState: FounderStateRepository;
+    readonly runStore: ChatLoopRunStoreV1;
+    readonly taskEvents: TransactionalTaskEventStoreV2;
+  };
   /** LocalStateStore used to create a ChatLoopRunStoreV1 if runStore is omitted. */
   readonly localState?: LocalStateStore;
   /** Maximum concurrent subagents per call (clamped to 1..4; default: 4). */
   readonly maxConcurrent?: number;
   readonly monotonicNowMs?: () => number;
   readonly now?: () => Date;
+  /** Told, in a few words, how far a running call has got. */
+  readonly onProgress?: (toolCallId: string, detail: string) => void;
   /** Parent tool registry whose tools are filtered into isolated subagent registries. */
   readonly parentRegistry: TrustedChatToolRegistryV1;
   readonly providerFabric: BoundedChatLoopProviderFabricV1;
@@ -265,7 +281,7 @@ function createSubagentRegistry(
 
 function agentsRunDefinition(maxConcurrent: number): ModelToolDefinition {
   return {
-    description: `Delegate one self-contained task (via prompt) or multiple independent tasks in parallel (via tasks array, up to ${maxConcurrent} concurrent) to isolated subagents with their own clean context window and bounded tool/round budget. Subagents cannot spawn nested subagents.`,
+    description: `Give one self-contained task (via prompt) or several independent tasks at once (via tasks, up to ${maxConcurrent} at a time) to helpers (subagents), each with its own clean context and the read-only tools, such as web search. Use it when the person asks for helpers or agents, or when parts of a job can be worked on separately. Say everything a helper needs in its prompt, ask for short findings with a link to the page behind each fact that was looked up, and give each a label of a word or two, which the person sees. Helpers cannot start helpers of their own.`,
     inputSchema: {
       additionalProperties: false,
       properties: {
@@ -418,6 +434,21 @@ async function runWithConcurrencyLimit<T, R>(
   return results;
 }
 
+/** "2 of 3 done, still on Apple Notes", or who is working when none are. */
+export function describeHelperProgress(
+  tasks: readonly SubagentTaskInputV1[],
+  working: ReadonlySet<SubagentTaskInputV1>,
+): string {
+  const done = tasks.length - working.size;
+  const names = [...working].flatMap(({ label }) =>
+    label ? [label.replace(/\s+/gu, " ").slice(0, 32)] : [],
+  );
+  const still = names.length === working.size ? names.join(", ") : "";
+  if (tasks.length === 1) return still;
+  if (done === 0) return still || `${tasks.length} helpers at once`;
+  return `${done} of ${tasks.length} done${still ? `, still on ${still}` : ""}`;
+}
+
 /**
  * Creates the `agents.run` tool for isolated single or parallel subagent
  * delegation. Returns an empty array when depth >= 1 so subagents can never
@@ -498,7 +529,7 @@ export function createSubagentToolsV1(
       ),
     effectClass: mainAllowedWriteTools.size > 0 ? "write" : "read",
     isEligible: () => depth < MAX_SUBAGENT_DEPTH,
-    label: "Running isolated subagent task…",
+    label: "Working with helpers…",
     maxResultBytes: limits.maxResultBytesPerCall,
     name: "agents.run",
     execute: async (
@@ -541,6 +572,16 @@ export function createSubagentToolsV1(
       const callKey = metadata?.toolCallId ?? randomBytes(8).toString("hex");
       const citations: SourceCitation[] = [];
 
+      const working = new Set(tasks);
+      const report = () => {
+        if (metadata?.toolCallId) {
+          input.onProgress?.(
+            metadata.toolCallId,
+            describeHelperProgress(tasks, working),
+          );
+        }
+      };
+
       const results = await runWithConcurrencyLimit(
         tasks,
         maxConcurrent,
@@ -580,6 +621,16 @@ export function createSubagentToolsV1(
             mainAllowedWriteTools,
             taskAllowedSet,
           );
+          const stores = input.isolatedStores?.({
+            classification: taskClassification,
+            conversationId,
+            limits,
+            prompt: task.prompt,
+          }) ?? {
+            founderState: input.founderState,
+            runStore,
+            taskEvents: input.taskEvents,
+          };
           const loop = new BoundedDesktopChatLoopV1({
             ...(input.compactMidLoop
               ? { compactMidLoop: input.compactMidLoop }
@@ -598,7 +649,7 @@ export function createSubagentToolsV1(
             ...(input.estimateCostUsdCents
               ? { estimateCostUsdCents: input.estimateCostUsdCents }
               : {}),
-            founderState: input.founderState,
+            founderState: stores.founderState,
             ...(input.hooks ? { hooks: input.hooks } : {}),
             now,
             policy: {
@@ -607,7 +658,7 @@ export function createSubagentToolsV1(
               limits,
               monotonicNowMs,
               registry: subRegistry,
-              runStore,
+              runStore: stores.runStore,
             },
             providerFabric: input.providerFabric,
             resolveModelRoute: (requirements, routeOptions) =>
@@ -615,7 +666,7 @@ export function createSubagentToolsV1(
                 excludedRoutes: routeOptions?.excludedRoutes ?? [],
                 prompt: task.prompt,
               }),
-            taskEvents: input.taskEvents,
+            taskEvents: stores.taskEvents,
           });
           const requestInput: AuthenticatedDesktopChatRequestV2 = {
             idempotencyKey,
@@ -640,6 +691,7 @@ export function createSubagentToolsV1(
               },
               ...(signal ? { signal } : {}),
             })) {
+              report();
               if (event.type === "chat.delta") {
                 text += event.content;
               } else if (event.type === "chat.response_reset") {
@@ -650,7 +702,7 @@ export function createSubagentToolsV1(
               }
             }
             const ledger = subRunId
-              ? runStore.events(input.session.scope, subRunId)
+              ? stores.runStore.events(input.session.scope, subRunId)
               : [];
             const terminal = ledger.at(-1);
             const finalClassification =
@@ -688,7 +740,7 @@ export function createSubagentToolsV1(
               throw error;
             }
             const ledger = subRunId
-              ? runStore.events(input.session.scope, subRunId)
+              ? stores.runStore.events(input.session.scope, subRunId)
               : [];
             const terminal = ledger.at(-1);
             const observedFailureClassification =
@@ -727,6 +779,9 @@ export function createSubagentToolsV1(
                 terminal?.budget.totalTokens ??
                 0,
             };
+          } finally {
+            working.delete(task);
+            report();
           }
         },
       );
@@ -754,6 +809,7 @@ export function createSubagentToolsV1(
         content: JSON.stringify(
           {
             completed: results.filter((r) => r.status === "completed").length,
+            note: "Answer in your own words. Keep the helpers' source links beside the facts they support, and say so if a helper failed.",
             failed: results.filter((r) => r.status === "failed").length,
             results: results.map((entry) => ({
               ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
