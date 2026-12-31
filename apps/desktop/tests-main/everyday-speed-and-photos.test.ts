@@ -4574,8 +4574,9 @@ test("a chat with a chart comes back from a phone without a duplicate", async ()
   const chartAnswer =
     'Costs rose.\n\n```teyrin-chart\n{"labels":["2024","2025"],"series":[{"name":"Rent","values":[900,950]}],"title":"Rent","type":"line","unit":"£"}\n```';
   const directory = mkdtempSync(join(tmpdir(), "teyrin-chart-sync-"));
+  let runtime: FounderDesktopRuntime | undefined;
   try {
-    const runtime = await FounderDesktopRuntime.create(
+    runtime = await FounderDesktopRuntime.create(
       directory,
       testSession,
       undefined,
@@ -4619,6 +4620,7 @@ test("a chat with a chart comes back from a phone without a duplicate", async ()
     assert.equal(kept[0]?.messages.length, 3);
     assert.equal(kept[0]?.messages[1]?.content, chartAnswer);
   } finally {
+    await runtime?.dispose();
     rmSync(directory, { force: true, recursive: true });
   }
 });

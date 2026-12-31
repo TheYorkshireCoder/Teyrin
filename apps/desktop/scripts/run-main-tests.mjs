@@ -12,6 +12,7 @@ const DIR = join("test-dist", "tests-main");
 
 /** Test files that spawn servers, processes or a browser, or load a local model. */
 const SERIAL_FILES = new Set([
+  "collab-share-link.test.js",
   "connected-services-loop.test.js",
   "founder-runtime-live-routing.test.js",
   "history-browser-subagents.test.js",
@@ -19,6 +20,7 @@ const SERIAL_FILES = new Set([
   "parallel-acceptance-proof.test.js",
   "phase8-h2-execution-integrity.test.js",
   "phase8-h5-orchestrator.test.js",
+  "phone-link.test.js",
   "wave-b-memory-v2.test.js",
 ]);
 

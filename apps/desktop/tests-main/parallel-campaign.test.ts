@@ -71,6 +71,7 @@ function runGit(cwd: string, args: readonly string[]): string {
 function createRepo(): { repoPath: string; hostGit: HostGit } {
   const repoPath = mkdtempSync(join(tmpdir(), "teyrin-parallel-"));
   runGit(repoPath, ["init", "-q", "--initial-branch=main"]);
+  runGit(repoPath, ["config", "core.autocrlf", "false"]);
   runGit(repoPath, ["config", "user.email", AUTHOR.email]);
   runGit(repoPath, ["config", "user.name", AUTHOR.name]);
   writeFileSync(join(repoPath, "README.md"), "# parallel\n", "utf8");

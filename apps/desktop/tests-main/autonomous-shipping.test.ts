@@ -125,6 +125,7 @@ test("hostGitMerge and git.merge support no-ff, ff-only, squash, conflict abort,
     const repo = join(dir, "repo");
     mkdirSync(repo, { recursive: true });
     git(repo, "init", "-b", "main");
+    git(repo, "config", "core.autocrlf", "false");
     writeFileSync(join(repo, "app.txt"), "base\n", "utf8");
     git(repo, "add", "-A");
     git(repo, "commit", "-m", "initial");

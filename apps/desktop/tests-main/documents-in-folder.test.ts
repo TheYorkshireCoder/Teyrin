@@ -11,8 +11,10 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -121,7 +123,7 @@ async function withFolder(
       workspaces,
     });
   } finally {
-    rmSync(directory, { force: true, recursive: true });
+    await rm(directory, { force: true, recursive: true, maxRetries: 5 });
   }
 }
 
@@ -230,22 +232,36 @@ test("nothing is written outside the folder, through a link, or in .git", async 
   await withFolder(
     async ({ folder, save }) => {
       const outside = join(folder, "..", "outside");
+      const directoryLink = join(folder, "link");
+      const danglingLink = join(folder, "dangling.docx");
       mkdirSync(outside);
-      symlinkSync(outside, join(folder, "link"));
-      symlinkSync(join(outside, "gone.docx"), join(folder, "dangling.docx"));
-      for (const saveTo of [
-        "../outside/x.docx",
-        join(outside, "x.docx"),
-        "link/x.docx",
-        "link",
-        "dangling.docx",
-        ".git/x.docx",
-        ".GIT/hooks/x.docx",
-        "a/../../outside/x.docx",
-      ])
-        await assert.rejects(save(saveTo), Error, saveTo);
-      assert.deepEqual(readdirSync(outside), []);
-      assert.equal(existsSync(join(folder, ".git", "x.docx")), false);
+      symlinkSync(
+        outside,
+        directoryLink,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      try {
+        symlinkSync(join(outside, "gone.docx"), danglingLink, "file");
+        try {
+          for (const saveTo of [
+            "../outside/x.docx",
+            join(outside, "x.docx"),
+            "link/x.docx",
+            "link",
+            "dangling.docx",
+            ".git/x.docx",
+            ".GIT/hooks/x.docx",
+            "a/../../outside/x.docx",
+          ])
+            await assert.rejects(save(saveTo), Error, saveTo);
+          assert.deepEqual(readdirSync(outside), []);
+          assert.equal(existsSync(join(folder, ".git", "x.docx")), false);
+        } finally {
+          unlinkSync(danglingLink);
+        }
+      } finally {
+        unlinkSync(directoryLink);
+      }
     },
     { git: true },
   );
@@ -555,7 +571,7 @@ test("Finding 1: non-git Undo preserves pre-existing text and binary files edite
         checkpointsBeforeConflict,
       );
 
-      // Unreadable baseline (symlink & chmod 000 on non-root) must fail closed.
+      // Refuse to overwrite a symlink or a file protected by the OS.
       const outsideTarget = join(folder, "..", "outside-secret.txt");
       writeFileSync(outsideTarget, "secret");
       symlinkSync(outsideTarget, join(folder, "bad-link.txt"));
@@ -571,7 +587,7 @@ test("Finding 1: non-git Undo preserves pre-existing text and binary files edite
       );
       assert.equal(readFileSync(outsideTarget, "utf8"), "secret");
 
-      if (process.getuid?.() !== 0) {
+      if (process.platform === "win32" || (process.getuid?.() ?? 0) !== 0) {
         const unreadable = join(folder, "locked.txt");
         writeFileSync(unreadable, "private");
         chmodSync(unreadable, 0o000);
@@ -584,7 +600,9 @@ test("Finding 1: non-git Undo preserves pre-existing text and binary files edite
                 "new",
                 "Overwrite locked",
               ),
-            /Could not read/u,
+            process.platform === "win32"
+              ? { code: "EPERM" }
+              : /Could not read/u,
           );
         } finally {
           chmodSync(unreadable, 0o644);
@@ -790,14 +808,15 @@ test("Finding 4: non-git Undo snapshots persist across restart and fail closed w
     );
     assert.equal(first.get(ws.id).checkpoints.length, 2);
 
-    // Assert strict POSIX permissions (0o700 dirs, 0o600 files).
     const wsSnapDir = join(snapshotRootDir, ws.id);
     const blobsDir = join(wsSnapDir, "blobs");
-    assert.equal(statSync(wsSnapDir).mode & 0o777, 0o700);
-    assert.equal(statSync(blobsDir).mode & 0o777, 0o700);
-    assert.equal(statSync(join(wsSnapDir, "state.json")).mode & 0o777, 0o600);
-    for (const blobName of readdirSync(blobsDir)) {
-      assert.equal(statSync(join(blobsDir, blobName)).mode & 0o777, 0o600);
+    if (process.platform !== "win32") {
+      assert.equal(statSync(wsSnapDir).mode & 0o777, 0o700);
+      assert.equal(statSync(blobsDir).mode & 0o777, 0o700);
+      assert.equal(statSync(join(wsSnapDir, "state.json")).mode & 0o777, 0o600);
+      for (const blobName of readdirSync(blobsDir)) {
+        assert.equal(statSync(join(blobsDir, blobName)).mode & 0o777, 0o600);
+      }
     }
 
     // Simulate app restart with a fresh CodeWorkspaces over the same store + snapshot dir.

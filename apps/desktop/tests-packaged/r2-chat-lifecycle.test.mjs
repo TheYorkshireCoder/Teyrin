@@ -1,6 +1,7 @@
 /* global Buffer, process, setTimeout, window */
 
 import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -8,6 +9,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { _electron as electron } from "@playwright/test";
+import { MEMORY_EXTRACTION_SYSTEM_PROMPT_V1 } from "@teyrin/chat-runtime";
 
 const executablePath = join(
   import.meta.dirname,
@@ -19,6 +21,15 @@ const executablePath = join(
 const prompt = "Give me a short deterministic packaged lifecycle answer.";
 const deletePrompt = "Keep this packaged deletion attempt open.";
 const switchPrompt = "Keep this packaged workspace switch attempt open.";
+const memoryPromptStart = MEMORY_EXTRACTION_SYSTEM_PROMPT_V1.split("\n", 1)[0];
+
+function isMemoryExtraction(request) {
+  return request.messages.some(
+    (message) =>
+      message.role === "system" &&
+      JSON.stringify(message.content).includes(memoryPromptStart),
+  );
+}
 
 test(
   "packaged preload and main preserve exact chat lifecycle across cancel and restart",
@@ -37,6 +48,13 @@ test(
       firstApp = await launch(profile);
       const firstPage = await firstApp.firstWindow();
       await firstPage.waitForFunction(() => Boolean(window.teyrin?.chat));
+      const onboarding = firstPage.getByRole("dialog", {
+        name: /^(Choose an AI to get started|You’re ready to go)$/u,
+      });
+      await onboarding
+        .getByRole("button", { name: /^(Set up later|Look around first)$/u })
+        .click();
+      await onboarding.waitFor({ state: "hidden" });
       const firstIdentity = await firstPage.evaluate(async (requestPrompt) => {
         const state = { events: [] };
         window.__teyrinR2Acceptance = state;
@@ -146,6 +164,13 @@ test(
         false,
       );
       await secondPage.evaluate(() => window.__teyrinR2Retry.control.dispose());
+
+      // Give the recovered turn's background pass time to run before deleting its chat.
+      if (!emulator.requests.some(isMemoryExtraction)) {
+        await once(emulator.events, "memoryExtraction", {
+          signal: globalThis.AbortSignal.timeout(15_000),
+        });
+      }
 
       const deleteIdentity = await secondPage.evaluate(
         async ({ conversationId, requestPrompt }) => {
@@ -292,10 +317,6 @@ test(
 
       // A finished answer is followed by one memory-extraction request on the
       // same local model (M3); the chat requests are counted on their own.
-      const isMemoryExtraction = (request) =>
-        JSON.stringify(request.messages[0]?.content ?? "").includes(
-          "You pick out durable facts",
-        );
       const chatRequests = emulator.requests.filter(
         (request) => !isMemoryExtraction(request),
       );
@@ -350,6 +371,7 @@ async function waitForConversation(page, conversationId, predicate) {
 }
 
 async function startOllamaEmulator() {
+  const events = new EventEmitter();
   const requests = [];
   const responses = new Set();
   const server = createServer(async (request, response) => {
@@ -374,8 +396,21 @@ async function startOllamaEmulator() {
       response.end();
       return;
     }
-    const body = await readBody(request);
-    requests.push(JSON.parse(body));
+    const body = JSON.parse(await readBody(request));
+    requests.push(body);
+    if (isMemoryExtraction(body)) {
+      const content = JSON.stringify({ operations: [] });
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] })}\n`,
+      );
+      response.end("data: [DONE]\n");
+      events.emit("memoryExtraction");
+      return;
+    }
+    const chatRequestCount = requests.filter(
+      (entry) => !isMemoryExtraction(entry),
+    ).length;
     responses.add(response);
     response.on("close", () => responses.delete(response));
     response.writeHead(200, {
@@ -383,11 +418,11 @@ async function startOllamaEmulator() {
       connection: "keep-alive",
       "content-type": "text/event-stream",
     });
-    if (requests.length !== 2) {
+    if (chatRequestCount !== 2) {
       const partial =
-        requests.length === 1
+        chatRequestCount === 1
           ? "Packaged partial "
-          : requests.length === 3
+          : chatRequestCount === 3
             ? "Deletion partial "
             : "Switch partial ";
       response.write(
@@ -414,6 +449,7 @@ async function startOllamaEmulator() {
       for (const response of responses) response.destroy();
       await new Promise((resolve) => server.close(resolve));
     },
+    events,
     requests,
   };
 }

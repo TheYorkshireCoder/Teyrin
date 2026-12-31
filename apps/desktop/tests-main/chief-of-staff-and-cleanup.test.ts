@@ -736,7 +736,8 @@ test("pruneStaleTempGoalRuns keeps surviving real repo with missing temp integra
       }),
     );
 
-    const checkEacces = process.getuid?.() !== 0;
+    const checkEacces =
+      typeof process.getuid === "function" && process.getuid() !== 0;
     if (checkEacces) {
       chmodSync(lockedParent, 0o000);
     }

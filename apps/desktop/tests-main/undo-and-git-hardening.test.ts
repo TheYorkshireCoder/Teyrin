@@ -296,6 +296,7 @@ test("0.10.13 Issues 5 & 8: executable permissions survive delete+undo, normal L
   try {
     await mkdir(repo, { recursive: true });
     git(repo, ["init", "-b", "main"]);
+    git(repo, ["config", "core.autocrlf", "false"]);
     git(repo, ["config", "user.name", "Test"]);
     git(repo, ["config", "user.email", "test@example.com"]);
     await writeFile(join(repo, ".gitignore"), ".env\n");

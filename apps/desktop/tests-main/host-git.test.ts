@@ -69,6 +69,7 @@ test("HostGit local helpers: isGitRepository, readHostGitAuthor, worktree lifecy
     mkdirSync(repo, { recursive: true });
     writeFileSync(join(repo, "app.txt"), "alpha\nbeta\n", "utf8");
     git(repo, "init", "-q", "-b", "main");
+    git(repo, "config", "core.autocrlf", "false");
     git(repo, "config", "user.name", "Local Owner");
     git(repo, "config", "user.email", "local@example.com");
     git(repo, "add", "-A");

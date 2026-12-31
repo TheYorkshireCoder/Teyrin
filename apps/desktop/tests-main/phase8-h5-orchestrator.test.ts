@@ -374,6 +374,12 @@ async function createTempGitRepo(rootDir: string): Promise<{
     timeoutMs: H5_GIT_TIMEOUT_MS,
   });
   assert.equal(initRes.exitCode, 0, initRes.output);
+  const configRes = await hostGit.runLocalGit(
+    repoPath,
+    ["config", "core.autocrlf", "false"],
+    { timeoutMs: H5_GIT_TIMEOUT_MS },
+  );
+  assert.equal(configRes.exitCode, 0, configRes.output);
   const addRes = await hostGit.runLocalGit(repoPath, ["add", "-A"], {
     fallbackAuthor: TEST_AUTHOR,
     timeoutMs: H5_GIT_TIMEOUT_MS,

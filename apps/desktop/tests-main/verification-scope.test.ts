@@ -170,6 +170,7 @@ function createSyntheticMonorepo(options?: {
 
   if (options?.withGit) {
     runGit(repoPath, ["init", "-q", "--initial-branch=main"]);
+    runGit(repoPath, ["config", "core.autocrlf", "false"]);
     runGit(repoPath, ["config", "user.email", AUTHOR.email]);
     runGit(repoPath, ["config", "user.name", AUTHOR.name]);
     runGit(repoPath, ["add", "."]);

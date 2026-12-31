@@ -594,9 +594,11 @@ test("Linux and Mac hear with whisper.cpp and its model, and say what is missing
 });
 
 test("the best whisper.cpp model is found, never Homebrew's test one", () => {
+  const home = "/home/me";
+  const cache = join(home, ".cache/whisper.cpp");
   const folders: Record<string, readonly string[]> = {
-    "/home/me/.cache/whisper.cpp": ["ggml-tiny.bin", "ggml-base.en.bin"],
-    "/opt/homebrew/share/whisper-cpp": [
+    [cache]: ["ggml-tiny.bin", "ggml-base.en.bin"],
+    [join("/opt/homebrew", "share/whisper-cpp")]: [
       "for-tests-ggml-tiny.bin",
       "ggml-silero-v5.1.2.bin",
     ],
@@ -605,10 +607,10 @@ test("the best whisper.cpp model is found, never Homebrew's test one", () => {
     if (!folders[folder]) throw new Error("ENOENT");
     return folders[folder];
   };
-  const bin = "/opt/homebrew/bin/whisper-cli";
+  const bin = join("/opt/homebrew", "bin/whisper-cli");
   assert.equal(
-    findWhisperModel(bin, "/home/me", list),
-    "/home/me/.cache/whisper.cpp/ggml-base.en.bin",
+    findWhisperModel(bin, home, list),
+    join(cache, "ggml-base.en.bin"),
   );
   assert.equal(findWhisperModel(bin, "/home/other", list), undefined);
 });

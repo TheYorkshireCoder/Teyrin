@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 
 import {
@@ -581,6 +581,7 @@ test("openWorktree opens directly in place (<500ms, zero WSL copy) and code.tool
     mkdirSync(repo, { recursive: true });
     writeFileSync(join(repo, "app.ts"), "export const x = 1;\n", "utf8");
     git(repo, "init", "-q", "-b", "main");
+    git(repo, "config", "core.autocrlf", "false");
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "Init");
     git(
@@ -680,11 +681,8 @@ test("openWorktree opens directly in place (<500ms, zero WSL copy) and code.tool
     assert.equal(full.status, "success", full.content);
     assert.match(full.content, /export const x = 1/u);
     // So is the project folder's own name in front of it.
-    const folderFirst = repo.split("/").slice(-2).join("/");
-    for (const path of [
-      `${folderFirst}/app.ts`,
-      `${repo.split("/").at(-1)}/app.ts`,
-    ]) {
+    const folderFirst = `${basename(dir)}/${basename(repo)}`;
+    for (const path of [`${folderFirst}/app.ts`, `${basename(repo)}/app.ts`]) {
       const same = await read(path);
       assert.equal(same.status, "success", same.content);
       assert.match(same.content, /export const x = 1/u);
@@ -701,7 +699,7 @@ test("openWorktree opens directly in place (<500ms, zero WSL copy) and code.tool
       assert.equal(refused.status, "error", outside);
       assert.doesNotMatch(refused.content, /private/u);
     }
-    const above = await read(`${dir.split("/").at(-1)}/secret.txt`);
+    const above = await read(`${basename(dir)}/secret.txt`);
     assert.match(above.content, /No such file/u);
 
     await workspaces.remove(wt.id);
@@ -711,7 +709,7 @@ test("openWorktree opens directly in place (<500ms, zero WSL copy) and code.tool
     );
     await workspaces.remove(directWs.id);
   } finally {
-    rmSync(dir, { force: true, recursive: true });
+    rmSync(dir, { force: true, recursive: true, maxRetries: 5 });
   }
 });
 
