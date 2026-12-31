@@ -236,7 +236,7 @@ export function CloudConnectorOptInSwitch({
           };
         });
         onStatusMessage(
-          `Your phone can use ${target.displayName} while this computer is off.`,
+          `${target.displayName} now works on your phone and your other computers.`,
         );
       } else {
         if (!bridge.revokeCloudConnector) {
@@ -314,7 +314,7 @@ export function CloudConnectorOptInSwitch({
               <span className="conn-claude-cli-toggle__thumb" />
             </span>
             <span className="conn-claude-cli-toggle__label">
-              Use when this computer is off
+              Use on my other devices
             </span>
           </label>
           <p className="conn-drawer__hint" style={{ marginTop: "4px" }}>
@@ -325,8 +325,8 @@ export function CloudConnectorOptInSwitch({
                 : syncRequired && !isPromoted
                   ? "Turn on Cloud Sync first."
                   : isPromoted
-                    ? "Your phone can use this on its own. Sending, changing, deleting and paying still ask you first."
-                    : "Keeps an encrypted copy of this sign-in in Teyrin Cloud, so your phone can use it on its own."}
+                    ? "Your phone and other computers can use this. Sending, changing, deleting and paying still ask you first."
+                    : "Keeps an encrypted copy of this sign-in in Teyrin Cloud, so your phone and other computers can use it."}
           </p>
         </div>
       </div>
@@ -377,7 +377,7 @@ export function ShareAllConnectionsSwitch({
             ? `Could not share ${failed.join(", ")} just now. Teyrin will try again.`
             : `Could not delete the copy of ${failed.join(", ")}. Try turning it off on its own below.`
           : enabled
-            ? "Your phone can now use your connections on its own."
+            ? "Your phone and other computers can now use your connections."
             : "Your connections now need this computer to be on. The copies in Teyrin Cloud are deleted.",
       );
     } catch (error) {
@@ -410,15 +410,15 @@ export function ShareAllConnectionsSwitch({
           <span className="conn-claude-cli-toggle__thumb" />
         </span>
         <span className="conn-claude-cli-toggle__label">
-          Use these when this computer is off
+          Use these on my other devices
         </span>
       </label>
       <p className="conn-drawer__hint">
         {blocked && !isOn
           ? blocked
           : isOn && names.length > 0
-            ? `On your phone: ${names.join(", ")}. Anything you connect later is added for you.`
-            : "Your phone can then use them on its own. You never sign in twice."}
+            ? `On your phone and other computers: ${names.join(", ")}. Anything you connect later is added for you.`
+            : "Your phone can use them while this computer is off, and your other computers get them too. You never sign in twice."}
       </p>
     </div>
   );

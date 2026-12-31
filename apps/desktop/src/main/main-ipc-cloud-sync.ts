@@ -5,6 +5,11 @@ import { app, powerMonitor, safeStorage } from "electron";
 import { join } from "node:path";
 
 import {
+  broughtHereV1,
+  connectionDigestV1,
+  isFromElsewhereV1,
+} from "./carried-connections.js";
+import {
   clampCloudBriefingRunsLimit,
   deleteCloudBriefing,
   listCloudBriefingRuns,
@@ -24,6 +29,7 @@ import {
   revokeCloudConnector,
   type CloudConnectorOAuthBundleV1,
   type CloudConnectorProviderKindV1,
+  type PromotedCloudConnectorViewV1,
 } from "./connected-services.js";
 import { registerDesktopCloudTokenAuthorityProvider } from "./cloud-connector-token-vault.js";
 import { startPlanV1, type StartPlanOptionsV1 } from "./cloud-plan.js";
@@ -47,6 +53,11 @@ import {
   type ShareableConnectionV1,
 } from "./connection-sharing.js";
 import { getConnectorDirectory } from "./connector-directory.js";
+import {
+  createCarriedConnections,
+  ownConnectionsV1,
+  type ConnectedAppsV1,
+} from "./desktop-carried-connections.js";
 import type { MainIpcContext } from "./main-context.js";
 import { openPasskeys, openSubscription } from "./main-ipc-subscription.js";
 
@@ -57,6 +68,14 @@ const WATCH_TICK_MS = 5_000;
 let sharedCloudSyncLoading: Promise<CloudSyncRuntime> | undefined;
 let sharedCloudSyncNotify: (() => void) | undefined;
 let sharedConnectionSharing: ConnectionSharingV1 | undefined;
+
+let sharedCarriedCatchUp: (() => Promise<void>) | undefined;
+
+/** The phone first, because other computers borrow the sign-ins it uses. */
+async function catchUpSharingAndCarrying(): Promise<void> {
+  await sharedConnectionSharing?.catchUp();
+  await sharedCarriedCatchUp?.();
+}
 
 /** Which connections the phone may use while this computer is off. */
 export function getConnectionSharing(): ConnectionSharingV1 | undefined {
@@ -70,7 +89,7 @@ export function getConnectionSharing(): ConnectionSharingV1 | undefined {
 export async function catchUpConnectionSharing(): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([
-    sharedConnectionSharing?.catchUp().catch(() => undefined),
+    catchUpSharingAndCarrying().catch(() => undefined),
     new Promise<void>((resolve) => {
       timer = setTimeout(resolve, 2_500);
     }),
@@ -140,7 +159,7 @@ export async function startCloudPlan(
   } finally {
     sharedCloudSyncNotify?.();
   }
-  void sharedConnectionSharing?.catchUp().catch(() => undefined);
+  void catchUpSharingAndCarrying().catch(() => undefined);
 }
 
 /**
@@ -172,6 +191,13 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
     requireSkillsStudio,
     secureHandle,
   } = ctx;
+
+  const apps: ConnectedAppsV1 = {
+    developer: getDeveloperRuntime,
+    directory: getConnectorDirectory,
+    mcp: () => getFounderRuntime()?.mcpAppsForOtherComputers(),
+    microsoft: getMicrosoftRuntime,
+  };
 
   const dataBridge: CloudSyncDataBridgeV1 = {
     applyConversation(record, options) {
@@ -338,6 +364,13 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
       return getFounderRuntime()?.loadRegionalPreferences?.();
     },
 
+    exportConnections: (state, choice, bindings) =>
+      ownConnectionsV1(apps, state, choice, bindings),
+
+    onConnectionsChanged() {
+      void sharedCarriedCatchUp?.().catch(() => undefined);
+    },
+
     onDataChanged() {
       getCompanionServer()?.publishConversationsChanged();
       const win = getPrimaryWindow();
@@ -377,12 +410,46 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
     async () => (await loading).tokenAuthority,
   );
 
+  let ownConnectionsMark = "";
+  const carrying = createCarriedConnections({
+    apps,
+    availability: async () => {
+      const runtime = await loading;
+      if (!channel || !(await runtime.isCloudSyncEnabled())) return "off";
+      if (!(await runtime.readConnectionSharing()).all) return "off";
+      const isOpen =
+        getDeveloperRuntime() && getMicrosoftRuntime() && getFounderRuntime();
+      // A plan that cannot be checked just now is no reason to take apps away.
+      return isOpen && (await (await openSubscription()).paidLicence())
+        ? "on"
+        : "wait";
+    },
+    store: () => loading,
+  });
+  sharedCarriedCatchUp = async () => {
+    if (await carrying.catchUp()) {
+      emitCloudStatusChanged();
+      getCompanionServer()?.publishConversationsChanged();
+    }
+    // Something connected here since the last sync goes out with the next look.
+    const runtime = await loading;
+    const own = await ownConnectionsV1(
+      apps,
+      await runtime.readCarriedConnections(),
+      await runtime.readConnectionSharing(),
+      await runtime.listPersistedPromotedCloudConnectors(),
+    );
+    ownConnectionsMark = (own?.connections ?? [])
+      .map(({ connection }) => connectionDigestV1(connection))
+      .join();
+  };
+
   if (channel) {
     const runBackgroundSync = () =>
       void loading
         .then((runtime) => runtime.syncIfEnabled())
         .catch(() => undefined)
-        .then(() => sharedConnectionSharing?.catchUp())
+        .then(() => catchUpSharingAndCarrying())
         .catch(() => undefined);
     setTimeout(runBackgroundSync, AUTO_SYNC_STARTUP_DELAY_MS).unref();
     setInterval(runBackgroundSync, AUTO_SYNC_INTERVAL_MS).unref();
@@ -397,7 +464,11 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
           getCompanionServer()?.publishConversationsChanged();
         }
         shownProjects = projects;
-        return projects + (getFounderRuntime()?.syncedContentMark() ?? "");
+        return (
+          projects +
+          (getFounderRuntime()?.syncedContentMark() ?? "") +
+          ownConnectionsMark
+        );
       },
       inUse: () => getPrimaryWindow()?.isFocused() === true,
     });
@@ -726,7 +797,11 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
         let connectors = await list();
         await sharing.removedElsewhere(
           await runtime
-            .reconcilePromotedCloudConnectors(connectors, ownerId)
+            .reconcilePromotedCloudConnectors(
+              connectors,
+              ownerId,
+              await sameAccountCheck(),
+            )
             .catch(() => []),
         );
         const { all: sharesAll } = await runtime.readConnectionSharing();
@@ -760,6 +835,27 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
       }
     },
   );
+
+  /**
+   * GitHub and Microsoft are found by name alone, and the copy in Teyrin Cloud
+   * may be for a different account from the one signed in here.
+   */
+  const sameAccountCheck = async () => {
+    const microsoft = getMicrosoftRuntime()?.accountForOtherComputers();
+    const developer = await getDeveloperRuntime()
+      ?.connectionsForOtherComputers()
+      .catch(() => []);
+    const github = developer?.find(({ provider }) => provider === "github");
+    const names: Readonly<Record<string, string | undefined>> = {
+      github: github?.displayIdentity && `GitHub (${github.displayIdentity})`,
+      microsoft_365:
+        microsoft?.displayIdentity &&
+        `Microsoft 365 (${microsoft.displayIdentity})`,
+    };
+    return (copy: PromotedCloudConnectorViewV1) =>
+      !(copy.connectorId in names) ||
+      names[copy.connectorId] === copy.displayName;
+  };
 
   const requirePaidChannel = async () => {
     if (!channel) {
@@ -969,6 +1065,17 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
     },
     confirm: requireNativeConfirmation,
     deleteCopy: (connectorId) => removeCloudCopy(connectorId, false),
+    leaveOut: async (id) => {
+      const runtime = await loading;
+      const isFromElsewhere = await carrying.leaveOut(id);
+      for (const binding of await runtime.listPersistedPromotedCloudConnectors()) {
+        const isIt = binding.connectorId === id || binding.mcpServerId === id;
+        if (binding.carried && isIt) {
+          await runtime.removePromotedCloudConnector(binding.connectorId);
+        }
+      }
+      return isFromElsewhere;
+    },
     listConnected: async () => {
       const developer = getDeveloperRuntime();
       const providers = developer
@@ -978,20 +1085,36 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
         getMicrosoftRuntime()?.getState(),
         getFounderRuntime()?.listMcpServers(),
       ]);
+      const state = await (await loading).readCarriedConnections();
+      const brought = broughtHereV1(state);
       return shareableConnectionsV1({
         directory: getConnectorDirectory(),
         github: providers.has("github"),
         mcpServers: mcpServers ?? [],
         microsoft: Boolean(microsoft?.connections.length),
         notion: providers.has("notion"),
+      }).map((connection) => {
+        const connectorId =
+          brought.get(connection.listId) ?? connection.connectorId;
+        return isFromElsewhereV1(state, connectorId)
+          ? { ...connection, connectorId, elsewhere: true }
+          : connection;
       });
     },
     listPaused: async () =>
       ((await getFounderRuntime()?.listMcpServers()) ?? [])
         .filter((server) => !server.enabled)
         .map((server) => server.id),
-    listShared: async () =>
-      (await loading).listPersistedPromotedCloudConnectors(),
+    listShared: async () => {
+      const runtime = await loading;
+      const state = await runtime.readCarriedConnections();
+      return (await runtime.listPersistedPromotedCloudConnectors()).map(
+        (binding) => ({
+          ...binding,
+          elsewhere: isFromElsewhereV1(state, binding.connectorId),
+        }),
+      );
+    },
     readChoice: async () => (await loading).readConnectionSharing(),
     saveChoice: async (choice) => (await loading).saveConnectionSharing(choice),
     share: shareConnection,

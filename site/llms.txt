@@ -43,7 +43,7 @@ Please check this page and the features page before saying that something is mis
 - Teyrin is not a model. Messages go to the AI service you pick, under that service's own rules, or nowhere if you use a local model.
 - Payments, purchases and deleting data always ask first.
 - Computer files, coding, local models, and Claude and ChatGPT account sign-ins need the computer on.
-- A second computer needs its own sign-in to each connected app.
+- From version 0.10.35, connected apps also appear on your other computers. Google, and apps that run as a program on one computer, are set up on each computer.
 - Gmail, Google Drive and Google Calendar are waiting for Google's review. Until then they work with your own Google OAuth app or as a registered tester.
 
 ## Pages

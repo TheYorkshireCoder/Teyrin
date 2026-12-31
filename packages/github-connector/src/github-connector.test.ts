@@ -81,6 +81,19 @@ test("uses public device flow without a client secret and stores the token only 
   assert.equal(requests[1]?.body.includes("device_code=device-code"), true);
 });
 
+test("a sign-in from another computer is used without anything that could renew it", async () => {
+  const broker = new FixtureSecretBroker();
+  const connector = githubConnector(
+    broker,
+    queuedFetch([jsonResponse(userResponse())]),
+  );
+  const { profile } = await connector.connectIssuedSession(token);
+  assert.equal(profile.authType, "oauth_device");
+  assert.equal(profile.displayIdentity, "founder");
+  assert.equal(profile.status, "connected");
+  assert.equal(broker.stored.get(profile.id), token);
+});
+
 test("reauthorisation rotates a device credential without changing the granted connection id", async () => {
   const broker = new FixtureSecretBroker();
   const connector = githubConnector(

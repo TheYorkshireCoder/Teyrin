@@ -47,8 +47,10 @@ export const ALLOWED_SYNC_RECORD_KINDS: ReadonlySet<SyncRecordKindV1> = new Set(
 
 /**
  * Closed allowlist of AI model provider IDs permitted inside opt-in
- * `provider_key_vault` envelopes. Local CLI sessions, OAuth tokens, MCP local
- * secrets, and host permissions are NEVER allowed here.
+ * `provider_key_vault` envelopes. Local CLI sessions, refresh tokens, programs
+ * run on one computer, and host permissions are NEVER allowed here. The same
+ * envelopes carry connected apps between computers (`connection_<id>` records,
+ * see `assertValidConnectionRecord`), which older apps skip.
  */
 export type VaultProviderIdV1 =
   | "alibaba"
@@ -116,6 +118,64 @@ export interface DerivedSyncKeysV1 {
   readonly keyVaultEncryptionKey: Buffer;
   readonly namespaceId: string;
 }
+
+export const CONNECTION_RECORD_PREFIX = "connection_";
+
+export type SyncedConnectionAppV1 =
+  | "cloudflare"
+  | "github"
+  | "mcp"
+  | "microsoft_365"
+  | "notion"
+  | "sentry"
+  | "supabase";
+
+/**
+ * A connected app, for the owner's other computers.
+ *
+ * `signIn` says how the other computer gets in. `cloud`: it asks Teyrin Cloud
+ * for short-lived access, so nothing reusable is in the record. `key`: a fixed
+ * key, which only the owner's devices can open. `none`: the app needs neither.
+ */
+export interface SyncedConnectionV1 {
+  readonly app: SyncedConnectionAppV1;
+  readonly connectorId: string;
+  /** The computer it is connected on, so that one knows its own records. */
+  readonly from?: string;
+  /** What the app needs besides a sign-in, such as an account id. */
+  readonly details?: Readonly<Record<string, string | readonly string[]>>;
+  /** For `mcp` with a fixed key: the exact headers. */
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly key?: string;
+  readonly name: string;
+  readonly signIn: "cloud" | "key" | "none";
+  /** For `mcp`: a public https address. Never a program to run. */
+  readonly url?: string;
+}
+
+const CONNECTION_APPS: ReadonlySet<unknown> = new Set<SyncedConnectionAppV1>([
+  "cloudflare",
+  "github",
+  "mcp",
+  "microsoft_365",
+  "notion",
+  "sentry",
+  "supabase",
+]);
+const CONNECTION_PAYLOAD_KEYS = new Set([
+  "app",
+  "connectorId",
+  "deleted",
+  "details",
+  "from",
+  "headers",
+  "key",
+  "name",
+  "schemaVersion",
+  "signIn",
+  "url",
+]);
+const MAX_CONNECTION_BYTES = 32_768;
 
 const RECOVERY_KEY_PREFIX = "TEYRIN-SYNC-";
 const RECOVERY_KEY_BYTES = 32;
@@ -326,6 +386,125 @@ function assertValidProviderKeyVaultRecord(
   }
 }
 
+// eslint-disable-next-line no-control-regex -- rejects NUL and ASCII control chars
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/u;
+
+function isPlainText(value: unknown, max: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= max &&
+    !CONTROL_CHARACTERS.test(value)
+  );
+}
+
+function isPublicHttpsAddress(value: unknown): boolean {
+  if (!isPlainText(value, 2_048)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+/** Reads a connected app from a decrypted payload, or refuses it. */
+export function readSyncedConnection(
+  id: string,
+  payload: Readonly<Record<string, unknown>>,
+): SyncedConnectionV1 {
+  const refuse = (why: string): never => {
+    throw new TypeError(`Connection sync refused: ${why}.`);
+  };
+  for (const key of Object.keys(payload)) {
+    if (!CONNECTION_PAYLOAD_KEYS.has(key)) refuse("unexpected field");
+  }
+  const connectorId = id.slice(CONNECTION_RECORD_PREFIX.length);
+  if (
+    !id.startsWith(CONNECTION_RECORD_PREFIX) ||
+    !/^[a-z0-9][a-z0-9_-]{0,47}$/u.test(connectorId) ||
+    payload["connectorId"] !== connectorId
+  ) {
+    refuse("invalid id");
+  }
+  if (payload["schemaVersion"] !== 1) refuse("unknown version");
+  const { app, details, from, headers, key, name, signIn, url } = payload;
+  if (!CONNECTION_APPS.has(app)) refuse("unknown app");
+  if (!isPlainText(name, 120)) refuse("invalid name");
+  if (from !== undefined && !isPlainText(from, 200)) refuse("invalid source");
+  if (signIn !== "cloud" && signIn !== "key" && signIn !== "none") {
+    refuse("unknown sign-in");
+  }
+  if (Buffer.byteLength(JSON.stringify(payload)) > MAX_CONNECTION_BYTES) {
+    refuse("too large");
+  }
+  if (app === "mcp") {
+    if (!isPublicHttpsAddress(url)) refuse("invalid address");
+    if (key !== undefined) refuse("unexpected key");
+  } else if (url !== undefined || headers !== undefined) {
+    refuse("unexpected address");
+  }
+  const hasSecret = app === "mcp" ? headers !== undefined : key !== undefined;
+  if (hasSecret !== (signIn === "key")) refuse("key does not match sign-in");
+  if (key !== undefined && !isPlainText(key, 4_096)) refuse("invalid key");
+  if (headers !== undefined) {
+    if (!headers || typeof headers !== "object" || Array.isArray(headers)) {
+      refuse("invalid headers");
+    }
+    const entries = Object.entries(headers as Record<string, unknown>);
+    if (
+      entries.length === 0 ||
+      entries.length > 20 ||
+      entries.some(
+        ([header, value]) =>
+          !/^[A-Za-z0-9-]{1,64}$/u.test(header) || !isPlainText(value, 8_192),
+      )
+    ) {
+      refuse("invalid headers");
+    }
+  }
+  if (details !== undefined) {
+    if (!details || typeof details !== "object" || Array.isArray(details)) {
+      refuse("invalid details");
+    }
+    for (const [field, value] of Object.entries(
+      details as Record<string, unknown>,
+    )) {
+      const values = Array.isArray(value) ? (value as unknown[]) : [value];
+      if (
+        FORBIDDEN_PAYLOAD_KEYS.has(field) ||
+        values.length > 100 ||
+        values.some((entry) => !isPlainText(entry, 512))
+      ) {
+        refuse("invalid details");
+      }
+    }
+  }
+  return {
+    app,
+    connectorId,
+    ...(details ? { details } : {}),
+    ...(from ? { from } : {}),
+    ...(headers ? { headers } : {}),
+    ...(key ? { key } : {}),
+    name,
+    signIn,
+    ...(url ? { url } : {}),
+  } as SyncedConnectionV1;
+}
+
+function assertValidConnectionRecord(record: SyncPlaintextRecordV1): void {
+  if (record.deleted !== true) {
+    readSyncedConnection(record.id, record.payload);
+    return;
+  }
+  // A removal carries nothing but the fact of it.
+  const allowed = new Set(["connectorId", "deleted", "schemaVersion"]);
+  if (Object.keys(record.payload).some((key) => !allowed.has(key))) {
+    throw new TypeError("Connection sync refused: unexpected field.");
+  }
+}
+
 export function assertSyncSafeRecord(record: SyncPlaintextRecordV1): void {
   if (!ALLOWED_SYNC_RECORD_KINDS.has(record.kind)) {
     throw new TypeError(`Unsupported sync record kind: ${String(record.kind)}`);
@@ -337,7 +516,11 @@ export function assertSyncSafeRecord(record: SyncPlaintextRecordV1): void {
     throw new TypeError("Sync record revision must be a positive integer.");
   }
   if (record.kind === "provider_key_vault") {
-    assertValidProviderKeyVaultRecord(record);
+    if (record.id.startsWith(CONNECTION_RECORD_PREFIX)) {
+      assertValidConnectionRecord(record);
+    } else {
+      assertValidProviderKeyVaultRecord(record);
+    }
     return;
   }
   if (

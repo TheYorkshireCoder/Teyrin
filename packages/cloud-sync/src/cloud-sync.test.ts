@@ -7,6 +7,7 @@ import {
   encryptSyncRecord,
   generateSyncRecoveryKey,
   normalizeGitRemoteUrl,
+  readSyncedConnection,
   resolveProjectRepoBinding,
   runCloudGeneralChat,
 } from "./index.js";
@@ -288,5 +289,83 @@ test("Opt-in provider_key_vault: domain-separated encryption, closed allowlist, 
   assert.deepEqual(
     decryptSyncRecord(keys, encryptSyncRecord(keys, tombstone)),
     tombstone,
+  );
+});
+
+test("a connected app travels locked, with only what another computer needs", () => {
+  const keys = deriveSyncKeys(generateSyncRecoveryKey());
+  const key = ["made", "up", "key"].join("-");
+  const record = (
+    payload: Record<string, unknown>,
+    id = "connection_linear",
+  ) => ({
+    id,
+    kind: "provider_key_vault" as const,
+    payload: {
+      app: "mcp",
+      connectorId: "linear",
+      name: "Linear",
+      schemaVersion: 1,
+      signIn: "cloud",
+      url: "https://mcp.linear.app/mcp",
+      ...payload,
+    },
+    revision: 1,
+    updatedAt: "2026-12-31T12:00:00.000Z",
+  });
+  const good = record({ headers: { "X-Api-Key": key }, signIn: "key" });
+  const envelope = encryptSyncRecord(keys, good);
+  assert.doesNotMatch(JSON.stringify(envelope), /Linear|linear\.app|made-up/u);
+  assert.deepEqual(decryptSyncRecord(keys, envelope), good);
+  const { app, connectorId, headers, signIn } = readSyncedConnection(
+    good.id,
+    good.payload,
+  );
+  assert.deepEqual(
+    { app, connectorId, headers, signIn },
+    {
+      app: "mcp",
+      connectorId: "linear",
+      headers: { "X-Api-Key": key },
+      signIn: "key",
+    },
+  );
+
+  for (const [payload, why] of [
+    [{ refreshToken: key }, /unexpected field/u],
+    [{ allowReadOnlyWithoutAsking: true }, /unexpected field/u],
+    [{ command: "/bin/sh" }, /unexpected field/u],
+    [{ details: { refreshToken: key } }, /invalid details/u],
+    [{ headers: { "X-Api-Key": key } }, /key does not match/u],
+    [{ signIn: "key" }, /key does not match/u],
+    [{ url: "http://192.168.0.2/mcp" }, /invalid address/u],
+    [{ url: "https://me:pass@example.com/" }, /invalid address/u],
+    [{ connectorId: "github" }, /invalid id/u],
+    [{ app: "google_workspace" }, /unknown app/u],
+    [{ schemaVersion: 2 }, /unknown version/u],
+    [
+      { headers: { "X-Api-Key": `a\r\nHost: b` }, signIn: "key" },
+      /invalid headers/u,
+    ],
+  ] as const) {
+    assert.throws(() => encryptSyncRecord(keys, record(payload)), why);
+  }
+
+  // Older apps look for a model key in here. There is never one to find.
+  assert.equal("providerId" in good.payload || "apiKey" in good.payload, false);
+
+  const gone = {
+    ...record({}),
+    deleted: true,
+    payload: { connectorId: "linear", deleted: true, schemaVersion: 1 },
+  };
+  assert.deepEqual(
+    decryptSyncRecord(keys, encryptSyncRecord(keys, gone)),
+    gone,
+  );
+  assert.throws(
+    () =>
+      encryptSyncRecord(keys, { ...gone, payload: { ...gone.payload, key } }),
+    /unexpected field/u,
   );
 });

@@ -564,6 +564,24 @@ export async function addMcpServer(
   return hub.test(added.id);
 }
 
+/** The app store itself, for carrying apps between the owner's computers. */
+export function mcpAppsForOtherComputers(
+  ctx: FounderRuntimeContext,
+): Promise<McpAppsForOtherComputersV1> {
+  return rtMcpHub(ctx);
+}
+
+export type McpAppsForOtherComputersV1 = Pick<
+  McpHub,
+  | "addFromOtherComputer"
+  | "findByUrl"
+  | "isSignedInHere"
+  | "list"
+  | "remove"
+  | "serversForOtherComputers"
+  | "test"
+>;
+
 export async function removeMcpServer(
   ctx: FounderRuntimeContext,
   id: unknown,

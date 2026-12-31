@@ -159,6 +159,7 @@ export class GitHubCustody
     await this.vaults.workspace.issueGitHubAccessToken(input);
     const promotedId =
       await this.#cloudTokenAuthority?.resolvePromotedConnectorId({
+        connectionId: input.connectionId,
         connectorId: "github",
       });
     if (promotedId && this.#cloudTokenAuthority) {
@@ -187,6 +188,7 @@ export class GitHubCustody
   }): Promise<GitHubTokenRecord> {
     const promotedId =
       await this.#cloudTokenAuthority?.resolvePromotedConnectorId({
+        connectionId: input.connectionId,
         connectorId: "github",
       });
     if (promotedId && this.#cloudTokenAuthority) {

@@ -173,6 +173,32 @@ test("keeps the selected authority through browser consent and token exchange", 
   }
 });
 
+test("a sign-in from another computer connects only the same account, and stores no credential", async () => {
+  const broker = new FixtureBroker();
+  const connector = new MicrosoftConnector({
+    fetchImplementation: fixtureFetch([]),
+    now: () => new Date(NOW),
+    secretBroker: broker,
+  });
+  const input = {
+    accessToken: fixtureAccessToken,
+    capabilities: ["mail"] as const,
+    externalTenantId: EXTERNAL_TENANT_ID,
+    externalUserId: "external_user_1",
+    grantedScopes: ["Mail.Read", "User.Read"],
+    scope,
+  };
+  await assert.rejects(
+    connector.connectIssuedSession({ ...input, externalUserId: "someone" }),
+    /different account/u,
+  );
+  assert.deepEqual(connector.listConnections(scope), []);
+  const connection = await connector.connectIssuedSession(input);
+  assert.equal(connection.userPrincipalName, "founder@example.test");
+  assert.equal(connector.health(scope, connection.id).status, "connected");
+  assert.deepEqual(broker.stored, []);
+});
+
 test("uses S256 PKCE, one-time state, and broker-only refresh-token custody", async () => {
   const fixture = await connectedFixture();
   const url = new URL(fixture.flow.authorisationUrl);

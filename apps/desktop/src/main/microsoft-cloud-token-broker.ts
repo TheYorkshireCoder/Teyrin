@@ -62,6 +62,7 @@ export class CloudAwareMicrosoftSecretBroker implements SecretBroker {
   }): Promise<{ readonly accessToken: string; readonly expiresAt: string }> {
     const promotedId =
       await this.#cloudTokenAuthority.resolvePromotedConnectorId({
+        connectionId: input.connectionId,
         connectorId: MICROSOFT_CLOUD_CONNECTOR_ID,
       });
     if (promotedId) {
@@ -85,6 +86,7 @@ export class CloudAwareMicrosoftSecretBroker implements SecretBroker {
 export function createCloudAwareMicrosoftFetch(
   cloudTokenAuthority: CloudConnectorTokenAuthorityV1,
   baseFetch: FetchImplementation = (input, init) => fetch(input, init),
+  connectionId?: string,
 ): FetchImplementation {
   return async (input, init) => {
     const response = await baseFetch(input, init);
@@ -97,6 +99,7 @@ export function createCloudAwareMicrosoftFetch(
       return response;
     }
     const promotedId = await cloudTokenAuthority.resolvePromotedConnectorId({
+      ...(connectionId ? { connectionId } : {}),
       connectorId: MICROSOFT_CLOUD_CONNECTOR_ID,
     });
     if (!promotedId) {

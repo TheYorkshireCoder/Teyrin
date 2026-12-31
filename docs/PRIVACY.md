@@ -277,6 +277,13 @@ advertising and no automatic crash reports.
   key derived from your Sync Recovery Key (never included in cloud backups, and
   never readable by Teyrin). You can turn it off, or remove the synced keys, in
   Settings → Backups & Cloud Sync. The iPhone app asks you before it uses this.
+  Apps you connect on one computer also appear on your
+  other computers. What each needs (its name, address and, for an app that uses a
+  fixed key, that key) is encrypted under the same separate vault key, so Teyrin
+  cannot read that copy. Sign-ins that renew themselves are never copied between
+  computers: another computer borrows short-lived access from the encrypted copy
+  in Teyrin Cloud described below. Google Workspace, apps that run as a program on
+  one computer, and your permission choices are never carried over.
   If you lose a device while Encrypted API Key Sync is enabled, revoke that
   device in Settings and rotate synced keys with your model providers. When
   using **Cloud Chat** on the phone app without a computer online, prompts —

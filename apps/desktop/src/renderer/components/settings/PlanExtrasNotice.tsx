@@ -2,7 +2,7 @@ import { useState } from "react";
 
 /** What a plan starts by itself. Said wherever someone subscribes or agrees. */
 export const PLAN_COVERS =
-  "Your chats, projects, memories and AI model keys sync to your other devices, locked with a key that only your devices hold. Apps you connect also work on your phone while this computer is off, so Teyrin Cloud keeps an encrypted copy of those sign-ins to use for you. Sending, changing, deleting and paying still ask you first.";
+  "Your chats, projects, memories and AI model keys sync to your other devices, locked with a key that only your devices hold. Apps you connect also work on your other computers, and on your phone while this computer is off, so Teyrin Cloud keeps an encrypted copy of those sign-ins to use for you. Sending, changing, deleting and paying still ask you first.";
 
 export const STAYS_HERE =
   "Private and Incognito chats, Local-only chats, your files and Google stay on this computer.";

@@ -4,6 +4,16 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.35 (31 December 2026)
+
+### Added
+
+- **Connected apps follow you to your other computers (`apps/desktop`, `packages/cloud-sync`):** with a plan, an app you connect on one computer appears on the others by itself. Fixed keys travel end-to-end encrypted. Sign-ins that renew themselves stay in Teyrin Cloud's encrypted vault, and another computer borrows short-lived access. Google Workspace, programs that run on one computer and permission choices stay where they are.
+
+### Fixed
+
+- A second computer signed in to a different GitHub or Microsoft account could be given the first computer's account, and disconnecting there could remove the first computer's cloud copy.
+
 ## 0.10.34 (31 December 2026)
 
 ### Added

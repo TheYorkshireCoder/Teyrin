@@ -1148,13 +1148,13 @@ test("Phase B: Desktop Connections UI shows opt-in cloud switch for Microsoft 36
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "Connections" }).click();
 
-  // Open Microsoft 365 manage drawer and toggle "Use when this computer is off"
+  // Open Microsoft 365 manage drawer and toggle "Use on my other devices"
   const msRow = page.locator('article[data-connector-id="microsoft"]');
   await expect(msRow).toBeVisible();
   await msRow.getByRole("button", { name: "Manage" }).click();
 
   const msSwitch = msRow.getByRole("switch", {
-    name: "Use when this computer is off",
+    name: "Use on my other devices",
   });
   await expect(msSwitch).toBeVisible();
   await expect(msSwitch).toBeEnabled();
@@ -1162,7 +1162,9 @@ test("Phase B: Desktop Connections UI shows opt-in cloud switch for Microsoft 36
 
   await msSwitch.click();
   await expect(msSwitch).toBeChecked();
-  await expect(msRow).toContainText("Your phone can use this on its own.");
+  await expect(msRow).toContainText(
+    "Your phone and other computers can use this.",
+  );
 
   await msSwitch.click();
   await expect(msSwitch).not.toBeChecked();
@@ -1194,7 +1196,7 @@ test("Phase B: Desktop Connections UI shows opt-in cloud switch for Microsoft 36
   const googleRow = page.locator('article[data-connector-id="google_drive"]');
   await googleRow.getByRole("button", { name: "Manage" }).click();
   const googleSwitch = googleRow.getByRole("switch", {
-    name: "Use when this computer is off",
+    name: "Use on my other devices",
   });
   await expect(googleSwitch).toBeVisible();
   await expect(googleSwitch).toBeDisabled();
@@ -1204,9 +1206,13 @@ test("Phase B: Desktop Connections UI shows opt-in cloud switch for Microsoft 36
   const all = page.getByTestId("share-all-connections");
   await all.getByRole("switch").click();
   await expect(all.getByRole("switch")).toBeChecked();
-  await expect(all).toContainText("On your phone: Microsoft 365.");
+  await expect(all).toContainText(
+    "On your phone and other computers: Microsoft 365.",
+  );
   await expect(
-    page.getByText("Your phone can now use your connections on its own."),
+    page.getByText(
+      "Your phone and other computers can now use your connections.",
+    ),
   ).toBeVisible();
   await all.getByRole("switch").click();
   await expect(all.getByRole("switch")).not.toBeChecked();
@@ -1286,7 +1292,7 @@ test("Finding 2: Cloud connector opt-in switch requires Cloud Sync to be enabled
   await msRow.getByRole("button", { name: "Manage" }).click();
 
   const msSwitch = msRow.getByRole("switch", {
-    name: "Use when this computer is off",
+    name: "Use on my other devices",
   });
   await expect(msSwitch).toBeVisible();
   await expect(msSwitch).toBeDisabled();

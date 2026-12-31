@@ -236,6 +236,17 @@ export interface McpServerConfigV1 {
   readonly url?: string;
 }
 
+/** An app reached over the internet, for the owner's other computers. */
+export interface McpServerForOthersV1 {
+  /** The exact headers, when it opens with a fixed key. */
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly id: string;
+  readonly name: string;
+  /** `renews`: signed in through the browser. `missing`: not signed in. */
+  readonly signIn: "key" | "missing" | "none" | "renews";
+  readonly url: string;
+}
+
 /** What the renderer may see: never a secret value. */
 export interface McpServerViewV1 {
   readonly allowReadOnlyWithoutAsking?: boolean;
@@ -423,6 +434,11 @@ export interface McpOAuthControllerV1 {
     readonly serverId: string;
     readonly serverUrl: string;
   }): Promise<McpOAuthStatusV1>;
+  storedSignIn?(
+    serverId: string,
+  ): Promise<
+    { readonly accessToken: string; readonly renews: boolean } | undefined
+  >;
   exportStoredOAuthBundle?(serverId: string): Promise<
     | {
         readonly accessToken: string;
@@ -574,6 +590,86 @@ export class McpHub {
     };
     this.store.save([...configs, added]);
     return this.#view(added);
+  }
+
+  /**
+   * The apps here that another computer could use. Main process only. Programs
+   * that run on this computer are left out, and so is what the owner lets each
+   * app do without asking.
+   */
+  async serversForOtherComputers(): Promise<readonly McpServerForOthersV1[]> {
+    const found: McpServerForOthersV1[] = [];
+    for (const config of this.store.load()) {
+      const { headers, id, name, url } = config;
+      if (!config.enabled || config.transport !== "http" || !url) continue;
+      const base = { id, name, url };
+      if (config.authMode === "oauth") {
+        const signIn = await this.oauth?.storedSignIn?.(id);
+        found.push(
+          !signIn
+            ? { ...base, signIn: "missing" }
+            : signIn.renews
+              ? { ...base, signIn: "renews" }
+              : {
+                  ...base,
+                  headers: { Authorization: `Bearer ${signIn.accessToken}` },
+                  signIn: "key",
+                },
+        );
+      } else if (headers && Object.keys(headers).length > 0) {
+        found.push({ ...base, headers, signIn: "key" });
+      } else {
+        found.push({ ...base, signIn: "none" });
+      }
+    }
+    return found;
+  }
+
+  /** The app here at this address, if any, whether or not it is paused. */
+  findByUrl(url: string, exceptId?: string): string | undefined {
+    const wanted = new URL(url).href;
+    return this.store.load().find((config) => {
+      if (config.id === exceptId || !config.url) return false;
+      try {
+        return new URL(config.url).href === wanted;
+      } catch {
+        return false;
+      }
+    })?.id;
+  }
+
+  /** Whether the owner has signed in to this app on this computer. */
+  async isSignedInHere(id: string): Promise<boolean> {
+    return Boolean(await this.oauth?.storedSignIn?.(id));
+  }
+
+  /** Adds an app from another computer, taking the place of its last version. */
+  async addFromOtherComputer(
+    app: {
+      readonly borrowsSignIn: boolean;
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly name: string;
+      readonly url: string;
+    },
+    replacesId?: string,
+  ): Promise<string> {
+    const before = this.store.load().find(({ id }) => id === replacesId);
+    if (before) await this.remove(before.id);
+    const names = new Set(this.store.load().map(({ name }) => slug(name)));
+    let name = app.name;
+    for (let count = 2; names.has(slug(name)); count += 1) {
+      name = `${app.name.slice(0, 36)} ${String(count)}`;
+    }
+    const added = this.add({
+      ...(app.borrowsSignIn ? { authMode: "oauth" as const } : {}),
+      ...(app.headers ? { headers: app.headers } : {}),
+      name,
+      transport: "http",
+      url: app.url,
+    });
+    // Paused on this computer stays paused.
+    if (before?.enabled === false) await this.setEnabled(added.id, false);
+    return added.id;
   }
 
   async remove(id: string): Promise<void> {

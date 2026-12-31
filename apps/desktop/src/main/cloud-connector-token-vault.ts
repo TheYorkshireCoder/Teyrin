@@ -25,6 +25,10 @@ export const CLOUD_TOKEN_CACHE_SKEW_MS = 60_000;
 const FALLBACK_TOKEN_TTL_MS = 5 * 60_000;
 
 export interface PromotedCloudConnectorBindingV1 {
+  /** Connected on another computer, and used here with its sign-in. */
+  readonly carried?: true;
+  /** For GitHub and Microsoft: the one connection here it belongs to. */
+  readonly connectionId?: string;
   readonly connectorId: string;
   readonly mcpServerId?: string;
   /** Whose copy it is. A new sync vault has a new owner. */
@@ -52,6 +56,7 @@ export interface CloudConnectorTokenAuthorityV1 {
    * token issuance, or `undefined` when Desktop owns local refreshes.
    */
   resolvePromotedConnectorId(lookup: {
+    readonly connectionId?: string;
     readonly connectorId?: string;
     readonly mcpServerId?: string;
   }): Promise<string | undefined>;
@@ -110,6 +115,7 @@ export class CloudConnectorTokenVaultClient implements CloudConnectorTokenAuthor
   }
 
   public async resolvePromotedConnectorId(lookup: {
+    readonly connectionId?: string;
     readonly connectorId?: string;
     readonly mcpServerId?: string;
   }): Promise<string | undefined> {
@@ -146,7 +152,12 @@ export class CloudConnectorTokenVaultClient implements CloudConnectorTokenAuthor
         const normalized = normalizeCloudConnectorId(lookup.connectorId);
         const match = bindings.find(
           (binding) =>
-            binding.usesCloudTokenVault && binding.connectorId === normalized,
+            binding.usesCloudTokenVault &&
+            binding.connectorId === normalized &&
+            // Another account signed in beside it has a sign-in of its own.
+            (!binding.connectionId ||
+              !lookup.connectionId ||
+              binding.connectionId === lookup.connectionId),
         );
         if (match) return match.connectorId;
       } catch {

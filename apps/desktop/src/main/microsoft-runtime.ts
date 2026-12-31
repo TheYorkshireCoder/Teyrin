@@ -47,6 +47,7 @@ import type { CanonicalScopeV2 } from "@teyrin/contracts" with {
 };
 import type {
   FetchImplementation,
+  MicrosoftConnector,
   MicrosoftLiveClientV1,
   SecretBroker,
 } from "@teyrin/microsoft-connector" with {
@@ -444,6 +445,8 @@ export class MicrosoftDesktopRuntime {
           ).accessToken,
         fetchImplementation: createCloudAwareMicrosoftFetch(
           this.#cloudTokenAuthority,
+          undefined,
+          connectionId,
         ),
       });
       this.#liveClients.set(connection.id, client);
@@ -717,6 +720,56 @@ export class MicrosoftDesktopRuntime {
         );
       },
     });
+  }
+
+  /** What another of the owner's computers needs to use this account. */
+  accountForOtherComputers():
+    | {
+        readonly capabilities: readonly string[];
+        readonly connectionId: string;
+        readonly displayIdentity: string;
+        readonly scopes: readonly string[];
+        readonly tenantId: string;
+        readonly userId: string;
+      }
+    | undefined {
+    if (this.#closed) return undefined;
+    const connection = this.#connector
+      .listConnections(this.#scope)
+      .find((candidate) => candidate.status === "connected");
+    return connection
+      ? {
+          capabilities: connection.capabilities,
+          connectionId: connection.id,
+          displayIdentity:
+            connection.userPrincipalName || connection.displayName,
+          scopes: connection.grantedScopes,
+          tenantId: connection.externalTenantId,
+          userId: connection.externalUserId,
+        }
+      : undefined;
+  }
+
+  /** Connects an account that is signed in on another computer. */
+  async connectFromOtherComputer(input: {
+    readonly accessToken: string;
+    readonly capabilities: readonly string[];
+    readonly scopes: readonly string[];
+    readonly tenantId: string;
+    readonly userId: string;
+  }): Promise<string> {
+    const connection = await this.#connector.connectIssuedSession({
+      accessToken: input.accessToken,
+      capabilities: input.capabilities as Parameters<
+        MicrosoftConnector["connectIssuedSession"]
+      >[0]["capabilities"],
+      externalTenantId: input.tenantId,
+      externalUserId: input.userId,
+      grantedScopes: input.scopes,
+      scope: this.#scope,
+    });
+    await this.#persist();
+    return connection.id;
   }
 
   async disconnect(connectionId: string): Promise<MicrosoftDesktopState> {

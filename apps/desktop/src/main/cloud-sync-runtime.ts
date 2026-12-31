@@ -35,6 +35,12 @@ import {
   type PromotedCloudConnectorBindingV1,
 } from "./cloud-connector-token-vault.js";
 import {
+  loadCarriedConnectionsV1,
+  NOTHING_CARRIED,
+  type CarriedConnectionsStateV1,
+  type OwnConnectionsV1,
+} from "./carried-connections.js";
+import {
   NOT_SHARING,
   readSharingChoiceV1,
   type ConnectionSharingChoiceV1,
@@ -454,6 +460,12 @@ export interface CloudSyncDataBridgeV1 {
   exportProviderKeys?(): Promise<readonly CloudSyncProviderKeyRecordV1[]>;
   exportRegionalPreferences?(): CloudSyncRegionalPreferencesV1 | undefined;
   exportSkills(): Promise<readonly CloudSyncSkillRecordV1[]>;
+  /** Apps connected here, or undefined while Teyrin is still opening. */
+  exportConnections?(
+    state: CarriedConnectionsStateV1,
+    choice: ConnectionSharingChoiceV1,
+    bindings: readonly PromotedCloudConnectorBindingV1[],
+  ): Promise<OwnConnectionsV1 | undefined>;
   /** Which project each chat here is in, or null for none. */
   conversationProjects?(): ReadonlyMap<string, string | null>;
   /** Moves a chat to another project, and refuses while it is being answered. */
@@ -466,6 +478,8 @@ export interface CloudSyncDataBridgeV1 {
     readonly changed: boolean;
     readonly waiting: Readonly<Record<string, ProjectPlaceV1>>;
   };
+  /** An app was connected, changed or disconnected on another computer. */
+  onConnectionsChanged?(): void;
   onDataChanged?(): void;
   onProviderKeysChanged?(): void;
 }
@@ -644,6 +658,8 @@ interface CloudSyncSavedV1 {
   readonly projectPlacesWaiting?: Readonly<Record<string, ProjectPlaceV1>>;
   readonly promotedConnectors?: Record<string, PromotedCloudConnectorBindingV1>;
   readonly connectionSharing?: ConnectionSharingChoiceV1;
+  /** Apps connected on one computer and used on the others. */
+  readonly carried?: CarriedConnectionsStateV1;
   readonly pushedDigests: Record<string, string>;
   readonly recordRevisions: Record<string, number>;
   readonly recoveryKey?: string;
@@ -674,8 +690,22 @@ function loadedProjectPlaces(value: unknown): Record<string, ProjectPlaceV1> {
 /** What the owner has said yes or no to, which outlives turning sync off. */
 function planChoices(
   saved: CloudSyncSavedV1,
-): Pick<CloudSyncSavedV1, "phonesLinked" | "planAgreed" | "syncProviderKeys"> {
+): Pick<
+  CloudSyncSavedV1,
+  "carried" | "phonesLinked" | "planAgreed" | "syncProviderKeys"
+> {
   return {
+    // What another computer brought is taken away again once sync is off, so
+    // it has to be remembered. What was heard belongs to the vault it came from.
+    ...(saved.carried
+      ? {
+          carried: {
+            ...NOTHING_CARRIED,
+            leftOut: saved.carried.leftOut,
+            placed: saved.carried.placed,
+          },
+        }
+      : {}),
     ...(saved.phonesLinked ? { phonesLinked: saved.phonesLinked } : {}),
     ...(saved.planAgreed ? { planAgreed: true } : {}),
     syncProviderKeys: saved.syncProviderKeys === true,
@@ -725,6 +755,16 @@ function syncedLastDay(value: unknown): string | undefined {
   return /^\d{4}-\d{2}-\d{2}$/u.test(day) && Number.isFinite(Date.parse(day))
     ? day
     : undefined;
+}
+
+/** Connected apps travel beside the model keys, under their own ids. */
+function isConnectionRecord(record: {
+  readonly id: string;
+  readonly kind: string;
+}): boolean {
+  return (
+    record.kind === "provider_key_vault" && record.id.startsWith("connection_")
+  );
 }
 
 function digestSyncRecord(
@@ -875,6 +915,10 @@ function sanitizeLoadedPromotedConnectors(
       ...(mcpServerId ? { mcpServerId } : {}),
       ...(typeof entry["ownerId"] === "string"
         ? { ownerId: entry["ownerId"] }
+        : {}),
+      ...(entry["carried"] === true ? { carried: true } : {}),
+      ...(typeof entry["connectionId"] === "string"
+        ? { connectionId: entry["connectionId"] }
         : {}),
       providerKind,
       updatedAt,
@@ -1205,7 +1249,7 @@ export class CloudSyncRuntime {
       const prevDigest = saved.pushedDigests[recKey];
       if (
         rec.kind === "provider_key_vault" &&
-        !syncProviderKeys &&
+        (!syncProviderKeys || isConnectionRecord(rec)) &&
         rec.revision <= prevRev
       ) {
         continue;
@@ -1675,7 +1719,16 @@ export class CloudSyncRuntime {
     connectionSharing: ConnectionSharingChoiceV1,
   ): Promise<void> {
     return this.#inTurn(async () => {
-      await this.#save({ ...(await this.#load()), connectionSharing });
+      const saved = await this.#load();
+      const turnedOn =
+        connectionSharing.all && saved.connectionSharing?.all !== true;
+      await this.#save({
+        ...saved,
+        connectionSharing,
+        ...(turnedOn && saved.carried
+          ? { carried: { ...saved.carried, leftOut: [] } }
+          : {}),
+      });
     });
   }
 
@@ -1724,6 +1777,7 @@ export class CloudSyncRuntime {
   public reconcilePromotedCloudConnectors(
     remote: readonly PromotedCloudConnectorViewV1[],
     ownerId?: string,
+    isSameAccount: (copy: PromotedCloudConnectorViewV1) => boolean = () => true,
   ): Promise<readonly string[]> {
     return this.#inTurn(async () => {
       const saved = await this.#load();
@@ -1740,16 +1794,28 @@ export class CloudSyncRuntime {
         }
         remoteActiveIds.add(id);
         const existing = prev[id];
+        const isFromHere = Boolean(existing?.mcpServerId ?? existing?.ownerId);
+        // GitHub and Microsoft are looked up by name alone. A copy another
+        // computer made may be for a different account from the one signed in
+        // here, and must never stand in for it.
+        const isKnownToFit =
+          isFromHere || existing?.carried === true || isSameAccount(item);
         next[id] = {
           connectorId: id,
           ...(existing?.mcpServerId
             ? { mcpServerId: existing.mcpServerId }
             : {}),
           ...(existing?.ownerId ? { ownerId: existing.ownerId } : {}),
+          ...(existing?.carried ? { carried: true } : {}),
+          ...(existing?.connectionId
+            ? { connectionId: existing.connectionId }
+            : {}),
           providerKind: item.providerKind,
           updatedAt: item.updatedAt,
           usesCloudTokenVault:
-            existing?.usesCloudTokenVault ?? item.hasRefreshToken === true,
+            isKnownToFit &&
+            (existing?.usesCloudTokenVault === true ||
+              item.hasRefreshToken === true),
         };
       }
       const gone = Object.keys(prev).filter((id) => !remoteActiveIds.has(id));
@@ -3010,8 +3076,24 @@ export class CloudSyncRuntime {
         ...(saved.knownSyncedProviderKeys ?? {}),
       };
 
-      // 1. Pull remote encrypted updates since our last pull cursor.
-      const pullRes = await client.pull(saved.cursor);
+      const sharesConnections = saved.connectionSharing?.all === true;
+      let carried: CarriedConnectionsStateV1 = saved.carried ?? NOTHING_CARRIED;
+
+      // 1. Pull remote encrypted updates since our last pull cursor. The first
+      // time connected apps are included, that is from the beginning, because
+      // an earlier version may have passed over them.
+      const pullRes = await client.pull(
+        sharesConnections && !carried.started ? 0 : saved.cursor,
+      );
+      const heard = sharesConnections
+        ? this.#hearConnections(
+            pullRes.records,
+            carried,
+            recordRevisions,
+            vaultMemberRecordId(paid.deviceId),
+          )
+        : { carried: { ...carried, started: false }, changed: false };
+      carried = heard.carried;
 
       // Finding 1 & Finding 2: Detect whether another device has joined or
       // contributed to this vault (via E2EE `vault_manifest:member:*` markers,
@@ -3052,7 +3134,10 @@ export class CloudSyncRuntime {
       // bounce unchanged data back. Skip records where local won a clash so the
       // winning local branch is still pushed if not yet uploaded.
       for (const rec of pullRes.records) {
-        if (rec.kind === "provider_key_vault" && !syncProviderKeys) {
+        if (
+          rec.kind === "provider_key_vault" &&
+          !(isConnectionRecord(rec) ? sharesConnections : syncProviderKeys)
+        ) {
           continue;
         }
         const key = `${rec.kind}:${rec.id}`;
@@ -3093,6 +3178,13 @@ export class CloudSyncRuntime {
         projectIdMap,
         projectPlacesWaiting: applied.projectPlacesWaiting,
       });
+      const { records: own, sent } = await this.#ownConnectionRecords(
+        saved,
+        carried,
+        recordRevisions,
+        vaultMemberRecordId(paid.deviceId),
+      );
+      carried = { ...carried, sent };
 
       // Align canonical Desktop project & alias-translated conversation digests
       // for inbound `kind: "project"` records (such as mobile `proj_<24 hex>`
@@ -3206,7 +3298,7 @@ export class CloudSyncRuntime {
         { readonly digest: string; readonly revision: number }
       >();
 
-      for (const rec of localRecords) {
+      for (const rec of [...localRecords, ...own]) {
         const key = `${rec.kind}:${rec.id}`;
         const digest = digestSyncRecord(rec);
         if (pushedDigests[key] === digest) continue;
@@ -3392,6 +3484,7 @@ export class CloudSyncRuntime {
           ? { connectionSharing: saved.connectionSharing }
           : {}),
         ...planChoices(saved),
+        carried,
         pushedDigests,
         recordRevisions,
         ...(saved.recoveryKey ? { recoveryKey: saved.recoveryKey } : {}),
@@ -3412,6 +3505,7 @@ export class CloudSyncRuntime {
       if (applied.providerKeys > 0) {
         this.#options.dataBridge.onProviderKeysChanged?.();
       }
+      if (heard.changed) this.#options.dataBridge.onConnectionsChanged?.();
 
       const status = await this.#buildStatus(nextSaved);
       return {
@@ -3435,6 +3529,146 @@ export class CloudSyncRuntime {
     } finally {
       this.#syncing = false;
     }
+  }
+
+  /** Notes what the other computers have connected or disconnected. */
+  #hearConnections(
+    records: readonly CloudSyncModule.SyncPlaintextRecordV1[],
+    before: CarriedConnectionsStateV1,
+    knownRevisions: Readonly<Record<string, number>>,
+    thisComputer: string,
+  ): {
+    readonly carried: CarriedConnectionsStateV1;
+    readonly changed: boolean;
+  } {
+    const incoming = { ...before.incoming };
+    const sent = { ...before.sent };
+    const latest = new Map<string, number>();
+    let changed = false;
+    for (const rec of records) {
+      if (!isConnectionRecord(rec)) continue;
+      // What this computer sent comes back with the revision it already knows.
+      // The first time, an earlier version may have seen them and moved on.
+      const seen = before.started
+        ? knownRevisions[`${rec.kind}:${rec.id}`]
+        : undefined;
+      const known = latest.get(rec.id) ?? seen ?? 0;
+      if (rec.revision <= known) continue;
+      latest.set(rec.id, rec.revision);
+      const connectorId = rec.id.slice("connection_".length);
+      if (rec.deleted === true) {
+        delete incoming[connectorId];
+        delete sent[connectorId];
+        changed = true;
+        continue;
+      }
+      let connection: CloudSyncModule.SyncedConnectionV1;
+      try {
+        connection = this.#cloudSync.readSyncedConnection(rec.id, rec.payload);
+      } catch {
+        // From a newer Teyrin, or damaged. Everything else still syncs.
+        continue;
+      }
+      if (connection.from === thisComputer) {
+        // Its own, read back after sync was set up again.
+        delete incoming[connectorId];
+        sent[connectorId] ??= connectorId;
+      } else {
+        // Another computer speaks for it now, so this one no longer does.
+        incoming[connectorId] = connection;
+        delete sent[connectorId];
+      }
+      changed = true;
+    }
+    return {
+      carried: { ...before, incoming, sent, started: true },
+      changed,
+    };
+  }
+
+  /** This computer's connected apps, and any it has to say are gone. */
+  async #ownConnectionRecords(
+    saved: CloudSyncSavedV1,
+    carried: CarriedConnectionsStateV1,
+    revisions: Readonly<Record<string, number>>,
+    from: string,
+  ): Promise<{
+    readonly records: readonly CloudSyncModule.SyncPlaintextRecordV1[];
+    readonly sent: Readonly<Record<string, string>>;
+  }> {
+    const choice = saved.connectionSharing ?? NOT_SHARING;
+    const own = choice.all
+      ? await this.#options.dataBridge
+          .exportConnections?.(
+            carried,
+            choice,
+            Object.values(saved.promotedConnectors ?? {}),
+          )
+          .catch(() => undefined)
+      : { connections: [], unreadable: [] };
+    // Not knowing is not the same as having none.
+    if (!own) return { records: [], sent: carried.sent };
+    const updatedAt = new Date(this.#now()).toISOString();
+    const record = (
+      connectorId: string,
+      payload: Readonly<Record<string, unknown>>,
+      deleted: boolean,
+    ): CloudSyncModule.SyncPlaintextRecordV1 => {
+      const id = `connection_${connectorId}`;
+      return {
+        ...(deleted ? { deleted: true } : {}),
+        id,
+        kind: "provider_key_vault",
+        payload: {
+          ...payload,
+          connectorId,
+          ...(deleted ? { deleted: true } : {}),
+          schemaVersion: 1,
+        },
+        revision: Math.max(1, revisions[`provider_key_vault:${id}`] ?? 1),
+        updatedAt,
+      };
+    };
+    const mine = own.connections.filter(
+      ({ connection }) => !carried.incoming[connection.connectorId],
+    );
+    const sent: Record<string, string> = {};
+    for (const connectorId of own.unreadable) {
+      const localId = carried.sent[connectorId];
+      if (localId) sent[connectorId] = localId;
+    }
+    for (const { connection, localId } of mine) {
+      sent[connection.connectorId] = localId;
+    }
+    return {
+      records: [
+        ...mine.map(({ connection }) =>
+          record(connection.connectorId, { ...connection, from }, false),
+        ),
+        ...Object.keys(carried.sent)
+          .filter((connectorId) => !sent[connectorId])
+          .map((connectorId) => record(connectorId, {}, true)),
+      ],
+      sent,
+    };
+  }
+
+  public readCarriedConnections(): Promise<CarriedConnectionsStateV1> {
+    return this.#inTurn(
+      async () => (await this.#load()).carried ?? NOTHING_CARRIED,
+    );
+  }
+
+  public updateCarriedConnections(
+    change: (state: CarriedConnectionsStateV1) => CarriedConnectionsStateV1,
+  ): Promise<void> {
+    return this.#inTurn(async () => {
+      const saved = await this.#load();
+      await this.#save({
+        ...saved,
+        carried: change(saved.carried ?? NOTHING_CARRIED),
+      });
+    });
   }
 
   #seedProjectIdMap(
@@ -4830,6 +5064,14 @@ export class CloudSyncRuntime {
         promotedConnectors: sanitizeLoadedPromotedConnectors(
           parsed["promotedConnectors"],
         ),
+        ...(parsed["carried"]
+          ? {
+              carried: loadCarriedConnectionsV1(
+                parsed["carried"],
+                this.#cloudSync.readSyncedConnection,
+              ),
+            }
+          : {}),
         ...(parsed["connectionSharing"]
           ? {
               connectionSharing: readSharingChoiceV1(

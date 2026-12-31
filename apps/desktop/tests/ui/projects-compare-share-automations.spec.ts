@@ -1300,6 +1300,8 @@ test("chat and project reads recover after errors and General starts without the
     .getByRole("list", { name: "Conversations" })
     .getByRole("button", { name: /^Prior conversation/u });
   await expect(title).toBeVisible();
+  // The list can move up under the pointer, which would show the row's buttons.
+  await page.mouse.move(0, 0);
   const occupied = await title.evaluate((button) => {
     const label = button.querySelector(".sidebar__chat-title")!;
     return (

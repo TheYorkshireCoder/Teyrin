@@ -25,6 +25,8 @@ import { assertPublicHttpsUrlSync } from "./mcp-oauth.js";
 export interface ShareableConnectionV1 {
   /** Its name in Teyrin Cloud. */
   readonly connectorId: string;
+  /** Another of the owner's computers looks after its copy there. */
+  readonly elsewhere?: boolean;
   /** Its name in the lists that the computer and the phone show. */
   readonly listId: string;
   readonly mcpServerId?: string;
@@ -63,12 +65,19 @@ export interface ConnectionSharingDepsV1 {
   readonly confirm: (title: string, detail: string) => Promise<void>;
   /** Deletes the copy without handing its sign-in back to this computer. */
   readonly deleteCopy: (connectorId: string) => Promise<void>;
+  /**
+   * Keeps something disconnected here from being put back by another computer.
+   * True when another computer looks after its copy in Teyrin Cloud.
+   */
+  readonly leaveOut?: (id: string) => Promise<boolean>;
   readonly listConnected: () => Promise<readonly ShareableConnectionV1[]>;
   /** MCP servers the owner has paused, by their id here. */
   readonly listPaused?: () => Promise<readonly string[]>;
   readonly listShared: () => Promise<
     readonly {
       readonly connectorId: string;
+      /** Another of the owner's computers looks after it. */
+      readonly elsewhere?: boolean;
       readonly mcpServerId?: string;
       /** Set on copies made from this computer. */
       readonly ownerId?: string;
@@ -163,8 +172,10 @@ export class ConnectionSharingV1 {
           ]),
         );
         const failed: string[] = [];
-        for (const { connectorId, ownerId } of await this.#deps.listShared()) {
+        for (const entry of await this.#deps.listShared()) {
+          const { connectorId, ownerId } = entry;
           const name = names.get(connectorId);
+          if (entry.elsewhere) continue;
           // Added on the phone itself, so not this computer's to remove.
           if (!name && !ownerId) continue;
           await this.#deps
@@ -184,7 +195,7 @@ export class ConnectionSharingV1 {
         "Use your connections when this computer is off?",
         [
           ...(askedBy ? [`Your phone "${askedBy.phone}" asked for this.`] : []),
-          `${subject} will also work on your phone while this computer is off.`,
+          `${subject} will also work on your phone while this computer is off, and on your other computers.`,
           "Teyrin will keep an encrypted copy of each sign-in in Teyrin Cloud. Sending, changing, deleting and paying will still ask you first. Google stays on this computer.",
           askedBy
             ? "You can turn this off at any time, which deletes the copies. If you did not ask for this on your phone, choose Cancel."
@@ -211,6 +222,12 @@ export class ConnectionSharingV1 {
         throw new Error("Connect this on your computer first.");
       }
       const { connectorId, name } = connection;
+      if (connection.elsewhere) {
+        if (enabled) return undefined;
+        throw new Error(
+          `${name} was connected on another of your computers. Turn it off there, or disconnect it here to stop using it on this computer.`,
+        );
+      }
       const choice = await this.#deps.readChoice();
       const except = choice.except.filter((id) => id !== connectorId);
       if (!enabled) {
@@ -269,6 +286,7 @@ export class ConnectionSharingV1 {
   /** The owner disconnected it here, so the copy goes too. */
   disconnected(id: string): Promise<void> {
     return this.#inTurn(async () => {
+      if (await this.#deps.leaveOut?.(id)) return;
       const connectorId = (await this.#deps.listShared()).find(
         (entry) => entry.connectorId === id || entry.mcpServerId === id,
       )?.connectorId;
@@ -329,6 +347,7 @@ export class ConnectionSharingV1 {
     for (const connection of await this.#deps.listConnected()) {
       const { connectorId, name } = connection;
       if (
+        connection.elsewhere ||
         shared.has(connectorId) ||
         choice.except.includes(connectorId) ||
         choice.toDelete.includes(connectorId) ||

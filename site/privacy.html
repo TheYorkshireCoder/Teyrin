@@ -154,11 +154,12 @@
             model API keys are stored on our sync service, end-to-end encrypted
             with a recovery key we never see. If you have connected apps such as
             GitHub or Notion, our service also keeps an encrypted copy of those
-            sign-ins, which it can use for you while your computer is off. If
-            you add a passkey to sign in on other devices, we keep what is
-            needed to recognise it, and it can't open anything for us. You can
-            turn any of this off in Settings. The desktop and phone apps have no
-            analytics, no advertising and no automatic crash reports.
+            sign-ins, which it can use for you on your other devices and while
+            your computer is off. If you add a passkey to sign in on other
+            devices, we keep what is needed to recognise it, and it can't open
+            anything for us. You can turn any of this off in Settings. The
+            desktop and phone apps have no analytics, no advertising and no
+            automatic crash reports.
           </p>
         </div>
 
@@ -521,28 +522,35 @@
             Key (never included in cloud backups, and never readable by Teyrin).
             You can turn it off, or remove the synced keys, in Settings →
             Backups &amp; Cloud Sync. The iPhone app asks you before it uses
-            this. If you lose a device while Encrypted API Key Sync is enabled,
-            revoke that device in Settings and rotate synced keys with your
-            model providers. When using <strong>Cloud Chat</strong> on the phone
-            app without a computer online, prompts — together with any images
-            resized on-device (max 1,568 px, EXIF stripped) or
-            PDF/Office/plain-text document text extracted locally on-device that
-            you attach to a message — go either to Teyrin's zero-retention
-            hosted model service (for Teyrin plan or free starter models) or
-            directly over HTTPS from your phone to your chosen model provider
-            using your own API key. Standalone mobile Cloud Chat can also use
-            Teyrin's zero-logging Cloud Web Search (<code>/v1/search</code>,
-            sending only AI-constructed short public queries and never verbatim
-            private prompts) and clean public HTTPS page reader
-            (<code>/v1/fetch</code>, which strips common tracking parameters and
-            blocks local/private addresses) to provide verified clickable
-            citations and live weather or public attraction photos — strictly
-            disabled in Incognito and Local-only chats, and switchable in
-            Settings. <strong>Paid-plan FLUX image generation:</strong> on
-            eligible paid plans (Plus or Pro; strictly disabled on Free, Cloud
-            Sync and Incognito chats), in-chat image generation sends your image
-            prompt through
-            <code>billing.teyrin.app</code> (<code>/v1/images</code>) to
+            this. Apps you connect on one computer also appear on your other
+            computers. What each needs (its name, address and, for an app that
+            uses a fixed key, that key) is encrypted under the same separate
+            vault key, so Teyrin cannot read that copy. Sign-ins that renew
+            themselves are never copied between computers: another computer
+            borrows short-lived access from the encrypted copy in Teyrin Cloud
+            described below. Google Workspace, apps that run as a program on one
+            computer, and your permission choices are never carried over. If you
+            lose a device while Encrypted API Key Sync is enabled, revoke that
+            device in Settings and rotate synced keys with your model providers.
+            When using <strong>Cloud Chat</strong> on the phone app without a
+            computer online, prompts — together with any images resized
+            on-device (max 1,568 px, EXIF stripped) or PDF/Office/plain-text
+            document text extracted locally on-device that you attach to a
+            message — go either to Teyrin's zero-retention hosted model service
+            (for Teyrin plan or free starter models) or directly over HTTPS from
+            your phone to your chosen model provider using your own API key.
+            Standalone mobile Cloud Chat can also use Teyrin's zero-logging
+            Cloud Web Search (<code>/v1/search</code>, sending only
+            AI-constructed short public queries and never verbatim private
+            prompts) and clean public HTTPS page reader (<code>/v1/fetch</code>,
+            which strips common tracking parameters and blocks local/private
+            addresses) to provide verified clickable citations and live weather
+            or public attraction photos — strictly disabled in Incognito and
+            Local-only chats, and switchable in Settings.
+            <strong>Paid-plan FLUX image generation:</strong> on eligible paid
+            plans (Plus or Pro; strictly disabled on Free, Cloud Sync and
+            Incognito chats), in-chat image generation sends your image prompt
+            through <code>billing.teyrin.app</code> (<code>/v1/images</code>) to
             DeepInfra's FLUX models (<code>FLUX-1-schnell</code> or
             <code>FLUX-1-dev</code>) requesting inline <code>b64_json</code>
             data only. Prompts containing detected secrets (private keys, API

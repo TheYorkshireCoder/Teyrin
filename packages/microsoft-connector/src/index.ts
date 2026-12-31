@@ -348,6 +348,55 @@ export class MicrosoftConnector {
     return connection;
   }
 
+  /**
+   * Uses a sign-in the owner made on another of their computers. Teyrin Cloud
+   * holds the only copy that can renew it, so no credential is stored here.
+   */
+  async connectIssuedSession(input: {
+    readonly accessToken: string;
+    readonly capabilities: ConnectorConnection["capabilities"];
+    readonly externalTenantId: string;
+    readonly externalUserId: string;
+    readonly grantedScopes: readonly string[];
+    readonly scope: ConnectorConnection["scope"];
+  }): Promise<ConnectorConnection> {
+    const profile = await this.#providerRequest(
+      `${GRAPH_ORIGIN}${GRAPH_PREFIX}me?$select=id,displayName,userPrincipalName`,
+      input.accessToken,
+    );
+    if (requiredString(profile, "id") !== input.externalUserId) {
+      throw new MicrosoftConnectorError(
+        "This Microsoft sign-in is for a different account.",
+        "scope_mismatch",
+      );
+    }
+    const connection: ConnectorConnection = {
+      capabilities: unique(input.capabilities),
+      connectedAt: this.#now().toISOString(),
+      displayName: boundedRequiredString(
+        profile,
+        "displayName",
+        MAX_TITLE_LENGTH,
+      ),
+      externalTenantId: input.externalTenantId,
+      externalUserId: input.externalUserId,
+      grantedScopes: unique(input.grantedScopes).sort(),
+      id: `conn_ms_${randomUUID()}`,
+      provider: "microsoft",
+      scope: input.scope,
+      status: "connected",
+      userPrincipalName: boundedRequiredString(
+        profile,
+        "userPrincipalName",
+        MAX_TITLE_LENGTH,
+      ),
+    };
+    assertRestoredConnection(connection);
+    this.#connections.set(connection.id, connection);
+    this.#setHealth(connection.id, { status: "connected" });
+    return connection;
+  }
+
   async #completeCapabilityUpgrade(input: {
     readonly externalUserId: string;
     readonly grantedScopes: readonly string[];

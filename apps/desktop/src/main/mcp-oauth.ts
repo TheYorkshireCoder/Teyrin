@@ -901,6 +901,21 @@ export class McpOAuthManager {
     return true;
   }
 
+  /** The sign-in made on this computer, if there is one. Never renews it. */
+  async storedSignIn(
+    serverId: string,
+  ): Promise<
+    { readonly accessToken: string; readonly renews: boolean } | undefined
+  > {
+    const stored = await this.#loadTokens(assertServerId(serverId));
+    return stored
+      ? {
+          accessToken: stored.accessToken,
+          renews: Boolean(stored.refreshToken ?? stored.expiresAt),
+        }
+      : undefined;
+  }
+
   /**
    * Main-process-only helper for explicit Phase B cloud connector promotion.
    * Ensures the access token is fresh and returns the stored OAuth bundle for

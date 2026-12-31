@@ -3225,6 +3225,10 @@ export class FounderDesktopRuntime {
     return integrationOps.listMcpServerToolDetails(this.#ctx, id);
   }
 
+  public mcpAppsForOtherComputers(): Promise<integrationOps.McpAppsForOtherComputersV1> {
+    return integrationOps.mcpAppsForOtherComputers(this.#ctx);
+  }
+
   public async addMcpServer(input: McpServerInputV1): Promise<McpServerViewV1> {
     return integrationOps.addMcpServer(this.#ctx, input);
   }

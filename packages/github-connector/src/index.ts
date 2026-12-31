@@ -618,6 +618,23 @@ export class GitHubConnector {
   }
 
   /**
+   * Uses a browser sign-in the owner made on another of their computers.
+   *
+   * Teyrin Cloud holds the only copy that can renew it, so none is kept here
+   * and no expiry is recorded: the caller asks for fresh access as needed.
+   */
+  async connectIssuedSession(
+    accessToken: string,
+  ): Promise<GitHubConnectionResultV1> {
+    return this.#createConnection(
+      requiredToken(accessToken),
+      "oauth_device",
+      "device_access_token",
+      [],
+    );
+  }
+
+  /**
    * Resolves a legacy profile to GitHub's immutable numeric account id.
    *
    * This method is intentionally main-process-only: it returns identity

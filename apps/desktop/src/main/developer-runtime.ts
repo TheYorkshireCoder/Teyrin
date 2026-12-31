@@ -87,6 +87,17 @@ export interface DeveloperRepositoryOptionV1 {
   readonly providerRepositoryId: string;
 }
 
+/** One connected app, described for the owner's other computers. */
+export interface DeveloperConnectionForOthersV1 {
+  readonly connectionId: string;
+  readonly details?: Readonly<Record<string, string | readonly string[]>>;
+  readonly displayIdentity?: string;
+  /** Left out when the sign-in renews itself. */
+  readonly key?: string;
+  readonly provider: string;
+  readonly unreadable?: true;
+}
+
 export interface DeveloperDesktopStateV1 {
   readonly github: DeveloperGitHubStateV1;
   readonly githubRepositories: readonly DeveloperRepositoryOptionV1[];
@@ -2790,10 +2801,137 @@ export class DeveloperDesktopRuntime {
     return this.#githubRepositoryRecovery;
   }
 
-  async connectGitHub(accessToken: string): Promise<DeveloperDesktopStateV1> {
+  /**
+   * The apps with their own sign-in here, for the owner's other computers.
+   * Main process only. A sign-in that renews itself is described, not returned:
+   * the other computer gets short-lived access from Teyrin Cloud instead.
+   */
+  async connectionsForOtherComputers(): Promise<
+    readonly DeveloperConnectionForOthersV1[]
+  > {
+    if (this.#closed) return [];
+    const found: DeveloperConnectionForOthersV1[] = [];
+    const seen = new Set<string>();
+    const connections = this.#repository
+      .listConnections()
+      .filter(({ status }) => status === "connected" || status === "degraded")
+      .sort((a, b) => compareCodePoints(b.checkedAt, a.checkedAt));
+    for (const { displayIdentity, id, provider } of connections) {
+      if (seen.has(provider)) continue;
+      seen.add(provider);
+      const base = {
+        connectionId: id,
+        ...(displayIdentity ? { displayIdentity } : {}),
+        provider,
+      };
+      const grants = this.#repository
+        .listGrants()
+        .filter(
+          (grant) => grant.connectionId === id && grant.status === "active",
+        );
+      const grant = grants[0];
+      try {
+        if (provider === "github") {
+          const token =
+            await this.#custody.github.readLocalAccountCredential(id);
+          const renews = Boolean(token.refreshToken ?? token.expiresAt);
+          found.push({
+            ...base,
+            details: {
+              ...(displayIdentity ? { account: displayIdentity } : {}),
+              method:
+                token.credentialKind === "device_access_token"
+                  ? "browser"
+                  : "token",
+              repositories: grants
+                .map(({ providerResourceId }) => providerResourceId)
+                .sort(),
+            },
+            ...(renews ? {} : { key: token.accessToken }),
+          });
+        } else if (provider === "notion") {
+          const token = await this.#custody.notion.issueNotionAccessToken({
+            connectionId: id,
+          });
+          found.push({
+            ...base,
+            details: {
+              ...(displayIdentity ? { account: displayIdentity } : {}),
+              ...(grant
+                ? {
+                    displayName: grant.displayName,
+                    rootId: grant.providerResourceId,
+                  }
+                : {}),
+            },
+            key: token.accessToken,
+          });
+        } else if (provider === "supabase" && grant) {
+          const projectRef = grant.providerResourceId;
+          const token = await this.#custody.supabase.issueSupabaseAccessToken({
+            connectionId: id,
+            projectRef,
+          });
+          found.push({
+            ...base,
+            details: { projectRef },
+            key: token.accessToken,
+          });
+        } else if (provider === "cloudflare" && grant) {
+          const accountId = grant.providerResourceId;
+          const token = await this.#custody.cloudflare.issueCloudflareApiToken({
+            accountId,
+            connectionId: id,
+          });
+          found.push({ ...base, details: { accountId }, key: token.apiToken });
+        } else if (provider === "sentry" && grant?.providerParentResourceId) {
+          const organisationSlug = grant.providerParentResourceId;
+          const token = await this.#custody.sentry.issueSentryAccessToken({
+            connectionId: id,
+            organisationSlug,
+          });
+          found.push({
+            ...base,
+            details: {
+              organisationSlug,
+              projectSlug: grant.providerResourceId.slice(
+                organisationSlug.length + 1,
+              ),
+            },
+            key: token.accessToken,
+          });
+        } else {
+          found.push({ ...base, unreadable: true });
+        }
+      } catch {
+        found.push({ ...base, unreadable: true });
+      }
+    }
+    return found;
+  }
+
+  /** The newest working connection to an app, by its id on this computer. */
+  connectedId(provider: string): string | undefined {
+    return this.#repository
+      .listConnections()
+      .filter(
+        (connection) =>
+          connection.provider === provider &&
+          (connection.status === "connected" ||
+            connection.status === "degraded"),
+      )
+      .sort((a, b) => compareCodePoints(b.checkedAt, a.checkedAt))[0]?.id;
+  }
+
+  async connectGitHub(
+    accessToken: string,
+    method: "browser" | "token" = "token",
+  ): Promise<DeveloperDesktopStateV1> {
     this.#assertOpen();
     const connection =
-      await this.#githubConnector.connectPersonalToken(accessToken);
+      method === "browser"
+        ? await this.#githubConnector.connectIssuedSession(accessToken)
+        : await this.#githubConnector.connectPersonalToken(accessToken);
     this.#githubRuntime.registerConnection(
       connection,
       `github_connect_${randomUUID()}`,

@@ -1161,9 +1161,9 @@ export function ConnectionsSettingsTab({
                 {isPromotedToCloud && (
                   <span
                     className="conn-account-chip"
-                    title="Your phone can use this while this computer is off"
+                    title="Your phone and other computers can use this while this computer is off"
                   >
-                    On your phone
+                    On your devices
                   </span>
                 )}
 
@@ -1668,9 +1668,9 @@ export function ConnectionsSettingsTab({
             {isCustomPromotedToCloud && (
               <span
                 className="conn-account-chip"
-                title="Your phone can use this while this computer is off"
+                title="Your phone and other computers can use this while this computer is off"
               >
-                On your phone
+                On your devices
               </span>
             )}
             <button
