@@ -30,7 +30,7 @@ struct AutomationsView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Color.canvas)
+            .background(Color.sidebar)
             .navigationTitle("Briefings & Automations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -420,7 +420,7 @@ private struct CloudBriefingEditorSheet: View {
                 Section("Weather") {
                     Toggle("Include weather forecast", isOn: $includeWeather)
                     if includeWeather {
-                        TextField("Town or city (e.g. Consett, UK)", text: $weatherLocation)
+                        TextField("Town or city (e.g. York, UK)", text: $weatherLocation)
                     }
                 }
 
@@ -457,6 +457,8 @@ private struct CloudBriefingEditorSheet: View {
                     Text("Saves immediately on your phone — no computer confirmation required.")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.sidebar)
             .navigationTitle(existing == nil ? "New Cloud Briefing" : "Edit Cloud Briefing")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -527,7 +529,7 @@ private struct CloudBriefingRunReaderSheet: View {
                         .foregroundStyle(Color.warning)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(Color.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     } else if run.isFailed {
                         Label(
                             "Briefing failed — none of the selected sources could be reached during this run.",
@@ -537,7 +539,7 @@ private struct CloudBriefingRunReaderSheet: View {
                         .foregroundStyle(Color.danger)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(Color.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     MarkdownView(text: run.contentMarkdown)
                 }

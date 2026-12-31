@@ -48,7 +48,7 @@ public enum MobileStoreCatalog {
                 "Encrypted sync across 3 computers & 2 mobile devices",
                 "30-day automatic encrypted backup snapshots",
                 "Use your own AI keys + Cloud Web Search",
-                "Unlocks Mac, Windows & Linux via activation code",
+                "Works on Mac, Windows & Linux too",
             ]
         ),
         MobileStorePlanSpec(

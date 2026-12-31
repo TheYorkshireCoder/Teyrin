@@ -80,7 +80,7 @@ object MobileStoreCatalog {
                 "End-to-end encrypted sync across 3 computers & 2 phones",
                 "30-day automatic encrypted backups",
                 "Bring your own API keys + Cloud Web Search",
-                "Unlocks Mac, Windows & Linux via activation code",
+                "Works on Mac, Windows & Linux too",
             ),
             computersIncluded = 3,
         ),

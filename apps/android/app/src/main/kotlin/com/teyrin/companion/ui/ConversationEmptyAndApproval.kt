@@ -1,6 +1,7 @@
 package com.teyrin.companion.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -155,6 +156,7 @@ internal fun ConversationEmptyState(
                                     .fillMaxHeight()
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(MaterialTheme.colorScheme.surface)
+                                    .border(1.dp, LocalTeyrinColors.current.border, RoundedCornerShape(18.dp))
                                     .clickable(role = Role.Button) { onSelectStarter(starter) }
                                     .heightIn(min = 48.dp)
                                     .padding(horizontal = 12.dp, vertical = 14.dp),
@@ -213,6 +215,7 @@ fun InlineApprovalCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
             .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, LocalTeyrinColors.current.border, RoundedCornerShape(22.dp))
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

@@ -65,6 +65,7 @@ import { getActiveCodeWorkspace } from "./founder-runtime-workspaces.js";
 import { embedLocalDeterministic } from "./local-embedder.js";
 import { looksLikePromptInjection } from "./memory-import-parsers.js";
 import {
+  endOfDayIfDateOnly,
   rtLoadLocalOnlyMemoryIds,
   rtLoadMemoryWithCachedEmbeddingsSync,
   rtPersistMemoryAndVectorCacheSync,
@@ -3874,7 +3875,6 @@ export function applyCloudSyncConversation(
       (Boolean(incomingTitle) && incomingTitle !== existingSummary.title) ||
       incomingMeta.pinned !== (existingSummary.pinned === true) ||
       incomingMeta.archived !== (existingSummary.archived === true);
-    if (!metaDiffers) return false;
     const localMetaMs =
       Date.parse(
         existingSummary.metadataUpdatedAt ?? existingSummary.updatedAt,
@@ -3888,7 +3888,9 @@ export function applyCloudSyncConversation(
         pinned: incomingMeta.pinned,
         title: incomingTitle || existingSummary.title,
       });
-      return true;
+      // Taking on the time alone is not news to the owner, but without it each
+      // computer would keep sending the other its own.
+      return metaDiffers;
     } catch {
       return false;
     }
@@ -4052,6 +4054,8 @@ export type CloudSyncPortableMemoryCategoryV1 =
 export interface CloudSyncMemoryRecordV1 {
   readonly category: CloudSyncPortableMemoryCategoryV1 | MemoryCategory;
   readonly deleted?: boolean;
+  /** The last day a passing plan matters, as YYYY-MM-DD. */
+  readonly expiresAt?: string;
   readonly id: string;
   readonly slot: string;
   readonly text: string;
@@ -4397,6 +4401,9 @@ export function exportCloudSyncMemories(
           metaMap[slot],
         ),
         ...(isDeleted ? { deleted: true } : {}),
+        ...(!isDeleted && record.expiresAt
+          ? { expiresAt: record.expiresAt.slice(0, 10) }
+          : {}),
         id: canonicalSyncMemoryId(slot),
         slot,
         text,
@@ -4496,6 +4503,19 @@ export function applyCloudSyncMemory(
 
   const activeMatching = matching.filter((item) => item.status === "active");
 
+  // A phone that replaced a fact also removes the old one, at the same moment
+  // and under the same topic. That is not a removal of the new fact.
+  if (
+    isDeleted &&
+    activeMatching.length > 0 &&
+    newestLocal?.updatedMs === remoteMs &&
+    record.id !== canonicalSyncMemoryId(slot)
+  ) {
+    return { action: "unchanged", changed: false, slot };
+  }
+  const lastDay = record.expiresAt?.slice(0, 10);
+  const expiresAt = lastDay ? endOfDayIfDateOnly(lastDay) : undefined;
+
   if (isDeleted) {
     if (
       options?.mode === "restore" ||
@@ -4532,7 +4552,12 @@ export function applyCloudSyncMemory(
   )[0];
   if (existingActive) {
     const sameText = existingActive.naturalLanguage.trim() === text;
-    if (sameText) {
+    // An older version sends the same words without the date, so a missing
+    // date only makes a fact lasting when its words changed too.
+    const newLastDay =
+      lastDay !== undefined &&
+      existingActive.expiresAt?.slice(0, 10) !== lastDay;
+    if (sameText && !newLastDay) {
       if (
         metaMap[slot]?.syncedUpdatedAt !== record.updatedAt ||
         metaMap[slot]?.syncedCategory !== portableCategory
@@ -4547,6 +4572,7 @@ export function applyCloudSyncMemory(
       return { action: "unchanged", changed: false, slot };
     }
     memory.edit(rtAccess(ctx), {
+      expiresAt: expiresAt ?? null,
       naturalLanguage: text,
       recordId: existingActive.id,
     });
@@ -4560,6 +4586,10 @@ export function applyCloudSyncMemory(
     return { action: "updated", changed: true, slot };
   }
 
+  if (expiresAt && Date.parse(expiresAt) <= ctx.state.now()) {
+    return { action: "unchanged", changed: false, slot };
+  }
+
   const candidateVector = embedLocalDeterministic(`${slot} ${text}`);
   const result = memory.remember(
     {
@@ -4568,6 +4598,7 @@ export function applyCloudSyncMemory(
         category,
         confidence: 1,
         createdBy: "user",
+        ...(expiresAt ? { expiresAt, validTo: expiresAt } : {}),
         naturalLanguage: text,
         object: text,
         observedAt: record.updatedAt,

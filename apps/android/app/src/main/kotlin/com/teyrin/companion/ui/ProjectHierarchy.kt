@@ -17,9 +17,12 @@ fun organizeProjectsHierarchy(projects: List<ProjectSummaryDto>): List<ProjectHi
     val childrenByParent = mutableMapOf<String, MutableList<ProjectSummaryDto>>()
     val topLevel = mutableListOf<ProjectSummaryDto>()
 
+    fun parentOf(project: ProjectSummaryDto): ProjectSummaryDto? =
+        project.parentProjectId?.takeIf { it.isNotBlank() && it != project.id }?.let { byId[it] }
+
     for (project in projects) {
-        val parentId = project.parentProjectId?.takeIf { it.isNotBlank() && it != project.id }
-        val parent = if (parentId != null) byId[parentId] else null
+        // The list has one level. Anything deeper stands on its own rather than going missing.
+        val parent = parentOf(project)?.takeIf { parentOf(it) == null }
         if (parent != null) {
             childrenByParent.getOrPut(parent.id) { mutableListOf() }.add(project)
         } else {

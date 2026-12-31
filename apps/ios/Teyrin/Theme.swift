@@ -14,17 +14,23 @@ enum Theme: String, CaseIterable, Identifiable {
     }
 }
 
-/// The desktop app's colours.
+/// The desktop app's colours. `scripts/check-visual-tokens.mjs` fails if the light ones differ from it.
 extension Color {
-    static let canvas = Color(light: 0xFAF9F6, dark: 0x0E0F10)
+    static let canvas = Color(light: 0xFFFFFF, dark: 0x0E0F10)
+    /// Behind lists of white cards, as behind the desktop's list of chats.
+    static let sidebar = Color(light: 0xF7F7F8, dark: 0x0E0F10)
     static let surface = Color(light: 0xFFFFFF, dark: 0x18191B)
-    static let sunken = Color(light: 0xEFEDE6, dark: 0x232528)
-    static let ink = Color(light: 0x14171C, dark: 0xF2F2F0)
-    static let muted = Color(light: 0x52555E, dark: 0xA2A4A8)
-    static let line = Color(light: 0xE3E0D8, dark: 0x2B2D31)
+    static let sunken = Color(light: 0xF4F4F6, dark: 0x232528)
+    static let ink = Color(light: 0x111318, dark: 0xF2F2F0)
+    static let muted = Color(light: 0x4B5563, dark: 0xA2A4A8)
+    static let line = Color(light: 0xE5E7EB, dark: 0x2B2D31)
     static let warning = Color(light: 0x8A5A08, dark: 0xEBC277)
     static let danger = Color(light: 0xA83232, dark: 0xF2908C)
-    static let codeBackground = Color(light: 0xF3F1EB, dark: 0x17181A)
+    static let success = Color(light: 0x1D6B42, dark: 0x75D29C)
+    static let warningPaper = Color(light: 0xFDF4E3, dark: 0x302715)
+    static let dangerPaper = Color(light: 0xFBECEC, dark: 0x351C1C)
+    static let successPaper = Color(light: 0xE7F5ED, dark: 0x182C21)
+    static let codeBackground = Color(light: 0xF6F7F9, dark: 0x17181A)
     static let onAccent = Color(light: 0xFFFFFF, dark: 0x04202C)
 
     init(light: UInt32, dark: UInt32) {

@@ -158,3 +158,23 @@
     height: 80px;
   }
 }
+.made-picture {
+  display: grid;
+  gap: 0.2rem;
+  margin: 1.1em 0;
+  padding: 0.85rem 1.1rem;
+  border: var(--teyrin-border-width) solid var(--teyrin-border);
+  border-radius: var(--teyrin-radius-lg);
+  background: var(--teyrin-surface-raised);
+}
+.made-picture p {
+  margin: 0;
+}
+.made-picture__title {
+  color: var(--teyrin-ink);
+  font-weight: 500;
+}
+.made-picture__prompt {
+  color: var(--teyrin-muted);
+  font-size: var(--teyrin-text-sm);
+}

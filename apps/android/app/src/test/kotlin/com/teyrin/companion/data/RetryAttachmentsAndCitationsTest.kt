@@ -6,6 +6,7 @@ import java.time.ZonedDateTime
 import java.util.zip.ZipInputStream
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -145,6 +146,30 @@ class RetryAttachmentsAndCitationsTest {
         }
         val chosen = OkHttpDirectAiClient.selectBestGeocodeResult(listOf(us, gb), "GB", 54.85, -1.84)
         assertEquals("GB", chosen?.get("country_code")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun aFamousCityWinsOverASmallNamesakeAtHomeUnlessTheCountryIsNamed() {
+        fun town(country: String, people: Int) = buildJsonObject {
+            put("country_code", country)
+            put("population", people)
+        }
+        val paris = listOf(town("FR", 2_138_000), town("US", 24_000))
+        fun pick(towns: List<JsonObject>, home: String, stated: Boolean) =
+            OkHttpDirectAiClient.selectBestGeocodeResult(towns, home, null, null, stated)?.get("country_code")?.jsonPrimitive?.content
+        assertEquals("FR", pick(paris, "US", stated = false))
+        assertEquals("US", pick(paris, "US", stated = true))
+        assertEquals("GB", pick(listOf(town("AU", 322_000), town("GB", 192_000)), "GB", stated = false))
+    }
+
+    @Test
+    fun theModelIsToldAboutChosenCurrencyAndDates() {
+        val plain = CompanionPreferences(unitSystem = "uk")
+        assertEquals("Preferred units: UK (°C, mph, miles).", RegionalFormatting.buildUnitsPromptHint(plain))
+        assertEquals(
+            "Preferred units: UK (°C, mph, miles). Preferred currency: GBP. Write dates in the style 30 Dec.",
+            RegionalFormatting.buildUnitsPromptHint(plain.copy(currencyDisplay = "GBP", dateFormat = "dmy")),
+        )
     }
 
     @Test

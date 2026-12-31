@@ -971,7 +971,7 @@ public struct MobileToolRegistry: Sendable {
                     "properties": .object([
                         "location": .object([
                             "type": .string("string"),
-                            "description": .string("Explicit destination town, city, or place (e.g. 'Gibside, Consett, UK' or 'Edinburgh'). Omit only when asking about the user's current area."),
+                            "description": .string("Explicit destination town, city, or place (e.g. 'Fountains Abbey, Ripon, UK' or 'Edinburgh'). Omit only when asking about the user's current area."),
                         ]),
                         "tomorrow": .object([
                             "type": .string("boolean"),
@@ -983,6 +983,7 @@ public struct MobileToolRegistry: Sendable {
         }
 
         if !isGoogleIsolated {
+            defs.append(PastChats.tool)
             defs.append(DirectToolDefinition(
                 name: "memory_save",
                 description: "Save a concise, durable personal fact or preference about the user (e.g. home town, pets, preferences, ongoing projects) to encrypted Personal Memories. Never save secrets, passwords, tokens, or sensitive one-off disclosures.",
@@ -991,7 +992,7 @@ public struct MobileToolRegistry: Sendable {
                     "properties": .object([
                         "slot": .object([
                             "type": .string("string"),
-                            "description": .string("Stable dot-separated key, e.g. 'user.home_area', 'user.pet.mylo', 'user.preference.coffee'."),
+                            "description": .string("Stable dot-separated key, e.g. 'user.home_area', 'user.pet.dog', 'user.preference.coffee'."),
                         ]),
                         "category": .object([
                             "type": .string("string"),

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import os, { tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 
 import {
   CONTROL_PLANE_SESSION_CONTRACT_VERSION,
@@ -19,6 +19,7 @@ import type {
   OllamaModel,
   ProviderAdapter,
 } from "@teyrin/model-fabric";
+import { createDuckDuckGoAdapter } from "@teyrin/research-fabric";
 
 import {
   EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1,
@@ -38,6 +39,8 @@ import {
 } from "../src/main/founder-runtime-memory.js";
 import type { FounderRuntimeContext } from "../src/main/founder-runtime-types.js";
 import { LocalSemanticEmbedder } from "../src/main/local-embedder.js";
+import { GB, mockHostMemory } from "./mock-host-memory.js";
+import { withoutExa } from "./without-exa.js";
 
 const mockEncryption: FounderRuntimeEncryption = {
   decryptString: (buffer) => buffer.toString("utf8"),
@@ -351,206 +354,225 @@ test("everyday_life turn pulls Mylo, Maeve, Etta, and Consett into Core Owner Pr
   }
 });
 
-function mockHealthyHostMemory(t: TestContext): void {
-  t.mock.method(os, "totalmem", () => 32 * 1024 * 1024 * 1024);
-  t.mock.method(os, "freemem", () => 16 * 1024 * 1024 * 1024);
-}
+/** A long search answer, so the test never touches the real web. */
+const longCastleSearch: typeof fetch = async () =>
+  new Response(
+    `<html><body>${Array.from(
+      { length: 10 },
+      (_, at) =>
+        `<div class="result"><a class="result__a" href="https://www.alnwickcastle.com/faqs-${at}">Alnwick Castle FAQs ${at} | Visitor Info</a><a class="result__snippet">Only assistance dogs are allowed inside Alnwick Castle grounds; pet dogs cannot enter the castle or courtyard. ${"More about visiting the castle. ".repeat(40)}</a></div>`,
+    ).join("")}</body></html>`,
+    { headers: { "content-type": "text/html" }, status: 200 },
+  );
 
-test("end-to-end FounderDesktopRuntime sends Mylo, Maeve, Etta, and Consett in Core Owner Profile to the model for 'Can dogs go to Alnwick castle'", async (t) => {
-  mockHealthyHostMemory(t);
-  const dir = mkdtempSync(join(tmpdir(), "teyrin-e2e-household-"));
-  const prompt = "Can dogs go to Alnwick castle";
-  const capturedRequests: ModelRequest[] = [];
+for (const [memory, freeBytes] of [
+  ["plenty of memory", 12 * GB],
+  ["very little memory", GB / 2],
+] as const) {
+  test(`end-to-end FounderDesktopRuntime sends Mylo, Maeve, Etta, and Consett in Core Owner Profile to the model for 'Can dogs go to Alnwick castle' with ${memory} free`, async (t) => {
+    mockHostMemory(t, freeBytes);
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () => new Response("", { status: 503 }),
+    );
+    const dir = mkdtempSync(join(tmpdir(), "teyrin-e2e-household-"));
+    const prompt = "Can dogs go to Alnwick castle";
+    const capturedRequests: ModelRequest[] = [];
 
-  try {
-    const runtime = await FounderDesktopRuntime.create(
-      dir,
-      makeSession("ws_e2e_household"),
-      undefined,
-      1,
-      undefined,
-      {
-        createBoundedProviderAdapter: mockAdapterFactory(async function* (
-          request: ModelRequest,
-        ) {
-          capturedRequests.push(request);
-          yield {
-            model: request.model,
-            occurredAt: new Date().toISOString(),
-            provider: "ollama",
-            requestId: request.id,
-            type: "response.started" as const,
-          };
-          yield {
-            delta: {
-              text: "Dogs are not allowed inside Alnwick Castle grounds (assistance dogs only), so Mylo would have to sit this one out.",
-              type: "text" as const,
-            },
-            index: 0,
-            requestId: request.id,
-            type: "response.delta" as const,
-          };
-          yield {
-            content: [
-              {
+    try {
+      const runtime = await FounderDesktopRuntime.create(
+        dir,
+        makeSession("ws_e2e_household"),
+        undefined,
+        1,
+        undefined,
+        {
+          createBoundedProviderAdapter: mockAdapterFactory(async function* (
+            request: ModelRequest,
+          ) {
+            capturedRequests.push(request);
+            yield {
+              model: request.model,
+              occurredAt: new Date().toISOString(),
+              provider: "ollama",
+              requestId: request.id,
+              type: "response.started" as const,
+            };
+            yield {
+              delta: {
                 text: "Dogs are not allowed inside Alnwick Castle grounds (assistance dogs only), so Mylo would have to sit this one out.",
                 type: "text" as const,
               },
-            ],
-            finishReason: "stop" as const,
-            model: request.model,
-            occurredAt: new Date().toISOString(),
-            provider: "ollama",
-            requestId: request.id,
-            type: "response.completed" as const,
-            usage: {
-              completionTokens: 24,
-              promptTokens: 120,
-              totalTokens: 144,
-            },
-          };
-        }),
-        detectLocalClis: async () => [],
-        discoverOllamaModels: async () => MOCK_OLLAMA_MODELS,
-        encryption: mockEncryption,
-      },
-    );
+              index: 0,
+              requestId: request.id,
+              type: "response.delta" as const,
+            };
+            yield {
+              content: [
+                {
+                  text: "Dogs are not allowed inside Alnwick Castle grounds (assistance dogs only), so Mylo would have to sit this one out.",
+                  type: "text" as const,
+                },
+              ],
+              finishReason: "stop" as const,
+              model: request.model,
+              occurredAt: new Date().toISOString(),
+              provider: "ollama",
+              requestId: request.id,
+              type: "response.completed" as const,
+              usage: {
+                completionTokens: 24,
+                promptTokens: 120,
+                totalTokens: 144,
+              },
+            };
+          }),
+          createDuckDuckGoAdapter: (_fetch, limits) =>
+            createDuckDuckGoAdapter(withoutExa(longCastleSearch), limits),
+          detectLocalClis: async () => [],
+          discoverOllamaModels: async () => MOCK_OLLAMA_MODELS,
+          encryption: mockEncryption,
+        },
+      );
 
-    try {
-      // Import 30 work/coding memories (24 pinned) + the 4 household/home facts + savings.
-      const importItems = [
-        ...buildThirtyImportedWorkCodingMemories().map((item) => ({
-          category: "fact",
-          pinned: item.pinned,
-          scope: "user_private",
-          text: item.text,
-        })),
-        {
-          category: "fact",
-          pinned: false,
-          scope: "user_private",
-          text: "Your dog is called Mylo.",
-        },
-        {
-          category: "fact",
-          pinned: false,
-          scope: "user_private",
-          text: "Your daughter is Maeve.",
-        },
-        {
-          category: "fact",
-          pinned: false,
-          scope: "user_private",
-          text: "Your daughter is Etta.",
-        },
-        {
-          category: "fact",
-          pinned: false,
-          scope: "user_private",
-          text: "Your home town is Consett.",
-        },
-        {
-          category: "fact",
-          pinned: true,
-          scope: "user_private",
-          text: "You have £35,000 in easy-access savings in a bank account.",
-        },
-      ];
-      const imported = runtime.commitExternalMemoryImport({
-        items: importItems,
-      });
-      assert.equal(imported.imported, 35);
+      try {
+        // Import 30 work/coding memories (24 pinned) + the 4 household/home facts + savings.
+        const importItems = [
+          ...buildThirtyImportedWorkCodingMemories().map((item) => ({
+            category: "fact",
+            pinned: item.pinned,
+            scope: "user_private",
+            text: item.text,
+          })),
+          {
+            category: "fact",
+            pinned: false,
+            scope: "user_private",
+            text: "Your dog is called Mylo.",
+          },
+          {
+            category: "fact",
+            pinned: false,
+            scope: "user_private",
+            text: "Your daughter is Maeve.",
+          },
+          {
+            category: "fact",
+            pinned: false,
+            scope: "user_private",
+            text: "Your daughter is Etta.",
+          },
+          {
+            category: "fact",
+            pinned: false,
+            scope: "user_private",
+            text: "Your home town is Consett.",
+          },
+          {
+            category: "fact",
+            pinned: true,
+            scope: "user_private",
+            text: "You have £35,000 in easy-access savings in a bank account.",
+          },
+        ];
+        const imported = runtime.commitExternalMemoryImport({
+          items: importItems,
+        });
+        assert.equal(imported.imported, 35);
 
-      const convId = "conv_alnwick_dogs";
-      const exec = runtime.prepareChatExecution({
-        conversationId: convId,
-        prompt,
-        routeId: "ollama",
-      });
-      const streamEvents = [];
-      for await (const ev of runtime.streamChat(
-        {
+        const convId = "conv_alnwick_dogs";
+        const exec = runtime.prepareChatExecution({
           conversationId: convId,
           prompt,
           routeId: "ollama",
-        },
-        undefined,
-        { execution: exec },
-      )) {
-        streamEvents.push(ev);
+        });
+        const streamEvents = [];
+        for await (const ev of runtime.streamChat(
+          {
+            conversationId: convId,
+            prompt,
+            routeId: "ollama",
+          },
+          undefined,
+          { execution: exec },
+        )) {
+          streamEvents.push(ev);
+        }
+
+        const memoryEvent = streamEvents.find(
+          (ev) => ev.type === "chat.memory_used",
+        );
+        assert.ok(
+          memoryEvent && "memoryUsed" in memoryEvent && memoryEvent.memoryUsed,
+          "Expected chat.memory_used telemetry event",
+        );
+        const usedJoined = memoryEvent.memoryUsed
+          .map((item) => item.text)
+          .join("\n");
+        assert.match(usedJoined, /Mylo/u);
+        // Facts the reply never drew on are not shown as "used".
+        assert.doesNotMatch(usedJoined, /Maeve|Etta|Consett|savings/u);
+
+        assert.ok(
+          capturedRequests.length >= 1,
+          "Expected at least one model request",
+        );
+        const firstRequest = capturedRequests[0]!;
+        const profileMessage = firstRequest.messages.find((msg) =>
+          msg.id.startsWith("memory_profile_"),
+        );
+        assert.ok(
+          profileMessage,
+          "Model request must include a Core Owner Profile memory_profile_ message",
+        );
+        const profileText = profileMessage.content
+          .filter((block) => block.type === "text")
+          .map((block) => block.text)
+          .join("\n");
+
+        assert.match(profileText, /Core Owner Profile/u);
+        assert.match(
+          profileText,
+          /Mylo/u,
+          "Core Owner Profile must include Mylo",
+        );
+        assert.match(
+          profileText,
+          /Maeve/u,
+          "Core Owner Profile must include Maeve",
+        );
+        assert.match(
+          profileText,
+          /Etta/u,
+          "Core Owner Profile must include Etta",
+        );
+        assert.match(
+          profileText,
+          /Consett/u,
+          "Core Owner Profile must include Consett",
+        );
+
+        // Step 2: profile includes the privacy instruction and household facts at
+        // the top (all 35 active public/internal facts fit within the 40-fact cap).
+        assert.match(profileText, /use only what genuinely matters/iu);
+        assert.match(
+          profileText,
+          /never put personal names, savings or financial figures[^)]*leave allergies, medicines and health conditions out of search queries altogether/iu,
+        );
+        assert.ok(
+          profileText.indexOf("Mylo") <
+            profileText.indexOf("Imported work note"),
+          "Household facts must appear ahead of imported work notes",
+        );
+      } finally {
+        runtime.close();
       }
-
-      const memoryEvent = streamEvents.find(
-        (ev) => ev.type === "chat.memory_used",
-      );
-      assert.ok(
-        memoryEvent && "memoryUsed" in memoryEvent && memoryEvent.memoryUsed,
-        "Expected chat.memory_used telemetry event",
-      );
-      const usedJoined = memoryEvent.memoryUsed
-        .map((item) => item.text)
-        .join("\n");
-      assert.match(usedJoined, /Mylo/u);
-      // Facts the reply never drew on are not shown as "used".
-      assert.doesNotMatch(usedJoined, /Maeve|Etta|Consett|savings/u);
-
-      assert.ok(
-        capturedRequests.length >= 1,
-        "Expected at least one model request",
-      );
-      const firstRequest = capturedRequests[0]!;
-      const profileMessage = firstRequest.messages.find((msg) =>
-        msg.id.startsWith("memory_profile_"),
-      );
-      assert.ok(
-        profileMessage,
-        "Model request must include a Core Owner Profile memory_profile_ message",
-      );
-      const profileText = profileMessage.content
-        .filter((block) => block.type === "text")
-        .map((block) => block.text)
-        .join("\n");
-
-      assert.match(profileText, /Core Owner Profile/u);
-      assert.match(
-        profileText,
-        /Mylo/u,
-        "Core Owner Profile must include Mylo",
-      );
-      assert.match(
-        profileText,
-        /Maeve/u,
-        "Core Owner Profile must include Maeve",
-      );
-      assert.match(
-        profileText,
-        /Etta/u,
-        "Core Owner Profile must include Etta",
-      );
-      assert.match(
-        profileText,
-        /Consett/u,
-        "Core Owner Profile must include Consett",
-      );
-
-      // Step 2: profile includes the privacy instruction and household facts at
-      // the top (all 35 active public/internal facts fit within the 40-fact cap).
-      assert.match(profileText, /use only what genuinely matters/iu);
-      assert.match(
-        profileText,
-        /never put personal names, savings or financial figures[^)]*leave allergies, medicines and health conditions out of search queries altogether/iu,
-      );
-      assert.ok(
-        profileText.indexOf("Mylo") < profileText.indexOf("Imported work note"),
-        "Household facts must appear ahead of imported work notes",
-      );
     } finally {
-      runtime.close();
+      rmSync(dir, { force: true, recursive: true });
     }
-  } finally {
-    rmSync(dir, { force: true, recursive: true });
-  }
-});
+  });
+}
 
 test("Memory Step 2 sends up to 40 facts with allergies, device, app, and pnpm intact while keeping localOnly and restricted blocked on cloud", async () => {
   const harness = createDirectMemoryHarness();

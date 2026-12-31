@@ -1,10 +1,9 @@
 import SwiftUI
 import TeyrinCore
 
-/// Opt-In Cloud Connectors management view for iOS.
-/// Clearly badges every connector "Via Teyrin Cloud", enforces explicit opt-in,
-/// keeps Google Workspace gated/disabled until Google CASA Tier 2 clears, and
-/// never auto-uploads desktop tokens.
+/// The apps signed in to on the computer, and any added on this phone.
+/// Google Workspace stays with the computer until Google CASA Tier 2 clears,
+/// and nothing is shared from the computer before its owner says yes there.
 struct CloudConnectorsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -18,32 +17,36 @@ struct CloudConnectorsView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("Opt-in Cloud Connectors let Teyrin read and act on selected services while your computers are off. Desktop-only credentials are never uploaded automatically, and every write, send, or delete action requires one-tap approval showing the complete request.")
+                    Text("Sending, changing and deleting always ask you first and show exactly what will happen.")
                         .font(.footnote)
                         .foregroundStyle(Color.muted)
                 }
+                computerSection
 
                 if store.cloudPlanName == nil {
                     Section {
-                        Text("Subscribe to or activate a Teyrin plan in Settings to enable opt-in Cloud Connectors.")
+                        Text("Apps work here while your computer is off once you have a Teyrin plan.")
                             .font(.subheadline)
                             .foregroundStyle(Color.muted)
                     }
                 } else {
-                    Section("Enabled via Teyrin Cloud") {
-                        if store.cloudConnectors.isEmpty {
-                            Text("No cloud connectors added yet.")
+                    let own = store.ownConnectors
+                    Section(store.computerConnections == nil ? "Working without your computer" : "Added on this phone") {
+                        if own.isEmpty {
+                            Text(store.phase == .paired ? "Nothing here. Apps are easiest to connect on your computer." : "Nothing connected yet.")
                                 .foregroundStyle(Color.muted)
                         } else {
-                            ForEach(store.cloudConnectors) { conn in
+                            ForEach(own) { conn in
                                 let isGoogleGated = conn.providerKind == "google_workspace"
                                 VStack(alignment: .leading, spacing: 6) {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(conn.displayName).font(.headline)
-                                            Text(conn.zdrRequired ? "\(conn.executionBadge) · ZDR models only · Rev \(conn.revision)" : "\(conn.executionBadge) · Rev \(conn.revision)")
-                                                .font(.caption)
-                                                .foregroundStyle(Color.accentColor)
+                                            if conn.zdrRequired {
+                                                Text("Only used with Teyrin models that keep nothing")
+                                                    .font(.caption)
+                                                    .foregroundStyle(Color.muted)
+                                            }
                                             if let ep = conn.endpointUrl, !ep.isEmpty {
                                                 Text(ep)
                                                     .font(.caption2)
@@ -52,7 +55,7 @@ struct CloudConnectorsView: View {
                                             }
                                         }
                                         Spacer()
-                                        Toggle("", isOn: Binding(
+                                        Toggle("Use \(conn.displayName)", isOn: Binding(
                                             get: { conn.enabled },
                                             set: { enabled in
                                                 Task {
@@ -87,23 +90,23 @@ struct CloudConnectorsView: View {
                                 .padding(.vertical, 4)
                             }
                         }
-                        Button("Add opt-in Cloud Connector") {
+                        Button("Add a connection") {
                             showAddSheet = true
                         }
                         .disabled(store.cloudConnectorBusy)
                     }
 
-                    Section("Desktop-only (paused in Cloud)") {
+                    Section("Only on your computer") {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text("Google Workspace (Gmail & Calendar)")
+                                Text("Gmail and Google Calendar")
                                     .font(.subheadline.weight(.medium))
                                 Spacer()
-                                Text("Paused")
-                                    .font(.caption.weight(.semibold))
+                                Text("Not yet on phones")
+                                    .font(.caption)
                                     .foregroundStyle(Color.muted)
                             }
-                            Text("Google Workspace stays desktop-only until Google CASA Tier 2 verification for Teyrin Cloud completes. Any conversation that uses Google Workspace data is permanently locked to zero-retention Teyrin models and excluded from Cloud Sync.")
+                            Text("These work through your computer until Google finishes checking Teyrin. A chat that uses them only ever uses Teyrin models that keep nothing, and stays out of Cloud Sync.")
                                 .font(.caption)
                                 .foregroundStyle(Color.muted)
                         }
@@ -111,19 +114,25 @@ struct CloudConnectorsView: View {
                     }
                 }
             }
-            .navigationTitle("Cloud Connectors")
+            .scrollContentBackground(.hidden)
+            .background(Color.sidebar)
+            .navigationTitle("Connections")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
             }
-            .task { await store.refreshCloudConnectors() }
+            .task {
+                await store.refreshComputerConnections()
+                await store.refreshCloudConnectors()
+            }
+            .refreshable { await store.refreshComputerConnections() }
             .sheet(isPresented: $showAddSheet) {
                 NavigationStack {
                     Form {
                         Section("Service") {
-                            Picker("Provider", selection: $selectedKind) {
+                            Picker("App", selection: $selectedKind) {
                                 ForEach(URLSessionCloudConnectorClient.availableCloudProviders) { item in
                                     Text(item.name).tag(item.kind)
                                 }
@@ -133,21 +142,21 @@ struct CloudConnectorsView: View {
                                     displayName = match.name.components(separatedBy: " (").first ?? match.name
                                 }
                             }
-                            TextField("Display name", text: $displayName)
+                            TextField("Name", text: $displayName)
                             if selectedKind == "remote_mcp" {
-                                TextField("Public HTTPS MCP URL", text: $endpointUrl)
+                                TextField("Web address of the MCP server", text: $endpointUrl)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                             }
-                            SecureField(selectedKind == "remote_mcp" ? "Bearer token (optional)" : "Access token", text: $secretToken)
+                            SecureField(selectedKind == "remote_mcp" ? "Access token (optional)" : "Access token", text: $secretToken)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
                         Section {
-                            Text("Credentials are encrypted at rest on Teyrin Cloud strictly for this connector. Write, send, and delete actions always ask for approval showing full details.")
+                            Text("Teyrin Cloud keeps this token encrypted and uses it only for this connection. Sending, changing and deleting always ask you first and show exactly what will happen.")
                                 .font(.caption)
                                 .foregroundStyle(Color.muted)
-                            Button("Enable Via Teyrin Cloud") {
+                            Button("Add") {
                                 let slug = displayName
                                     .lowercased()
                                     .replacingOccurrences(of: "[^a-z0-9]+", with: "_", options: .regularExpression)
@@ -175,7 +184,9 @@ struct CloudConnectorsView: View {
                             )
                         }
                     }
-                    .navigationTitle("Add Cloud Connector")
+                    .scrollContentBackground(.hidden)
+                    .background(Color.sidebar)
+                    .navigationTitle("Add a connection")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
@@ -184,6 +195,52 @@ struct CloudConnectorsView: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var computerSection: some View {
+        let host = store.hostName.isEmpty ? "your computer" : store.hostName
+        if let all = store.computerConnections {
+            Section("On \(host)") {
+                if all.canShare {
+                    HStack {
+                        Toggle("Use while \(host) is off", isOn: Binding(
+                            get: { all.isShared },
+                            set: { isOn in Task { await store.shareComputerConnections(isOn) } }
+                        ))
+                        .disabled(store.isSharingConnections)
+                        if store.isSharingConnections { ProgressView() }
+                    }
+                }
+                if let note = store.connectionSharingNote {
+                    Text(store.isSharingConnections ? "If \(host) asks, say yes there." : note)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.muted)
+                }
+                if all.connected.isEmpty {
+                    Text("Nothing connected yet. On \(host), open Settings, then Connections.").foregroundStyle(Color.muted)
+                }
+                ForEach(all.connected) { app in
+                    if all.isShared, app.whenOff == "on" || app.whenOff == "off" {
+                        Toggle(isOn: Binding(
+                            get: { app.whenOff == "on" },
+                            set: { isOn in Task { await store.shareComputerConnections(isOn, only: app.id) } }
+                        )) { label(app.name, app.whenOff == "on" ? "Works while \(host) is off" : "Only while \(host) is on") }
+                            .disabled(store.isSharingConnections)
+                    } else {
+                        label(app.name, "Works while \(host) is on")
+                    }
+                }
+            }
+        } else if let note = store.connectionSharingNote {
+            Section { Text(note).font(.subheadline).foregroundStyle(Color.muted) }
+        }
+    }
+
+    private func label(_ name: String, _ note: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(name)
+            Text(note).font(.caption).foregroundStyle(Color.muted)
         }
     }
 }

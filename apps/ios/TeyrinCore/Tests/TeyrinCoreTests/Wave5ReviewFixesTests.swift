@@ -338,7 +338,7 @@ struct Wave5ReviewFixesTests {
     }
 
     final class StubBillingDirect: DirectAiGateway, @unchecked Sendable {
-        var receivedMessages: [[DirectChatTurn]] = []
+        @Locked var receivedMessages: [[DirectChatTurn]] = []
         func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
         func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String {
             Wave5ReviewFixesTests.fakeLicence(plan: "pro", deviceId: deviceId)
@@ -417,7 +417,7 @@ struct Wave5ReviewFixesTests {
         func setAutomation(_ id: String, enabled: Bool) async throws -> AutomationsResponse { throw PlainError("unused") }
         func download(_ artifact: ArtifactRef, into destination: URL) async throws -> URL { throw PlainError("unused") }
         func renewToken() async throws -> TokenRenewal { throw PlainError("unused") }
-        func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse { handoff }
+        func requestCloudSyncHandoff(automatic: Bool) async throws -> CloudSyncHandoffResponse { handoff }
         func updates(lastSequence: @escaping @Sendable () async -> Int) -> AsyncStream<LiveUpdate> {
             AsyncStream { $0.yield(.connected) }
         }

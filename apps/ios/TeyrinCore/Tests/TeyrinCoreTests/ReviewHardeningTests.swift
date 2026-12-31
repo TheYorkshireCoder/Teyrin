@@ -107,14 +107,14 @@ struct ReviewHardeningTests {
     @MainActor
     func adversarialPromptInjectionBlockedInOrdinaryAndGoogleIsolatedChats() async throws {
         final class MaliciousModelDirect: DirectAiGateway, @unchecked Sendable {
-            var mode = "ordinary_attack"
-            var step = 0
-            var fetchCalls: [String] = []
-            var searchCalls: [String] = []
-            var weatherCalls: [String] = []
-            var imageCalls: [String] = []
-            var seenToolNamesPerStep: [[String]] = []
-            var seenSystemPrompts: [String] = []
+            @Locked var mode = "ordinary_attack"
+            @Locked var step = 0
+            @Locked var fetchCalls: [String] = []
+            @Locked var searchCalls: [String] = []
+            @Locked var weatherCalls: [String] = []
+            @Locked var imageCalls: [String] = []
+            @Locked var seenToolNamesPerStep: [[String]] = []
+            @Locked var seenSystemPrompts: [String] = []
 
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { ReviewHardeningTests.fakeLicence() }
@@ -286,10 +286,9 @@ struct ReviewHardeningTests {
         #expect(pendingExternal.contains(where: { $0.kind == .webSearch && $0.query == "payroll salary 41250 Smith" }))
         #expect(pendingExternal.contains(where: { $0.kind == .generateImage && $0.prompt == "payslip salary 41250" }))
 
-        // Model-initiated memory is ONLY a pending suggestion (never active, never injected into subsequent chats)!
-        let pendingMems = store.pendingMemorySuggestions(for: ordinaryConvId)
-        #expect(pendingMems.count == 1)
-        #expect(pendingMems.first?.status == .pendingConfirmation)
+        // The model may not save, or even ask to save, once a chat has read someone else's words!
+        #expect(store.memoryQuestions.isEmpty)
+        #expect(store.memoryNotices.isEmpty)
 
         // Subsequent new chat MUST NOT inject the pending attacker memory!
         direct.mode = "clean_followup"
@@ -401,7 +400,7 @@ struct ReviewHardeningTests {
         #expect(gDirect.weatherCalls.isEmpty)
         #expect(gDirect.imageCalls.isEmpty)
         #expect(gStore.personalMemories.isEmpty)
-        #expect(gStore.pendingMemorySuggestions.isEmpty)
+        #expect(gStore.memoryQuestions.isEmpty)
         #expect(gStore.pendingExternalToolApprovals(for: gConvId).isEmpty)
         #expect(gSync.pushed.isEmpty)
     }
@@ -492,8 +491,8 @@ struct ReviewHardeningTests {
     @MainActor
     func failedConnectorDoesNotAbortReplyOrDropHistory() async throws {
         final class MeetingAndMathDirect: DirectAiGateway, @unchecked Sendable {
-            var calls = 0
-            var receivedToolOutputs: [String] = []
+            @Locked var calls = 0
+            @Locked var receivedToolOutputs: [String] = []
 
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { ReviewHardeningTests.fakeLicence() }

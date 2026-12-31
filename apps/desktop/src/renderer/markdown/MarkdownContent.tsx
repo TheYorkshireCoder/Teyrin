@@ -13,6 +13,7 @@ import { MermaidBlock } from "./mermaid-block";
 import { AnswerCards } from "./AnswerCards";
 import { BarsCard } from "./BarsCard";
 import { ChartCard } from "./ChartCard";
+import { MadePictureCard } from "./MadePictureCard";
 import { MapCard } from "./MapCard";
 import { GalleryCard } from "./GalleryCard";
 import { WeatherCard } from "./WeatherCard";
@@ -1771,6 +1772,9 @@ const MarkdownBlockView = memo(
               onOpenLink={callbacks.onOpenLink}
             />
           );
+        }
+        if (block.language.trim().toLowerCase() === "teyrin-generated-image") {
+          return <MadePictureCard closed={block.closed} code={block.code} />;
         }
         if (block.language.trim().toLowerCase() === "teyrin-chart") {
           return (

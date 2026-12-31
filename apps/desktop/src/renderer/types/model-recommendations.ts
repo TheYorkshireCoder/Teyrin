@@ -9,6 +9,7 @@ export interface RecommendableModelOption {
   readonly label: string;
   readonly group?: string;
   readonly local: boolean;
+  readonly free?: boolean;
   readonly isDefault?: boolean;
   readonly subscription?: boolean;
   readonly tier?: "fast" | "flagship" | "strong";
@@ -27,7 +28,11 @@ function pickGroupRepresentative<T extends RecommendableModelOption>(
   items: readonly T[],
 ): T | undefined {
   const eligible = items.filter(
-    (option) => !UNRECOMMENDED_MODEL_RE.test(option.modelId ?? option.label),
+    (option) =>
+      !UNRECOMMENDED_MODEL_RE.test(option.modelId ?? option.label) &&
+      // Another service's free models may keep what is typed: a choice to
+      // make under "Free", where that is said, not one to suggest.
+      !(option.free && !option.subscription),
   );
   if (eligible.length === 0) return undefined;
   const named = eligible.filter(

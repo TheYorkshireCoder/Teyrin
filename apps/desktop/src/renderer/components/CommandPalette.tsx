@@ -3,6 +3,7 @@ import type { KeyboardEvent } from "react";
 
 import { Dialog, Icon } from "../components";
 import type { IconName } from "../components";
+import { whenMouseMoves } from "../utils/mouse-moved";
 import {
   defaultBrowserStopLabel,
   defaultQuickCaptureLabel,
@@ -472,7 +473,7 @@ export function CommandPalette({
                   className="palette__item"
                   data-selected={idx === activeIdx ? "true" : undefined}
                   onClick={() => runEntry(entry)}
-                  onMouseEnter={() => setSelectedIndex(idx)}
+                  onMouseMove={whenMouseMoves(() => setSelectedIndex(idx))}
                   type="button"
                 >
                   <Icon name={entry.icon} />

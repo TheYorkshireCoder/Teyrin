@@ -93,6 +93,7 @@ import com.teyrin.companion.data.OkHttpDirectAiClient
 import com.teyrin.companion.data.PlayPurchaseOutcome
 import com.teyrin.companion.data.RegionalFormatting
 import com.teyrin.companion.ui.theme.ThemeMode
+import com.teyrin.companion.ui.theme.LocalTeyrinColors
 import kotlinx.coroutines.launch
 
 internal fun shouldShowCloudPushControls(
@@ -767,7 +768,7 @@ fun SettingsScreen(
                         value = memoryTextInput,
                         onValueChange = { memoryTextInput = it },
                         label = { Text("Add a personal fact") },
-                        placeholder = { Text("e.g. Staying near Consett with dog Mylo") },
+                        placeholder = { Text("e.g. I live near York and have a dog called Max") },
                         singleLine = false,
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth(),
@@ -962,7 +963,7 @@ fun SettingsScreen(
         )
     }
 
-    Column(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(modifier = modifier.fillMaxSize().background(LocalTeyrinColors.current.sidebar)) {
         ScreenHeader(
             title = "Settings",
             // The connection has its own row just below.

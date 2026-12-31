@@ -12,13 +12,16 @@ public struct SyncedProjectRecord: Codable, Equatable, Identifiable, Sendable {
     public var instructions: String
     public var conversationIds: [String]
     public var updatedAt: String
+    /// The project this one sits inside, by its cloud id. Only computers change it.
+    public var parentProjectId: String?
 
     public init(
         projectId: String = "project_\(UUID().uuidString.lowercased())",
         name: String,
         instructions: String = "",
         conversationIds: [String] = [],
-        updatedAt: String = Date.now.iso8601
+        updatedAt: String = Date.now.iso8601,
+        parentProjectId: String? = nil
     ) {
         let cleanProjectId = Self.normalizeProjectId(projectId)
         self.projectId = cleanProjectId
@@ -27,7 +30,11 @@ public struct SyncedProjectRecord: Codable, Equatable, Identifiable, Sendable {
         self.instructions = String(instructions.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4_000))
         self.conversationIds = Array(NSOrderedSet(array: conversationIds.filter { !$0.isEmpty })) as? [String] ?? []
         self.updatedAt = updatedAt
+        self.parentProjectId = parentProjectId
     }
+
+    /// Made on a computer, which also names it and says where it sits.
+    public var belongsToComputer: Bool { projectId.hasPrefix("syncproj_") }
 
     public static func normalizeProjectId(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,7 +63,7 @@ public struct SyncedProjectRecord: Codable, Equatable, Identifiable, Sendable {
             name: name,
             description: instructions.isEmpty ? nil : instructions,
             conversationCount: conversationIds.count,
-            parentProjectId: nil
+            parentProjectId: parentProjectId
         )
     }
 }

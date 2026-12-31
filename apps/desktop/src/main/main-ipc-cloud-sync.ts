@@ -1,8 +1,7 @@
 import type { CompanionComputerCloudStatusV1 } from "@teyrin/companion-protocol" with {
   "resolution-mode": "import",
 };
-import { app, safeStorage } from "electron";
-import { randomUUID } from "node:crypto";
+import { app, powerMonitor, safeStorage } from "electron";
 import { join } from "node:path";
 
 import {
@@ -29,6 +28,10 @@ import {
 import { registerDesktopCloudTokenAuthorityProvider } from "./cloud-connector-token-vault.js";
 import { startPlanV1, type StartPlanOptionsV1 } from "./cloud-plan.js";
 import {
+  applySyncedProject,
+  arrangeSyncedProjects,
+} from "./cloud-sync-projects.js";
+import {
   CloudSyncRuntime,
   readSyncChannel,
   skillRecordToSaveInput,
@@ -36,6 +39,7 @@ import {
   type CloudSyncProjectRecordV1,
   type CloudSyncSkillRecordV1,
 } from "./cloud-sync-runtime.js";
+import { CloudSyncWatchV1 } from "./cloud-sync-watch.js";
 import {
   connectedDeveloperProvidersV1,
   ConnectionSharingV1,
@@ -48,6 +52,7 @@ import { openSubscription } from "./main-ipc-subscription.js";
 
 const AUTO_SYNC_STARTUP_DELAY_MS = 15_000;
 const AUTO_SYNC_INTERVAL_MS = 3 * 60_000;
+const WATCH_TICK_MS = 5_000;
 
 let sharedCloudSyncLoading: Promise<CloudSyncRuntime> | undefined;
 let sharedCloudSyncNotify: (() => void) | undefined;
@@ -187,57 +192,31 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
 
     applyProject(record: CloudSyncProjectRecordV1) {
       const workspace = getWorkspaceRuntime();
-      const runtime = getFounderRuntime();
-      if (!workspace) {
-        return { changed: false, localProjectId: record.id };
-      }
-      const catalogue = workspace.projectCatalogue();
-      const existing =
-        catalogue.projects.find((p) => p.id === record.id) ??
-        catalogue.projects.find(
-          (p) =>
-            p.name.trim().toLowerCase() === record.name.trim().toLowerCase(),
-        );
-      let localProjectId: string;
-      let changed = false;
-      if (existing) {
-        localProjectId = existing.id;
-      } else {
-        const created = workspace.createProject({
-          expectedRevision: catalogue.revision,
-          idempotencyKey: `cloud-sync-${randomUUID()}`,
-          name: record.name.slice(0, 80),
-        });
-        localProjectId = created.project.id;
-        changed = true;
-      }
-      if (runtime) {
-        const currentSettings = runtime.getProjectSettings(localProjectId);
-        const remoteNewer =
-          !existing ||
-          Date.parse(record.updatedAt) >
-            Date.parse(currentSettings.updatedAt || "1970-01-01T00:00:00Z");
-        const nextPreferredModelId = record.preserveUnspecifiedPreferences
-          ? currentSettings.preferredModelId
-          : record.preferredModelId;
-        const nextPreferredRouteId = record.preserveUnspecifiedPreferences
-          ? currentSettings.preferredRouteId
-          : record.preferredRouteId;
-        if (
-          remoteNewer &&
-          (record.instructions !== currentSettings.instructions ||
-            nextPreferredModelId !== currentSettings.preferredModelId ||
-            nextPreferredRouteId !== currentSettings.preferredRouteId)
-        ) {
-          runtime.saveProjectSettings(localProjectId, {
-            instructions: record.instructions,
-            preferredModelId: nextPreferredModelId ?? null,
-            preferredRouteId: nextPreferredRouteId ?? null,
-          });
-          changed = true;
-        }
-      }
-      return { changed, localProjectId };
+      return workspace
+        ? applySyncedProject(workspace, getFounderRuntime(), record)
+        : { changed: false, localProjectId: record.id };
+    },
+
+    conversationProjects() {
+      return (
+        getFounderRuntime()?.conversationProjects() ??
+        new Map<string, string | null>()
+      );
+    },
+
+    moveConversation(conversationId, projectId) {
+      getFounderRuntime()?.moveConversationToProject(
+        conversationId,
+        projectId,
+        projectId ? { validProjectIds: [projectId] } : undefined,
+      );
+    },
+
+    arrangeProjects(incoming, agreed) {
+      const workspace = getWorkspaceRuntime();
+      return workspace
+        ? arrangeSyncedProjects(workspace, incoming, agreed)
+        : { changed: false, waiting: {} };
     },
 
     async applySkill(record: CloudSyncSkillRecordV1) {
@@ -279,6 +258,9 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
           id: project.id,
           instructions: settings?.instructions ?? "",
           name: project.name,
+          ...(project.parentProjectId
+            ? { parentProjectId: project.parentProjectId }
+            : {}),
           ...(settings?.preferredModelId
             ? { preferredModelId: settings.preferredModelId }
             : {}),
@@ -404,6 +386,26 @@ export function registerCloudSyncIpc(ctx: MainIpcContext): void {
         .catch(() => undefined);
     setTimeout(runBackgroundSync, AUTO_SYNC_STARTUP_DELAY_MS).unref();
     setInterval(runBackgroundSync, AUTO_SYNC_INTERVAL_MS).unref();
+
+    let shownProjects: string | undefined;
+    const watch = new CloudSyncWatchV1({
+      catchUp: async (changedHere) => (await loading).catchUp(changedHere),
+      contentMark: () => {
+        const projects = JSON.stringify(dataBridge.exportProjects());
+        if (shownProjects !== undefined && shownProjects !== projects) {
+          // A connected phone hears about chats already, but not about projects.
+          getCompanionServer()?.publishConversationsChanged();
+        }
+        shownProjects = projects;
+        return projects + (getFounderRuntime()?.syncedContentMark() ?? "");
+      },
+      inUse: () => getPrimaryWindow()?.isFocused() === true,
+    });
+    setTimeout(() => {
+      setInterval(() => void watch.tick(), WATCH_TICK_MS).unref();
+      app.on("browser-window-focus", () => void watch.wake());
+      powerMonitor.on("resume", () => void watch.wake());
+    }, AUTO_SYNC_STARTUP_DELAY_MS).unref();
   }
 
   secureHandle("teyrin:cloud-sync:status", "workspace.read", async () =>

@@ -460,3 +460,17 @@ test("a set-up joins its parts in one card, on a phone-sized window too", async 
   const box = await setup.boundingBox();
   expect((box?.x ?? 0) + (box?.width ?? 999)).toBeLessThanOrEqual(420);
 });
+
+test("a picture made on a phone is named, never shown as code", async ({
+  page,
+}) => {
+  const picture = [
+    "```teyrin-generated-image",
+    JSON.stringify({ fileName: "x.png", prompt: "A red kite over the sea" }),
+    "```",
+  ].join("\n");
+  await openSavedAnswer(page, `Here it is.\n\n${picture}`, "");
+  const card = page.getByRole("region", { name: "Picture made on a phone" });
+  await expect(card).toContainText("A red kite over the sea");
+  await expect(page.getByText("fileName")).toHaveCount(0);
+});

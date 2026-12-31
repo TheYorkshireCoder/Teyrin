@@ -438,7 +438,11 @@ export function createSyncHandler(options: SyncHandlerOptionsV1) {
 
   async function authenticate(
     request: Request,
-    authOptions?: { readonly allowExpired?: boolean },
+    authOptions?: {
+      readonly allowExpired?: boolean;
+      /** A quick look from a device already known here writes nothing. */
+      readonly peek?: boolean;
+    },
   ): Promise<
     | { readonly licence: LicenceV1; readonly ok: true }
     | { readonly ok: false; readonly response: Response }
@@ -510,6 +514,7 @@ export function createSyncHandler(options: SyncHandlerOptionsV1) {
         ),
       };
     }
+    if (authOptions?.peek && alreadyRegistered) return { licence, ok: true };
     const nowIso = new Date(now()).toISOString();
     await options.storage.upsertDevice({
       deviceId: licence.deviceId,
@@ -535,8 +540,15 @@ export function createSyncHandler(options: SyncHandlerOptionsV1) {
       // Allow customers to delete all their online synced data even after a plan ends.
       const isDeleteAllData =
         request.method === "DELETE" && url.pathname === "/v1/sync/data";
+      // Asked every few seconds by a device in use, so it reads one row and
+      // leaves the rest to the full pull that follows when there is news.
+      const isPeek =
+        request.method === "GET" &&
+        url.pathname === "/v1/sync/pull" &&
+        url.searchParams.get("peek") === "1";
       const auth = await authenticate(request, {
         allowExpired: isDeleteAllData,
+        peek: isPeek,
       });
       if (!auth.ok) return auth.response;
       const { licence } = auth;
@@ -607,6 +619,17 @@ export function createSyncHandler(options: SyncHandlerOptionsV1) {
           0,
           Number.parseInt(url.searchParams.get("cursor") ?? "0", 10) || 0,
         );
+        if (isPeek) {
+          const latest = await options.storage.latestEnvelopeSeq(
+            licence.subscriptionId,
+            namespaceId,
+          );
+          return jsonResponse({
+            envelopes: [],
+            news: latest > cursor,
+            nextCursor: cursor,
+          });
+        }
         const limit = Math.min(
           MAX_PULL_LIMIT,
           Math.max(

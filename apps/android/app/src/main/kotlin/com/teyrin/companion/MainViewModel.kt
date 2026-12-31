@@ -43,6 +43,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exitDemoMode() = repository.exitDemoMode()
     fun refresh() = repository.refresh()
     fun refreshSummaryOnly() = repository.refreshSummaryOnly()
+    suspend fun keepInStep() = repository.keepInStep()
     fun refreshModels() = repository.refreshModels()
     fun openConversation(id: String?) = repository.openConversation(id)
     fun startIncognitoChat(localOnly: Boolean = false) = repository.startIncognitoChat(localOnly)

@@ -16,8 +16,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.teyrin.companion.data.ApprovalItemDto
 import com.teyrin.companion.data.ConnectionState
 import com.teyrin.companion.data.readAttachmentFromUri
@@ -53,6 +55,9 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         consumeIncomingIntent(intent)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.keepInStep() }
+        }
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()

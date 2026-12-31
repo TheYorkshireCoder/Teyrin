@@ -102,6 +102,8 @@ export interface MemoryWriteOptions {
 
 export interface MemoryEditInput {
   readonly category?: MemoryCategory;
+  /** When the fact stops mattering. Null makes a passing fact a lasting one. */
+  readonly expiresAt?: string | null;
   readonly naturalLanguage: string;
   readonly object?: JsonValue;
   readonly pinned?: boolean;
@@ -552,6 +554,9 @@ export class MemoryEngine {
       record,
       {
         ...(input.category ? { category: input.category } : {}),
+        ...(input.expiresAt !== undefined
+          ? { expiresAt: input.expiresAt }
+          : {}),
         naturalLanguage: text,
         object: input.object ?? text,
         ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
@@ -1692,6 +1697,7 @@ export class MemoryEngine {
     record: MemoryRecord,
     patch: {
       readonly category?: MemoryCategory;
+      readonly expiresAt?: string | null;
       readonly naturalLanguage: string;
       readonly object: JsonValue;
       readonly pinned?: boolean;
@@ -1703,16 +1709,28 @@ export class MemoryEngine {
   ): MemoryRecord {
     const now = this.#now().toISOString();
     const {
+      expiresAt: existingExpiresAt,
       pinned: existingPinned,
       projectId: existingProjectId,
+      validTo: existingValidTo,
       ...rest
     } = record;
+    const dates =
+      patch.expiresAt === undefined
+        ? {
+            ...(existingExpiresAt ? { expiresAt: existingExpiresAt } : {}),
+            ...(existingValidTo ? { validTo: existingValidTo } : {}),
+          }
+        : patch.expiresAt === null
+          ? {}
+          : { expiresAt: patch.expiresAt, validTo: patch.expiresAt };
     const nextPinned =
       patch.pinned !== undefined ? patch.pinned : existingPinned;
     const nextProjectId =
       patch.projectId !== undefined ? patch.projectId : existingProjectId;
     const updated: MemoryRecord = {
       ...rest,
+      ...dates,
       ...(patch.category ? { category: patch.category } : {}),
       naturalLanguage: patch.naturalLanguage,
       object: patch.object,

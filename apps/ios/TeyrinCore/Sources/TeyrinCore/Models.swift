@@ -31,6 +31,8 @@ public struct PairResponse: Codable, Sendable {
     public var deviceId: String
     public var accessToken: String
     public var hostName: String
+    /// The owner said yes to sharing the plan while making the pairing code.
+    public var cloudHandoffReady: Bool?
 }
 
 public struct TokenRenewal: Codable, Sendable {
@@ -113,6 +115,8 @@ public struct ModelOption: Codable, Equatable, Identifiable, Sendable {
     public var label: String
     @Lenient public var provider: String
     @Lenient public var local: Bool
+    /// Costs nothing to use.
+    @Lenient public var free: Bool = false
     public var id: String { value }
 }
 
@@ -167,6 +171,8 @@ public struct Citation: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var title: String
     public var locator: String
+    /// What the source was used for.
+    public var claim: String?
 }
 
 public struct ArtifactRef: Codable, Equatable, Identifiable, Sendable {
@@ -210,11 +216,17 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var role: String
     @Lenient public var content: String
+    /// The answer with its charts and cards. `content` then holds the same in words.
+    public var richContent: String?
     @Lenient public var createdAt: String
     public var thinking: String?
     public var modelLabel: String?
     public var routeReason: String?
     public var costUsd: Double?
+    /// "stopped", "interrupted" or "failed" when the answer ended early.
+    public var outcome: String?
+    /// Saved facts that fit the question. Kept on this phone only.
+    @Lenient public var memoriesUsed: [MemoryUsed]
     @Lenient public var toolSteps: [ToolStep]
     @Lenient public var citations: [Citation]
     @Lenient public var artifacts: [ArtifactRef]
@@ -225,17 +237,19 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
         id: String, role: String, content: String, createdAt: String = Date.now.iso8601,
         thinking: String? = nil, modelLabel: String? = nil, costUsd: Double? = nil,
         toolSteps: [ToolStep] = [], citations: [Citation] = [], attachedNames: [String] = [],
-        generatedImages: [GeneratedImageAttachment] = []
+        generatedImages: [GeneratedImageAttachment] = [], richContent: String? = nil
     ) {
         self.id = id
         self.role = role
         self.content = content
+        self.richContent = richContent
         self.createdAt = createdAt
         self.thinking = thinking
         self.modelLabel = modelLabel
         self.costUsd = costUsd
         self.toolSteps = toolSteps
         self.citations = citations
+        self.memoriesUsed = []
         self.artifacts = []
         self.attachedNames = attachedNames
         self.generatedImages = generatedImages
@@ -333,6 +347,7 @@ public struct Capabilities: Codable, Equatable, Sendable {
 public struct Bootstrap: Codable, Sendable {
     public var hostName: String
     public var capabilities: Capabilities?
+    public var computerCloudStatus: ComputerCloudStatus?
     @Lenient public var latestSeq: Int
     @Lenient public var models: [ModelOption]
     @Lenient public var conversations: [ConversationSummary]

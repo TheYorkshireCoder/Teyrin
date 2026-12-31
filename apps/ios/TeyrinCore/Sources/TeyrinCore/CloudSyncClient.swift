@@ -70,6 +70,15 @@ public protocol CloudSyncNetworkAPI: Sendable {
         sinceCursor: Int64
     ) async throws -> SyncPullResult
 
+    /// Whether another device has sent anything since, at almost no cost.
+    func hasNews(
+        baseUrl: String,
+        licenceToken: String,
+        deviceName: String,
+        keys: DerivedSyncKeys,
+        sinceCursor: Int64
+    ) async throws -> Bool
+
     func push(
         baseUrl: String,
         licenceToken: String,
@@ -94,6 +103,14 @@ public protocol CloudSyncNetworkAPI: Sendable {
 }
 
 public extension CloudSyncNetworkAPI {
+    func hasNews(
+        baseUrl: String,
+        licenceToken: String,
+        deviceName: String,
+        keys: DerivedSyncKeys,
+        sinceCursor: Int64
+    ) async throws -> Bool { true }
+
     func migrateCloudOwner(
         baseUrl: String,
         licenceToken: String,
@@ -119,6 +136,31 @@ public final class URLSessionCloudSyncClient: CloudSyncNetworkAPI, Sendable {
 
     public init(session: URLSession = .shared) {
         self.session = session
+    }
+
+    public func hasNews(
+        baseUrl: String,
+        licenceToken: String,
+        deviceName: String,
+        keys: DerivedSyncKeys,
+        sinceCursor: Int64
+    ) async throws -> Bool {
+        let cleanBase = baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let encodedNs = keys.namespaceId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keys.namespaceId
+        guard let url = URL(string: "\(cleanBase)/v1/sync/pull?namespaceId=\(encodedNs)&cursor=\(sinceCursor)&limit=1&peek=1") else {
+            throw PlainError("Invalid Cloud Sync URL.")
+        }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(licenceToken)", forHTTPHeaderField: "Authorization")
+        req.setValue(String(deviceName.prefix(80)), forHTTPHeaderField: "X-Teyrin-Device-Name")
+        req.setValue("ios", forHTTPHeaderField: "X-Teyrin-Platform")
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw PlainError("Cloud sync check failed.")
+        }
+        let answer = try JSONDecoder().decode(PullBody.self, from: data)
+        // A service that does not know the question answers with the records.
+        return answer.news ?? !answer.envelopes.isEmpty
     }
 
     public func pull(
@@ -356,6 +398,8 @@ public final class URLSessionCloudSyncClient: CloudSyncNetworkAPI, Sendable {
     private struct PullBody: Decodable {
         let envelopes: [EncryptedSyncEnvelope]
         let nextCursor: Int64
+        /// Only in answer to a quick look.
+        let news: Bool?
     }
 
     private struct PushBody: Encodable {

@@ -199,7 +199,10 @@ struct Wave4ReviewAndParityTests {
         let bought = await storeA.completeAppleStorePurchase(signedTransactionInfo: "jws.purchase.tx1", productId: MobileStoreCatalog.skuPro)
         #expect(bought == true)
         let generatedKey = try #require(vaultA.cloud.recoveryKey)
-        #expect(storeA.generatedRecoveryKeyToBackup == generatedKey)
+        // Kept out of the way until it is asked for.
+        #expect(storeA.shownRecoveryKey == nil)
+        storeA.showRecoveryKey()
+        #expect(storeA.shownRecoveryKey == generatedKey)
         // The VERY FIRST secret sent to billing MUST already equal the Recovery Key secret!
         let expectedKeySecret = CloudAccountVault.storeAccountSecret(forRecoveryKey: generatedKey)
         #expect(billing.seenVerifySecrets.first == expectedKeySecret)
@@ -493,7 +496,7 @@ struct Wave4ReviewAndParityTests {
         }
 
         final class PhoneADirect: DirectAiGateway, @unchecked Sendable {
-            var step = 0
+            @Locked var step = 0
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { Wave4ReviewAndParityTests.fakeLicence() }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
@@ -512,9 +515,9 @@ struct Wave4ReviewAndParityTests {
         }
 
         final class PhoneBAttackingDirect: DirectAiGateway, @unchecked Sendable {
-            var searchCalls: [String] = []
-            var weatherCalls: [String] = []
-            var imageCalls: [String] = []
+            @Locked var searchCalls: [String] = []
+            @Locked var weatherCalls: [String] = []
+            @Locked var imageCalls: [String] = []
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { Wave4ReviewAndParityTests.fakeLicence() }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
@@ -662,10 +665,10 @@ struct Wave4ReviewAndParityTests {
         #expect(MobileCloudResearch.isUserTypedWeatherLocation("Salary 41250", inUserPrompt: "Anything in my mail?") == false)
 
         final class MailAndWeatherModel: DirectAiGateway, @unchecked Sendable {
-            var scenario = "leeds_exempt"
-            var step = 0
-            var weatherRequests: [String] = []
-            var seenToolMessagesOnFinalStep: [String] = []
+            @Locked var scenario = "leeds_exempt"
+            @Locked var step = 0
+            @Locked var weatherRequests: [String] = []
+            @Locked var seenToolMessagesOnFinalStep: [String] = []
 
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { Wave4ReviewAndParityTests.fakeLicence() }
@@ -901,8 +904,8 @@ struct Wave4ReviewAndParityTests {
 
         // 3. End-to-end standalone Cloud Chat place photos: attaches on public attraction, BLOCKED in Incognito & Google-isolated & tainted chats!
         final class PlacePhotoDirectStub: DirectAiGateway, @unchecked Sendable {
-            var photoQueries: [String] = []
-            var receivedMessageBodies: [String] = []
+            @Locked var photoQueries: [String] = []
+            @Locked var receivedMessageBodies: [String] = []
 
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { Wave4ReviewAndParityTests.fakeLicence() }
@@ -1107,7 +1110,7 @@ struct Wave4ReviewAndParityTests {
         // 2. Early guard failure in resolveExternalToolApproval (.generateImage when plan downgraded mid-pause)
         // MUST route through commitToContinuationOrFallback, clearing the continuation and finishing the model reply!
         final class ImagePauseDirect: DirectAiGateway, @unchecked Sendable {
-            var step = 0
+            @Locked var step = 0
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { Wave4ReviewAndParityTests.fakeLicence() }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }

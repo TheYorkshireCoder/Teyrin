@@ -33,7 +33,7 @@ struct PairingView: View {
                         Label("Pair with computer (QR code)", systemImage: "qrcode.viewfinder")
                     }
                     .buttonStyle(QuietButton())
-                    Button("Sign in with Teyrin plan or own API key") { step = .cloudSetup }.buttonStyle(QuietButton())
+                    Button("Use my Teyrin plan or API key") { step = .cloudSetup }.buttonStyle(QuietButton())
                     Button("Pair without the camera") { start(.paste) }.buttonStyle(LinkButton())
                     Button("Try demo mode") { store.startDemo() }.buttonStyle(LinkButton())
                 }
@@ -173,7 +173,7 @@ private struct PasteView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Color.canvas)
+            .background(Color.sidebar)
             .navigationTitle("Pair with a link")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -197,16 +197,20 @@ private struct StandaloneCloudSetupSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Activate Teyrin Plus, Pro or Cloud Sync") {
-                    TextField("Activation code from Teyrin Desktop", text: $code)
+                Section {
+                    TextField("Paste the code", text: $code)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
-                    Button("Activate plan on this iPhone") {
+                    Button("Turn on my plan") {
                         let clean = code
                         dismiss()
                         Task { await store.activateCloudPlan(clean) }
                     }
                     .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } header: {
+                    Text("Already have a plan?")
+                } footer: {
+                    Text("In Teyrin on your computer, open Settings, then Plans & Usage, and copy the code for another device. It turns this on: \(planCovers) You can turn any of it off in Settings.")
                 }
                 Section("Or use your own AI model API key") {
                     Picker("Provider", selection: $providerId) {
@@ -225,7 +229,7 @@ private struct StandaloneCloudSetupSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Color.canvas)
+            .background(Color.sidebar)
             .navigationTitle("Cloud Chat setup")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }

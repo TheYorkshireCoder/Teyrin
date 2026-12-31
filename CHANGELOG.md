@@ -4,6 +4,29 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.33 (31 December 2026)
+
+### Added
+
+- **Fast automatic multi-device sync (`services/sync`, `packages/cloud-sync`, `apps/desktop`, Android `1.5.18`, `apps/ios`):**
+  - Desktop changes now push within about five seconds and check for updates every 20 seconds while in front (every minute in the background, plus on focus and wake) using the lightweight `GET /v1/sync/pull?...&peek=1` endpoint.
+  - Android and iOS perform a full sync on open and check every 20 seconds while on screen (deferring active replies) and stop completely when backgrounded.
+- **Free models section & OpenRouter routers (`apps/desktop`, Android `1.5.18`, `apps/ios`):**
+  - Added a dedicated Free section in the model picker with daily-limit and training notices (never chosen by default, never sent photos or Google data) and friendly names for OpenRouter Auto, Auto Code and Free.
+  - Standalone Android and iOS refresh OpenRouter's public free-model list every six hours without sending a key.
+- **iPhone full feature parity (`apps/ios`):**
+  - Added nested foldable projects, collapsible/searchable model picker with favourites and Free models, drawn charts/product cards/place lists, automatic background memory saving with Undo and sensitive-fact prompts, Region & Units sync, today's date and country-aware place lookup, unfinished-answer Try again, expandable Used memory pills, automatic plan setup with single plan+sync code, past-chat search, exact VAT/delivery quote calculations, smooth streaming and card placement, generated-image cross-device cards, queued in-flight and offline waiting messages, and computer connections sharing.
+
+### Fixed
+
+- **Two-computer & phone project sync (`apps/desktop`, Android `1.5.18`, `apps/ios`):**
+  - Merged computer and cloud project copies on phones into one nested tree (`ProjectCopies.kt` / `ProjectCopies.swift`).
+  - Carried project moves, un-parenting, renames, archive/restore and chat moves between computers (`followsPlaces`, `parentProjectId`, `formerIds`), stopped endless re-uploading after continuing a chat, and stopped sync from switching the active project.
+- **Light theme, memory accuracy & everyday polish (`apps/desktop`, Android `1.5.18`, `apps/ios`):**
+  - Updated Android and iOS light mode to match desktop's white and cool greys (enforced by `check:visual-tokens`).
+  - Preserved passing-fact end dates across cloud sync, fixed replaced-fact tombstones so new facts are not deleted, stopped Android from calling paid small models for memory on free OpenRouter models, ensured clearing a cloud plan on a phone sticks, and passed chosen currency and date style to models on Desktop and Android.
+  - Joined clashing helper edits in coding teams, added saved open items to Chief of Staff briefings after model output, explained why Incognito chats cannot use Chrome, fixed resting-mouse selection hijacking in the model picker and command search (`mouse-moved.ts`), protected the owner profile from truncation ahead of long web pages on small local models, and closed `openrouter/free` privacy and music-model "Free" label gaps.
+
 ## 0.10.32 (31 December 2026)
 
 ### Added

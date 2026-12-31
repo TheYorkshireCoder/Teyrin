@@ -905,7 +905,7 @@ object MobileCloudResearch {
                 DirectToolDefinition(
                     name = TOOL_WEATHER_CHECK,
                     description = "Fetch the live hourly weather forecast for a location (today or tomorrow). " +
-                        "ALWAYS specify the destination in `location` (e.g. 'Gibside, Consett, UK') whenever the user mentions a place or outing, " +
+                        "ALWAYS specify the destination in `location` (e.g. 'Fountains Abbey, Ripon, UK') whenever the user mentions a place or outing, " +
                         "using known regional context if helpful rather than assuming the phone's current location.",
                     parametersSchema = buildJsonObject {
                         put("type", "object")
@@ -916,7 +916,7 @@ object MobileCloudResearch {
                                     "location",
                                     buildJsonObject {
                                         put("type", "string")
-                                        put("description", "Destination place name (e.g. 'Gibside, Consett, UK'). Omit only when the user explicitly asks about weather at their current location.")
+                                        put("description", "Destination place name (e.g. 'Fountains Abbey, Ripon, UK'). Omit only when the user explicitly asks about weather at their current location.")
                                     },
                                 )
                                 put(
@@ -969,7 +969,7 @@ object MobileCloudResearch {
                                     "slot",
                                     buildJsonObject {
                                         put("type", "string")
-                                        put("description", "Stable canonical slot key, e.g. 'user.pet.mylo', 'user.location.stay', 'user.device.mac_mini'.")
+                                        put("description", "Stable canonical slot key, e.g. 'user.pet.dog', 'user.location.stay', 'user.device.mac_mini'.")
                                     },
                                 )
                                 put(
@@ -983,7 +983,7 @@ object MobileCloudResearch {
                                     "text",
                                     buildJsonObject {
                                         put("type", "string")
-                                        put("description", "Concise factual statement in second person, e.g. 'Your dog is called Mylo.'")
+                                        put("description", "Concise factual statement in second person, e.g. 'Your dog is called Max.'")
                                     },
                                 )
                             },
@@ -1128,6 +1128,49 @@ object MobileCloudResearch {
         put("updatedAt", entry.updatedAt)
     }
 
+    /**
+     * What to send when a fact is removed, so its words are erased from the cloud. Other devices also know
+     * a fact by its topic, so when a newer fact holds the same topic the removal names only the old one.
+     */
+    fun removalPayload(id: String, payload: JsonObject, memories: Collection<PersonalMemoryEntryV1>): JsonObject {
+        val slot = (payload["slot"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val isTaken = memories.any { it.isActive && it.id != id && it.slot.equals(slot, ignoreCase = true) }
+        return if (isTaken) JsonObject(payload + ("slot" to JsonPrimitive("replaced.$id"))) else payload
+    }
+
+    /**
+     * A memory as it arrives from the cloud. Computers and older versions leave out details they do not
+     * keep, so for the same words the details already [known] here stay.
+     */
+    fun syncedMemoryEntry(
+        id: String,
+        slot: String,
+        category: String,
+        text: String,
+        updatedAt: String,
+        payload: JsonObject,
+        known: PersonalMemoryEntryV1?,
+    ): PersonalMemoryEntryV1 {
+        fun sent(key: String) = (payload[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val same = known?.takeIf { it.isActive && it.text.trim() == text }
+        return PersonalMemoryEntryV1(
+            id = id,
+            slot = slot,
+            category = category,
+            text = text,
+            updatedAt = updatedAt,
+            sourceConversationId = sent("sourceConversationId") ?: same?.sourceConversationId,
+            sourceConversationTitle = sent("sourceConversationTitle") ?: same?.sourceConversationTitle,
+            sourceDate = sent("sourceDate") ?: same?.sourceDate,
+            scope = sent("scope") ?: same?.scope ?: "user_private",
+            projectId = sent("projectId") ?: same?.projectId,
+            projectName = sent("projectName") ?: same?.projectName,
+            pinned = (payload["pinned"] as? JsonPrimitive)?.booleanOrNull ?: (same?.pinned == true),
+            expiresAt = sent("expiresAt") ?: same?.expiresAt,
+            restoredFromUndo = (payload["restoredFromUndo"] as? JsonPrimitive)?.booleanOrNull == true,
+        )
+    }
+
     fun buildCompanionSyncMemoryItem(entry: PersonalMemoryEntryV1): CompanionSyncMemoryItemDto =
         CompanionSyncMemoryItemDto(
             recordId = entry.id,
@@ -1249,9 +1292,9 @@ object MobileCloudResearch {
         googleIsolatedIds: Set<String> = emptySet(),
         limit: Int = 5,
     ): List<PastChatSearchHit> {
-        val cleanQuery = query.trim().lowercase()
+        val cleanQuery = foldForSearch(query.trim())
         val tokens = cleanQuery
-            .replace(Regex("[^a-z0-9\\s]+"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}\\s]+"), " ")
             .split(Regex("\\s+"))
             .filter { it.length >= 2 && it !in PAST_CHAT_STOP_WORDS }
             .distinct()
@@ -1261,15 +1304,16 @@ object MobileCloudResearch {
             if (conv.id == excludeConversationId) continue
             if (conv.id.startsWith("incog_") || conv.id.startsWith("vault_")) continue
             if (conv.id in googleIsolatedIds) continue
-            val titleLower = conv.title.lowercase()
+            val titleLower = foldForSearch(conv.title)
             var bestScore = if (titleLower.contains(cleanQuery)) 6 else tokens.count { titleLower.contains(it) } * 2
             var bestSnippet: String? = null
             var bestDate = conv.updatedAt
             for (msg in conv.messages) {
                 if (msg.role != "user" && msg.role != "assistant") continue
-                val text = msg.content.trim()
+                // Words only: a card is stored as code.
+                val text = msg.content.replace(ANY_CARD_REGEX, " ").trim()
                 if (text.isEmpty()) continue
-                val lower = text.lowercase()
+                val lower = foldForSearch(text)
                 val exactBoost = if (lower.contains(cleanQuery)) 5 else 0
                 val tokenHits = tokens.count { lower.contains(it) }
                 val msgScore = exactBoost + tokenHits * 2 + (if (msg.role == "user") 1 else 0)
@@ -1302,6 +1346,13 @@ object MobileCloudResearch {
         return hits.sortedByDescending { it.score }.take(limit)
     }
 
+    /** Lower case and without accents, one character for each in the original, so places in the text still line up. */
+    private fun foldForSearch(text: String): String = buildString(text.length) {
+        for (char in text) {
+            append(java.text.Normalizer.normalize(char.toString(), java.text.Normalizer.Form.NFD).first().lowercaseChar())
+        }
+    }
+
     private fun formatPastChatDateLabel(iso: String): String = runCatching {
         val instant = java.time.Instant.parse(iso)
         val zone = java.time.ZoneId.systemDefault()
@@ -1315,6 +1366,8 @@ object MobileCloudResearch {
             else -> date.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy"))
         }
     }.getOrNull() ?: iso.take(10)
+
+    private val ANY_CARD_REGEX = Regex("""```[ \t]*teyrin-[a-z-]+[\s\S]*?(?:```|$)""", RegexOption.IGNORE_CASE)
 
     private val PAST_CHAT_STOP_WORDS = setOf(
         "the", "and", "for", "that", "this", "with", "from", "have", "what", "when", "where",

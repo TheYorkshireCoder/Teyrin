@@ -7,7 +7,7 @@
     <color name="widget_ink_secondary">#FF555E6F</color>
     <color name="widget_badge_bg">#FFD97706</color>
     <color name="widget_badge_ink">#FFFFFFFF</color>
-    <color name="window_bg">#FFFAF9F6</color>
+    <color name="window_bg">#FFFFFFFF</color>
     <color name="teyrin_mark_canvas">#FF09131C</color>
     <color name="teyrin_brand_cyan">#FF38BDF8</color>
 </resources>

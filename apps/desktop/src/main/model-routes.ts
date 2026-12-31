@@ -11,6 +11,7 @@ import {
   type RouteDecisionOutcomeV1,
 } from "./auto-role-router.js";
 import { isSubscriptionBackedCliProvider } from "./external-engine-accounting.js";
+import { isOpenRouterFreeModelId } from "./free-models.js";
 import { embedLocalDeterministic } from "./local-embedder.js";
 
 /*
@@ -683,11 +684,11 @@ function planBeforeMetered(
   ];
 }
 
-/** True for OpenRouter / aggregator `:free` variants (e.g. `z-ai/glm-5.3:free`). */
+/** True for OpenRouter's free models (e.g. `z-ai/glm-5.3:free`). */
 export function isFreeAggregatorVariant(
   model: Pick<AvailableModelV1, "model" | "providerId">,
 ): boolean {
-  return /:free$/iu.test(model.model.trim());
+  return isOpenRouterFreeModelId(model.model);
 }
 
 /**

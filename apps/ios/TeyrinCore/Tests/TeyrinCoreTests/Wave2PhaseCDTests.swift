@@ -201,8 +201,8 @@ struct Wave2PhaseCDTests {
         // AppStore gating: Free tier CANNOT enable enhanced cloud voice; paid tier CAN,
         // Incognito disables it automatically, and 403 returns nil for seamless Apple TTS fallback.
         final class VoiceFakeDirect: DirectAiGateway, @unchecked Sendable {
-            var failTts = false
-            var ttsCalls = 0
+            @Locked var failTts = false
+            @Locked var ttsCalls = 0
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { Wave2PhaseCDTests.fakeLicence() }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
@@ -349,8 +349,8 @@ struct Wave2PhaseCDTests {
         // Full AppStore tool loop storing image in temp caches directory
         final class FluxLoopDirect: DirectAiGateway, @unchecked Sendable {
             let pngBase64: String
-            var step = 0
-            var genPrompts: [String] = []
+            @Locked var step = 0
+            @Locked var genPrompts: [String] = []
             init(pngBase64: String) { self.pngBase64 = pngBase64 }
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { Wave2PhaseCDTests.fakeLicence() }
@@ -652,9 +652,9 @@ struct Wave2PhaseCDTests {
 
         // 2. Projects E2EE sync: pull from Desktop/Android -> ZERO echo re-pushes, inject instructions in standalone only!
         final class PromptCapturingDirect: DirectAiGateway, @unchecked Sendable {
-            var seenSystemPrompts: [String] = []
-            var seenUserPrompts: [String] = []
-            var replyCounter = 0
+            @Locked var seenSystemPrompts: [String] = []
+            @Locked var seenUserPrompts: [String] = []
+            @Locked var replyCounter = 0
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "fp" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { Wave2PhaseCDTests.fakeLicence() }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }

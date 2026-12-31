@@ -9,11 +9,15 @@ import {
   useOpenGroups,
 } from "../services/favourite-models";
 import { modelFacts } from "../types/model-facts";
+import { whenMouseMoves } from "../utils/mouse-moved";
 import { Choice } from "./Choice";
 import { Icon } from "../components";
 
 /** Hundreds of models from one service are shown a page at a time. */
 const FIRST_FROM_PROVIDER = 40;
+
+/** Every model that costs nothing, wherever it comes from. */
+const FREE_GROUP = "Free";
 
 const TOP_SECTIONS = [
   "Let Teyrin choose",
@@ -172,6 +176,9 @@ export function ModelSearchPanel({
     const grouped = [...providers].sort(
       ([, left], [, right]) => order(left) - order(right),
     );
+    // Free models are a shortcut too, so a search leaves them to their service.
+    const free = searching ? [] : matched.filter((option) => option.free);
+    if (free.length > 0) grouped.unshift([FREE_GROUP, free]);
     for (const [name, models] of grouped) {
       // Finding a model is the point of a search, so nothing stays hidden.
       if (searching) built.push({ kind: "section", name });
@@ -292,7 +299,7 @@ export function ModelSearchPanel({
                   data-selected={active ? "true" : undefined}
                   id={`model-search-${index}`}
                   onClick={() => toggle(row.name)}
-                  onMouseEnter={() => setActiveIndex(index)}
+                  onMouseMove={whenMouseMoves(() => setActiveIndex(index))}
                   type="button"
                 >
                   <Icon name="chevron" />
@@ -301,6 +308,13 @@ export function ModelSearchPanel({
                     {row.count} {row.count === 1 ? "model" : "models"}
                   </span>
                 </button>
+                {row.open && row.name === FREE_GROUP ? (
+                  <p className="model-search__note muted">
+                    No charge, but there are daily limits. The companies behind
+                    OpenRouter’s free models may keep or train on what you type,
+                    so avoid anything private.
+                  </p>
+                ) : null}
               </li>
             );
           }
@@ -314,7 +328,7 @@ export function ModelSearchPanel({
                   onClick={() =>
                     setShownInFull((current) => new Set([...current, row.name]))
                   }
-                  onMouseEnter={() => setActiveIndex(index)}
+                  onMouseMove={whenMouseMoves(() => setActiveIndex(index))}
                   type="button"
                 >
                   Show {row.count} more from {row.name}
@@ -342,7 +356,7 @@ export function ModelSearchPanel({
                 data-selected={active ? "true" : undefined}
                 id={`model-search-${index}`}
                 onClick={() => choose(option)}
-                onMouseEnter={() => setActiveIndex(index)}
+                onMouseMove={whenMouseMoves(() => setActiveIndex(index))}
                 role="option"
                 type="button"
               >

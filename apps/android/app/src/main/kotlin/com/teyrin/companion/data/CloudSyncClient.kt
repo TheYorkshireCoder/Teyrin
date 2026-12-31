@@ -36,6 +36,8 @@ data class SyncPushResponseDto(
 private data class SyncPullResponseDto(
     val envelopes: List<EncryptedSyncEnvelopeDto> = emptyList(),
     val nextCursor: Long = 0,
+    /** Only in answer to a quick look. */
+    val news: Boolean? = null,
 )
 
 data class SyncPullResult(
@@ -72,6 +74,15 @@ interface CloudSyncNetworkApi {
         keys: DerivedSyncKeys,
         sinceCursor: Long,
     ): SyncPullResult
+
+    /** Whether another device has sent anything since, at almost no cost. */
+    suspend fun hasNews(
+        baseUrl: String,
+        licenceToken: String,
+        deviceName: String,
+        keys: DerivedSyncKeys,
+        sinceCursor: Long,
+    ): Boolean = true
 
     suspend fun push(
         baseUrl: String,
@@ -111,6 +122,29 @@ class OkHttpCloudSyncClient(
         explicitNulls = false
     }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    override suspend fun hasNews(
+        baseUrl: String,
+        licenceToken: String,
+        deviceName: String,
+        keys: DerivedSyncKeys,
+        sinceCursor: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val encodedNs = URLEncoder.encode(keys.namespaceId, "UTF-8")
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/v1/sync/pull?namespaceId=$encodedNs&cursor=$sinceCursor&limit=1&peek=1")
+            .get()
+            .header("Authorization", "Bearer $licenceToken")
+            .header("X-Teyrin-Device-Name", deviceName.take(80))
+            .header("X-Teyrin-Platform", "android")
+            .build()
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) throw IOException("Cloud sync check failed (${res.code}).")
+            val answer = json.decodeFromString(SyncPullResponseDto.serializer(), res.body?.string().orEmpty())
+            // A service that does not know the question answers with the records.
+            answer.news ?: answer.envelopes.isNotEmpty()
+        }
+    }
 
     override suspend fun pull(
         baseUrl: String,

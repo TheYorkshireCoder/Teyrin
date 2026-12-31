@@ -118,6 +118,11 @@ export interface SyncStorageAdapterV1 {
     readonly otherDevicesPresent?: boolean;
     readonly vaultDeviceCount?: number;
   }>;
+  /** The newest record in a vault, or 0 when it is empty. */
+  latestEnvelopeSeq(
+    subscriptionId: string,
+    namespaceId: string,
+  ): Promise<number>;
   listVaultMembers?(
     subscriptionId: string,
     namespaceId?: string,
@@ -745,6 +750,19 @@ export class InMemorySyncStorageV1 implements SyncStorageAdapterV1 {
       accepted += 1;
     }
     return { accepted, cursor: this.#seq };
+  }
+
+  async latestEnvelopeSeq(
+    subscriptionId: string,
+    namespaceId: string,
+  ): Promise<number> {
+    return this.#envelopes
+      .filter(
+        (row) =>
+          row.subscriptionId === subscriptionId &&
+          row.namespaceId === namespaceId,
+      )
+      .reduce((latest, row) => Math.max(latest, row.seq), 0);
   }
 
   async pullEnvelopes(input: {

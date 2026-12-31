@@ -69,6 +69,7 @@ import com.teyrin.companion.data.CloudConnectorDto
 import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ConnectionItemDto
 import com.teyrin.companion.data.OkHttpCloudConnectorClient
+import com.teyrin.companion.ui.theme.LocalTeyrinColors
 
 internal val CONNECTION_FILTERS = listOf(
     "all" to "All",
@@ -337,7 +338,7 @@ fun ConnectionsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(LocalTeyrinColors.current.sidebar)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .statusBarsPadding(),
     ) {

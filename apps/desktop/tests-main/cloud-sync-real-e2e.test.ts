@@ -31,6 +31,7 @@ import {
   type CloudSyncProjectRecordV1,
   type CloudSyncSkillRecordV1,
 } from "../src/main/cloud-sync-runtime.js";
+import { CloudSyncWatchV1 } from "../src/main/cloud-sync-watch.js";
 import { canonicalSyncMemoryId } from "../src/main/founder-runtime-executions.js";
 import { FounderDesktopRuntime } from "../src/main/founder-runtime.js";
 
@@ -74,6 +75,7 @@ interface RealComputerFixture {
   readonly projects: Map<string, LocalProjectEntry>;
   readonly runtime: FounderDesktopRuntime;
   readonly sync: CloudSyncRuntime;
+  setAnswering: (answering: boolean) => void;
   setExpired: (expired: boolean) => void;
 }
 
@@ -510,10 +512,15 @@ async function createRealComputer(options: {
   readonly privateKey: KeyObject;
 }): Promise<RealComputerFixture> {
   const dir = join(options.baseDir, options.deviceName.replace(/\s+/gu, "_"));
+  const owned = new Map<string, unknown>();
   const runtime = await FounderDesktopRuntime.create(
     dir,
     makeSession(options.deviceId),
-    undefined,
+    {
+      load: <T>(resource: string) => owned.get(resource) as T | undefined,
+      save: <T>(resource: string, payload: T) =>
+        void owned.set(resource, payload),
+    },
     1,
     undefined,
     {
@@ -524,6 +531,7 @@ async function createRealComputer(options: {
   );
   const projects = new Map<string, LocalProjectEntry>();
   const skills = new Map<string, CloudSyncSkillRecordV1>();
+  let answering = false;
   let expired = false;
 
   const plan = options.plan ?? "cloud_sync";
@@ -604,6 +612,13 @@ async function createRealComputer(options: {
     },
     async exportSkills() {
       return [...skills.values()];
+    },
+    conversationProjects: () => runtime.conversationProjects(),
+    moveConversation(id, projectId) {
+      if (answering) throw new Error("Wait for the active reply to finish.");
+      runtime.moveConversationToProject(id, projectId, {
+        validProjectIds: [...projects.keys()],
+      });
     },
   };
 
@@ -699,6 +714,9 @@ async function createRealComputer(options: {
     deviceId: options.deviceId,
     projects,
     runtime,
+    setAnswering(v: boolean) {
+      answering = v;
+    },
     setExpired(v: boolean) {
       expired = v;
     },
@@ -2240,5 +2258,417 @@ test("Phase A: E2EE Personal Memory Sync exports safe slots, excludes local-only
     pc.close();
     server.close();
     rmSync(dir, { force: true, maxRetries: 5, recursive: true });
+  }
+});
+
+test("a chat moved to another project follows on the other computer, and keeps its new messages coming", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-moved-chat-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  let nowMs = Date.UTC(2026, 11, 31, 10, 0, 0);
+  const server = await createRealSyncServer({
+    getNow: () => nowMs,
+    publicKey,
+  });
+  const shared = {
+    baseDir: dir,
+    fetcher: server.fetcher,
+    getNow: () => nowMs,
+    plan: "pro",
+    platform: "macos",
+    privateKey,
+  } as const;
+  const home = await createRealComputer({
+    ...shared,
+    deviceId: randomUUID(),
+    deviceName: "Home Mac",
+  });
+  const office = await createRealComputer({
+    ...shared,
+    deviceId: randomUUID(),
+    deviceName: "Office Mac",
+  });
+  type Computer = typeof home;
+  const projectId = (computer: Computer, name: string | null) => {
+    if (name === null) return null;
+    const found = [...computer.projects.values()].find((p) => p.name === name);
+    assert.ok(found, `${name} is missing`);
+    return found.id;
+  };
+  const move = (computer: Computer, name: string | null) =>
+    computer.runtime.moveConversationToProject(
+      "conv_quote",
+      projectId(computer, name),
+      { validProjectIds: [...computer.projects.keys()] },
+    );
+  /** The one copy of the chat, and how many messages it holds. */
+  const chat = (computer: Computer) =>
+    computer.runtime
+      .exportCloudSyncConversations([...computer.projects.keys()])
+      .conversations.map((found) => [
+        found.id,
+        found.projectId
+          ? (computer.projects.get(found.projectId)?.name ?? "?")
+          : null,
+        found.messages.length,
+      ]);
+  const say = (computer: Computer, project: string | null, content: string) => {
+    nowMs += 60_000;
+    computer.addChatMessage(
+      "conv_quote",
+      { content, role: "assistant" },
+      { projectId: projectId(computer, project) },
+    );
+  };
+  const assertSettled = async (
+    from: Computer,
+    to: Computer,
+    project: string | null,
+    messages: number,
+  ) => {
+    nowMs += 60_000;
+    await from.sync.syncNow();
+    await to.sync.syncNow();
+    for (const computer of [from, to]) {
+      assert.deepEqual(chat(computer), [["conv_quote", project, messages]]);
+    }
+    for (const computer of [from, to, from, to]) {
+      assert.equal((await computer.sync.syncNow()).pushed, 0);
+    }
+  };
+
+  try {
+    home.createProject("Kitchen");
+    home.createProject("Roof");
+    home.addChatMessage(
+      "conv_quote",
+      { content: "What should this cost?", role: "user" },
+      { projectId: projectId(home, "Kitchen") },
+    );
+    say(home, "Kitchen", "About a day's work.");
+    const { recoveryKey } = await home.sync.setupNewVault();
+    await office.sync.connectExistingVault(recoveryKey);
+    await assertSettled(home, office, "Kitchen", 2);
+
+    move(home, "Roof");
+    await assertSettled(home, office, "Roof", 2);
+    say(home, "Roof", "Plus materials.");
+    await assertSettled(home, office, "Roof", 3);
+
+    // Out of every project, from the other side, with a message on each.
+    move(office, null);
+    say(office, null, "I would allow two days.");
+    await assertSettled(office, home, null, 4);
+    move(office, "Kitchen");
+    await assertSettled(office, home, "Kitchen", 4);
+
+    // One moves it while the other carries on with it.
+    move(office, "Roof");
+    say(home, "Kitchen", "Three if it rains.");
+    await home.sync.syncNow();
+    await assertSettled(office, home, "Roof", 5);
+
+    // Moved while this computer is answering in it: it follows afterwards.
+    move(home, "Kitchen");
+    office.setAnswering(true);
+    await home.sync.syncNow();
+    for (const computer of [office, home, office])
+      await computer.sync.syncNow();
+    assert.deepEqual(chat(office), [["conv_quote", "Roof", 5]]);
+    assert.deepEqual(chat(home), [["conv_quote", "Kitchen", 5]]);
+    office.setAnswering(false);
+    await assertSettled(office, home, "Kitchen", 5);
+  } finally {
+    home.close();
+    office.close();
+    server.close();
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("a quick look costs the service one read, and brings a change across only when there is one", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-quick-look-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  let nowMs = Date.UTC(2026, 11, 31, 10, 0, 0);
+  const server = await createRealSyncServer({
+    getNow: () => nowMs,
+    publicKey,
+  });
+  const calls: string[] = [];
+  const shared = {
+    baseDir: dir,
+    fetcher: (async (input, init) => {
+      const url = new URL(String(input));
+      calls.push(
+        `${init?.method} ${url.pathname}${url.searchParams.has("peek") ? " peek" : ""}`,
+      );
+      return server.fetcher(input, init);
+    }) satisfies typeof fetch,
+    getNow: () => nowMs,
+    plan: "pro",
+    platform: "macos",
+    privateKey,
+  } as const;
+  const home = await createRealComputer({
+    ...shared,
+    deviceId: randomUUID(),
+    deviceName: "Home Mac",
+  });
+  const office = await createRealComputer({
+    ...shared,
+    deviceId: randomUUID(),
+    deviceName: "Office Mac",
+  });
+  const titles = () =>
+    office.runtime
+      .exportCloudSyncConversations([])
+      .conversations.map((chat) => chat.id);
+
+  try {
+    // Not turned on yet: nothing to do, and nothing asked.
+    assert.equal(await office.sync.catchUp(false), true);
+    assert.deepEqual(calls, []);
+
+    const { recoveryKey } = await home.sync.setupNewVault();
+    await office.sync.connectExistingVault(recoveryKey);
+    for (const computer of [home, office, home, office]) {
+      await computer.sync.syncNow();
+    }
+
+    calls.length = 0;
+    assert.equal(await office.sync.catchUp(false), true);
+    assert.deepEqual(calls, ["GET /v1/sync/pull peek"]);
+
+    const before = home.runtime.syncedContentMark();
+    home.addChatMessage("conv_new", { content: "Hello there", role: "user" });
+    assert.notEqual(home.runtime.syncedContentMark(), before);
+    nowMs += 5_000;
+    assert.equal(await home.sync.catchUp(true), true);
+    assert.deepEqual(titles(), []);
+    assert.equal(await office.sync.catchUp(false), true);
+    assert.deepEqual(titles(), ["conv_new"]);
+
+    // Offline: it says so, and is tried again.
+    office.setExpired(true);
+    assert.equal(await office.sync.catchUp(false), false);
+    assert.equal(await office.sync.catchUp(true), false);
+  } finally {
+    home.close();
+    office.close();
+    server.close();
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("three computers left to themselves end up the same, then go quiet", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-three-computers-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  let nowMs = Date.UTC(2026, 11, 31, 10, 0, 0);
+  const server = await createRealSyncServer({
+    getNow: () => nowMs,
+    publicKey,
+  });
+  let pushes = 0;
+  const computers = await Promise.all(
+    ["Home Mac", "Office Mac", "Laptop"].map((deviceName) =>
+      createRealComputer({
+        baseDir: dir,
+        deviceId: randomUUID(),
+        deviceName,
+        fetcher: (async (input, init) => {
+          if (new URL(String(input)).pathname === "/v1/sync/push") pushes += 1;
+          return server.fetcher(input, init);
+        }) satisfies typeof fetch,
+        getNow: () => nowMs,
+        plan: "pro",
+        platform: "macos",
+        privateKey,
+      }),
+    ),
+  );
+  const watches = computers.map(
+    (computer) =>
+      new CloudSyncWatchV1({
+        catchUp: (changedHere) => computer.sync.catchUp(changedHere),
+        contentMark: () =>
+          JSON.stringify([...computer.projects.values()]) +
+          computer.runtime.syncedContentMark(),
+        inUse: () => true,
+        now: () => nowMs,
+      }),
+  );
+  const pass = async (seconds: number) => {
+    for (let waited = 0; waited < seconds; waited += 5) {
+      nowMs += 5_000;
+      for (const watch of watches) await watch.tick();
+    }
+  };
+  const chats = () =>
+    computers.map((computer) =>
+      computer.runtime
+        .exportCloudSyncConversations([...computer.projects.keys()])
+        .conversations.map((chat) => `${chat.id}:${chat.messages.length}`)
+        .sort(),
+    );
+  const memories = () =>
+    computers.map((computer) =>
+      computer.runtime
+        .exportCloudSyncMemories()
+        .filter((memory) => !memory.deleted)
+        .map((memory) => memory.text)
+        .sort(),
+    );
+
+  try {
+    const [home, office, laptop] = computers as [
+      RealComputerFixture,
+      RealComputerFixture,
+      RealComputerFixture,
+    ];
+    const { recoveryKey } = await home.sync.setupNewVault();
+    await office.sync.connectExistingVault(recoveryKey);
+    await laptop.sync.connectExistingVault(recoveryKey);
+    await pass(120);
+
+    home.addChatMessage("conv_home", { content: "From home", role: "user" });
+    office.addChatMessage("conv_office", { content: "At work", role: "user" });
+    laptop.runtime.remember({ text: "I prefer tea to coffee" });
+    laptop.createProject("Garden");
+    await pass(60);
+
+    assert.deepEqual(chats()[0], ["conv_home:1", "conv_office:1"]);
+    assert.deepEqual(chats()[1], chats()[0]);
+    assert.deepEqual(chats()[2], chats()[0]);
+    assert.equal(memories()[0]?.length, 1);
+    assert.deepEqual(memories()[1], memories()[0]);
+    assert.deepEqual(memories()[2], memories()[0]);
+    for (const computer of computers) {
+      assert.deepEqual(
+        [...computer.projects.values()].map((project) => project.name),
+        ["Garden"],
+      );
+    }
+
+    pushes = 0;
+    const marks = computers.map((one) => one.runtime.syncedContentMark());
+    await pass(300);
+    assert.equal(pushes, 0);
+    assert.deepEqual(
+      computers.map((one) => one.runtime.syncedContentMark()),
+      marks,
+    );
+  } finally {
+    for (const computer of computers) computer.close();
+    server.close();
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("a passing plan keeps its end date on every computer, and a replaced fact is not lost", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-memory-dates-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  let nowMs = Date.now();
+  const server = await createRealSyncServer({
+    getNow: () => nowMs,
+    publicKey,
+  });
+  const computer = (deviceName: string) =>
+    createRealComputer({
+      baseDir: dir,
+      deviceId: randomUUID(),
+      deviceName,
+      fetcher: server.fetcher,
+      getNow: () => nowMs,
+      plan: "pro",
+      platform: "macos",
+      privateKey,
+    });
+  const home = await computer("Home Mac");
+  const office = await computer("Office Mac");
+  const day = (days: number) =>
+    new Date(nowMs + days * 86_400_000).toISOString().slice(0, 10);
+  const at = (seconds: number) =>
+    new Date(nowMs + seconds * 1_000).toISOString();
+  const trip = {
+    category: "general" as const,
+    id: "mem_from_a_phone",
+    slot: "user.trip",
+    text: "You are staying in Kendal.",
+  };
+  const held = (one: RealComputerFixture) =>
+    one.runtime
+      .exportCloudSyncMemories()
+      .filter((memory) => !memory.deleted)
+      .map((memory) => [memory.text, memory.expiresAt]);
+
+  try {
+    const { recoveryKey } = await home.sync.setupNewVault();
+    await office.sync.connectExistingVault(recoveryKey);
+    const agree = async () => {
+      for (const one of [home, office, home, office]) {
+        nowMs += 5_000;
+        await one.sync.syncNow();
+      }
+    };
+
+    // The date is not lost on the way to another computer.
+    home.runtime.applyCloudSyncMemory({
+      ...trip,
+      expiresAt: day(5),
+      updatedAt: at(0),
+    });
+    await agree();
+    assert.deepEqual(held(home), [[trip.text, day(5)]]);
+    assert.deepEqual(held(office), held(home));
+
+    // A new date for the same words travels too, and then nothing is re-sent.
+    home.runtime.applyCloudSyncMemory({
+      ...trip,
+      expiresAt: day(9),
+      updatedAt: at(0),
+    });
+    await agree();
+    assert.deepEqual(held(office), [[trip.text, day(9)]]);
+    assert.equal((await home.sync.syncNow()).pushed, 0);
+    assert.equal((await office.sync.syncNow()).pushed, 0);
+
+    // An older version sends the same words without the date.
+    office.runtime.applyCloudSyncMemory({ ...trip, updatedAt: at(0) });
+    assert.deepEqual(held(office), [[trip.text, day(9)]]);
+
+    // A phone replaces the fact and removes the old one at the same moment.
+    const replacedAt = at(1);
+    const lives = { ...trip, id: "mem_newer", text: "You live in Kendal." };
+    home.runtime.applyCloudSyncMemory({ ...lives, updatedAt: replacedAt });
+    home.runtime.applyCloudSyncMemory({
+      ...trip,
+      deleted: true,
+      text: "",
+      updatedAt: replacedAt,
+    });
+    await agree();
+    assert.deepEqual(held(home), [[lives.text, undefined]]);
+    assert.deepEqual(held(office), held(home));
+
+    // Something already over is not brought in, and a real removal still works.
+    home.runtime.applyCloudSyncMemory({
+      ...trip,
+      expiresAt: day(-3),
+      slot: "user.old_trip",
+      updatedAt: at(2),
+    });
+    assert.equal(held(home).length, 1);
+    home.runtime.applyCloudSyncMemory({
+      ...lives,
+      deleted: true,
+      text: "",
+      updatedAt: at(3),
+    });
+    await agree();
+    assert.deepEqual([held(home), held(office)], [[], []]);
+  } finally {
+    home.close();
+    office.close();
+    server.close();
+    rmSync(dir, { force: true, recursive: true });
   }
 });

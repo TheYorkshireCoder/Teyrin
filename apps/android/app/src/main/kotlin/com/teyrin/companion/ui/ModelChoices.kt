@@ -30,6 +30,9 @@ import com.teyrin.companion.data.ModelOptionDto
 /** Hundreds of models from one service are drawn a page at a time. */
 internal const val FIRST_FROM_PROVIDER = 40
 
+/** Every model that costs nothing, wherever it comes from. */
+internal const val FREE_GROUP = "Free"
+
 internal data class ModelGroup(
     val provider: String,
     val models: List<ModelOptionDto>,
@@ -64,10 +67,13 @@ internal fun arrangeModels(
     // search shows each match once.
     val starred = named.filter { it.value in favourites }
     val groups = (if (terms.isEmpty()) named else named - starred.toSet()).groupBy { it.provider }
+    // Free models are a shortcut too, so a search leaves them to their service.
+    val free = if (terms.isEmpty() && groups.size > 1) named.filter { it.free } else emptyList()
+    val freeGroup = ModelGroup(FREE_GROUP, free, open = FREE_GROUP in openProviders)
     return ModelChoiceList(
         auto = auto,
         favourites = starred,
-        groups = groups.map { (provider, options) ->
+        groups = listOf(freeGroup).filter { free.isNotEmpty() } + groups.map { (provider, options) ->
             ModelGroup(
                 provider = provider,
                 models = options,
@@ -178,13 +184,22 @@ internal fun ModelChoices(
                 },
                 onClick = if (fixed) null else ({ onToggleProvider(group.provider) }),
             )
+            if (group.open && group.provider == FREE_GROUP) {
+                SheetNote(
+                    "No charge, but there are daily limits. The companies behind OpenRouter’s free " +
+                        "models may keep or train on what you type, so avoid anything private.",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
             if (group.open) {
                 val shown = if (group.provider in shownInFull) {
                     group.models
                 } else {
                     group.models.take(FIRST_FROM_PROVIDER)
                 }
-                for (option in shown) ModelRow(option)
+                for (option in shown) {
+                    ModelRow(option, subtitle = if (group.provider == FREE_GROUP) option.provider else null)
+                }
                 if (shown.size < group.models.size) {
                     GroupRow(
                         title = "Show ${group.models.size - shown.size} more",

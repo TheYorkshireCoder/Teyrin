@@ -323,12 +323,12 @@ internal fun ChatOptionsSheet(
 }
 
 @Composable
-internal fun SheetNote(text: String) {
+internal fun SheetNote(text: String, modifier: Modifier = Modifier.padding(horizontal = 6.dp)) {
     Text(
         text = text,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 6.dp),
+        modifier = modifier,
     )
 }
 

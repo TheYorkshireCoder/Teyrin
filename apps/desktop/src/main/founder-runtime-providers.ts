@@ -94,6 +94,7 @@ import {
   PLAN_MODEL_LABELS,
   providerGuidanceFor,
 } from "./provider-profiles.js";
+import { OPENROUTER_ROUTER_LABELS } from "./free-models.js";
 import {
   type WebResearchQueryConfirmationV1,
   WebResearchSessionError,
@@ -4661,7 +4662,12 @@ export function rtProviderView(
     : definition.policy.endpointProfile.permittedModels.map((id) => ({
         id,
         ...(effectiveDefaultModel === id ? { isDefault: true } : {}),
-        label: definition.id === "teyrin" ? (PLAN_MODEL_LABELS[id] ?? id) : id,
+        label:
+          (definition.id === "teyrin"
+            ? PLAN_MODEL_LABELS[id]
+            : definition.id === "openrouter"
+              ? OPENROUTER_ROUTER_LABELS[id]
+              : undefined) ?? id,
         tier: inferModelTier({ model: id, providerId: definition.id }),
       }));
   const disabled = ctx.state.founderState

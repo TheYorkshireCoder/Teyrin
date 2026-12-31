@@ -137,6 +137,77 @@ test("the model picker shows speed, cost and where each model runs", async ({
   await expect(route).toContainText("qwen3:8b");
 });
 
+test("free models have their own section, with a word about privacy", async ({
+  page,
+}) => {
+  await stubTeyrin(page);
+  await page.addInitScript(() => {
+    const { provider } = (
+      window as unknown as {
+        teyrin: { provider: { getState: () => Promise<unknown> } };
+      }
+    ).teyrin;
+    const getState = provider.getState;
+    provider.getState = async () => {
+      const state = (await getState()) as { profiles: object[] };
+      const models = [
+        "vendor/paid",
+        "z-ai/glm-5.3:free",
+        "openrouter/free",
+        "openrouter/auto",
+      ];
+      const label = (id: string) =>
+        id === "openrouter/auto"
+          ? "OpenRouter Auto"
+          : id === "openrouter/free"
+            ? "OpenRouter Free"
+            : id;
+      const router = {
+        ...state.profiles[0],
+        id: "openrouter",
+        model: models[0],
+        modelEntries: models.map((id) => ({
+          id,
+          label: label(id),
+          ...(id === "vendor/paid" ? { price: { input: 1, output: 2 } } : {}),
+          tier: "strong",
+        })),
+        models,
+        provider: "OpenRouter",
+      };
+      return { ...state, profiles: [...state.profiles, router] };
+    };
+  });
+  await page.reload();
+  const route = page.getByLabel("Model route");
+  await route.click();
+  const list = page.getByRole("listbox", { name: "Models" });
+  const free = list.getByRole("button", { name: "Free 2 models" });
+  await expect(free).toHaveAttribute("aria-expanded", "false");
+  // It comes before every service.
+  await expect(list.locator(".model-search__provider").first()).toContainText(
+    "Free",
+  );
+  await free.click();
+  await expect(list).toContainText("may keep or train on what you type");
+  const glm = list.getByRole("option", { name: /glm-5\.3:free/ });
+  await expect(glm).toContainText("Free");
+  await expect(glm).toContainText("may keep what you type");
+
+  // OpenRouter's own routers lead its list.
+  await list.getByRole("button", { name: "OpenRouter 4 models" }).click();
+  await expect(
+    list.getByRole("option", { name: /OpenRouter Auto/ }),
+  ).toContainText("Picks a model for each message");
+  await expect(glm).toHaveCount(2);
+
+  // A search shows each one once.
+  await page.getByLabel("Search models").fill("free");
+  await expect(glm).toHaveCount(1);
+  await glm.click();
+  await expect(route).toContainText("glm-5.3:free");
+});
+
 test("models are grouped by service, and each group opens and closes", async ({
   page,
 }) => {
@@ -200,15 +271,25 @@ test("models are grouped by service, and each group opens and closes", async ({
   await search.fill("");
 
   // By keyboard alone: down to the service, open it, choose from it.
+  // The list scrolls under the mouse on the way, which must not move the choice.
   while ((await router.getAttribute("data-selected")) !== "true") {
     await page.keyboard.press("ArrowDown");
   }
+  await page.waitForTimeout(150);
+  await expect(router).toHaveAttribute("data-selected", "true");
   await page.keyboard.press("Enter");
   await expect(router).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(list).toBeHidden();
   await expect(route).toContainText("router-0");
+
+  // The mouse still picks a row when it moves.
+  await route.click();
+  await list.getByRole("option", { name: /^Balanced / }).hover();
+  await expect(
+    list.getByRole("option", { name: /^Balanced / }),
+  ).toHaveAttribute("data-selected", "true");
 });
 
 test("a project opens by its name, wherever on the row you click", async ({

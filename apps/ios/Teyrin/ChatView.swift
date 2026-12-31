@@ -8,7 +8,6 @@ struct ChatView: View {
     @State private var reporting: ChatMessage?
     @State private var preview: URL?
     @State private var viewingArtifact: DetectedArtifact?
-    @State private var viewingImage: PresentedGeneratedImage?
     @State private var isShowingVoice = false
     @State private var isEditingLastUser = false
     @State private var editedPromptText = ""
@@ -20,14 +19,14 @@ struct ChatView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "lock.shield")
                             .foregroundStyle(Color.accentColor)
-                        Text("Google Workspace chat · Locked to zero-retention Teyrin models · Excluded from Cloud Sync & Personal Memories")
+                        Text("This chat has used Google data. It only uses Teyrin models that keep nothing, and stays out of Cloud Sync and memories.")
                             .font(.caption)
                             .foregroundStyle(Color.muted)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Color.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 if !store.chat.isIncognito,
                    !store.isGoogleWorkspaceIsolated(store.chat.id),
@@ -42,7 +41,7 @@ struct ChatView: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(Color.surface, in: Capsule())
+                    .background(Color.sunken, in: Capsule())
                 }
                 ForEach(store.chat.messages) { message in
                     MessageView(
@@ -52,9 +51,6 @@ struct ChatView: View {
                         canRegenerateAssistant: store.canRegenerateLastAssistantMessage && message.id == store.latestAssistantMessageId,
                         open: open,
                         openDocument: { artifact in viewingArtifact = artifact },
-                        openGeneratedImage: { attachment, url in
-                            viewingImage = PresentedGeneratedImage(attachment: attachment, fileURL: url)
-                        },
                         editUser: {
                             editedPromptText = message.content
                             isEditingLastUser = true
@@ -79,9 +75,19 @@ struct ChatView: View {
                 ForEach(externalApprovals) { extApproval in
                     ExternalToolApprovalCard(approval: extApproval)
                 }
-                ForEach(memorySuggestions) { suggestion in
-                    PendingMemorySuggestionCard(suggestion: suggestion)
+                ForEach(store.waitingHere) { message in
+                    WaitingView(
+                        text: message.text, fileNames: message.fileNames,
+                        note: message.problem ?? "Sends when your computer reconnects", isProblem: message.problem != nil
+                    ) { store.editWaiting(message.id) }
                 }
+                ForEach(store.chat.followUps) { followUp in
+                    WaitingView(text: followUp.text, fileNames: followUp.files.map(\.fileName), note: "Sends after this answer") {
+                        store.editFollowUp(followUp.id)
+                    }
+                }
+                ForEach(store.memoryQuestions(for: store.chat.id)) { MemoryQuestionCard(question: $0) }
+                ForEach(store.memoryNotices(for: store.chat.id)) { MemoryNoticeCard(told: $0) }
             }
             .padding(20)
             .frame(maxWidth: 720)
@@ -89,7 +95,7 @@ struct ChatView: View {
         }
         .modifier(StartsAtTheEnd())
         .scrollDismissesKeyboard(.interactively)
-        .overlay { if store.chat.messages.isEmpty { empty } }
+        .overlay { if store.chat.messages.isEmpty, store.waitingHere.isEmpty { empty } }
         .background(Color.canvas)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -108,9 +114,6 @@ struct ChatView: View {
         .foregroundStyle(Color.ink)
         .sheet(item: $reporting) { ReportView(reply: $0.content) }
         .sheet(item: $viewingArtifact) { ArtifactViewerSheet(artifact: $0) }
-        .fullScreenCover(item: $viewingImage) { item in
-            GeneratedImageLightboxSheet(attachment: item.attachment, fileURL: item.fileURL)
-        }
         .fullScreenCover(isPresented: $isShowingVoice) {
             VoiceConversationView(autoStartListening: true)
         }
@@ -122,6 +125,8 @@ struct ChatView: View {
                             .lineLimit(3...10)
                     }
                 }
+                .scrollContentBackground(.hidden)
+                .background(Color.sidebar)
                 .navigationTitle("Edit & resend")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -148,15 +153,16 @@ struct ChatView: View {
                 set: { if !$0 { store.dismissOfflineCodePrompt() } }
             )
         ) {
+            let asked = store.pendingOfflineCodePrompt
             Button("Ask in Cloud Chat now") {
-                Task { await store.resolveOfflineCodePrompt(useCloudChat: true) }
+                Task { await store.resolveOfflineCodePrompt(asked, useCloudChat: true) }
             }
             Button("Keep for computer", role: .cancel) {
-                Task { await store.resolveOfflineCodePrompt(useCloudChat: false) }
+                Task { await store.resolveOfflineCodePrompt(asked, useCloudChat: false) }
             }
         } message: {
             Text(
-                "This chat is linked to \(store.pendingOfflineCodePrompt?.workspaceName ?? "a coding folder"). Ask in Cloud Chat now (without local files), or keep your message until your computer wakes up."
+                "This chat is linked to \(store.pendingOfflineCodePrompt?.workspaceName ?? "a coding folder"). Ask in Cloud Chat now (without local files), or keep your message and it sends itself when your computer is back."
             )
         }
         .alert(
@@ -166,12 +172,11 @@ struct ChatView: View {
                 set: { if !$0 { store.dismissRouteSwitchPrompt() } }
             )
         ) {
+            let asked = store.pendingRouteSwitchPrompt
             Button("Switch & send") {
-                Task { await store.resolveRouteSwitchPrompt(confirmSwitch: true) }
+                Task { await store.resolveRouteSwitchPrompt(asked, confirmSwitch: true) }
             }
-            Button("Keep draft", role: .cancel) {
-                Task { await store.resolveRouteSwitchPrompt(confirmSwitch: false) }
-            }
+            Button("Keep draft", role: .cancel) { store.dismissRouteSwitchPrompt() }
         } message: {
             if let prompt = store.pendingRouteSwitchPrompt {
                 Text(
@@ -189,12 +194,10 @@ struct ChatView: View {
         ) {
             if let visionPrompt = store.pendingVisionModelSwitchPrompt {
                 Button("Switch to \(visionPrompt.visionModelLabel) & send") {
-                    Task { await store.resolveVisionModelSwitchPrompt(confirmSwitch: true) }
+                    Task { await store.resolveVisionModelSwitchPrompt(visionPrompt, confirmSwitch: true) }
                 }
             }
-            Button("Keep draft", role: .cancel) {
-                Task { await store.resolveVisionModelSwitchPrompt(confirmSwitch: false) }
-            }
+            Button("Keep draft", role: .cancel) { store.dismissVisionModelSwitchPrompt() }
         } message: {
             if let visionPrompt = store.pendingVisionModelSwitchPrompt {
                 Text("\(visionPrompt.currentModelLabel) is text-only and cannot read photos. Switch to \(visionPrompt.visionModelLabel) to send your attached photo?")
@@ -212,10 +215,6 @@ struct ChatView: View {
 
     private var externalApprovals: [PendingExternalToolApproval] {
         store.pendingExternalToolApprovals(for: store.chat.id)
-    }
-
-    private var memorySuggestions: [PersonalMemoryRecord] {
-        store.pendingMemorySuggestions(for: store.chat.id)
     }
 
     private func open(_ artifact: ArtifactRef) {
@@ -292,7 +291,7 @@ private struct CloudConnectorApprovalCard: View {
             }
 
             if approval.zdrRequired {
-                Label("Google Workspace zero-retention isolation active", systemImage: "lock.shield")
+                Label("Only used with Teyrin models that keep nothing", systemImage: "lock.shield")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(Color.accentColor)
             }
@@ -337,13 +336,13 @@ private struct CloudConnectorApprovalCard: View {
                 Button("Deny", role: .destructive) {
                     decide(approve: false)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(QuietButton())
                 .disabled(store.cloudConnectorBusy || isDeciding)
 
                 Button("Approve & run") {
                     decide(approve: true)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PrimaryButton())
                 .disabled(store.cloudConnectorBusy || isDeciding)
             }
         }
@@ -456,13 +455,13 @@ private struct ExternalToolApprovalCard: View {
                 Button("Deny", role: .destructive) {
                     decide(approve: false)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(QuietButton())
                 .disabled(isDeciding)
 
                 Button("Approve") {
                     decide(approve: true)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PrimaryButton())
                 .disabled(isDeciding)
             }
         }
@@ -481,51 +480,82 @@ private struct ExternalToolApprovalCard: View {
     }
 }
 
-/// Finding 1 (Rule 2): Inline confirmation prompt for model-suggested Personal Memories.
-/// Suggestions stay inactive, unsynced, and uninjected until the user explicitly taps Save.
-private struct PendingMemorySuggestionCard: View {
+/// Asks before a sensitive fact is remembered. Nothing is stored until Remember is tapped.
+private struct MemoryQuestionCard: View {
     @Environment(AppStore.self) private var store
-    @State private var isSaving = false
-    let suggestion: PersonalMemoryRecord
+    let question: MemoryQuestion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Memory suggestion · Not saved yet", systemImage: "brain")
+            Label("Remember this?", systemImage: "brain")
                 .labelStyle(CloseLabel())
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
-
-            Text(suggestion.text)
+            Text(question.text)
                 .font(.subheadline)
                 .foregroundStyle(Color.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text("Category: \(suggestion.category.capitalized) · Tap Save to remember this across chats.")
+            Text(question.reason)
                 .font(.caption)
                 .foregroundStyle(Color.muted)
-
             HStack(spacing: 10) {
-                Button("Dismiss", role: .destructive) {
-                    store.dismissPendingMemorySuggestion(id: suggestion.id)
-                }
-                .buttonStyle(.bordered)
-                .disabled(isSaving)
-
-                Button("Save") {
-                    isSaving = true
-                    Task {
-                        defer { isSaving = false }
-                        _ = await store.confirmPendingMemorySuggestion(id: suggestion.id)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(isSaving)
+                Button("No") { answer(false) }
+                    .buttonStyle(QuietButton())
+                Button("Remember") { answer(true) }
+                    .buttonStyle(PrimaryButton())
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.line) }
+    }
+
+    private func answer(_ remember: Bool) { Task { await store.answerMemoryQuestion(question.id, remember: remember) } }
+}
+
+/// What Teyrin has just remembered or removed, with a way back.
+private struct MemoryNoticeCard: View {
+    @Environment(AppStore.self) private var store
+    let told: MemoryNotice
+
+    private var title: String {
+        switch told.action {
+        case .saved: "Saved to memory"
+        case .updated: "Memory updated"
+        case .removed: "Removed from memory"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(told.text)
+                    .font(.footnote)
+                    .foregroundStyle(Color.ink)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Undo") { Task { await store.undoMemory(told.id) } }
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44)
+                .buttonStyle(LinkButton())
+            Button { store.dismissMemoryNotice(told.id) } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.muted)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Close")
+        }
+        .buttonStyle(.borderless)
+        .padding(.leading, 14)
+        .padding(.vertical, 4)
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.line) }
     }
 }
 
@@ -556,10 +586,35 @@ private struct LiveLine: View {
     }
 }
 
-private struct PresentedGeneratedImage: Identifiable {
-    let attachment: GeneratedImageAttachment
-    let fileURL: URL
-    var id: String { attachment.id }
+/// A message that has not gone yet, and what it is waiting for.
+private struct WaitingView: View {
+    let text: String
+    let fileNames: [String]
+    let note: String
+    var isProblem = false
+    let onEdit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            if !text.isEmpty {
+                Text(text)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(Color.sunken, in: .rect(cornerRadius: 20))
+                    .opacity(0.62)
+            }
+            ForEach(fileNames.indices, id: \.self) {
+                Label(fileNames[$0], systemImage: "paperclip").font(.footnote).foregroundStyle(Color.muted)
+            }
+            HStack(spacing: 10) {
+                Text(note).foregroundStyle(isProblem ? Color.danger : Color.muted)
+                Button("Edit", action: onEdit).buttonStyle(LinkButton())
+            }
+            .font(.caption)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 40)
+    }
 }
 
 private struct Composer: View {
@@ -686,24 +741,25 @@ private struct Composer: View {
     }
 
     @ViewBuilder private var sendButton: some View {
+        let isEmpty = store.chat.draft.allSatisfy(\.isWhitespace) && store.chat.attachments.isEmpty
         if store.chat.activeRunId != nil {
-            Button { Task { await store.stop() } } label: { circle("stop.fill") }
+            Button { Task { await store.stop() } } label: { circle("stop.fill", isQuiet: !isEmpty) }
                 .disabled(store.chat.isStopping).accessibilityLabel("Stop")
-        } else {
-            let isEmpty = store.chat.draft.allSatisfy(\.isWhitespace) && store.chat.attachments.isEmpty
+        }
+        if store.chat.activeRunId == nil || (!isEmpty && store.phase != .demo && !store.chat.isStopping) {
             Button {
                 isWriting = false
                 Task { await store.send() }
             } label: { circle("arrow.up") }
-                .disabled(isEmpty || store.chat.isSending)
-                .opacity(isEmpty || store.chat.isSending ? 0.35 : 1)
-                .accessibilityLabel("Send")
+                .disabled(isEmpty)
+                .opacity(isEmpty ? 0.35 : 1)
+                .accessibilityLabel(store.chat.isWorking ? "Send after this answer" : "Send")
         }
     }
 
-    private func circle(_ symbol: String) -> some View {
-        Image(systemName: symbol).font(.body.weight(.bold)).foregroundStyle(Color.onAccent)
-            .frame(width: 36, height: 36).background(Color.accentColor, in: .circle)
+    private func circle(_ symbol: String, isQuiet: Bool = false) -> some View {
+        Image(systemName: symbol).font(.body.weight(.bold)).foregroundStyle(isQuiet ? Color.ink : Color.onAccent)
+            .frame(width: 36, height: 36).background(isQuiet ? Color.sunken : Color.accentColor, in: .circle)
             .frame(width: 44, height: 44).contentShape(.rect)
     }
 
@@ -783,18 +839,21 @@ private struct ChatOptions: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    /// A new chat on the computer starts in whichever project is open there.
+    private var changesComputer: Bool {
+        store.phase == .paired && store.chat.id == nil && !store.isCloudChatActive
+    }
+
     var body: some View {
         @Bindable var store = store
         NavigationStack {
             Form {
                 Section {
-                    Picker("Model", selection: $store.selectedModel) {
-                        Text("Auto").tag("auto")
-                        ForEach(store.models.filter { $0.value != "auto" }) { model in
-                            Text(model.local ? "\(model.label) (on your computer)" : model.label).tag(model.value)
-                        }
+                    NavigationLink {
+                        ModelPicker()
+                    } label: {
+                        LabeledContent("Model", value: store.models.first { $0.value == store.selectedModel }?.label ?? "Auto")
                     }
-                    .pickerStyle(.navigationLink)
                     if store.chat.isIncognito {
                         Toggle("Only use models on my computer", isOn: $store.chat.isLocalOnly)
                     }
@@ -811,46 +870,36 @@ private struct ChatOptions: View {
                         Text("Ask answers without changing anything. Plan agrees the steps first. Build does the work.")
                     }
                 }
-                if !store.chat.isIncognito, !store.isGoogleWorkspaceIsolated(store.chat.id), !store.userProjects.isEmpty {
+                let groups = ProjectGroup.organise(store.projects)
+                if store.phase != .demo, !store.chat.isIncognito, !groups.isEmpty, !store.isGoogleWorkspaceIsolated(store.chat.id) {
                     Section {
-                        Picker("Standalone Project", selection: Binding(
-                            get: {
-                                store.project(for: store.chat.id)?.projectId ?? store.selectedProjectFilterId ?? ""
-                            },
-                            set: { nextId in
-                                let target: String? = nextId.isEmpty ? nil : nextId
-                                if let convId = store.chat.id {
-                                    Task { await store.assignConversation(convId, toProject: target) }
-                                } else {
-                                    store.selectedProjectFilterId = target
+                        Picker("Project", selection: Binding(
+                            get: { changesComputer ? store.activeProjectId : store.openChatProjectId },
+                            set: { id in
+                                Task {
+                                    if changesComputer {
+                                        await store.select(project: id)
+                                    } else {
+                                        await store.moveOpenChat(toProject: id == "workspace_root" ? nil : id)
+                                    }
                                 }
                             }
                         )) {
-                            Text("None").tag("")
-                            ForEach(store.userProjects) { proj in
-                                Text(proj.name).tag(proj.projectId)
-                            }
+                            Text("No project").tag("workspace_root")
+                            ProjectChoices(groups: groups)
                         }
                         .pickerStyle(.navigationLink)
                     } footer: {
-                        Text("Custom project instructions apply automatically in standalone Cloud Chat (excluded from Incognito and Google Workspace chats).")
-                    }
-                }
-                if !store.chat.isIncognito, store.chat.id == nil, !store.projects.isEmpty, store.phase == .paired {
-                    Section {
-                        Picker("Project", selection: Binding(
-                            get: { store.activeProjectId }, set: { id in Task { await store.select(project: id) } }
-                        )) {
-                            ForEach(store.projects) { Text($0.name).tag($0.id) }
-                        }
-                        .pickerStyle(.navigationLink)
-                    } footer: {
-                        Text("This also changes the project open on your computer.")
+                        Text(
+                            changesComputer
+                                ? "This also changes the project open on your computer."
+                                : "The project's instructions are used in this chat."
+                        )
                     }
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Color.canvas)
+            .background(Color.sidebar)
             .navigationTitle("Chat options")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

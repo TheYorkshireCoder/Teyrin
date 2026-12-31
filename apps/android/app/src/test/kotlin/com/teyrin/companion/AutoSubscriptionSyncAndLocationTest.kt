@@ -222,7 +222,9 @@ class AutoSubscriptionSyncAndLocationTest {
     fun `clearing the plan from the phone is not undone behind the owner's back`() = runTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val asked = mutableListOf<Boolean>()
-        val repo = linkingRepo(scope, linkingApi(asked, CloudSyncCrypto.generateRecoveryKey()), pairedStore())
+        val store = pairedStore()
+        val api = linkingApi(asked, CloudSyncCrypto.generateRecoveryKey())
+        val repo = linkingRepo(scope, api, store)
         repo.start()
         scope.advanceUntilIdle()
 
@@ -233,6 +235,14 @@ class AutoSubscriptionSyncAndLocationTest {
 
         assertNull(repo.uiState.value.cloudPlanName)
         assertNull(repo.uiState.value.errorMessage)
+
+        // Nor when the app is opened again.
+        val reopened = linkingRepo(scope, api, store)
+        reopened.start()
+        scope.advanceUntilIdle()
+        assertNull(reopened.uiState.value.cloudPlanName)
+        assertEquals(1, asked.size)
+        assertTrue(reopened.uiState.value.shouldPromptComputerCloudImport)
         assertTrue(repo.uiState.value.shouldPromptComputerCloudImport)
     }
 
@@ -477,7 +487,7 @@ class AutoSubscriptionSyncAndLocationTest {
         ) = SyncPushResult(accepted = records.size, cursor = 1L, skippedIds = emptyList())
     }
 
-    private class TestCredentialStore(
+    internal class TestCredentialStore(
         private var creds: CompanionCredentials? = null,
         private var cloudAccount: CloudAccountVaultV1 = CloudAccountVaultV1(deviceId = "phone-auto"),
     ) : CompanionCredentialStore {
@@ -492,7 +502,7 @@ class AutoSubscriptionSyncAndLocationTest {
         override fun savePreferences(preferences: CompanionPreferences) { prefs = preferences }
     }
 
-    private class TestCacheStore : CompanionCacheStore {
+    internal class TestCacheStore : CompanionCacheStore {
         private val snapshots = mutableMapOf<String, CachedSnapshot>()
         private val conversations = mutableMapOf<String, ConversationDetailDto>()
         private val seqs = mutableMapOf<String, Long>()
@@ -524,7 +534,7 @@ class AutoSubscriptionSyncAndLocationTest {
         override fun clearAll() {}
     }
 
-    private class NoOpSocket : CompanionSocket {
+    internal class NoOpSocket : CompanionSocket {
         override fun connect(
             credentials: CompanionCredentials,
             lastSeqProvider: () -> Long,
@@ -534,7 +544,7 @@ class AutoSubscriptionSyncAndLocationTest {
         override fun disconnect() = Unit
     }
 
-    private open class BaseStubApi : CompanionApi {
+    internal open class BaseStubApi : CompanionApi {
         override suspend fun pair(serverUrl: String, fingerprint: String, request: PairRequestDto): PairResponseDto = throw UnsupportedOperationException()
         override suspend fun bootstrap(creds: CompanionCredentials): BootstrapResponseDto = throw UnsupportedOperationException()
         override suspend fun listModels(creds: CompanionCredentials): List<ModelOptionDto> = emptyList()

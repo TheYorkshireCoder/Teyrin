@@ -15,6 +15,10 @@ import {
   listCloudBriefings,
   saveCloudBriefing,
 } from "./cloud-briefings-client.js";
+import type {
+  IncomingProjectPlaceV1,
+  ProjectPlaceV1,
+} from "./cloud-sync-projects.js";
 import { answerForOtherDevicesV1, drawnAnswerV1 } from "./rich-answer-cards.js";
 import {
   CloudOwnerMigrateError,
@@ -356,6 +360,8 @@ export interface CloudSyncProjectRecordV1 {
   readonly id: string;
   readonly instructions: string;
   readonly name: string;
+  /** The project on this computer that this one sits inside. */
+  readonly parentProjectId?: string;
   readonly preferredModelId?: string;
   readonly preferredRouteId?: string;
   /**
@@ -364,6 +370,10 @@ export interface CloudSyncProjectRecordV1 {
    */
   readonly preserveUnspecifiedPreferences?: boolean;
   readonly projectId?: string;
+  /** The project on this computer that this one is, when the names differ. */
+  readonly localProjectId?: string;
+  /** The other device gave that project its new name, so it applies here too. */
+  readonly renamed?: boolean;
   readonly updatedAt: string;
 }
 
@@ -382,6 +392,18 @@ export interface CloudSyncSyncedProjectMetadataV1 {
   readonly projectId: string;
   readonly recordId: string;
   readonly updatedAt: string;
+}
+
+interface CloudSyncPulledProjectV1 {
+  readonly archived: boolean;
+  readonly canonicalKey?: string;
+  readonly deleted: boolean;
+  readonly instructions: string;
+  readonly name: string;
+  readonly recordId: string;
+  readonly saysFormerNames?: boolean;
+  /** Left out when the device does not say where the project sits. */
+  readonly parentId?: string | null;
 }
 
 export interface CloudSyncSkillRecordV1 {
@@ -432,6 +454,18 @@ export interface CloudSyncDataBridgeV1 {
   exportProviderKeys?(): Promise<readonly CloudSyncProviderKeyRecordV1[]>;
   exportRegionalPreferences?(): CloudSyncRegionalPreferencesV1 | undefined;
   exportSkills(): Promise<readonly CloudSyncSkillRecordV1[]>;
+  /** Which project each chat here is in, or null for none. */
+  conversationProjects?(): ReadonlyMap<string, string | null>;
+  /** Moves a chat to another project, and refuses while it is being answered. */
+  moveConversation?(conversationId: string, projectId: string | null): void;
+  /** Moves and archives projects to match another computer. */
+  arrangeProjects?(
+    incoming: readonly IncomingProjectPlaceV1[],
+    agreed: Readonly<Record<string, ProjectPlaceV1>>,
+  ): {
+    readonly changed: boolean;
+    readonly waiting: Readonly<Record<string, ProjectPlaceV1>>;
+  };
   onDataChanged?(): void;
   onProviderKeysChanged?(): void;
 }
@@ -573,6 +607,10 @@ interface CloudSyncConversationTaintV1 {
 
 interface CloudSyncSavedV1 {
   readonly activeOwnerId?: string;
+  /** The project each chat was in at the last sync. Chats in none are left out. */
+  readonly conversationPlaces?: Readonly<Record<string, string>>;
+  /** Moves made on another device that could not be made here yet. */
+  readonly conversationPlacesWaiting?: Readonly<Record<string, string | null>>;
   readonly conversationTaint?: Record<string, CloudSyncConversationTaintV1>;
   readonly cursor: number;
   readonly enabled: boolean;
@@ -600,6 +638,10 @@ interface CloudSyncSavedV1 {
   readonly planAgreed?: boolean;
   readonly previousSharedOwnerId?: string;
   readonly projectIdMap: Record<string, string>;
+  /** Where each project here sat at the last sync, by its id on this computer. */
+  readonly projectPlaces?: Record<string, ProjectPlaceV1>;
+  /** Places another computer asked for that could not be taken up yet. */
+  readonly projectPlacesWaiting?: Readonly<Record<string, ProjectPlaceV1>>;
   readonly promotedConnectors?: Record<string, PromotedCloudConnectorBindingV1>;
   readonly connectionSharing?: ConnectionSharingChoiceV1;
   readonly pushedDigests: Record<string, string>;
@@ -614,6 +656,20 @@ interface CloudSyncSavedV1 {
 }
 
 const MAX_LINKED_PHONES = 50;
+
+function loadedProjectPlaces(value: unknown): Record<string, ProjectPlaceV1> {
+  const places: Record<string, ProjectPlaceV1> = {};
+  if (!value || typeof value !== "object") return places;
+  for (const [id, place] of Object.entries(value)) {
+    if (!place || typeof place !== "object") continue;
+    const { archived, parentId } = place as Record<string, unknown>;
+    places[id] = {
+      archived: archived === true,
+      parentId: typeof parentId === "string" ? parentId : null,
+    };
+  }
+  return places;
+}
 
 /** What the owner has said yes or no to, which outlives turning sync off. */
 function planChoices(
@@ -662,6 +718,15 @@ function digestPayload(payload: unknown): string {
     .digest("hex");
 }
 
+/** The day a passing fact ends, or nothing when it is missing or not a date. */
+function syncedLastDay(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const day = value.trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/u.test(day) && Number.isFinite(Date.parse(day))
+    ? day
+    : undefined;
+}
+
 function digestSyncRecord(
   record: Pick<
     CloudSyncModule.SyncPlaintextRecordV1,
@@ -671,9 +736,13 @@ function digestSyncRecord(
   if (record.kind === "memory") {
     const p = record.payload;
     const slot = typeof p["slot"] === "string" ? p["slot"].trim() : "";
+    const deleted = record.deleted === true || p["deleted"] === true;
+    const lastDay = deleted ? undefined : syncedLastDay(p["expiresAt"]);
     return digestPayload({
       category: toPortableSyncMemoryCategory(p["category"], slot),
-      deleted: record.deleted === true || p["deleted"] === true,
+      deleted,
+      // Left out when there is none, so facts already in step are not sent again.
+      ...(lastDay ? { expiresAt: lastDay } : {}),
       slot,
       text:
         record.deleted === true || p["deleted"] === true
@@ -694,6 +763,12 @@ function digestSyncRecord(
           ? p["instructions"]
           : "",
       name: !deleted && typeof p["name"] === "string" ? p["name"].trim() : "",
+      ...(typeof p["parentProjectId"] === "string" && p["parentProjectId"]
+        ? { parentProjectId: p["parentProjectId"] }
+        : {}),
+      ...(Array.isArray(p["formerIds"]) && p["formerIds"].length > 0
+        ? { formerIds: p["formerIds"] }
+        : {}),
       ...(typeof p["preferredModelId"] === "string" && p["preferredModelId"]
         ? { preferredModelId: p["preferredModelId"] }
         : {}),
@@ -702,7 +777,8 @@ function digestSyncRecord(
         : {}),
     });
   }
-  return digestPayload(record.payload);
+  // Says how the sender behaves, not what the record holds.
+  return digestPayload({ ...record.payload, followsPlaces: undefined });
 }
 
 function parseSyncedProjectConversationIds(raw: unknown): readonly string[] {
@@ -2527,6 +2603,25 @@ export class CloudSyncRuntime {
     }
   }
 
+  /**
+   * Cheap enough to repeat while the owner is working: a full sync runs only if
+   * something changed here or another device has sent something. Says whether
+   * this computer is now up to date.
+   */
+  public async catchUp(changedHere: boolean): Promise<boolean> {
+    try {
+      if (!changedHere) {
+        const saved = await this.#load();
+        if (!saved.enabled || !saved.recoveryKey) return true;
+        const { client } = await this.#makeClient(saved);
+        if (!(await client.hasNews(saved.cursor))) return true;
+      }
+      return (await this.syncIfEnabled()) !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
   public createBackup(
     label?: string,
   ): Promise<CloudSyncModule.SyncSnapshotSummaryV1> {
@@ -2933,10 +3028,22 @@ export class CloudSyncRuntime {
         syncedProjects,
         {
           applyRemoteDeletions,
+          ...(saved.conversationPlaces
+            ? { conversationPlaces: saved.conversationPlaces }
+            : {}),
+          ...(saved.conversationPlacesWaiting
+            ? { conversationPlacesWaiting: saved.conversationPlacesWaiting }
+            : {}),
           conversationTaint,
           knownRecordRevisions: recordRevisions,
           knownSyncedProviderKeys,
           mode: "sync",
+          ...(saved.projectPlaces
+            ? { projectPlaces: saved.projectPlaces }
+            : {}),
+          ...(saved.projectPlacesWaiting
+            ? { projectPlacesWaiting: saved.projectPlacesWaiting }
+            : {}),
           syncProviderKeys,
         },
       );
@@ -2973,15 +3080,19 @@ export class CloudSyncRuntime {
       }
 
       // 2. Collect local records and push only new or modified items.
-      const { records: localRecords } = await this.#collectAllLocalRecords(
-        recordRevisions,
-        {
-          conversationTaint,
-          includeDeletions: applyRemoteDeletions,
-          includeProviderKeys: syncProviderKeys,
-          knownSyncedProviderKeys,
-        },
-      );
+      const {
+        conversationPlaces,
+        projectPlaces,
+        records: localRecords,
+      } = await this.#collectAllLocalRecords(recordRevisions, {
+        conversationPlacesWaiting: applied.conversationPlacesWaiting,
+        conversationTaint,
+        includeDeletions: applyRemoteDeletions,
+        includeProviderKeys: syncProviderKeys,
+        knownSyncedProviderKeys,
+        projectIdMap,
+        projectPlacesWaiting: applied.projectPlacesWaiting,
+      });
 
       // Align canonical Desktop project & alias-translated conversation digests
       // for inbound `kind: "project"` records (such as mobile `proj_<24 hex>`
@@ -3012,6 +3123,22 @@ export class CloudSyncRuntime {
               ? matchingLocal.payload["instructions"]
               : "";
           const localArchived = matchingLocal.payload["archived"] === true;
+          // A phone does not say where a project sits or what it was called
+          // before, so its record cannot stand in for this computer's own. Nor
+          // can that of a computer it has not been moved on yet.
+          const here = matchingLocal.payload["parentProjectId"];
+          const parentHere =
+            typeof here === "string" ? (projectIdMap[here] ?? here) : null;
+          const parentThere = pulledProject.parentId
+            ? (projectIdMap[pulledProject.parentId] ?? pulledProject.parentId)
+            : null;
+          if (
+            parentHere !== parentThere ||
+            (matchingLocal.payload["formerIds"] &&
+              !pulledProject.saysFormerNames)
+          ) {
+            continue;
+          }
           if (
             localName === pulledProject.name.trim().toLowerCase() &&
             localInstructions === pulledProject.instructions &&
@@ -3065,7 +3192,7 @@ export class CloudSyncRuntime {
               projectId: localSyncProjectId,
             };
             if (
-              digestPayload(normalizedRemote) ===
+              digestSyncRecord({ ...rec, payload: normalizedRemote }) ===
               digestSyncRecord(matchingLocal)
             ) {
               pushedDigests[key] = digestSyncRecord(matchingLocal);
@@ -3225,6 +3352,8 @@ export class CloudSyncRuntime {
       const lastNamespaceId = this.#resolveExistingNamespaceId(saved);
       const nextSaved: CloudSyncSavedV1 = {
         ...(activeOwnerId ? { activeOwnerId } : {}),
+        conversationPlaces,
+        conversationPlacesWaiting: applied.conversationPlacesWaiting,
         ...(Object.keys(conversationTaint).length > 0
           ? { conversationTaint }
           : {}),
@@ -3254,6 +3383,8 @@ export class CloudSyncRuntime {
           ? { previousSharedOwnerId: saved.previousSharedOwnerId }
           : {}),
         projectIdMap,
+        projectPlaces,
+        projectPlacesWaiting: applied.projectPlacesWaiting,
         ...(saved.promotedConnectors
           ? { promotedConnectors: saved.promotedConnectors }
           : {}),
@@ -3321,33 +3452,75 @@ export class CloudSyncRuntime {
     return map;
   }
 
+  /**
+   * A name is all that ties projects together across computers, so a rename on
+   * one device would leave the old project behind on the others and add a
+   * second. This finds the project here that a differently named one stands for.
+   */
+  #sameProjectUnderAnotherName(
+    rec: CloudSyncModule.SyncPlaintextRecordV1,
+    name: string,
+    payloadProjectId: string,
+    projectIdMap: Readonly<Record<string, string>>,
+    previous: CloudSyncSyncedProjectMetadataV1 | undefined,
+  ): Pick<CloudSyncProjectRecordV1, "localProjectId" | "renamed"> {
+    const keys = new Map(
+      this.#options.dataBridge
+        .exportProjects()
+        .map((item) => [item.id, canonicalSyncProjectKey(item.name)]),
+    );
+    const newKey = canonicalSyncProjectKey(name);
+    if ([...keys.values()].includes(newKey)) return {};
+    const formerKeys = [
+      ...(Array.isArray(rec.payload["formerIds"])
+        ? rec.payload["formerIds"]
+        : []),
+      payloadProjectId,
+      ...(previous?.name ? [canonicalSyncProjectKey(previous.name)] : []),
+    ];
+    for (const key of formerKeys) {
+      if (typeof key !== "string" || key === newKey) continue;
+      const localProjectId = projectIdMap[key];
+      // Still under its old name here, so the new one is news.
+      if (localProjectId && keys.get(localProjectId) === key) {
+        return { localProjectId, renamed: true };
+      }
+    }
+    // A phone keeps sending the name it knows after a rename on this computer.
+    const known = previous?.localProjectId ?? projectIdMap[payloadProjectId];
+    return rec.id.startsWith("proj_") && known && keys.has(known)
+      ? { localProjectId: known }
+      : {};
+  }
+
   async #applyRecords(
     records: readonly CloudSyncModule.SyncPlaintextRecordV1[],
     projectIdMap: Record<string, string>,
     syncedProjects: Record<string, CloudSyncSyncedProjectMetadataV1>,
     options: CloudSyncApplyConversationOptionsV1 & {
+      readonly conversationPlaces?: Readonly<Record<string, string>>;
+      readonly conversationPlacesWaiting?: Readonly<
+        Record<string, string | null>
+      >;
       readonly conversationTaint?: Record<string, CloudSyncConversationTaintV1>;
       readonly knownRecordRevisions?: Readonly<Record<string, number>>;
       readonly knownSyncedProviderKeys?: Readonly<Record<string, string>>;
+      readonly projectPlaces?: Readonly<Record<string, ProjectPlaceV1>>;
+      readonly projectPlacesWaiting?: Readonly<Record<string, ProjectPlaceV1>>;
       readonly syncProviderKeys?: boolean;
     },
   ): Promise<{
     readonly conflicts: number;
+    readonly conversationPlacesWaiting: Readonly<Record<string, string | null>>;
     readonly conversations: number;
     readonly dataChanged: boolean;
     readonly deletedConversations: number;
     readonly keptLocalKeys: ReadonlySet<string>;
     readonly memories: number;
+    readonly projectPlacesWaiting: Readonly<Record<string, ProjectPlaceV1>>;
     readonly projects: number;
     readonly providerKeys: number;
-    readonly pulledProjects: readonly {
-      readonly archived: boolean;
-      readonly canonicalKey?: string;
-      readonly deleted: boolean;
-      readonly instructions: string;
-      readonly name: string;
-      readonly recordId: string;
-    }[];
+    readonly pulledProjects: readonly CloudSyncPulledProjectV1[];
     readonly skills: number;
   }> {
     let projectsApplied = 0;
@@ -3359,14 +3532,20 @@ export class CloudSyncRuntime {
     let conflicts = 0;
     let dataChanged = false;
     const keptLocalKeys = new Set<string>();
-    const pulledProjects: {
-      readonly archived: boolean;
-      readonly canonicalKey?: string;
-      readonly deleted: boolean;
-      readonly instructions: string;
-      readonly name: string;
-      readonly recordId: string;
-    }[] = [];
+    const pulledProjects: CloudSyncPulledProjectV1[] = [];
+    const projectsBefore = new Set(
+      this.#options.dataBridge.exportProjects().map((project) => project.id),
+    );
+    /** By project here, so the last word on each is the one that counts. */
+    const places = new Map<
+      string,
+      Omit<IncomingProjectPlaceV1, "localProjectId">
+    >();
+    for (const [id, place] of Object.entries(
+      options.projectPlacesWaiting ?? {},
+    )) {
+      places.set(id, { ...place, deliberate: true });
+    }
 
     // `kind: "vault_manifest"` records (including `member:<deviceId>` markers)
     // are vault-membership metadata only and are intentionally ignored here.
@@ -3427,6 +3606,25 @@ export class CloudSyncRuntime {
           continue;
         }
 
+        // What this computer sent under a project's former name comes back to it
+        // too, and must not bring that name back as a second project.
+        const localId = projectIdMap[rec.id];
+        if (
+          options.mode === "sync" &&
+          rec.id.startsWith("syncproj_") &&
+          rec.revision <=
+            (options.knownRecordRevisions?.[`project:${rec.id}`] ?? 0) &&
+          this.#options.dataBridge
+            .exportProjects()
+            .some(
+              (item) =>
+                item.id === localId &&
+                canonicalSyncProjectKey(item.name) !== rec.id,
+            )
+        ) {
+          continue;
+        }
+
         const instructions =
           typeof p["instructions"] === "string" ? p["instructions"] : "";
         const archived = p["archived"] === true;
@@ -3466,6 +3664,13 @@ export class CloudSyncRuntime {
           ...(payloadProjectId !== rec.id
             ? { projectId: payloadProjectId }
             : {}),
+          ...this.#sameProjectUnderAnotherName(
+            rec,
+            name,
+            payloadProjectId,
+            projectIdMap,
+            syncedProjects[rec.id],
+          ),
           updatedAt,
         };
         const result = this.#options.dataBridge.applyProject(projectRecord);
@@ -3483,6 +3688,11 @@ export class CloudSyncRuntime {
           recordId: rec.id,
           updatedAt,
         };
+        const parentId =
+          typeof p["parentProjectId"] === "string" &&
+          p["parentProjectId"].trim()
+            ? p["parentProjectId"].trim()
+            : null;
         pulledProjects.push({
           archived,
           canonicalKey,
@@ -3490,7 +3700,21 @@ export class CloudSyncRuntime {
           instructions,
           name,
           recordId: rec.id,
+          saysFormerNames: Array.isArray(p["formerIds"]),
+          ...("parentProjectId" in p ? { parentId } : {}),
         });
+        // A phone lists projects but does not arrange them.
+        if ("parentProjectId" in p) {
+          places.set(result.localProjectId, {
+            // A backup brings back what is missing and leaves the rest in use.
+            ...(options.mode === "sync" ||
+            !projectsBefore.has(result.localProjectId)
+              ? { archived }
+              : {}),
+            deliberate: options.mode === "sync" && p["followsPlaces"] === true,
+            parentId,
+          });
+        }
         if (result.changed) {
           projectsApplied += 1;
           dataChanged = true;
@@ -3500,17 +3724,82 @@ export class CloudSyncRuntime {
       }
     }
 
+    // A project can arrive before the one it sits inside, so places come last.
+    let projectPlacesWaiting: Readonly<Record<string, ProjectPlaceV1>> = {};
+    if (places.size > 0) {
+      const known = new Set(
+        this.#options.dataBridge.exportProjects().map((project) => project.id),
+      );
+      const parentHere = (id: string) => {
+        const localId = projectIdMap[id];
+        return localId && known.has(localId) ? localId : id;
+      };
+      const arranged = this.#options.dataBridge.arrangeProjects?.(
+        [...places].map(([localProjectId, place]) => ({
+          ...place,
+          localProjectId,
+          ...(place.parentId ? { parentId: parentHere(place.parentId) } : {}),
+        })),
+        options.projectPlaces ?? {},
+      );
+      if (arranged?.changed) dataChanged = true;
+      projectPlacesWaiting = arranged?.waiting ?? {};
+    }
+
     // 2. Conversations & deletion tombstones (per-record try/catch for Finding #2).
+    const conversationPlacesWaiting: Record<string, string | null> = {};
+    const chatProjects = new Map(
+      this.#options.dataBridge.conversationProjects?.(),
+    );
+    const projectsHere = new Set(
+      this.#options.dataBridge.exportProjects().map((project) => project.id),
+    );
+    /** Moves a chat another device moved, and says which project it is in. */
+    const placeConversation = (
+      id: string,
+      there: string | null,
+      deliberate: boolean,
+    ): string | null => {
+      const here = chatProjects.get(id);
+      if (here === undefined || here === there) return there;
+      const agreed = options.conversationPlaces;
+      if (
+        !deliberate ||
+        options.mode !== "sync" ||
+        (agreed && there === (agreed[id] ?? null)) ||
+        (there !== null && !projectsHere.has(there))
+      ) {
+        return here;
+      }
+      try {
+        this.#options.dataBridge.moveConversation?.(id, there);
+      } catch {
+        conversationPlacesWaiting[id] = there;
+        return here;
+      }
+      delete conversationPlacesWaiting[id];
+      chatProjects.set(id, there);
+      dataChanged = true;
+      return there;
+    };
+    for (const [id, there] of Object.entries(
+      options.conversationPlacesWaiting ?? {},
+    )) {
+      placeConversation(id, there, true);
+    }
     for (const rec of records) {
       if (rec.kind !== "conversation_delta") continue;
       try {
         const p = rec.payload;
         const remoteProjectId =
           typeof p["projectId"] === "string" ? p["projectId"] : null;
-        const mappedProjectId =
+        const mappedProjectId = placeConversation(
+          rec.id,
           remoteProjectId && projectIdMap[remoteProjectId]
             ? projectIdMap[remoteProjectId]
-            : remoteProjectId;
+            : remoteProjectId,
+          p["followsPlaces"] === true && p["deleted"] !== true,
+        );
 
         if (rec.deleted === true || p["deleted"] === true) {
           const delResult = this.#options.dataBridge.applyConversation(
@@ -3739,10 +4028,12 @@ export class CloudSyncRuntime {
               : rec.updatedAt;
           const rawCategory =
             typeof p["category"] === "string" ? p["category"] : "general";
+          const lastDay = syncedLastDay(p["expiresAt"]);
           const result = this.#options.dataBridge.applyMemory(
             {
               category: toPortableSyncMemoryCategory(rawCategory, slot),
               ...(isDeleted ? { deleted: true } : {}),
+              ...(lastDay ? { expiresAt: lastDay } : {}),
               id: rec.id,
               slot,
               text,
@@ -3881,11 +4172,13 @@ export class CloudSyncRuntime {
 
     return {
       conflicts,
+      conversationPlacesWaiting,
       conversations: conversationsApplied,
       dataChanged,
       deletedConversations,
       keptLocalKeys,
       memories: memoriesApplied,
+      projectPlacesWaiting,
       projects: projectsApplied,
       providerKeys: providerKeysApplied,
       pulledProjects,
@@ -3896,12 +4189,19 @@ export class CloudSyncRuntime {
   async #collectAllLocalRecords(
     revisions: Readonly<Record<string, number>>,
     options?: {
+      readonly conversationPlacesWaiting?: Readonly<
+        Record<string, string | null>
+      >;
       readonly conversationTaint?: Record<string, CloudSyncConversationTaintV1>;
       readonly includeDeletions?: boolean;
       readonly includeProviderKeys?: boolean;
       readonly knownSyncedProviderKeys?: Readonly<Record<string, string>>;
+      readonly projectIdMap?: Readonly<Record<string, string>>;
+      readonly projectPlacesWaiting?: Readonly<Record<string, ProjectPlaceV1>>;
     },
   ): Promise<{
+    readonly conversationPlaces: Record<string, string>;
+    readonly projectPlaces: Record<string, ProjectPlaceV1>;
     readonly records: readonly CloudSyncModule.SyncPlaintextRecordV1[];
     readonly skippedLocalOnly: readonly {
       readonly id: string;
@@ -3911,18 +4211,43 @@ export class CloudSyncRuntime {
     const out: CloudSyncModule.SyncPlaintextRecordV1[] = [];
     const projects = this.#options.dataBridge.exportProjects();
     const projectIds = projects.map((p) => p.id);
-    const localToSyncProjectId = new Map<string, string>();
+    const localToSyncProjectId = new Map<string, string>(
+      projects.map((p) => [p.id, canonicalSyncProjectKey(p.name)]),
+    );
+    const currentSyncIds = new Set(localToSyncProjectId.values());
+    const projectPlaces: Record<string, ProjectPlaceV1> = {};
 
     for (const project of projects) {
       const syncProjectId = canonicalSyncProjectKey(project.name);
-      localToSyncProjectId.set(project.id, syncProjectId);
+      const here: ProjectPlaceV1 = {
+        archived: project.archived,
+        parentId: project.parentProjectId ?? null,
+      };
+      projectPlaces[project.id] = here;
+      // A place still to be taken up is not undone by what is sent meanwhile.
+      const { archived, parentId } =
+        options?.projectPlacesWaiting?.[project.id] ?? here;
+      const formerIds = Object.entries(options?.projectIdMap ?? {})
+        .filter(
+          ([id, localId]) =>
+            localId === project.id &&
+            id.startsWith("syncproj_") &&
+            !currentSyncIds.has(id),
+        )
+        .map(([id]) => id)
+        .sort();
       out.push({
         id: syncProjectId,
         kind: "project",
         payload: {
-          archived: project.archived,
+          archived,
+          followsPlaces: true,
+          ...(formerIds.length > 0 ? { formerIds } : {}),
           instructions: project.instructions,
           name: project.name,
+          parentProjectId: parentId
+            ? (localToSyncProjectId.get(parentId) ?? parentId)
+            : null,
           ...(project.preferredModelId
             ? { preferredModelId: project.preferredModelId }
             : {}),
@@ -3938,9 +4263,13 @@ export class CloudSyncRuntime {
     const exported = normalizeExportedConversations(
       this.#options.dataBridge.exportConversations(projectIds),
     );
+    const conversationPlaces: Record<string, string> = {};
     for (const conv of exported.conversations) {
-      const syncProjectId = conv.projectId
-        ? (localToSyncProjectId.get(conv.projectId) ?? conv.projectId)
+      if (conv.projectId) conversationPlaces[conv.id] = conv.projectId;
+      const waiting = options?.conversationPlacesWaiting?.[conv.id];
+      const projectId = waiting === undefined ? conv.projectId : waiting;
+      const syncProjectId = projectId
+        ? (localToSyncProjectId.get(projectId) ?? projectId)
         : null;
       const sanitizedMessages = conv.messages.map((msg) =>
         msg.role === "assistant"
@@ -3982,6 +4311,7 @@ export class CloudSyncRuntime {
         kind: "conversation_delta",
         payload: {
           archived: conv.archived,
+          followsPlaces: true,
           ...(hasPrivateConnectorData ? { hasPrivateConnectorData: true } : {}),
           ...(hasUntrustedExternalContent
             ? { hasUntrustedExternalContent: true }
@@ -4079,6 +4409,7 @@ export class CloudSyncRuntime {
         kind: "memory",
         payload: {
           category: portableCategory,
+          ...(mem.expiresAt ? { expiresAt: mem.expiresAt } : {}),
           slot: mem.slot,
           text: mem.text,
           updatedAt: mem.updatedAt,
@@ -4161,7 +4492,12 @@ export class CloudSyncRuntime {
       }
     }
 
-    return { records: out, skippedLocalOnly: exported.skippedLocalOnly };
+    return {
+      conversationPlaces,
+      projectPlaces,
+      records: out,
+      skippedLocalOnly: exported.skippedLocalOnly,
+    };
   }
 
   async #makeClient(
@@ -4466,6 +4802,31 @@ export class CloudSyncRuntime {
           !Array.isArray(parsed["projectIdMap"])
             ? (parsed["projectIdMap"] as Record<string, string>)
             : {},
+        ...(parsed["conversationPlaces"]
+          ? {
+              conversationPlaces: parsed["conversationPlaces"] as Record<
+                string,
+                string
+              >,
+            }
+          : {}),
+        ...(parsed["conversationPlacesWaiting"]
+          ? {
+              conversationPlacesWaiting: parsed[
+                "conversationPlacesWaiting"
+              ] as Record<string, string | null>,
+            }
+          : {}),
+        ...(parsed["projectPlaces"]
+          ? { projectPlaces: loadedProjectPlaces(parsed["projectPlaces"]) }
+          : {}),
+        ...(parsed["projectPlacesWaiting"]
+          ? {
+              projectPlacesWaiting: loadedProjectPlaces(
+                parsed["projectPlacesWaiting"],
+              ),
+            }
+          : {}),
         promotedConnectors: sanitizeLoadedPromotedConnectors(
           parsed["promotedConnectors"],
         ),

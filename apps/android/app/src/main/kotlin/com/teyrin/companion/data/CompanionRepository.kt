@@ -69,6 +69,15 @@ private const val MAX_SAVED_MODEL_NAMES = 64
 private const val MEMORY_ACTION_REMOVED = "removed"
 private const val MEMORY_EXTRACTION_QUIET_MS = 20_000L
 
+private const val OPENROUTER_FREE_REFRESH_MS = 6 * 60 * 60_000L
+private const val OPENROUTER_FREE_RETRY_MS = 5 * 60_000L
+
+/** How often a phone in use asks whether another device has sent something. */
+private const val LOOK_EVERY_MS = 20_000L
+
+/** A full sync goes with every so many looks, in case one missed something. */
+private const val LOOKS_PER_FULL_SYNC = 9
+
 class CompanionRepository(
     private val scope: CoroutineScope,
     private val credentialStore: CompanionCredentialStore,
@@ -106,6 +115,10 @@ class CompanionRepository(
     private var activeCloudSyncJob: kotlinx.coroutines.Job? = null
     @Volatile
     private var activeCloudSyncToken: String? = null
+    @Volatile
+    private var openRouterFreeModels: List<ModelOptionDto> = emptyList()
+    @Volatile
+    private var openRouterFreeCheckedAt = 0L
     /// Independently confirmed paired-computer history (never polluted by Cloud Sync).
     private var computerConversations: List<ConversationSummaryDto> = emptyList()
     private var computerProjects: List<ProjectSummaryDto> = emptyList()
@@ -233,10 +246,15 @@ class CompanionRepository(
         showCloud: Boolean,
     ): List<ConversationSummaryDto> {
         if (!showCloud || cloud.isEmpty()) return computer
-        if (computer.isEmpty()) return cloud
+        val joined = joinProjectCopies(computerProjects, cloudProjects)
+        val inShownProject = cloud.map { chat ->
+            val shownId = joined.shownId(chat.projectId)
+            if (shownId == chat.projectId) chat else chat.copy(projectId = shownId)
+        }
+        if (computer.isEmpty()) return inShownProject
         val byId = LinkedHashMap<String, ConversationSummaryDto>()
         computer.forEach { byId[it.id] = it }
-        for (item in cloud) {
+        for (item in inShownProject) {
             val existing = byId[item.id]
             byId[item.id] = if (existing == null || item.updatedAt >= existing.updatedAt) item else existing
         }
@@ -247,14 +265,23 @@ class CompanionRepository(
         computer: List<ProjectSummaryDto>,
         cloud: List<ProjectSummaryDto>,
         showCloud: Boolean,
-    ): List<ProjectSummaryDto> {
-        if (!showCloud || cloud.isEmpty()) return computer
-        if (computer.isEmpty()) return cloud
-        val byId = LinkedHashMap<String, ProjectSummaryDto>()
-        computer.forEach { byId[it.id] = it }
-        cloud.forEach { byId[it.id] = it }
-        return byId.values.toList()
-    }
+    ): List<ProjectSummaryDto> =
+        if (!showCloud || cloud.isEmpty()) computer else joinProjectCopies(computer, cloud).projects
+
+    /** Chats kept in the cloud name their project by the id the owner's other devices know. */
+    private fun cloudProjectIdOf(shownProjectId: String?): String? =
+        synchronized(cloudStateLock) {
+            joinProjectCopies(computerProjects, cloudProjects).cloudId(shownProjectId)
+        }
+
+    /** The list may name the selected project by another of its ids than before. */
+    private fun shownProjectIdOf(projectId: String): String =
+        synchronized(cloudStateLock) {
+            joinProjectCopies(computerProjects, cloudProjects).shownId(projectId) ?: projectId
+        }
+
+    private fun CompanionUiState.cloudProjectIdForChat(conversationId: String): String? =
+        cloudProjectIdOf(projectIdForChat(conversationId).takeUnless { it == "workspace_root" })
 
     private fun shouldRouteConversationMutationToCloud(conversationId: String, creds: CompanionCredentials?): Boolean {
         if (creds == null) return true
@@ -344,6 +371,7 @@ class CompanionRepository(
                     description = proj.instructions.takeIf { it.isNotBlank() },
                     updatedAt = proj.updatedAt,
                     conversationCount = proj.conversationIds.size,
+                    parentProjectId = proj.parentProjectId,
                 )
             }
 
@@ -364,7 +392,30 @@ class CompanionRepository(
             hasPaidLicence = !account.licenceToken.isNullOrBlank(),
             hasFreePass = account.freePassEnabled && !account.freePassToken.isNullOrBlank(),
             configuredProviders = account.providerApiKeys.keys,
+            openRouterFreeModels = openRouterFreeModels,
         )
+
+    /** Looks up today's free OpenRouter models, for someone using their own key on the phone. */
+    private fun refreshOpenRouterFreeModels(account: CloudAccountVaultV1) {
+        if ("openrouter" !in account.providerApiKeys) return
+        val now = System.currentTimeMillis()
+        if (now - openRouterFreeCheckedAt < OPENROUTER_FREE_REFRESH_MS) return
+        openRouterFreeCheckedAt = now
+        scope.launch {
+            val found = runCatching { directAi.fetchOpenRouterFreeModels() }.getOrDefault(emptyList())
+            if (found.isEmpty()) {
+                // The last list stays, and it is asked for again in a few minutes.
+                openRouterFreeCheckedAt = now - OPENROUTER_FREE_REFRESH_MS + OPENROUTER_FREE_RETRY_MS
+                return@launch
+            }
+            openRouterFreeModels = found
+            val direct = buildDirectModelsForAccount(credentialStore.loadCloudAccount())
+            _uiState.update { state ->
+                val computer = state.models.filterNot { it.value.startsWith(OkHttpDirectAiClient.DIRECT_MODEL_PREFIX) }
+                state.copy(models = (computer + direct).distinctBy { it.value }, directModels = direct)
+            }
+        }
+    }
 
     private fun loadInitialState(): CompanionUiState {
         val prefs = credentialStore.loadPreferences()
@@ -397,9 +448,9 @@ class CompanionRepository(
                     models = directModels,
                     directModels = directModels,
                     selectedModelValue = chosenModel,
-                    conversations = cloudConversations,
-                    projects = cloudProjects,
-                    activeProjectId = cached?.activeProjectId ?: "workspace_root",
+                    conversations = mergeVisibleConversations(emptyList(), cloudConversations, showCloud = true),
+                    projects = mergeVisibleProjects(emptyList(), cloudProjects, showCloud = true),
+                    activeProjectId = shownProjectIdOf(cached?.activeProjectId ?: "workspace_root"),
                     cloudPlanId = cloud.planId,
                     cloudPlanName = cloud.planName,
                     cloudWebSearchEnabled = cloud.cloudWebSearchEnabled,
@@ -668,6 +719,12 @@ class CompanionRepository(
                 errorMessage = null,
             )
         }
+        synchronized(cloudStateLock) {
+            val cloud = runCatching { credentialStore.loadCloudAccount() }.getOrNull()
+            if (cloud?.staysOutOfComputerPlan == true) {
+                credentialStore.saveCloudAccount(cloud.copy(staysOutOfComputerPlan = false))
+            }
+        }
         connectAndSync(creds)
         if (response.cloudHandoffReady) {
             val cloudNow = runCatching { credentialStore.loadCloudAccount() }.getOrDefault(CloudAccountVaultV1())
@@ -782,13 +839,17 @@ class CompanionRepository(
 
     fun refreshModels() {
         if (_uiState.value.isDemoMode) return
+        runCatching { credentialStore.loadCloudAccount() }.onSuccess(::refreshOpenRouterFreeModels)
         val creds = credentialStore.loadCredentials() ?: return
         scope.launch {
             runCatching { api.listModels(creds) }
                 .onSuccess { freshModels ->
                     if (credentialStore.loadCredentials() != creds) return@onSuccess
                     if (freshModels.isNotEmpty()) {
-                        _uiState.update { it.copy(models = freshModels) }
+                        // The phone's own models stay listed beside the computer's.
+                        _uiState.update {
+                            it.copy(models = (freshModels + it.directModels).distinctBy(ModelOptionDto::value))
+                        }
                         val cached = loadActiveSnapshot()
                         if (cached != null) {
                             saveActiveSnapshot(cached.copy(models = freshModels))
@@ -3229,7 +3290,7 @@ class CompanionRepository(
                 val existingSummary = cloudConversations.find { it.id == conversationId }
                     ?: _uiState.value.conversations.find { it.id == conversationId }
                 val updatedSummary = (existingSummary ?: ConversationSummaryDto(id = conversationId, title = trimmed, updatedAt = nowIso))
-                    .copy(title = trimmed, updatedAt = nowIso)
+                    .let { it.copy(title = trimmed, updatedAt = nowIso, projectId = cloudProjectIdOf(it.projectId)) }
                 cloudConversations = listOf(updatedSummary) + cloudConversations.filterNot { it.id == conversationId }
                 val showCloud = acct.hasAnyDirectAi() || acct.syncEnabled
                 val merged = mergeVisibleConversations(computerConversations, cloudConversations, showCloud)
@@ -3324,7 +3385,7 @@ class CompanionRepository(
                 }
                 _uiState.update { state ->
                     state.copy(
-                        conversations = cloudConversations,
+                        conversations = mergeVisibleConversations(emptyList(), cloudConversations, showCloud = true),
                         statusMessage = when {
                             archived -> if (idSet.size == 1) "Chat archived." else "Archived ${idSet.size} chats."
                             else -> if (idSet.size == 1) "Chat restored." else "Restored ${idSet.size} chats."
@@ -3450,7 +3511,7 @@ class CompanionRepository(
                 _uiState.update { state ->
                     val clearedActive = state.activeConversationId in idSet
                     state.copy(
-                        conversations = cloudConversations,
+                        conversations = mergeVisibleConversations(emptyList(), cloudConversations, showCloud = true),
                         pendingExternalToolApprovals = state.pendingExternalToolApprovals.filterNot { it.conversationId in idSet },
                         pendingMemorySuggestions = updatedAcct.personalMemories.filter { it.isPendingConfirmation },
                         activeConversationId = if (clearedActive) null else state.activeConversationId,
@@ -3779,7 +3840,7 @@ class CompanionRepository(
                 val existingSummary = cloudConversations.find { it.id == conversationId }
                     ?: _uiState.value.conversations.find { it.id == conversationId }
                 val updatedSummary = (existingSummary ?: ConversationSummaryDto(id = conversationId, title = "Synced chat", updatedAt = nowIso))
-                    .copy(pinned = pinned, updatedAt = nowIso)
+                    .let { it.copy(pinned = pinned, updatedAt = nowIso, projectId = cloudProjectIdOf(it.projectId)) }
                 cloudConversations = listOf(updatedSummary) + cloudConversations.filterNot { it.id == conversationId }
                 val showCloud = acct.hasAnyDirectAi() || acct.syncEnabled
                 val merged = mergeVisibleConversations(computerConversations, cloudConversations, showCloud)
@@ -5018,6 +5079,7 @@ class CompanionRepository(
                         conversationIds = existing?.conversationIds.orEmpty(),
                         updatedAt = nowIso,
                         deleted = false,
+                        parentProjectId = existing?.parentProjectId,
                     )
                     val recordId = MobileCloudResearch.makeProjectRecordId(projectId)
                     val recKey = "project:$recordId"
@@ -5084,17 +5146,19 @@ class CompanionRepository(
                 val live = credentialStore.loadCloudAccount()
                 val existing = live.standaloneProjects.firstOrNull { it.projectId == targetId } ?: return@launch
                 val nowIso = Instant.now().toString()
-                val tombstone = existing.copy(
-                    instructions = "",
-                    conversationIds = emptyList(),
-                    updatedAt = nowIso,
-                    deleted = true,
-                )
-                val nextProjects = live.standaloneProjects.filterNot { it.projectId == targetId } + tombstone
+                // The list shows copies of one project as a single row, so they go together.
+                val copies = live.standaloneProjects.filter {
+                    it.projectId == targetId || (!it.deleted && shownProjectIdOf(it.projectId) == targetId)
+                }
+                val copyIds = copies.mapTo(mutableSetOf()) { it.projectId }
+                val tombstones = copies.map {
+                    it.copy(instructions = "", conversationIds = emptyList(), updatedAt = nowIso, deleted = true)
+                }
+                val nextProjects = live.standaloneProjects.filterNot { it.projectId in copyIds } + tombstones
                 var updated = live.copy(standaloneProjects = nextProjects)
                 val shouldFlush = updated.syncEnabled && !updated.recoveryKey.isNullOrBlank() && !updated.licenceToken.isNullOrBlank()
-                if (shouldFlush) {
-                    val recordId = MobileCloudResearch.makeProjectRecordId(targetId)
+                if (shouldFlush) for (tombstone in tombstones) {
+                    val recordId = MobileCloudResearch.makeProjectRecordId(tombstone.projectId)
                     val recKey = "project:$recordId"
                     val nextRev = (live.knownRecordRevisions[recKey] ?: 0) + 1
                     val payload = MobileCloudResearch.buildCanonicalProjectPayload(tombstone)
@@ -5109,9 +5173,9 @@ class CompanionRepository(
                     updated = enqueueVaultPendingRecordLocked(updated, rec)
                 }
                 credentialStore.saveCloudAccount(updated)
-                cloudProjects = cloudProjects.filterNot { it.id == targetId }
+                cloudProjects = cloudProjects.filterNot { it.id in copyIds }
                 cloudConversations = cloudConversations.map {
-                    if (it.projectId == targetId) it.copy(projectId = null) else it
+                    if (it.projectId in copyIds) it.copy(projectId = null) else it
                 }
                 persistCloudSnapshotLocked(cloudScopeIdFor(updated))
                 val showCloud = updated.hasAnyDirectAi() || updated.syncEnabled
@@ -5158,11 +5222,12 @@ class CompanionRepository(
                 var updated = live
                 val recordsToQueue = mutableListOf<SyncPlaintextRecordDto>()
                 var updatedConvDetail: ConversationDetailDto? = null
+                val cloudProjectId = cloudProjectIdOf(normalizedProjectId)
 
                 if (!conversationId.isNullOrBlank()) {
                     val nextStandalone = live.standaloneProjects.map { proj ->
                         val hasConv = conversationId in proj.conversationIds
-                        val shouldHave = !proj.deleted && proj.projectId == normalizedProjectId
+                        val shouldHave = !proj.deleted && proj.projectId == cloudProjectId
                         if (hasConv == shouldHave) {
                             proj
                         } else {
@@ -5189,10 +5254,10 @@ class CompanionRepository(
                     }
                     updated = updated.copy(standaloneProjects = nextStandalone)
                     cloudConversations = cloudConversations.map {
-                        if (it.id == conversationId) it.copy(projectId = normalizedProjectId, updatedAt = nowIso) else it
+                        if (it.id == conversationId) it.copy(projectId = cloudProjectId, updatedAt = nowIso) else it
                     }
                     cacheStore.loadConversationForComputer(cloudScope, conversationId)?.let { detail ->
-                        val nextDetail = detail.copy(projectId = normalizedProjectId, updatedAt = nowIso)
+                        val nextDetail = detail.copy(projectId = cloudProjectId, updatedAt = nowIso)
                         cacheStore.saveConversationForComputer(cloudScope, nextDetail)
                         updatedConvDetail = nextDetail
                     }
@@ -8116,6 +8181,43 @@ class CompanionRepository(
         }
     }
 
+    /**
+     * Keeps this phone in step with the owner's other devices for as long as it is
+     * on screen: once on opening, then whenever another device has sent something.
+     */
+    suspend fun keepInStep() {
+        var looks = 0
+        while (true) {
+            if (catchUpWithCloud(everything = looks % LOOKS_PER_FULL_SYNC == 0)) looks += 1
+            delay(LOOK_EVERY_MS)
+        }
+    }
+
+    /** False when it has to wait, so as not to change a chat being answered. */
+    internal suspend fun catchUpWithCloud(everything: Boolean): Boolean {
+        val state = _uiState.value
+        if (state.isDemoMode) return true
+        if (state.activeRunId != null || activeCloudSyncJob?.isActive == true) return false
+        val account = runCatching { credentialStore.loadCloudAccount() }.getOrNull() ?: return false
+        val key = account.recoveryKey
+        val token = account.licenceToken
+        if (!account.syncEnabled || key.isNullOrBlank() || token.isNullOrBlank()) return true
+        val due = everything || runCatching {
+            val keys = CloudSyncCrypto.deriveSyncKeys(key)
+            val unsent = account.pendingSyncByVault[keys.namespaceId].orEmpty()
+                .any {
+                    it.record.id !in account.googleWorkspaceIsolatedConversationIds &&
+                        (account.syncProviderKeys || it.record.kind != "provider_key_vault")
+                }
+            val deviceName = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim().ifBlank { "Android Phone" }
+            unsent || cloudSyncApi.hasNews(account.syncServiceUrl, token, deviceName, keys, account.syncCursor)
+        }.getOrElse { return false }
+        // A reply may have begun while the service was being asked.
+        if (due && _uiState.value.activeRunId != null) return false
+        if (due) syncCloudVaultNow(silent = true)
+        return true
+    }
+
     fun dismissComputerCloudBanner() {
         _uiState.update { it.copy(dismissedComputerCloudBannerKey = it.computerCloudBannerKey) }
     }
@@ -8127,6 +8229,7 @@ class CompanionRepository(
     private fun linkToComputerPlan() {
         val state = _uiState.value
         if (!state.computerPlanCoversPhone || !state.canLinkToComputerPlan) return
+        if (credentialStore.loadCloudAccount().staysOutOfComputerPlan) return
         if (!triedLinkingTo.add(state.computerCloudBannerKey)) return
         importCloudFromPairedComputer(automatic = true)
     }
@@ -8191,7 +8294,7 @@ class CompanionRepository(
                 }
                 val updated = synchronized(cloudStateLock) {
                     if (cloudAccountGeneration.get() != startedGen) return@launch
-                    var account = credentialStore.loadCloudAccount()
+                    var account = credentialStore.loadCloudAccount().copy(staysOutOfComputerPlan = false)
                     if (account.deviceId != initialDeviceId) return@launch
                     if (!handoff.billingUrl.isNullOrBlank()) {
                         account = account.copy(billingUrl = handoff.billingUrl)
@@ -8334,7 +8437,8 @@ class CompanionRepository(
             cloudProjects = emptyList()
             cloudConnectorsLoaded = false
             credentialStore.clearCloudAccount()
-            val freshAcct = credentialStore.loadCloudAccount()
+            val freshAcct = credentialStore.loadCloudAccount().copy(staysOutOfComputerPlan = true)
+            credentialStore.saveCloudAccount(freshAcct)
             val liveCreds = credentialStore.loadCredentials()
             // Rebuild computer-only baseline strictly from paired computer cache if paired.
             if (liveCreds != null && computerConversations.isEmpty()) {
@@ -8497,6 +8601,7 @@ class CompanionRepository(
         statusMessage: String? = null,
     ) {
         val creds = credentialStore.loadCredentials()
+        refreshOpenRouterFreeModels(account)
         val directModels = buildDirectModelsForAccount(account)
         val hasDirectAi = account.hasAnyDirectAi()
         _uiState.update { state ->
@@ -8946,8 +9051,7 @@ class CompanionRepository(
                     allowImageGeneration = allowImageGeneration,
                 )
 
-                val existingConvProjectId = stateSnapshot.projectIdForChat(convId)
-                    .takeUnless { it == "workspace_root" }
+                val existingConvProjectId = stateSnapshot.cloudProjectIdForChat(convId)
                 val assignedProject = account.standaloneProjects.firstOrNull { proj ->
                     !proj.deleted && (
                         (existingConvProjectId != null && proj.projectId == existingConvProjectId) ||
@@ -9656,6 +9760,18 @@ class CompanionRepository(
                                 activeConversationId = convId,
                                 cloudScopeId = startedCloudScopeId,
                             )
+                            // This chat now holds what those chats had read, so it is as careful as they were.
+                            val foundIn = credentialStore.loadCloudAccount().conversationSecurityStates
+                                .filterKeys { id -> hits.any { it.conversationId == id } }.values
+                            if (foundIn.any { it.hasPrivateConnectorData || it.hasUntrustedExternalContent }) {
+                                securityState = updateConversationSecurityState(convId) { cur ->
+                                    cur.copy(
+                                        hasUntrustedExternalContent = true,
+                                        hasPrivateConnectorData =
+                                            cur.hasPrivateConnectorData || foundIn.any { it.hasPrivateConnectorData },
+                                    )
+                                }
+                            }
                             toolSteps.add(
                                 ToolStepDto(
                                     id = "past_${round}_${toolSteps.size + 1}",
@@ -9882,7 +9998,7 @@ class CompanionRepository(
                                                 id = convId,
                                                 title = nextTitle,
                                                 updatedAt = waitIso,
-                                                projectId = startedFrom.projectIdForChat(convId).takeUnless { it == "workspace_root" },
+                                                projectId = startedFrom.cloudProjectIdForChat(convId),
                                                 messages = persistedWaitMessages,
                                             )
                                             val cloudSummary = waitingSummary(
@@ -9892,7 +10008,7 @@ class CompanionRepository(
                                                 nextTitle,
                                                 waitIso,
                                                 waitMsg.content,
-                                            )
+                                            ).let { it.copy(projectId = cloudProjectIdOf(it.projectId)) }
                                             cloudConversations = listOf(cloudSummary) + cloudConversations.filterNot { it.id == convId }
                                             cacheStore.saveConversationForComputer(startedCloudScopeId, detail)
                                             persistCloudSnapshotLocked(startedCloudScopeId)
@@ -10005,7 +10121,7 @@ class CompanionRepository(
                         id = convId,
                         title = nextTitle,
                         updatedAt = waitIso,
-                        projectId = startedFrom.projectIdForChat(convId).takeUnless { it == "workspace_root" },
+                        projectId = startedFrom.cloudProjectIdForChat(convId),
                         messages = persistedWaitMessages,
                     )
                     val cloudSummary = waitingSummary(
@@ -10015,7 +10131,7 @@ class CompanionRepository(
                         nextTitle,
                         waitIso,
                         waitMsg.content,
-                    )
+                    ).let { it.copy(projectId = cloudProjectIdOf(it.projectId)) }
                     cloudConversations = listOf(cloudSummary) + cloudConversations.filterNot { it.id == convId }
                     cacheStore.saveConversationForComputer(startedCloudScopeId, detail)
                     persistCloudSnapshotLocked(startedCloudScopeId)
@@ -10138,6 +10254,7 @@ class CompanionRepository(
         val preservedArchived = existingSummary?.archived == true
         val preservedProjectId = existingSummary?.projectId
             ?: startedFrom.projectIdForChat(convId).takeUnless { it == "workspace_root" }
+        val savedProjectId = cloudProjectIdOf(preservedProjectId)
         val persistedMessages = confirmedBaseMessages + userMsg + finalAssistantMsg
         _uiState.update { state ->
             val isViewing = state.activeConversationId == convId
@@ -10181,21 +10298,21 @@ class CompanionRepository(
             updatedAt = doneIso,
             pinned = preservedPinned,
             archived = preservedArchived,
-            projectId = preservedProjectId,
+            projectId = savedProjectId,
             messages = persistedMessages,
         )
         val latestAccount = synchronized(cloudStateLock) {
             if (!isStillCurrentAccountLocked()) return
             var live = credentialStore.loadCloudAccount()
-            if (preservedProjectId != null) {
-                val matchingProj = live.standaloneProjects.firstOrNull { !it.deleted && it.projectId == preservedProjectId }
+            if (savedProjectId != null) {
+                val matchingProj = live.standaloneProjects.firstOrNull { !it.deleted && it.projectId == savedProjectId }
                 if (matchingProj != null && convId !in matchingProj.conversationIds) {
                     val updatedProj = matchingProj.copy(
                         conversationIds = (matchingProj.conversationIds + convId).distinct(),
                         updatedAt = doneIso,
                     )
                     val nextStandalone = live.standaloneProjects.map {
-                        if (it.projectId == preservedProjectId) updatedProj else it
+                        if (it.projectId == savedProjectId) updatedProj else it
                     }
                     live = live.copy(standaloneProjects = nextStandalone)
                     if (live.syncEnabled && !live.recoveryKey.isNullOrBlank() && !live.licenceToken.isNullOrBlank()) {
@@ -10231,7 +10348,7 @@ class CompanionRepository(
                 updatedAt = doneIso,
                 pinned = preservedPinned,
                 archived = preservedArchived,
-                projectId = preservedProjectId,
+                projectId = savedProjectId,
                 preview = MobileCloudResearch.formatChatPreview(finalReply),
             )
             cloudConversations = listOf(cloudSummary) + cloudConversations.filterNot { it.id == convId }
@@ -10250,7 +10367,7 @@ class CompanionRepository(
             convId = convId,
             convTitle = nextTitle,
             createdAtIso = doneIso,
-            projectId = preservedProjectId,
+            projectId = savedProjectId,
             projectName = turnProjectName,
             providerId = providerId,
             modelId = modelId,
@@ -10746,9 +10863,14 @@ class CompanionRepository(
 
     private fun enqueueVaultPendingRecordLocked(
         account: CloudAccountVaultV1,
-        record: SyncPlaintextRecordDto,
+        edit: SyncPlaintextRecordDto,
     ): CloudAccountVaultV1 {
         val ns = vaultNamespaceIdFor(account.recoveryKey) ?: return account
+        val record = if (edit.kind == "memory" && edit.deleted == true) {
+            edit.copy(payload = MobileCloudResearch.removalPayload(edit.id, edit.payload, account.personalMemories))
+        } else {
+            edit
+        }
         val existingBucket = account.pendingSyncByVault[ns].orEmpty()
         val nextBucket = existingBucket.filterNot {
             it.originAccountId == account.deviceId && it.record.kind == record.kind && it.record.id == record.id
@@ -10876,7 +10998,9 @@ class CompanionRepository(
                 put("title", detail.title)
                 put("pinned", detail.pinned)
                 put("archived", detail.archived)
-                put("projectId", detail.projectId)
+                put("projectId", cloudProjectIdOf(detail.projectId))
+                // Moves made here count on the computers, because this phone keeps to theirs.
+                put("followsPlaces", true)
                 put("hasPrivateConnectorData", hasPrivateConnectorData)
                 put("hasUntrustedExternalContent", hasUntrustedExternalContent)
                 put(
@@ -11046,6 +11170,7 @@ class CompanionRepository(
                 val deletedConvIds = mutableSetOf<String>()
                 val pulledProjects = mutableListOf<ProjectSummaryDto>()
                 val archivedProjectIds = mutableSetOf<String>()
+                val renamedProjectIds = mutableMapOf<String, String>()
                 val personalMemoriesById = live.personalMemories.associateByTo(LinkedHashMap()) { it.id }
                 val standaloneProjectsById = live.standaloneProjects.associateByTo(LinkedHashMap()) { it.projectId }
                 val mergedSecurityStates = live.conversationSecurityStates.toMutableMap()
@@ -11125,6 +11250,12 @@ class CompanionRepository(
                             if (existingByIdOrSlot != null && existingByIdOrSlot.updatedAt > memUpdatedAt) {
                                 continue
                             }
+                            // A fact that took over this topic at the same moment is not the one being removed.
+                            if (isDeleted && existingByIdOrSlot != null && existingByIdOrSlot.isActive &&
+                                existingByIdOrSlot.id != rec.id && existingByIdOrSlot.updatedAt == memUpdatedAt
+                            ) {
+                                continue
+                            }
                             if (existingByIdOrSlot != null && existingByIdOrSlot.id != rec.id) {
                                 personalMemoriesById.remove(existingByIdOrSlot.id)
                             }
@@ -11150,13 +11281,14 @@ class CompanionRepository(
                                 }
                             } else if (slot.isNotBlank() && text.isNotBlank()) {
                                 val normalizedCat = MobileCloudResearch.normalizePersonalMemoryCategory(rawCat, slot)
-                                val entry = PersonalMemoryEntryV1(
+                                val entry = MobileCloudResearch.syncedMemoryEntry(
                                     id = rec.id,
                                     slot = slot,
                                     category = normalizedCat,
                                     text = text,
                                     updatedAt = memUpdatedAt,
-                                    deleted = false,
+                                    payload = rec.payload,
+                                    known = existingByIdOrSlot,
                                 )
                                 personalMemoriesById[rec.id] = entry
                                 pushedDigests[recKey] = CloudSyncCrypto.sha256Hex(
@@ -11184,18 +11316,38 @@ class CompanionRepository(
                                     it.record.kind == "project" &&
                                     (it.record.id == rec.id || it.record.id == canonicalRecordId)
                             }
+                            // Only a computer arranges projects, so its word on the place always stands.
+                            val stored = standaloneProjectsById[projectId]
+                            val parentProjectId = if (rec.payload.containsKey("parentProjectId")) {
+                                (rec.payload["parentProjectId"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                            } else {
+                                stored?.parentProjectId
+                            }
+                            val existingProj = stored?.copy(parentProjectId = parentProjectId)
+                            if (existingProj != null) standaloneProjectsById[projectId] = existingProj
                             if (hasPendingLocalWrite) continue
-                            val existingProj = standaloneProjectsById[projectId]
                             if (existingProj != null && existingProj.updatedAt > projUpdatedAt) {
                                 continue
                             }
+                            // A renamed project comes back under a new id and takes the place of the old one.
+                            val formerIds = (rec.payload["formerIds"] as? JsonArray).orEmpty()
+                                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                                .filter { it.isNotEmpty() && it != projectId }
+                            val formerConvIds = formerIds.flatMap { formerId ->
+                                renamedProjectIds[formerId] = projectId
+                                archivedProjectIds.add(formerId)
+                                standaloneProjectsById.remove(formerId)?.conversationIds.orEmpty()
+                            }
+                            // A computer does not list chats here. Each chat names its own project.
+                            val knownConvIds = if (rec.payload.containsKey("conversationIds")) convIds else existingProj?.conversationIds.orEmpty()
                             val entry = StandaloneProjectV1(
                                 projectId = projectId,
                                 name = name.ifBlank { existingProj?.name.orEmpty() },
                                 instructions = if (isDeleted) "" else instructions,
-                                conversationIds = if (isDeleted) emptyList() else convIds,
+                                conversationIds = if (isDeleted) emptyList() else (knownConvIds + formerConvIds).distinct(),
                                 updatedAt = projUpdatedAt,
                                 deleted = isDeleted,
+                                parentProjectId = parentProjectId,
                             )
                             val canonicalDigest = CloudSyncCrypto.sha256Hex(
                                 MobileCloudResearch.buildCanonicalProjectPayload(entry).toString(),
@@ -11218,6 +11370,7 @@ class CompanionRepository(
                                         description = entry.instructions.takeIf { it.isNotBlank() },
                                         updatedAt = entry.updatedAt,
                                         conversationCount = entry.conversationIds.size,
+                                        parentProjectId = entry.parentProjectId,
                                     ),
                                 )
                             }
@@ -11341,7 +11494,9 @@ class CompanionRepository(
                     if (!mem.isSyncAllowed) continue
                     if (mem.sourceConversationId != null && mem.sourceConversationId in live.googleWorkspaceIsolatedConversationIds) continue
                     val recKey = "memory:${mem.id}"
-                    val payload = MobileCloudResearch.buildCanonicalMemoryPayload(mem)
+                    val payload = MobileCloudResearch.buildCanonicalMemoryPayload(mem).let {
+                        if (mem.deleted) MobileCloudResearch.removalPayload(mem.id, it, personalMemoriesById.values) else it
+                    }
                     val digest = CloudSyncCrypto.sha256Hex(payload.toString())
                     if (pushedDigests[recKey] != digest) {
                         val nextRev = (revisions[recKey] ?: 0) + 1
@@ -11466,7 +11621,9 @@ class CompanionRepository(
                         preview = MobileCloudResearch.formatChatPreview(detail.messages.lastOrNull()?.content.orEmpty()),
                     )
                 }
-                cloudConversations = cloudById.values.sortedByDescending { it.updatedAt }
+                cloudConversations = cloudById.values
+                    .map { chat -> renamedProjectIds[chat.projectId]?.let { chat.copy(projectId = it) } ?: chat }
+                    .sortedByDescending { it.updatedAt }
                 val cloudProjById = cloudProjects
                     .filterNot { it.id in archivedProjectIds }
                     .associateByTo(LinkedHashMap()) { it.id }
@@ -11518,6 +11675,7 @@ class CompanionRepository(
                     state.copy(
                         conversations = visibleConvs,
                         projects = visibleProjs,
+                        activeProjectId = shownProjectIdOf(renamedProjectIds[state.activeProjectId] ?: state.activeProjectId),
                         cloudSyncBusy = if (toPush.isEmpty() && activeCloudSyncToken == syncToken) false else state.cloudSyncBusy,
                     )
                 }

@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.teyrin.companion.data.PendingAttachment
+import com.teyrin.companion.ui.theme.LocalTeyrinColors
 
 /**
  * One pill: options, text, voice, then send or stop. While Teyrin is working the owner can still
@@ -92,7 +94,8 @@ internal fun ConversationComposer(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(30.dp))
-                .background(scheme.surface),
+                .background(scheme.surface)
+                .border(1.dp, LocalTeyrinColors.current.border, RoundedCornerShape(30.dp)),
         ) {
             if (attachingCount > 0 || pendingAttachments.isNotEmpty()) {
                 Row(

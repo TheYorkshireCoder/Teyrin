@@ -482,6 +482,37 @@ test("Mac and phone keep one copy of a fact, and replaced facts leave the phone"
   });
 });
 
+test("a passing plan ends on the same day here as on the phone", async () => {
+  await withHarness(async (h) => {
+    const day = (days: number) =>
+      new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+    let minutes = 0;
+    const send = (extra: object, text = "You are staying in Kendal.") =>
+      h.runtime.applyCompanionSyncMemories([
+        {
+          category: "fact" as const,
+          recordId: "mem_trip",
+          scope: "user_private" as const,
+          text,
+          updatedAt: new Date(Date.now() + ++minutes * 60_000).toISOString(),
+          ...extra,
+        },
+      ]);
+    const end = () =>
+      h.runtime
+        .exportCompanionSyncMemories()
+        .items.find((entry) => entry.recordId === "mem_trip")?.expiresAt;
+    await send({ expiresAt: day(5) });
+    assert.equal(end(), `${day(5)}T23:59:59.000Z`);
+    await send({ expiresAt: day(9) });
+    assert.equal(end(), `${day(9)}T23:59:59.000Z`);
+    await send({});
+    assert.equal(end(), `${day(9)}T23:59:59.000Z`);
+    await send({}, "You live in Kendal.");
+    assert.equal(end(), undefined);
+  });
+});
+
 test("restarting the phone link does not repeat memory notices", async () => {
   await withHarness(async (h) => {
     let heard = 0;
@@ -496,5 +527,33 @@ test("restarting the phone link does not repeat memory notices", async () => {
     await h.settle();
     assert.equal(heard, 1);
     assert.equal(h.notices.length, 1);
+  });
+});
+
+test("something still to do that was said in chat turns up in the briefing", async () => {
+  await withHarness(async (h) => {
+    h.extract = () =>
+      ops(
+        add("Ring the book printer by 9 January 2199", {
+          category: "open_item",
+        }),
+        add("Lives in Leeds"),
+      );
+    await h.say("I need to ring the book printer by 9 January 2199");
+    await h.settle();
+    const briefing = await h.runtime.persistentAgents.chiefOfStaffReview();
+    assert.equal(briefing.headline, "1 thing on your list.");
+    assert.deepEqual(
+      briefing.sections?.flatMap((section) => section.items),
+      ["Ring the book printer by 9 January 2199"],
+    );
+    const id = h.runtime
+      .getMemoryState()
+      .items.find((item) => item.category === "open_item")!.id;
+    h.runtime.forget(id);
+    assert.equal(
+      (await h.runtime.persistentAgents.chiefOfStaffReview()).headline,
+      "Ready when you are.",
+    );
   });
 });

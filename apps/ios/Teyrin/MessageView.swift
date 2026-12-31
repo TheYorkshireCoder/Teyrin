@@ -9,7 +9,6 @@ struct MessageView: View {
     let canRegenerateAssistant: Bool
     let open: (ArtifactRef) -> Void
     let openDocument: (DetectedArtifact) -> Void
-    let openGeneratedImage: (GeneratedImageAttachment, URL) -> Void
     let editUser: (() -> Void)?
     let regenerateAssistant: (() -> Void)?
     let report: () -> Void
@@ -23,7 +22,6 @@ struct MessageView: View {
         canRegenerateAssistant: Bool = false,
         open: @escaping (ArtifactRef) -> Void,
         openDocument: @escaping (DetectedArtifact) -> Void = { _ in },
-        openGeneratedImage: @escaping (GeneratedImageAttachment, URL) -> Void = { _, _ in },
         editUser: (() -> Void)? = nil,
         regenerateAssistant: (() -> Void)? = nil,
         report: @escaping () -> Void
@@ -34,7 +32,6 @@ struct MessageView: View {
         self.canRegenerateAssistant = canRegenerateAssistant
         self.open = open
         self.openDocument = openDocument
-        self.openGeneratedImage = openGeneratedImage
         self.editUser = editUser
         self.regenerateAssistant = regenerateAssistant
         self.report = report
@@ -75,13 +72,9 @@ struct MessageView: View {
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 if !steps.isEmpty { ActivityView(steps: steps) }
-                if !message.generatedImages.isEmpty {
-                    GeneratedImagesStrip(images: message.generatedImages) { attachment, url in
-                        openGeneratedImage(attachment, url)
-                    }
-                }
+                ForEach(message.generatedImages) { MadePictureView(picture: $0) }
                 if !message.content.isEmpty {
-                    MarkdownView(text: message.content, citations: message.citations)
+                    FlowingAnswer(text: message.richContent ?? message.content, citations: message.citations, isLive: isLive)
                 }
                 if !isLive, let detected = ArtifactDetector.detect(messageId: message.id, content: message.content) {
                     Button {
@@ -105,7 +98,15 @@ struct MessageView: View {
                         showSourcesSheet = true
                     }
                 }
-                if !isLive, (!message.content.isEmpty || !message.generatedImages.isEmpty) { footer }
+                if !isLive, message.outcome != nil {
+                    if let note = message.earlyEndNote { Text(note).font(.subheadline).foregroundStyle(Color.muted) }
+                    if store.canTryAgain(message) {
+                        Button("Try again") { Task { await store.tryAgain(message) } }.buttonStyle(QuietButton())
+                    }
+                } else if !isLive, (!message.content.isEmpty || !message.generatedImages.isEmpty) {
+                    if !message.memoriesUsed.isEmpty { MemoriesUsedView(memories: message.memoriesUsed) }
+                    footer
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .sheet(isPresented: $showSourcesSheet) {
@@ -170,6 +171,46 @@ struct MessageView: View {
     }
 }
 
+/// The saved facts an answer had to hand. Each opens to the fact and where it came from.
+private struct MemoriesUsedView: View {
+    let memories: [MemoryUsed]
+    @State private var openId: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            FlowLayout(spacing: 6, lineSpacing: 6) {
+                ForEach(memories) { memory in
+                    let isOpen = openId == memory.id
+                    Button { withAnimation(.snappy) { openId = isOpen ? nil : memory.id } } label: {
+                        HStack(spacing: 4) {
+                            Text("Used: \(memory.label)").lineLimit(1)
+                            Image(systemName: "chevron.down").imageScale(.small)
+                                .rotationEffect(.degrees(isOpen ? 180 : 0)).accessibilityHidden(true)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(Color.muted)
+                        .padding(.horizontal, 11)
+                        .frame(minHeight: 32)
+                        .overlay { Capsule().strokeBorder(Color.line) }
+                        .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(isOpen ? "Open" : "Closed")
+                }
+            }
+            if let memory = memories.first(where: { $0.id == openId }) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(memory.text).font(.footnote)
+                    if let source = memory.source { Text(source).font(.caption).foregroundStyle(Color.muted) }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.sunken, in: .rect(cornerRadius: 12))
+            }
+        }
+    }
+}
+
 /// One line saying what was done, opening to every step.
 private struct ActivityView: View {
     @State private var isOpen = false
@@ -210,44 +251,42 @@ private struct ActivityView: View {
     }
 }
 
-private struct GeneratedImagesStrip: View {
+/// A picture made in this chat, or where to find it when another device made it.
+private struct MadePictureView: View {
     @Environment(AppStore.self) private var store
-    let images: [GeneratedImageAttachment]
-    let onTap: (GeneratedImageAttachment, URL) -> Void
+    let picture: GeneratedImageAttachment
+    @State private var isOpen = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(images) { item in
-                if let url = store.generatedImageURL(for: item),
-                   let uiImage = UIImage(contentsOfFile: url.path)
-                {
-                    Button {
-                        onTap(item, url)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Image(uiImage: uiImage)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: 360, maxHeight: 360)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .strokeBorder(Color.line)
-                                }
-                            HStack(spacing: 6) {
-                                Image(systemName: "sparkles")
-                                    .font(.caption2)
-                                Text("\(item.model) · Tap to preview, save or share")
-                                    .font(.caption)
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(Color.muted)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Generated image: \(item.prompt)")
+        if let url = store.generatedImageURL(for: picture), let image = UIImage(contentsOfFile: url.path) {
+            Button { isOpen = true } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .frame(maxWidth: 360, maxHeight: 360)
+                        .clipShape(.rect(cornerRadius: 16))
+                        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.line) }
+                    Label("Tap to preview, save or share", systemImage: "sparkles")
+                        .font(.caption).foregroundStyle(Color.muted)
                 }
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Generated image: \(picture.prompt)")
+            .fullScreenCover(isPresented: $isOpen) { GeneratedImageLightboxSheet(attachment: picture, fileURL: url) }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Image(systemName: "photo").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("This picture is on the device that made it").font(.subheadline.weight(.medium))
+                    if !picture.prompt.isEmpty {
+                        Text(picture.prompt).font(.footnote).foregroundStyle(Color.muted).lineLimit(3)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.surface, in: .rect(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.line) }
+            .accessibilityElement(children: .combine)
         }
     }
 }
@@ -370,6 +409,8 @@ private struct SourcesSheetView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color.sidebar)
             .navigationTitle(citations.count == 1 ? "1 source" : "\(citations.count) sources")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -458,13 +499,57 @@ private struct InlineCitedText: View {
     }
 }
 
+/// An answer that flows in at a steady pace while it is written, however unevenly it arrives.
+private struct FlowingAnswer: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let text: String
+    let citations: [Citation]
+    let isLive: Bool
+    @State private var pace = Pace()
+
+    @Observable @MainActor final class Pace {
+        var shown: Int?
+        @ObservationIgnored var text = ""
+    }
+
+    private var isFlowing: Bool { isLive && !reduceMotion }
+
+    var body: some View {
+        MarkdownView(
+            text: isFlowing ? SmoothText.start(of: text, pace.shown ?? text.utf8.count) : text, citations: citations, isLive: isLive
+        )
+        .onChange(of: text, initial: true) { old, new in
+            // An answer begun again starts from its first word.
+            if !new.hasPrefix(old) { pace.shown = 0 }
+            pace.text = new
+        }
+        .task(id: isFlowing) {
+            guard isFlowing else { return }
+            // What was already here when the chat was opened is not played back.
+            var shown = pace.shown ?? pace.text.utf8.count
+            var last = ContinuousClock.now
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(33))
+                let now = ContinuousClock.now, passed = Double((now - last).components.attoseconds) / 1e18
+                last = now
+                if let restarted = pace.shown, restarted < shown { shown = restarted }
+                shown = SmoothText.next(after: shown, of: pace.text, seconds: passed)
+                if pace.shown != shown { pace.shown = shown }
+            }
+        }
+    }
+}
+
 struct MarkdownView: View {
     let text: String
     let citations: [Citation]
+    /// Still being written, so a card may only be half here.
+    let isLive: Bool
 
-    init(text: String, citations: [Citation] = []) {
+    init(text: String, citations: [Citation] = [], isLive: Bool = false) {
         self.text = text
         self.citations = citations
+        self.isLive = isLive
     }
 
     var body: some View {
@@ -500,21 +585,41 @@ struct MarkdownView: View {
             case "teyrin-weather":
                 if let weather = WeatherCardData.parse(code) {
                     WeatherForecastCardView(card: weather)
-                } else {
+                } else if isLive {
                     RichCardLoadingView(label: "Loading weather forecast…")
                 }
             case "teyrin-gallery":
                 if let gallery = GalleryCardData.parse(code) {
                     ImageGalleryCardView(card: gallery)
-                } else {
+                } else if isLive {
                     RichCardLoadingView(label: "Loading photos…")
                 }
             case "teyrin-bars":
                 if let bars = BarsCardData.parse(code) {
                     BarsComparisonCardView(card: bars)
-                } else {
+                } else if isLive {
                     RichCardLoadingView(label: "Loading comparison…")
                 }
+            case "teyrin-chart":
+                if let chart = ChartCardData.parse(code) {
+                    AnswerChartView(card: chart)
+                } else if isLive {
+                    RichCardLoadingView(label: "Drawing chart…")
+                }
+            case "teyrin-cards":
+                if let cards = ProductCardsData.parse(code) {
+                    ProductCardsView(card: cards)
+                } else if isLive {
+                    RichCardLoadingView(label: "Setting out the picks…")
+                }
+            case "teyrin-map":
+                if let places = PlacesCardData.parse(code) {
+                    PlacesCardView(card: places)
+                } else if isLive {
+                    RichCardLoadingView(label: "Finding the places…")
+                }
+            case GeneratedImageAttachment.noteKind:
+                if let picture = GeneratedImageAttachment(note: code) { MadePictureView(picture: picture) }
             default:
                 CodeView(language: language, code: code)
             }
@@ -658,6 +763,7 @@ private struct RichCardLoadingView: View {
 
 private struct WeatherForecastCardView: View {
     let card: WeatherCardData
+    @Environment(AppStore.self) private var store
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -671,14 +777,14 @@ private struct WeatherForecastCardView: View {
                     Image(systemName: symbol(card.headerIcon))
                         .font(.title2)
                         .foregroundStyle(Color.accentColor)
-                    Text(card.tempRangeC).font(.title3.bold())
+                    Text(store.region.temperatures(card.tempRangeC)).font(.title3.bold())
                 }
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.summary).font(.subheadline).foregroundStyle(Color.muted)
                 if let wind = card.windSummary {
-                    Text(wind).font(.footnote).foregroundStyle(Color.muted)
+                    Text(store.region.wind(wind)).font(.footnote).foregroundStyle(Color.muted)
                 }
             }
 
@@ -693,8 +799,9 @@ private struct WeatherForecastCardView: View {
                                 .foregroundStyle(Color.muted)
                             Image(systemName: symbol(WeatherCardData.normalizedIcon(slot.icon, rainPct: slot.rainPct)))
                                 .font(.body)
+                                .frame(height: 22)
                                 .foregroundStyle(Color.accentColor)
-                            Text("\(slot.tempC)°")
+                            Text(store.region.temperature(slot.tempC))
                                 .font(.subheadline.weight(.semibold))
                             Text("\(slot.rainPct)% rain")
                                 .font(.caption2)

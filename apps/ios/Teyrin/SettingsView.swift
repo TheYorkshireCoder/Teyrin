@@ -13,8 +13,6 @@ struct SettingsView: View {
     @State private var isConfirmingDeleteCloudData = false
     @State private var showPlanCodePrompt = false
     @State private var planCode = ""
-    @State private var showRecoveryPrompt = false
-    @State private var recoveryKey = ""
     @State private var showApiKeySheet = false
     @State private var selectedKeyProvider = "openai"
     @State private var apiKeyInput = ""
@@ -34,8 +32,8 @@ struct SettingsView: View {
                 }
                 if store.phase != .demo {
                     Section("Cloud Chat, Sync & AI Keys") {
-                        if store.phase == .paired && store.connection == .connected {
-                            Button("Import plan & Cloud Sync from computer") {
+                        if store.canLinkToComputerPlan && store.connection == .connected {
+                            Button("Turn on the plan from \(store.hostName)") {
                                 Task { await store.importCloudFromPairedComputer() }
                             }
                             .disabled(store.cloudSyncBusy)
@@ -59,11 +57,11 @@ struct SettingsView: View {
                             }
                             .padding(.vertical, 4)
                         }
-                        Button("Enter desktop activation code") {
+                        Button("Use a code from another device") {
                             showPlanCodePrompt = true
                         }
                         if store.cloudPlanName != nil {
-                            Button("Add a computer (Get activation code)") {
+                            Button("Add a computer") {
                                 Task { await store.issueDesktopActivationCode() }
                             }
                             .disabled(store.cloudSyncBusy)
@@ -114,30 +112,31 @@ struct SettingsView: View {
                             .disabled(store.cloudSyncBusy)
                         }
                         if store.cloudSyncEnabled {
-                            Button(store.cloudSyncBusy ? "Syncing…" : "Sync Cloud Vault now") {
+                            Button(store.cloudSyncBusy ? "Syncing…" : "Sync now") {
                                 Task { await store.syncCloudVaultNow(silent: false) }
                             }
                             .disabled(store.cloudSyncBusy)
-                            Toggle("Sync AI model API keys (optional)", isOn: Binding(
+                            Toggle("Sync AI model keys", isOn: Binding(
                                 get: { store.cloudSyncProviderKeys },
                                 set: { next in
                                     if next { isConfirmingKeySync = true }
                                     else { Task { await store.setCloudSyncProviderKeys(false) } }
                                 }
                             ))
-                        } else {
-                            Button("Connect Cloud Sync vault") { showRecoveryPrompt = true }
+                        }
+                        if store.hasConfiguredRecoveryKey {
+                            Button("Show recovery key") { store.showRecoveryKey() }
                         }
                         Button("Manage own AI model API keys (\(store.configuredDirectProviders.count))") {
                             showApiKeySheet = true
                         }
-                        Button("Cloud Connectors (Opt-In · \(store.cloudConnectors.count))") {
+                        Button("Connections") {
                             showCloudConnectorsSheet = true
                         }
                         Button(
-                            store.pendingMemorySuggestions.isEmpty
+                            store.memoryQuestions.isEmpty
                                 ? "Personal memories (\(store.personalMemories.count))"
-                                : "Personal memories (\(store.personalMemories.count) · \(store.pendingMemorySuggestions.count) suggested)"
+                                : "Personal memories (\(store.personalMemories.count) · \(store.memoryQuestions.count) to check)"
                         ) {
                             showPersonalMemoriesSheet = true
                         }
@@ -249,6 +248,12 @@ struct SettingsView: View {
                             }
                         }
                     }
+                }
+                Section("Region and units") {
+                    regionPicker("Units", RegionChoices.unitChoices, \.units)
+                    regionPicker("Region", RegionChoices.countryChoices, \.country)
+                    regionPicker("Currency", RegionChoices.currencyChoices, \.currency)
+                    regionPicker("Dates", RegionChoices.dateChoices, \.dates)
                 }
                 Section {
                     Toggle(isOn: Binding(get: { store.asksForFace }, set: setAsksForFace)) {
@@ -365,52 +370,25 @@ struct SettingsView: View {
                 } footer: { Text("Teyrin \(AppInfo.version)") }
             }
             .scrollContentBackground(.hidden)
-            .background(Color.canvas)
+            .background(Color.sidebar)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .alert("Activate Teyrin plan", isPresented: $showPlanCodePrompt) {
-                TextField("Activation code", text: $planCode)
+            .alert("Use a code from another device", isPresented: $showPlanCodePrompt) {
+                TextField("Paste the code", text: $planCode)
                 Button("Cancel", role: .cancel) {}
-                Button("Activate") {
+                Button("Turn on") {
                     let clean = planCode
                     planCode = ""
                     Task { await store.activateCloudPlan(clean) }
                 }
             } message: {
-                Text("Enter a one-time activation code from Teyrin Desktop (Settings → Plans & Usage → Add device).")
-            }
-            .alert("Connect Cloud Sync vault", isPresented: $showRecoveryPrompt) {
-                TextField("TEYRIN-SYNC-...", text: $recoveryKey)
-                Button("Cancel", role: .cancel) {}
-                Button("Connect") {
-                    let clean = recoveryKey
-                    recoveryKey = ""
-                    Task { await store.connectCloudSyncVault(clean) }
-                }
-            } message: {
-                Text("Enter your Sync Recovery Key to decrypt and sync chats and projects directly on this iPhone.")
+                Text("In Teyrin on your computer, open Settings, then Plans & Usage, and copy the code for another device. It turns this on: \(planCovers) You can turn any of it off in Settings.")
             }
             .confirmationDialog("Sync AI model API keys?", isPresented: $isConfirmingKeySync, titleVisibility: .visible) {
                 Button("Turn on key sync") { Task { await store.setCloudSyncProviderKeys(true) } }
             } message: {
                 Text("Approved AI model keys are encrypted on-device with a separate key derived from your Sync Recovery Key and stored in iOS Keychain. Teyrin servers never see your keys and backups never include them. If you lose a device, revoke it and rotate synced keys at your provider.")
-            }
-            .alert(
-                "Import AI model API keys?",
-                isPresented: Binding(
-                    get: { store.pendingKeySyncConsentFromImport },
-                    set: { if !$0 { Task { await store.resolveImportedKeySyncConsent(accept: false) } } }
-                )
-            ) {
-                Button("Import model keys") {
-                    Task { await store.resolveImportedKeySyncConsent(accept: true) }
-                }
-                Button("Keep chats only", role: .cancel) {
-                    Task { await store.resolveImportedKeySyncConsent(accept: false) }
-                }
-            } message: {
-                Text("Your chats and projects are synced on this iPhone. Your computer also has Encrypted API Key Sync turned on. Do you want to import your synced model API keys into iOS Keychain too, or keep chats only?")
             }
             .sheet(isPresented: $showStorePlansSheet) {
                 SubscriptionSheetView()
@@ -439,7 +417,7 @@ struct SettingsView: View {
                 }
                 Button("Done", role: .cancel) { store.dismissIssuedActivationCode() }
             } message: {
-                Text("Open Teyrin Desktop → Settings → Plans & Usage → Enter activation code:\n\n\(store.issuedDesktopActivationCode ?? "")\n\nSingle-use code valid for 24 hours.")
+                Text("Copy this code. In Teyrin on your computer, open Settings, then Plans & Usage, and paste it there.\n\n\(store.issuedDesktopActivationCode ?? "")\n\nIt brings your plan and your chats, so only use it on a computer that is yours. The plan part works once, for 24 hours.")
             }
             .alert(
                 "Transfer subscription to another phone",
@@ -459,21 +437,21 @@ struct SettingsView: View {
                 Text("On your other phone, open Teyrin Plans → enter this one-time transfer code and tap Restore purchases:\n\n\(store.issuedStoreTransferCode ?? "")\n\nSingle-use code valid for 10 minutes.")
             }
             .alert(
-                "Save your Sync Recovery Key",
+                "Your recovery key",
                 isPresented: Binding(
-                    get: { store.generatedRecoveryKeyToBackup != nil },
-                    set: { if !$0 { store.dismissGeneratedRecoveryKey() } }
+                    get: { store.shownRecoveryKey != nil },
+                    set: { if !$0 { store.hideRecoveryKey() } }
                 )
             ) {
-                if let key = store.generatedRecoveryKeyToBackup {
-                    Button("Copy & saved") {
+                if let key = store.shownRecoveryKey {
+                    Button("Copy key") {
                         UIPasteboard.general.string = key
-                        store.dismissGeneratedRecoveryKey()
+                        store.hideRecoveryKey()
                     }
                 }
-                Button("Later", role: .cancel) { store.dismissGeneratedRecoveryKey() }
+                Button("Done", role: .cancel) { store.hideRecoveryKey() }
             } message: {
-                Text("Save this recovery key in a password manager and enter it on your computer to sync chats end-to-end encrypted:\n\n\(store.generatedRecoveryKeyToBackup ?? "")")
+                Text("You only need this if you lose every device you use Teyrin on. Keep it in a password manager. Nobody at Teyrin has a copy, so it can't be replaced.\n\n\(store.shownRecoveryKey ?? "")")
             }
             .sheet(isPresented: $showApiKeySheet) {
                 NavigationStack {
@@ -507,6 +485,8 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    .scrollContentBackground(.hidden)
+                    .background(Color.sidebar)
                     .navigationTitle("AI model API keys")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showApiKeySheet = false } } }
@@ -604,6 +584,20 @@ struct SettingsView: View {
         store.phase == .demo ? true : await Owner.isHere(reason: reason)
     }
 
+    private func regionPicker(
+        _ title: String, _ choices: [(String, String)], _ choice: WritableKeyPath<RegionChoices, String>
+    ) -> some View {
+        let current = store.region[keyPath: choice]
+        // A computer may offer countries this list does not.
+        let known = choices.contains { $0.0 == current } ? choices : choices + [(current, current)]
+        return Picker(title, selection: Binding(
+            get: { store.region[keyPath: choice] },
+            set: { next in store.setRegion { $0[keyPath: choice] = next } }
+        )) {
+            ForEach(known, id: \.0) { Text($0.1).tag($0.0) }
+        }
+    }
+
     private func setAsksForFace(_ on: Bool) {
         // Turning the check off needs the check.
         if on { store.asksForFace = true } else {
@@ -623,7 +617,15 @@ private struct PersonalMemoriesView: View {
     @State private var newText = ""
     @State private var newCategory = "profile"
 
+    private func details(of memory: PersonalMemoryRecord) -> String {
+        [
+            memory.category.capitalized, memory.projectName, memory.sourceConversationTitle.map { "From “\($0)”" },
+            memory.expiresAt.map { "Until \($0.prefix(10))" },
+        ].compactMap(\.self).joined(separator: " · ")
+    }
+
     var body: some View {
+        @Bindable var store = store
         NavigationStack {
             List {
                 Section {
@@ -632,28 +634,31 @@ private struct PersonalMemoriesView: View {
                         .foregroundStyle(Color.muted)
                 }
 
-                if !store.pendingMemorySuggestions.isEmpty {
-                    Section("Suggested memories (awaiting confirmation)") {
-                        ForEach(store.pendingMemorySuggestions) { suggestion in
+                Section {
+                    Toggle("Remember by itself", isOn: $store.remembersByItself)
+                } footer: {
+                    Text(store.remembersByItself
+                        ? "Saves everyday facts from your own messages, with Undo. Asks first about health, money, beliefs and other sensitive details. Never saves passwords, bank or ID numbers."
+                        : "Off. Teyrin only remembers what you add here or ask it to remember.")
+                }
+
+                if !store.memoryQuestions.isEmpty {
+                    Section("Remember this?") {
+                        ForEach(store.memoryQuestions) { question in
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(suggestion.text)
+                                Text(question.text)
                                     .font(.subheadline)
                                     .foregroundStyle(Color.ink)
-                                Text("\(suggestion.category.capitalized) · \(suggestion.slot)")
-                                    .font(.caption2)
+                                Text(question.reason)
+                                    .font(.caption)
                                     .foregroundStyle(Color.muted)
                                 HStack(spacing: 10) {
-                                    Button("Dismiss", role: .destructive) {
-                                        store.dismissPendingMemorySuggestion(id: suggestion.id)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .font(.caption.weight(.semibold))
-                                    Button("Save") {
-                                        Task { _ = await store.confirmPendingMemorySuggestion(id: suggestion.id) }
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .font(.caption.weight(.semibold))
+                                    Button("No") { Task { await store.answerMemoryQuestion(question.id, remember: false) } }
+                                        .buttonStyle(.bordered)
+                                    Button("Remember") { Task { await store.answerMemoryQuestion(question.id, remember: true) } }
+                                        .buttonStyle(.borderedProminent)
                                 }
+                                .font(.caption.weight(.semibold))
                             }
                             .padding(.vertical, 4)
                         }
@@ -666,7 +671,7 @@ private struct PersonalMemoriesView: View {
                             Text(cat.capitalized).tag(cat)
                         }
                     }
-                    TextField("e.g. Lives near Consett; has a dog called Mylo", text: $newText, axis: .vertical)
+                    TextField("e.g. I live near York and have a dog called Max", text: $newText, axis: .vertical)
                         .lineLimit(1...4)
                     Button("Save memory") {
                         let textToSave = newText
@@ -689,7 +694,7 @@ private struct PersonalMemoriesView: View {
                                 Text(mem.text)
                                     .font(.subheadline)
                                     .foregroundStyle(Color.ink)
-                                Text("\(mem.category.capitalized) · \(mem.slot)")
+                                Text(details(of: mem))
                                     .font(.caption2)
                                     .foregroundStyle(Color.muted)
                             }
@@ -703,6 +708,8 @@ private struct PersonalMemoriesView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.sidebar)
             .navigationTitle("Personal memories")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

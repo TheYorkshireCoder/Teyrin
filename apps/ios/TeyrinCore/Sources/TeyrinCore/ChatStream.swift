@@ -12,9 +12,14 @@ enum ChatStream {
         let index = messages.lastIndex { ids.contains($0.id) }
         var message = index.map { messages[$0] } ?? ChatMessage(id: ids[0], role: "assistant", content: "")
         switch type {
-        case "chat.delta": message.content += event["content"]?.string ?? ""
+        case "chat.delta":
+            let delta = event["content"]?.string ?? ""
+            message.content += delta
+            message.richContent? += delta
         case "chat.thinking_delta": message.thinking = (message.thinking ?? "") + (event["content"]?.string ?? "")
-        case "chat.response_reset": message.content = ""
+        case "chat.response_reset":
+            message.content = ""
+            message.richContent = nil
         case "chat.tool_progress": applyStep(event["toolProgress"], to: &message)
         case "chat.citation":
             let citation = event["citation"]?["citation"]

@@ -1304,3 +1304,81 @@ test("Wave 7 D1SyncStorageV1 auto-migrates sync_vault_members on legacy SQLite d
     db.close();
   }
 });
+
+test("a quick look says whether there is news, writes nothing for a known device, and still turns away a removed one", async () => {
+  for (const mode of ["in-memory", "sqlite-d1"] as const) {
+    const sqlite = mode === "sqlite-d1" ? createSqliteD1Adapter() : undefined;
+    try {
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      let nowMs = Date.parse("2026-12-31T10:00:00.000Z");
+      const storage = sqlite
+        ? new D1SyncStorageV1(sqlite.d1)
+        : new InMemorySyncStorageV1();
+      const handler = createSyncHandler({
+        licencePublicKey: publicKey,
+        now: () => nowMs,
+        storage,
+      });
+      const keys = deriveSyncKeys(generateSyncRecoveryKey());
+      const deviceOn = (deviceId: string, recoveryKeys = keys) =>
+        new SyncClientV1({
+          baseUrl: "https://sync.teyrin.app",
+          deviceName: deviceId,
+          fetcher: async (input, init) =>
+            handler.fetch(new Request(String(input), init)),
+          keys: recoveryKeys,
+          licenceToken: signLicence(
+            {
+              deviceId,
+              expiresAt: nowMs + 60 * 86_400_000,
+              issuedAt: nowMs,
+              paidThrough: nowMs + 60 * 86_400_000,
+              plan: "pro",
+              seats: 1,
+              subscriptionId: "sub_quick_look",
+              v: 1,
+            },
+            privateKey,
+          ),
+          platform: "macos",
+        });
+      const homeId = "11111111-1111-4111-8111-111111111111";
+      const officeId = "22222222-2222-4222-8222-222222222222";
+      const home = deviceOn(homeId);
+      const office = deviceOn(officeId);
+
+      assert.equal(await office.hasNews(0), false);
+      await home.push([
+        {
+          id: "conv_quick",
+          kind: "conversation_delta",
+          payload: { text: "Hello" },
+          revision: 1,
+          updatedAt: new Date(nowMs).toISOString(),
+        },
+      ]);
+      assert.equal(await office.hasNews(0), true);
+      const pulled = await office.pull(0);
+      assert.equal(pulled.records.length, 1);
+      assert.equal(await office.hasNews(pulled.nextCursor), false);
+
+      // Another vault's news is not this one's.
+      const other = deviceOn(homeId, deriveSyncKeys(generateSyncRecoveryKey()));
+      assert.equal(await other.hasNews(0), false);
+
+      const seen = async () =>
+        (await storage.listDevices("sub_quick_look")).find(
+          (device) => device.deviceId === officeId,
+        )?.lastSeenAt;
+      const before = await seen();
+      nowMs += 60_000;
+      await office.hasNews(pulled.nextCursor);
+      assert.equal(await seen(), before);
+
+      await storage.revokeDevice("sub_quick_look", officeId);
+      await assert.rejects(() => office.hasNews(0), /403/u);
+    } finally {
+      sqlite?.db.close();
+    }
+  }
+});

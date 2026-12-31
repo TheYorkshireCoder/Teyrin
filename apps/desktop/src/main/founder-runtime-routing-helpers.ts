@@ -1692,23 +1692,68 @@ export function fitModelRequestToPromptTokenLimit(
     }
   }
 
-  // 5. Drop remaining background context before shrinking current review evidence.
-  while (estimateModelRequestTokens(build()) > maxPromptTokens) {
+  // 5. Shorten looked-up web text and the owner's profile, which both put what
+  //    matters most first, before leaving anything out. A long web page used to
+  //    push out everything Teyrin knows about the owner, then itself.
+  const isProfile = (id: string): boolean => id.startsWith("memory_profile_");
+  const isWebText = (id: string): boolean => id.startsWith("prefetched_");
+  const isOwnerInstruction = (id: string): boolean =>
+    id.startsWith("owner_global_instructions") ||
+    id.startsWith("project_owner_instructions") ||
+    id.startsWith("project_instructions_");
+  const shorten = (
+    matches: (id: string) => boolean,
+    capChars: number,
+  ): boolean => {
     const latestUserIndex = findLatestUserIndex();
-    const dropIndex = messages.findIndex(
-      (message, index) =>
-        index < latestUserIndex &&
-        message.role !== "system" &&
-        !message.id.startsWith("workspace_review_"),
-    );
-    if (dropIndex < 0) break;
-    messages.splice(dropIndex, 1);
+    for (let i = 0; i < latestUserIndex; i += 1) {
+      const msg = messages[i]!;
+      if (msg.role === "system" || !matches(msg.id)) continue;
+      messages[i] = {
+        ...msg,
+        content: msg.content.map((block) =>
+          block.type === "text" && block.text.length > capChars
+            ? { ...block, text: truncateTailWithMarker(block.text, capChars) }
+            : block,
+        ),
+      };
+    }
+    return estimateModelRequestTokens(build()) <= maxPromptTokens;
+  };
+  for (const capChars of [6_000, 3_000, 2_000]) {
+    if (shorten(isWebText, capChars)) return build();
+  }
+
+  // 6. Drop background, least useful first, before shrinking current review
+  //    evidence. The profile repeats the facts that matter, so single facts go
+  //    first; what the owner told Teyrin to do goes last.
+  const dropOrder: readonly ((id: string) => boolean)[] = [
+    (id) => id.startsWith("memory_") && !isProfile(id),
+    (id) => !isProfile(id) && !isWebText(id) && !isOwnerInstruction(id),
+    isWebText,
+    isProfile,
+    () => true,
+  ];
+  for (const droppable of dropOrder) {
+    if (droppable === isWebText && shorten(isProfile, 1_500)) return build();
+    while (estimateModelRequestTokens(build()) > maxPromptTokens) {
+      const latestUserIndex = findLatestUserIndex();
+      const dropIndex = messages.findLastIndex(
+        (message, index) =>
+          index < latestUserIndex &&
+          message.role !== "system" &&
+          !message.id.startsWith("workspace_review_") &&
+          droppable(message.id),
+      );
+      if (dropIndex < 0) break;
+      messages.splice(dropIndex, 1);
+    }
   }
   if (estimateModelRequestTokens(build()) <= maxPromptTokens) {
     return build();
   }
 
-  // 5. Compact verbose system framing while preserving core system instructions.
+  // 7. Compact verbose system framing while preserving core system instructions.
   for (const capChars of [2_400, 1_200, 600]) {
     if (estimateModelRequestTokens(build()) <= maxPromptTokens) {
       return build();
@@ -1730,7 +1775,7 @@ export function fitModelRequestToPromptTokenLimit(
     }
   }
 
-  // 6. Last resort: trim the middle of oversized user/assistant text blocks so
+  // 8. Last resort: trim the middle of oversized user/assistant text blocks so
   //    essential prefix + latest request always fit inside maxPromptTokens.
   const current = build();
   const currentTokens = estimateModelRequestTokens(current);

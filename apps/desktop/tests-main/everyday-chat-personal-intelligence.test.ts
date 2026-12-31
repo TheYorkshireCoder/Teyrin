@@ -15,6 +15,7 @@ import {
   EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1,
   STRICT_HOUSE_ANSWER_STYLE_SYSTEM_GUIDANCE_V1,
   applyHouseAnswerStyleAndLocalMemoryGuard,
+  regionalStyleHintV1,
   classifyPersonalChatContextV1,
   filterCrossConversationRecallForTurnV1,
   isMemoryAllowedForToolSearchV1,
@@ -1673,5 +1674,26 @@ test("formatCompanionConversationPreview strips markdown table separators and pi
   assert.equal(
     formatCompanionConversationPreview(tableOnly),
     "B £995 Best · A £1,008 +£13",
+  );
+});
+
+test("the model hears only the units, currency and dates the owner chose", () => {
+  const auto = {
+    currencyDisplay: "AUTO",
+    dateFormat: "auto",
+    unitSystem: "auto",
+  };
+  assert.equal(regionalStyleHintV1(auto), undefined);
+  assert.equal(
+    regionalStyleHintV1({ ...auto, currencyDisplay: "GBP" }),
+    "Preferred currency: GBP.",
+  );
+  assert.equal(
+    regionalStyleHintV1({
+      currencyDisplay: "GBP",
+      dateFormat: "dmy",
+      unitSystem: "uk",
+    }),
+    "Preferred units: UK (°C, mph, miles). Preferred currency: GBP. Write dates in the style 30 Dec.",
   );
 });

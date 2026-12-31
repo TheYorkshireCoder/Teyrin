@@ -49,9 +49,55 @@ for (const [name, path] of used) {
   if (!declared.has(name)) violations.push(`${path} uses undefined ${name}`);
 }
 
+// The phones keep their own copy of the desktop's light colours. They once
+// stayed cream for weeks after the desktop had gone white.
+const lightBlock = visualSource.slice(
+  visualSource.indexOf("color-scheme: light"),
+  visualSource.indexOf('[data-theme="dark"]'),
+);
+const phoneColours = [
+  ["canvas", "TeyrinCanvasLight", "canvas"],
+  ["sidebar", "TeyrinSidebarLight", "sidebar"],
+  ["surface", "TeyrinSurfaceLight", "surface"],
+  ["surface-sunken", "TeyrinSurfaceSunkenLight", "sunken"],
+  ["ink", "TeyrinInkLight", "ink"],
+  ["muted", "TeyrinMutedLight", "muted"],
+  ["border", "TeyrinBorderLight", "line"],
+  ["accent", "TeyrinPrimaryLight"],
+  ["accent-soft", "TeyrinPrimaryContainerLight"],
+  ["thinking-bg", "TeyrinThinkingBgLight"],
+  ["code-bg", "TeyrinCodeBgLight", "codeBackground"],
+  ["success", "TeyrinSuccessLight", "success"],
+  ["success-soft", "TeyrinSuccessContainerLight", "successPaper"],
+  ["warning", "TeyrinWarningLight", "warning"],
+  ["warning-soft", "TeyrinWarningContainerLight", "warningPaper"],
+  ["danger", "TeyrinErrorLight", "danger"],
+  ["danger-soft", "TeyrinErrorContainerLight", "dangerPaper"],
+];
+const androidColours = await readFile(
+  "apps/android/app/src/main/kotlin/com/teyrin/companion/ui/theme/Color.kt",
+  "utf8",
+);
+const iphoneColours = await readFile("apps/ios/Teyrin/Theme.swift", "utf8");
+for (const [token, android, iphone] of phoneColours) {
+  const hex = new RegExp(`--teyrin-${token}: #([0-9a-f]{6});`, "i")
+    .exec(lightBlock)?.[1]
+    ?.toUpperCase();
+  if (!hex) {
+    violations.push(`the desktop has no light --teyrin-${token}`);
+    continue;
+  }
+  if (!androidColours.includes(`val ${android} = Color(0xFF${hex})`)) {
+    violations.push(`Android's ${android} is not the desktop's #${hex}`);
+  }
+  if (iphone && !iphoneColours.includes(`${iphone} = Color(light: 0x${hex},`)) {
+    violations.push(`the iPhone's ${iphone} is not the desktop's #${hex}`);
+  }
+}
+
 if (violations.length > 0) {
   throw new Error(
-    `Visual literals must be defined only in ${allowedVisualSource}: ${violations.join(", ")}`,
+    `Visual values must come from ${allowedVisualSource}: ${violations.join(", ")}`,
   );
 }
 

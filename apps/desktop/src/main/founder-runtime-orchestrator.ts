@@ -1,6 +1,7 @@
 import {
   briefDigestsOf,
   ownerContractPrompt,
+  planNotes,
   readReferencedBriefExcerpts,
   referencedBriefContext,
   referencedReturnShapes,
@@ -2499,10 +2500,8 @@ export function createOrchestratorModelExecutors(
             "Mode: REPAIR ATTEMPT — the previous attempt failed verification or review. Review the untrusted diagnostics in the next message, compare the implementation files against the tests and the overall goal requirements, and fix the root cause within your writable target files without weakening tests or bypassing checks.",
           ]
         : []),
-      ...(pkg.intent.summary &&
-      pkg.intent.summary !== pkg.intent.goal &&
-      pkg.intent.summary !== `Overall owner goal:\n${pkg.intent.ownerGoal}`
-        ? [`Plan from the architect:\n${pkg.intent.summary}`]
+      ...(planNotes(pkg.intent)
+        ? [`Plan from the architect:\n${planNotes(pkg.intent)}`]
         : []),
       ...(pkg.intent.acceptanceCriteria.length > 0
         ? [
@@ -3235,11 +3234,7 @@ export function createOrchestratorModelExecutors(
     ].join(" ");
     const userPrompt = [
       ...ownerContractPrompt(intent),
-      ...(intent.summary &&
-      intent.summary !== intent.goal &&
-      intent.summary !== `Overall owner goal:\n${intent.ownerGoal}`
-        ? [`Plan:\n${intent.summary}`]
-        : []),
+      ...(planNotes(intent) ? [`Plan:\n${planNotes(intent)}`] : []),
       ...(intent.acceptanceCriteria.length > 0
         ? [
             `Acceptance criteria:\n${intent.acceptanceCriteria.map((item) => `- ${item}`).join("\n")}`,

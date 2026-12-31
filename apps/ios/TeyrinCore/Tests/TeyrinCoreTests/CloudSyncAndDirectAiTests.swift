@@ -198,8 +198,10 @@ struct CloudSyncAndDirectAiTests {
         await store.send()
         #expect((directAi.lastSystemPrompt ?? "").contains("Leeds, UK"))
 
-        // 3. Activate plan & connect Cloud Sync -> pulls chat, ignores key until opt-in!
+        // 3. Activate plan, then say no to key sync -> pulls chat, ignores key until opt-in!
         await store.activateCloudPlan("AAAA-BBBB-CCCC-DDDD-EEEE")
+        #expect(store.cloudSyncProviderKeys)
+        await store.setCloudSyncProviderKeys(false)
         await store.connectCloudSyncVault(CloudSyncCrypto.generateRecoveryKey())
         #expect(store.conversations.contains(where: { $0.id == "conv_from_mac" }))
         #expect(store.configuredDirectProviders.isEmpty)
@@ -224,7 +226,7 @@ struct CloudSyncAndDirectAiTests {
             func clearCloudAccount() { cloud = CloudAccountVault() }
         }
         final class CountingDirectAi: DirectAiGateway, @unchecked Sendable {
-            var calls = 0
+            @Locked var calls = 0
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "teyrinf1.fake.sig" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { "" }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
@@ -276,7 +278,7 @@ struct CloudSyncAndDirectAiTests {
             store.notice = nil
         }
 
-        // Cancel mid-send cleanly resets activeRunId & removes blank assistant stub.
+        // Cancel mid-send cleanly resets activeRunId and says the answer was stopped.
         store.chat.attachments = []
         store.chat.draft = "Text only prompt"
         let sendTask = Task { await store.send() }
@@ -285,8 +287,8 @@ struct CloudSyncAndDirectAiTests {
         await sendTask.value
         #expect(store.chat.activeRunId == nil)
         #expect(store.chat.isSending == false)
-        #expect(store.chat.messages.count == 1)
-        #expect(store.chat.messages.first?.role == "user")
+        #expect(store.chat.messages.map(\.role) == ["user", "assistant"])
+        #expect(store.chat.messages.last?.earlyEndNote == "You stopped this answer.")
     }
 
     @Test("P0-2 P1-4 P1-5 P1-6 P1-7 iOS cold-start offline persistence, full sync parity, key sync & removal scopes, route switch and stale location")
@@ -344,7 +346,7 @@ struct CloudSyncAndDirectAiTests {
         }
 
         final class MockDirectAi: DirectAiGateway, @unchecked Sendable {
-            var calls = 0
+            @Locked var calls = 0
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "teyrinf1.fake.sig" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { "" }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
@@ -490,8 +492,11 @@ struct CloudSyncAndDirectAiTests {
         #expect(directAi.calls == callsBefore)
         #expect(store1.chat.draft == "Sensitive follow-up")
         await store1.send()
-        await store1.resolveRouteSwitchPrompt(confirmSwitch: true)
-        #expect(directAi.calls == callsBefore + 1)
+        // Tapping a button closes the question before the button acts.
+        let asked = store1.pendingRouteSwitchPrompt
+        store1.dismissRouteSwitchPrompt()
+        await store1.resolveRouteSwitchPrompt(asked, confirmSwitch: true)
+        #expect(directAi.calls == callsBefore + 1 && store1.chat.draft.isEmpty)
 
         // 5. P1-5: Bidirectional iOS key push, local-only removal, replacement, and synced removal!
         server.pushedLog.removeAll()
@@ -567,9 +572,9 @@ struct CloudSyncAndDirectAiTests {
         #expect(!store3.conversations.contains(where: { $0.id == "conv_mac_1" }))
     }
 
-    @Test("P0-3 iOS handoff import keeps key sync OFF until separate explicit phone consent (accept and decline)")
+    @Test("Linking to the computer brings the chats and follows its choice on model keys")
     @MainActor
-    func iosHandoffKeySyncConsent() async throws {
+    func linkingFollowsTheComputersKeySyncChoice() async throws {
         final class FakeVault: CredentialStore, @unchecked Sendable {
             var creds: Credentials?
             var cloud = CloudAccountVault()
@@ -598,7 +603,7 @@ struct CloudSyncAndDirectAiTests {
             func setAutomation(_ id: String, enabled: Bool) async throws -> AutomationsResponse { throw PlainError("unused") }
             func download(_ artifact: ArtifactRef, into destination: URL) async throws -> URL { throw PlainError("unused") }
             func renewToken() async throws -> TokenRenewal { throw PlainError("unused") }
-            func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse { handoff }
+            func requestCloudSyncHandoff(automatic: Bool) async throws -> CloudSyncHandoffResponse { handoff }
             func updates(lastSequence: @escaping @Sendable () async -> Int) -> AsyncStream<LiveUpdate> {
                 AsyncStream { $0.yield(.connected) }
             }
@@ -677,24 +682,9 @@ struct CloudSyncAndDirectAiTests {
         store.activate()
         await Self.waitUntil { store.connection == .connected }
 
-        // Import -> chats imported, key sync stays OFF, separate phone prompt raised!
+        // The owner said yes to key sync on the computer, so nothing is asked again here.
         await store.importCloudFromPairedComputer()
         #expect(store.conversations.contains(where: { $0.id == "conv_1" }))
-        #expect(store.cloudSyncProviderKeys == false)
-        #expect(store.configuredDirectProviders.isEmpty)
-        #expect(store.pendingKeySyncConsentFromImport == true)
-
-        // Decline -> stays OFF, zero keys imported.
-        await store.resolveImportedKeySyncConsent(accept: false)
-        #expect(store.pendingKeySyncConsentFromImport == false)
-        #expect(store.cloudSyncProviderKeys == false)
-        #expect(store.configuredDirectProviders.isEmpty)
-
-        // Accept on next import -> explicitly imports keys!
-        await store.importCloudFromPairedComputer()
-        #expect(store.pendingKeySyncConsentFromImport == true)
-        await store.resolveImportedKeySyncConsent(accept: true)
-        #expect(store.pendingKeySyncConsentFromImport == false)
         #expect(store.cloudSyncProviderKeys == true)
         #expect(store.configuredDirectProviders == ["openai"])
     }
@@ -1053,7 +1043,7 @@ struct CloudSyncAndDirectAiTests {
             func setAutomation(_ id: String, enabled: Bool) async throws -> AutomationsResponse { throw PlainError("unused") }
             func download(_ artifact: ArtifactRef, into destination: URL) async throws -> URL { throw PlainError("unused") }
             func renewToken() async throws -> TokenRenewal { throw PlainError("unused") }
-            func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse { nextHandoff }
+            func requestCloudSyncHandoff(automatic: Bool) async throws -> CloudSyncHandoffResponse { nextHandoff }
             func updates(lastSequence: @escaping @Sendable () async -> Int) -> AsyncStream<LiveUpdate> {
                 AsyncStream { cont in
                     cont.yield(.connected)
@@ -1381,7 +1371,7 @@ struct CloudSyncAndDirectAiTests {
             func setAutomation(_ id: String, enabled: Bool) async throws -> AutomationsResponse { throw PlainError("unused") }
             func download(_ artifact: ArtifactRef, into destination: URL) async throws -> URL { throw PlainError("unused") }
             func renewToken() async throws -> TokenRenewal { throw PlainError("unused") }
-            func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse { nextHandoff }
+            func requestCloudSyncHandoff(automatic: Bool) async throws -> CloudSyncHandoffResponse { nextHandoff }
             func updates(lastSequence: @escaping @Sendable () async -> Int) -> AsyncStream<LiveUpdate> {
                 AsyncStream { c in
                     self.cont = c
@@ -1713,7 +1703,7 @@ struct CloudSyncAndDirectAiTests {
             func setAutomation(_ id: String, enabled: Bool) async throws -> AutomationsResponse { throw PlainError("unused") }
             func download(_ artifact: ArtifactRef, into destination: URL) async throws -> URL { throw PlainError("unused") }
             func renewToken() async throws -> TokenRenewal { throw PlainError("unused") }
-            func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse { nextHandoff }
+            func requestCloudSyncHandoff(automatic: Bool) async throws -> CloudSyncHandoffResponse { nextHandoff }
             func updates(lastSequence: @escaping @Sendable () async -> Int) -> AsyncStream<LiveUpdate> {
                 AsyncStream { c in
                     self.cont = c

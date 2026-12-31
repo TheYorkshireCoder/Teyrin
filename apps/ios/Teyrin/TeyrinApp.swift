@@ -83,6 +83,7 @@ struct TeyrinApp: App {
         }
         Task {
             while store.chat.isSending, task != .invalid { try? await Task.sleep(for: .milliseconds(200)) }
+            if task != .invalid, UIApplication.shared.applicationState == .background { await store.finishRemembering() }
             if UIApplication.shared.applicationState == .background { store.suspend() }
             if task != .invalid { end() }
         }

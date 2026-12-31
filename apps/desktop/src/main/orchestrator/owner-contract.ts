@@ -95,6 +95,21 @@ export function ownerContractPrompt(intent: {
   ];
 }
 
+/** The plan notes in a work package, without the owner goal shown above them. */
+export function planNotes(intent: {
+  goal: string;
+  ownerGoal?: string;
+  summary: string;
+}): string | undefined {
+  const opening = `Overall owner goal:\n${intent.ownerGoal}`;
+  const notes = (
+    intent.summary.startsWith(opening)
+      ? intent.summary.slice(opening.length)
+      : intent.summary
+  ).trim();
+  return notes && notes !== intent.goal ? notes : undefined;
+}
+
 export function assertPlanRespectsContract(
   goal: string,
   parts: readonly string[],

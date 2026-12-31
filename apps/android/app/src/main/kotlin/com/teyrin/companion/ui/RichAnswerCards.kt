@@ -1079,7 +1079,7 @@ fun GeneratedImageCard(card: GeneratedImageCardModel) {
                 )
             } else {
                 Text(
-                    text = "Image cached locally on the device that generated it",
+                    text = "This picture is on the device that made it",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),

@@ -188,6 +188,8 @@ data class ModelOptionDto(
     val label: String,
     val provider: String,
     val local: Boolean = false,
+    /** A cloud model that costs nothing to use. */
+    val free: Boolean = false,
 )
 
 @Serializable

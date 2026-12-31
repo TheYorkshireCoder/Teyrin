@@ -251,6 +251,9 @@ interface DirectAiGateway {
         subject: String,
     ): WikimediaPlaceGalleryResult? = null
 
+    /** Models OpenRouter serves free today. The list changes often, so it is not kept in the app. */
+    suspend fun fetchOpenRouterFreeModels(): List<ModelOptionDto> = emptyList()
+
     suspend fun issueDesktopActivationCode(
         billingUrl: String,
         licence: String,
@@ -337,6 +340,15 @@ class OkHttpDirectAiClient(
 ) : DirectAiGateway {
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    /** The list is public, so no key is sent. */
+    override suspend fun fetchOpenRouterFreeModels(): List<ModelOptionDto> = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("https://openrouter.ai/api/v1/models").get().build()
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) throw IOException("OpenRouter's model list is unavailable (${res.code}).")
+            parseOpenRouterFreeModels(res.body?.string().orEmpty())
+        }
+    }
 
     override suspend fun requestFreePass(billingUrl: String, deviceId: String): String =
         withContext(Dispatchers.IO) {
@@ -489,7 +501,13 @@ class OkHttpDirectAiClient(
                         val root = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
                         val results = root["results"]?.jsonArray?.mapNotNull { it as? JsonObject }.orEmpty()
                         val scopedResults = filterByAmbiguousStateQualifier(explicitQuery, results)
-                        val best = selectBestGeocodeResult(scopedResults, preferredCountry, approxLat, approxLon)
+                        val best = selectBestGeocodeResult(
+                            scopedResults,
+                            preferredCountry,
+                            approxLat,
+                            approxLon,
+                            isCountryStated = inferPreferredCountryCode(explicitQuery, null, null, localeCountry = "", timeZoneId = "") != null,
+                        )
                             ?: return@use false
                         val gLat = best["latitude"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
                         val gLon = best["longitude"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
@@ -1458,6 +1476,7 @@ class OkHttpDirectAiClient(
             preferredCountryCode: String?,
             approxLat: Double?,
             approxLon: Double?,
+            isCountryStated: Boolean = true,
         ): JsonObject? {
             if (results.isEmpty()) return null
             fun distSq(item: JsonObject): Double {
@@ -1471,12 +1490,14 @@ class OkHttpDirectAiClient(
             }
             fun population(item: JsonObject): Long =
                 item["population"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
+            fun isPreferred(item: JsonObject): Boolean = preferredCountryCode != null &&
+                item["country_code"]?.jsonPrimitive?.contentOrNull.equals(preferredCountryCode, ignoreCase = true)
+            // "Paris" means the city in France, even to someone in Texas.
+            val famous = results.first()
+            val nearby = results.filter(::isPreferred).maxOfOrNull(::population) ?: 0L
+            if (!isCountryStated && population(famous) >= 500_000 && nearby * 50 < population(famous)) return famous
             return results.sortedWith(
-                compareByDescending<JsonObject> { item ->
-                    preferredCountryCode != null &&
-                        item["country_code"]?.jsonPrimitive?.contentOrNull
-                            .equals(preferredCountryCode, ignoreCase = true)
-                }.thenBy { item -> distSq(item) }
+                compareByDescending<JsonObject> { item -> isPreferred(item) }.thenBy { item -> distSq(item) }
                     .thenByDescending { item -> population(item) },
             ).firstOrNull()
         }
@@ -2053,6 +2074,7 @@ class OkHttpDirectAiClient(
             hasPaidLicence: Boolean,
             hasFreePass: Boolean,
             configuredProviders: Set<String>,
+            openRouterFreeModels: List<ModelOptionDto> = emptyList(),
         ): List<ModelOptionDto> {
             val out = mutableListOf<ModelOptionDto>()
             if (hasPaidLicence && (planId == "professional" || planId == "pro" || planId == "business")) {
@@ -2061,7 +2083,7 @@ class OkHttpDirectAiClient(
                 out.add(directModel("teyrin", "kimi-k3.1-pro", "Kimi K3.1 Pro", "Teyrin Plan"))
             }
             if (hasPaidLicence || hasFreePass) {
-                out.add(directModel("teyrin", "nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning (Free)", "Teyrin Free"))
+                out.add(directModel("teyrin", "nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning (Free)", "Teyrin Free", free = true))
             }
             if ("anthropic" in configuredProviders) {
                 out.add(directModel("anthropic", "claude-sonnet-4-5", "Claude Sonnet 4.5", "Anthropic"))
@@ -2088,6 +2110,10 @@ class OkHttpDirectAiClient(
                 out.add(directModel("openrouter", "anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5 (OpenRouter)", "OpenRouter"))
                 out.add(directModel("openrouter", "openai/gpt-5-mini", "GPT-5 Mini (OpenRouter)", "OpenRouter"))
                 out.add(directModel("openrouter", "google/gemini-2.5-flash", "Gemini 2.5 Flash (OpenRouter)", "OpenRouter"))
+                out.add(directModel("openrouter", "openrouter/auto", "OpenRouter Auto", "OpenRouter"))
+                // Last, so a free model is only ever used by someone who chose it.
+                out.add(directModel("openrouter", OPENROUTER_FREE_ROUTER, "OpenRouter Free", "OpenRouter", free = true))
+                out.addAll(openRouterFreeModels)
             }
             return out
         }
@@ -2097,6 +2123,7 @@ class OkHttpDirectAiClient(
             modelId: String,
             label: String,
             providerLabel: String,
+            free: Boolean = false,
         ) = ModelOptionDto(
             value = "$DIRECT_MODEL_PREFIX$providerId:$modelId",
             routeId = "direct:$providerId",
@@ -2104,7 +2131,24 @@ class OkHttpDirectAiClient(
             label = label,
             provider = providerLabel,
             local = false,
+            free = free,
         )
+
+        private const val OPENROUTER_FREE_ROUTER = "openrouter/free"
+        private val OPENROUTER_FREE_ID = Regex("""^~?[A-Za-z0-9][A-Za-z0-9._/-]{0,180}:free$""")
+
+        /** The `:free` text models in OpenRouter's public list. Its names are only ever shown as text. */
+        fun parseOpenRouterFreeModels(body: String): List<ModelOptionDto> {
+            val rows = parserJson.parseToJsonElement(body).jsonObject["data"] as? JsonArray ?: return emptyList()
+            return rows.mapNotNull { element ->
+                val row = element as? JsonObject ?: return@mapNotNull null
+                val id = (row["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                // The tool-call model answers with no text, so a chat with it would stay blank.
+                if (!OPENROUTER_FREE_ID.matches(id) || id.endsWith("/toolcall:free")) return@mapNotNull null
+                val name = (row["name"] as? JsonPrimitive)?.contentOrNull?.trim()?.take(80)
+                directModel("openrouter", id, name?.ifBlank { null } ?: id, "OpenRouter", free = true)
+            }.distinctBy { it.value }.take(60)
+        }
 
         fun parseDirectModelValue(value: String): Pair<String, String>? {
             if (!value.startsWith(DIRECT_MODEL_PREFIX)) return null
@@ -2117,7 +2161,9 @@ class OkHttpDirectAiClient(
         fun directRouteCapabilities(providerId: String, modelId: String): DirectRouteCapabilities {
             val supportsImages = when (providerId) {
                 "teyrin" -> modelId == "deepseek-v4.1-flash" || modelId == "kimi-k3.1-pro"
-                "openai", "anthropic", "mistral", "google", "openrouter" -> true
+                "openai", "anthropic", "mistral", "google" -> true
+                // Free models may keep what they are sent, so photos never go to one.
+                "openrouter" -> modelId != OPENROUTER_FREE_ROUTER && !modelId.endsWith(":free")
                 else -> false
             }
             return DirectRouteCapabilities(

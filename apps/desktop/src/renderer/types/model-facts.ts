@@ -6,7 +6,7 @@ export interface ModelFactsInput {
   readonly group?: string;
   readonly local: boolean;
   readonly provider: string;
-  readonly freePlanModel?: boolean;
+  readonly free?: boolean;
   readonly subscription?: boolean;
   readonly tier?: "fast" | "flagship" | "strong";
   readonly price?: { readonly input: number; readonly output: number };
@@ -62,6 +62,13 @@ const SPEED = {
   strong: "All-rounder",
 } as const;
 
+/** OpenRouter's routers choose a model themselves, so none of those fit. */
+const ROUTER_SPEED: Readonly<Record<string, string>> = {
+  "openrouter|openrouter/auto": "Picks a model for each message",
+  "openrouter|openrouter/auto-code": "Picks a model for coding",
+  "openrouter|openrouter/free": "Picks any free model",
+};
+
 function dollars(amount: number): string {
   if (amount === 0) return "$0";
   return `$${amount >= 100 ? Math.round(amount) : Number(amount.toPrecision(2))}`;
@@ -74,20 +81,24 @@ export function modelFacts(option: ModelFactsInput): ModelFacts {
   return {
     cost: option.local
       ? "Free"
-      : option.freePlanModel
-        ? "Included free"
+      : option.free
+        ? option.routeId === "teyrin"
+          ? "Included free"
+          : "Free"
         : option.subscription
           ? "In your plan"
           : price
-            ? price.input === 0 && price.output === 0
-              ? "Free"
-              : `${dollars(price.input)} in, ${dollars(price.output)} out per 1M tokens`
+            ? `${dollars(price.input)} in, ${dollars(price.output)} out per 1M tokens`
             : "Pay as you go",
     privacy: option.local
       ? "Stays on this computer"
       : option.routeId === "teyrin"
         ? "Teyrin (zero retention)"
-        : `Sent to ${option.group ?? option.provider}`,
-    speed: option.tier ? SPEED[option.tier] : "All-rounder",
+        : option.free
+          ? `${option.group ?? option.provider} · may keep what you type`
+          : `Sent to ${option.group ?? option.provider}`,
+    speed:
+      ROUTER_SPEED[option.value] ??
+      (option.tier ? SPEED[option.tier] : "All-rounder"),
   };
 }

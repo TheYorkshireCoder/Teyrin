@@ -34,6 +34,8 @@ data class TeyrinSemanticColors(
     val codeBackground: Color,
     val codeInk: Color,
     val border: Color,
+    /** Behind lists of white cards, as behind the desktop's list of chats. */
+    val sidebar: Color,
 )
 
 private val LightSemanticColors = TeyrinSemanticColors(
@@ -45,6 +47,7 @@ private val LightSemanticColors = TeyrinSemanticColors(
     codeBackground = TeyrinCodeBgLight,
     codeInk = TeyrinCodeInkLight,
     border = TeyrinBorderLight,
+    sidebar = TeyrinSidebarLight,
 )
 
 private val DarkSemanticColors = TeyrinSemanticColors(
@@ -56,6 +59,7 @@ private val DarkSemanticColors = TeyrinSemanticColors(
     codeBackground = TeyrinCodeBgDark,
     codeInk = TeyrinCodeInkDark,
     border = TeyrinBorderDark,
+    sidebar = TeyrinSidebarDark,
 )
 
 val LocalTeyrinColors = staticCompositionLocalOf { LightSemanticColors }

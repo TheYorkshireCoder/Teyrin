@@ -648,8 +648,8 @@ export function Composer({
               {(() => {
                 const payer = selectedModel?.local
                   ? "Free on this computer"
-                  : selectedModel?.freePlanModel
-                    ? "Included free model"
+                  : selectedModel?.free
+                    ? "Free model"
                     : selectedModel?.subscription
                       ? "Teyrin plan"
                       : selectedModel?.routeId === "teyrin"
@@ -695,8 +695,8 @@ export function Composer({
                 <strong>
                   {selectedModel?.local
                     ? "Free on this computer"
-                    : selectedModel?.freePlanModel
-                      ? "Included free model"
+                    : selectedModel?.free
+                      ? "Free model"
                       : selectedModel?.subscription ||
                           selectedModel?.routeId === "teyrin"
                         ? "Teyrin plan"

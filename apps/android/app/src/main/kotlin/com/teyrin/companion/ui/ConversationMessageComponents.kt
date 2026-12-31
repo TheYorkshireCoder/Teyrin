@@ -108,6 +108,7 @@ internal fun UserMessageBubble(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, LocalTeyrinColors.current.border, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -265,6 +266,7 @@ internal fun AssistantMessageBlock(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, LocalTeyrinColors.current.border, RoundedCornerShape(18.dp))
                     .clickable(onClickLabel = "Open file", role = Role.Button) { onArtifactClick(artifact) }
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -888,6 +890,7 @@ private fun OrchestrationStatusCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, LocalTeyrinColors.current.border, RoundedCornerShape(18.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

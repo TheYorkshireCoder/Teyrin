@@ -74,7 +74,10 @@ import {
   lastResortModelsLast,
 } from "./model-routes.js";
 import { NO_AI_CONNECTED_MESSAGE } from "./chat-errors.js";
-import { filterGoogleWorkspaceCompliantProviders } from "./google-workspace-isolation.js";
+import {
+  filterGoogleWorkspaceCompliantProviders,
+  isOpenRouterFreeModelSlug,
+} from "./google-workspace-isolation.js";
 import { PrivateVaultLockedError } from "./private-vault.js";
 import {
   classifyUserPrompt,
@@ -473,7 +476,7 @@ export async function completeInBackground(
         (model) =>
           !(
             model.providerId === "openrouter" &&
-            model.model.trim().toLowerCase().includes(":free")
+            isOpenRouterFreeModelSlug(model.model)
           ),
       )
     : rawAvailable;
@@ -498,7 +501,7 @@ export async function completeInBackground(
         available.filter(
           (model) =>
             (model.supportsImageInput === true || model.isLocal === true) &&
-            !/:free$/u.test(model.model),
+            !isOpenRouterFreeModelSlug(model.model),
         ),
         routeTable,
         [],

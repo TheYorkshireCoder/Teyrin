@@ -3820,6 +3820,12 @@ export async function assembleChatTurnToolsAndContext(
     conversationWantsComputerControl(chat.prompt, precomputedRecentTurnMessages)
       ? "Computer control is switched off in Teyrin's Settings → Safety → Computer control, so you cannot open apps or click and type on this computer in this chat. Tell the owner they can switch it on there; do not suggest any other way round it."
       : undefined;
+  // Private and Incognito chats never touch the browser: say that, rather than
+  // claiming Teyrin has no way to use it.
+  const privateBrowserNote =
+    isPrivate && wantsBrowserInspection
+      ? "This is a private chat, and private chats cannot use the owner's browser, so nothing is opened, clicked or filled in for them here. Say so in one friendly sentence and that asking the same in an ordinary chat works. Still answer any part that needs no browser, and never say Teyrin cannot use a browser at all."
+      : undefined;
   const browserInstruction =
     hasBrowserTools &&
     (isActiveCodingWorkspaceTurn
@@ -3957,6 +3963,7 @@ export async function assembleChatTurnToolsAndContext(
         { id: "no_inbox_connected", text: noInboxNote },
         { id: "memory_just_saved", text: savedNote },
         { id: "no_picture_maker", text: noPictureNote },
+        { id: "private_no_browser", text: privateBrowserNote },
       ].flatMap(({ id, text }) =>
         text
           ? [

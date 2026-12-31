@@ -1171,3 +1171,89 @@ test("connected quiet inbox-only coverage does not claim calendar is checked", a
     harness.cleanup();
   }
 });
+
+test("the briefing lists what the owner still has to do, soonest first, without sending it to a model", async () => {
+  const harness = createTestHarness();
+  let synthCalls = 0;
+  const updatedAt = "2026-12-31T08:00:00.000Z";
+  let items = [
+    { text: "Send the welcome email", updatedAt },
+    { text: "Launch on 14 February", updatedAt },
+    { text: "Ring the book printer by 9th January.", updatedAt },
+    { text: "Post the parcels on 31 December 2026", updatedAt },
+    { text: "Renew the van tax by 29 December 2026", updatedAt },
+    { text: "Order chairs by 2026-11-02", updatedAt },
+    { text: "Tidy the loft", updatedAt: "2026-08-01T08:00:00.000Z" },
+  ];
+  try {
+    const service = new PersistentAgentsServiceV1({
+      founderState: harness.founderState,
+      usageLog: harness.usageLog,
+      now: () => new Date(2026, 11, 31, 9),
+      getOpenItems: () => items,
+      synthesizeBriefing: async () => {
+        synthCalls += 1;
+        return undefined;
+      },
+    });
+    const briefing = await service.chiefOfStaffReview();
+    assert.equal(briefing.headline, "5 things on your list.");
+    assert.equal(
+      briefing.summary,
+      "Next up: Post the parcels on 31 December 2026.",
+    );
+    assert.deepEqual(briefing.sections, [
+      {
+        kind: "today",
+        title: "Today",
+        items: ["Post the parcels on 31 December 2026"],
+      },
+      {
+        kind: "commitments",
+        title: "Open commitments",
+        items: [
+          "Ring the book printer by 9th January.",
+          "Launch on 14 February",
+          "Renew the van tax by 29 December 2026 (date has passed)",
+          "Send the welcome email",
+        ],
+      },
+    ]);
+    assert.equal(synthCalls, 0);
+
+    // The way a model tends to phrase it: the first date is not the deadline.
+    items = [
+      {
+        text: "Shop launch on 14 February 2027. Open item: write the welcome email.",
+        updatedAt,
+      },
+      {
+        text: "Shop launches 14 February 2027. Open item: book the printer by 9 January 2027.",
+        updatedAt,
+      },
+    ];
+    service.create({ name: "Helper", roleTemplate: "research_scientist" });
+    const withHelper = await service.chiefOfStaffReview();
+    assert.equal(withHelper.headline, "2 things on your list.");
+    assert.equal(
+      withHelper.summary,
+      "Next up: Book the printer by 9 January 2027.",
+    );
+    assert.deepEqual(
+      withHelper.sections?.find(({ kind }) => kind === "commitments")?.items,
+      [
+        "Book the printer by 9 January 2027.",
+        "Write the welcome email (Shop launch on 14 February 2027)",
+      ],
+    );
+    service.delete(service.list()[0]!.id);
+
+    items = [];
+    assert.equal(
+      (await service.chiefOfStaffReview()).headline,
+      "Ready when you are.",
+    );
+  } finally {
+    harness.cleanup();
+  }
+});

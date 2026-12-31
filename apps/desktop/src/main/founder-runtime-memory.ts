@@ -187,6 +187,34 @@ export function getMemoryState(ctx: FounderRuntimeContext): FounderMemoryState {
   };
 }
 
+/** Things the owner still has to do, for the briefing on this computer. */
+export function listOwnerOpenItems(
+  ctx: FounderRuntimeContext,
+): readonly { readonly text: string; readonly updatedAt: string }[] {
+  const { tenantId, userId, workspaceId } = ctx.state.session.scope;
+  const localOnlyIds = rtLoadLocalOnlyMemoryIds(ctx);
+  const now = ctx.state.now();
+  return rtLoadMemoryWithCachedEmbeddingsSync(ctx)
+    .exportTenantState(tenantId)
+    .records.filter(
+      (record) =>
+        record.category === "open_item" &&
+        record.status === "active" &&
+        record.sensitivity !== "restricted" &&
+        !localOnlyIds.has(record.id) &&
+        !(record.expiresAt && Date.parse(record.expiresAt) <= now) &&
+        !(record.validTo && Date.parse(record.validTo) <= now) &&
+        record.scope.ownerUserId === userId &&
+        (record.scope.type === "user_private" ||
+          (record.scope.type === "workspace_private" &&
+            record.scope.scopeId === workspaceId)),
+    )
+    .map((record) => ({
+      text: record.naturalLanguage,
+      updatedAt: record.updatedAt,
+    }));
+}
+
 /** Drops facts that were only available to the model, not used in its reply. */
 export function keepOnlyMemoriesUsedInReply(
   used: FounderStateModule.PersistedMemoryUsedV1[],
@@ -1362,11 +1390,17 @@ export async function applyCompanionSyncMemories(
         changedIds.push(existing.id);
         applied += 1;
       }
-      if (
-        existing.naturalLanguage.trim() !== item.text.trim() ||
-        existing.pinned !== item.pinned
-      ) {
+      const isReworded = existing.naturalLanguage.trim() !== item.text.trim();
+      const hasNewEnd =
+        item.expiresAt !== undefined &&
+        existing.expiresAt?.slice(0, 10) !== item.expiresAt.slice(0, 10);
+      if (isReworded || existing.pinned !== item.pinned || hasNewEnd) {
         memory.edit(access, {
+          ...(item.expiresAt
+            ? { expiresAt: endOfDayIfDateOnly(item.expiresAt) }
+            : isReworded
+              ? { expiresAt: null }
+              : {}),
           naturalLanguage: item.text,
           ...(item.pinned !== undefined ? { pinned: item.pinned } : {}),
           recordId: existing.id,
@@ -1400,7 +1434,9 @@ export async function applyCompanionSyncMemories(
           category: item.category === "preference" ? "preference" : "fact",
           confidence: 0.95,
           createdBy: "user",
-          ...(item.expiresAt ? { expiresAt: item.expiresAt } : {}),
+          ...(item.expiresAt
+            ? { expiresAt: endOfDayIfDateOnly(item.expiresAt) }
+            : {}),
           naturalLanguage: item.text,
           object: inferred.object,
           observedAt: item.updatedAt,
@@ -1981,7 +2017,7 @@ export function rtStageSensitiveMemory(
   return pendingId;
 }
 
-function endOfDayIfDateOnly(value: string): string {
+export function endOfDayIfDateOnly(value: string): string {
   return value.length === 10 ? `${value}T23:59:59.000Z` : value;
 }
 

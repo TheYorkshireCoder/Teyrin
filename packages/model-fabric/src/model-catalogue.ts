@@ -508,6 +508,10 @@ function pricingOf(value: unknown): ModelPricing | undefined {
   const prompt = perMillion(value["prompt"]);
   const completion = perMillion(value["completion"]);
   if (prompt === undefined || completion === undefined) return undefined;
+  // Music models charge per request and quote nothing for tokens. Zero would
+  // call them free, so their price stays unknown.
+  const request = perMillion(value["request"]);
+  if (prompt === 0 && completion === 0 && request) return undefined;
   return {
     completionPerMillionTokens: completion,
     // OpenRouter quotes USD per token. Recording that explicitly stops the

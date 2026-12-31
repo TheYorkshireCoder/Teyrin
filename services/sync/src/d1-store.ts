@@ -506,6 +506,19 @@ export class D1SyncStorageV1 implements SyncStorageAdapterV1 {
     return { accepted, cursor: maxRow?.max_seq ?? 0 };
   }
 
+  async latestEnvelopeSeq(
+    subscriptionId: string,
+    namespaceId: string,
+  ): Promise<number> {
+    const row = await this.#db
+      .prepare(
+        "SELECT seq FROM sync_envelopes WHERE subscription_id = ? AND namespace_id = ? ORDER BY seq DESC LIMIT 1",
+      )
+      .bind(subscriptionId, namespaceId)
+      .first<{ readonly seq: number }>();
+    return row?.seq ?? 0;
+  }
+
   async pullEnvelopes(input: {
     readonly cursor: number;
     readonly deviceId?: string;

@@ -205,6 +205,46 @@ class MemorySteps356Test {
         assertEquals("anthropic" to "claude-haiku-4-5", MemoryExtractionPolicy.pickSmallExtractionModel("anthropic", "claude-sonnet-4-5"))
         assertEquals("openai" to "gpt-5-mini", MemoryExtractionPolicy.pickSmallExtractionModel("openai", "gpt-5.2"))
         assertEquals("teyrin" to "nemotron-3.5-lightning-free", MemoryExtractionPolicy.pickSmallExtractionModel("teyrin", "deepseek-v4.1-flash"))
+        // Someone on a free model is not charged for being remembered.
+        for (free in listOf("z-ai/glm-5.3:free", "openrouter/free")) {
+            assertEquals("openrouter" to free, MemoryExtractionPolicy.pickSmallExtractionModel("openrouter", free))
+        }
+        assertEquals("openrouter" to "openai/gpt-5-mini", MemoryExtractionPolicy.pickSmallExtractionModel("openrouter", "x/big"))
+    }
+
+    @Test
+    fun `a fact from the cloud keeps its end date, and removing a replaced fact spares the new one`() {
+        val trip = PersonalMemoryEntryV1(
+            id = "mem_trip",
+            slot = "user.trip",
+            text = "You are staying in Kendal.",
+            updatedAt = "2026-12-31T10:00:00Z",
+            expiresAt = "2099-01-02",
+            projectName = "Holiday",
+        )
+        fun arrives(entry: PersonalMemoryEntryV1, known: PersonalMemoryEntryV1?) = MobileCloudResearch.syncedMemoryEntry(
+            id = entry.id,
+            slot = entry.slot,
+            category = entry.category,
+            text = entry.text,
+            updatedAt = entry.updatedAt,
+            payload = MobileCloudResearch.buildCanonicalMemoryPayload(entry),
+            known = known,
+        )
+        assertEquals("2099-01-02", arrives(trip, null).expiresAt)
+        assertEquals("Holiday", arrives(trip, null).projectName)
+        // An older computer sends the same words without the date.
+        assertEquals("2099-01-02", arrives(trip.copy(expiresAt = null), trip).expiresAt)
+        assertNull(arrives(trip.copy(expiresAt = null, text = "You live in Kendal."), trip).expiresAt)
+
+        val gone = trip.copy(text = "", deleted = true)
+        val payload = MobileCloudResearch.buildCanonicalMemoryPayload(gone)
+        val newer = trip.copy(id = "mem_newer", text = "You are staying in Whitby.")
+        fun slotSent(vararg others: PersonalMemoryEntryV1) =
+            MobileCloudResearch.removalPayload(gone.id, payload, listOf(gone, *others)).getValue("slot").jsonPrimitive.content
+        assertEquals("replaced.mem_trip", slotSent(newer))
+        assertEquals("user.trip", slotSent(newer.copy(slot = "user.home")))
+        assertEquals("user.trip", slotSent(newer.copy(deleted = true)))
     }
 
     @Test
@@ -357,6 +397,10 @@ class MemorySteps356Test {
         assertTrue("Replaced Leeds fact must be restored on Undo", repo2.uiState.value.personalMemories.any { it.text == "You live in Leeds." })
         assertTrue("Undo must push to direct Mac link", directUndoCalls.any { it.recordId == notice.recordId })
         assertTrue("Undo tombstone must push to Cloud Sync", pushedCloudRecords.any { it.id == notice.recordId && it.deleted == true })
+        assertTrue(
+            "No removal may name the topic of a fact that is still held",
+            pushedCloudRecords.none { it.deleted == true && it.payload["slot"]?.jsonPrimitive?.content == "user.home" },
+        )
         assertTrue("Restored Leeds fact must push to Cloud Sync", pushedCloudRecords.any { it.id == existingHomeId && it.deleted != true })
         assertTrue(repo2.uiState.value.activeMemoryNotices.none { it.recordId == notice.recordId })
     }
@@ -495,6 +539,17 @@ class MemorySteps356Test {
         assertEquals("conv_normal", hits.first().conversationId)
         assertEquals("Holiday cottage booking", hits.first().title)
         assertTrue(hits.first().snippet.contains("Alnwick"))
+
+        // Any language, with or without accents.
+        val abroad = listOf("On réserve au café près de l'église", "Θέλω να πάω στην Κρήτη").mapIndexed { index, line ->
+            convs.first { it.id == "conv_normal" }.let { it.copy(id = "abroad$index", title = "Trip", messages = listOf(it.messages.first().copy(content = line))) }
+        }
+        assertEquals(listOf("abroad0"), MobileCloudResearch.searchPastChats(abroad, "cafe eglise").map { it.conversationId })
+        val card = "```teyrin-weather\n{\"location\":\"Whitby\"}\n```\n\nDry by the harbour."
+        val carded = listOf(abroad[0].copy(messages = listOf(abroad[0].messages.first().copy(content = card))))
+        assertEquals("Dry by the harbour.", MobileCloudResearch.searchPastChats(carded, "harbour").single().snippet)
+        assertTrue(MobileCloudResearch.searchPastChats(carded, "Whitby").isEmpty())
+        assertEquals(listOf("abroad1"), MobileCloudResearch.searchPastChats(abroad, "Κρητη").map { it.conversationId })
 
         val gwsTools = MobileCloudResearch.buildStandaloneTools(
             webSearchEnabled = true,

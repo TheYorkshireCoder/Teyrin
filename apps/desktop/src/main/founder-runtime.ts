@@ -879,6 +879,7 @@ export class FounderDesktopRuntime {
       getScheduler: () => this.#persistentAgentsDeps?.getScheduler?.(),
       getSourceCoverage: () =>
         this.#persistentAgentsDeps?.getSourceCoverage?.() ?? [],
+      getOpenItems: () => memoryOps.listOwnerOpenItems(ctx),
       hasGoogleWorkspaceConnected: () =>
         Boolean(this.#persistentAgentsDeps?.hasGoogleConnected?.()),
       hasMicrosoftWorkspaceConnected: () =>
@@ -2017,6 +2018,31 @@ export class FounderDesktopRuntime {
     readonly title: string;
   } {
     return executionOps.branchConversation(this.#ctx, input);
+  }
+
+  /** Different whenever a chat or a memory here has changed. */
+  public syncedContentMark(): string {
+    const { founderState } = this.#ctx.state;
+    return JSON.stringify([
+      founderState.memorySaves,
+      ...founderState
+        .listSidebarConversations()
+        .map((chat) => [
+          chat.conversationId,
+          chat.updatedAt,
+          chat.metadataUpdatedAt,
+          chat.projectId,
+        ]),
+    ]);
+  }
+
+  /** Which project every chat in this workspace is in, or null for none. */
+  public conversationProjects(): ReadonlyMap<string, string | null> {
+    return new Map(
+      this.#ctx.state.founderState
+        .listSidebarConversations()
+        .map((chat) => [chat.conversationId, chat.projectId ?? null]),
+    );
   }
 
   public moveConversationToProject(

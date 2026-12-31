@@ -17,7 +17,7 @@ struct EndToEndTests {
     }
 
     private func pair() async throws -> Credentials {
-        try await CompanionAPI.pair(PairingLink(computer("code")), deviceName: "iPhone", appVersion: "1.0.0")
+        try await CompanionAPI.pair(PairingLink(computer("code")), deviceName: "iPhone", appVersion: "1.0.0").credentials
     }
 
     private func download(_ api: CompanionAPI) async throws -> String {

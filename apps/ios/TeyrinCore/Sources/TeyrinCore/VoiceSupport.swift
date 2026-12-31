@@ -41,7 +41,7 @@ public enum VoiceSpeechFormatter {
         var text = markdown
         // Remove rich card fences completely (weather/gallery/bars) so TTS doesn't read JSON.
         text = text.replacingOccurrences(
-            of: #"```(?:teyrin-weather|teyrin-gallery|teyrin-bars)[\s\S]*?```"#,
+            of: #"```teyrin-(?:weather|gallery|bars|chart|cards|map|generated-image)[\s\S]*?```"#,
             with: "",
             options: [.regularExpression]
         )

@@ -19,17 +19,30 @@ public protocol Computer: Sendable {
     func setBypassPermissions(_ enabled: Bool) async throws -> BypassPermissions
     func setAutomation(_ id: String, enabled: Bool) async throws -> AutomationsResponse
     func download(_ artifact: ArtifactRef, into folder: URL) async throws -> URL
-    func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse
+    func requestCloudSyncHandoff(automatic: Bool) async throws -> CloudSyncHandoffResponse
     func missionControl() async throws -> MissionControlResponse
     func dismissGoalRun(goalRunId: String) async throws -> MissionControlDismissResponse
     func chiefOfStaff() async throws -> ChiefOfStaffResponse
     func runChiefOfStaffBrief() async throws -> ChiefOfStaffResponse
     func approveChiefOfStaffProposal(id: String) async throws -> ChiefOfStaffApproveResponse
     func dismissChiefOfStaffProposal(id: String) async throws -> ChiefOfStaffResponse
+    func memories(since: String?) async throws -> SharedMemories
+    func share(_ memories: [SharedMemory]) async throws -> SharedMemories
+    func undoMemory(_ undo: MemoryUndo) async throws
+    func answerMemoryQuestion(_ id: String, remember: Bool) async throws
+    func connections() async throws -> ComputerConnections
+    func shareConnections(_ enabled: Bool, only id: String?) async throws -> ComputerConnections
 }
 
 public extension Computer {
-    func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse {
+    func memories(since: String?) async throws -> SharedMemories { SharedMemories() }
+    func share(_ memories: [SharedMemory]) async throws -> SharedMemories { SharedMemories() }
+    func undoMemory(_ undo: MemoryUndo) async throws {}
+    func answerMemoryQuestion(_ id: String, remember: Bool) async throws {}
+    func connections() async throws -> ComputerConnections { throw PlainError("Update Teyrin on your computer to see its connections.") }
+    func shareConnections(_ enabled: Bool, only id: String?) async throws -> ComputerConnections { try await connections() }
+
+    func requestCloudSyncHandoff(automatic: Bool) async throws -> CloudSyncHandoffResponse {
         throw PlainError("Cloud Sync handoff isn't supported by this computer yet. Update Teyrin on your computer.")
     }
 

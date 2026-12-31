@@ -307,6 +307,8 @@ public protocol DirectAiGateway: Sendable {
     func requestFreePass(billingUrl: String, deviceId: String) async throws -> String
     func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String
     func renewPlan(billingUrl: String, licence: String) async throws -> String
+    /// Models OpenRouter serves free today. The list changes often, so it is not kept in the app.
+    func fetchOpenRouterFreeModels() async throws -> [ModelOption]
     func streamReply(
         providerId: String,
         modelId: String,
@@ -344,6 +346,10 @@ public protocol DirectAiGateway: Sendable {
         approxLat: Double?,
         approxLon: Double?,
         tomorrow: Bool
+    ) async -> MobileWeatherForecast?
+    /// `homeCountry` settles which town is meant when several share a name.
+    func fetchOpenMeteoWeather(
+        locationQuery: String?, approxLat: Double?, approxLon: Double?, tomorrow: Bool, homeCountry: String?
     ) async -> MobileWeatherForecast?
     func fetchWikimediaPlacePhotos(subject: String) async -> [CloudSearchImageItem]
     func issueDesktopActivationCode(billingUrl: String, licence: String) async throws -> IssuedActivationCode
@@ -426,6 +432,8 @@ public protocol DirectAiGateway: Sendable {
 }
 
 public extension DirectAiGateway {
+    func fetchOpenRouterFreeModels() async throws -> [ModelOption] { [] }
+
     func streamChatStep(
         providerId: String,
         modelId: String,
@@ -474,6 +482,12 @@ public extension DirectAiGateway {
         tomorrow: Bool
     ) async -> MobileWeatherForecast? {
         nil
+    }
+
+    func fetchOpenMeteoWeather(
+        locationQuery: String?, approxLat: Double?, approxLon: Double?, tomorrow: Bool, homeCountry: String?
+    ) async -> MobileWeatherForecast? {
+        await fetchOpenMeteoWeather(locationQuery: locationQuery, approxLat: approxLat, approxLon: approxLon, tomorrow: tomorrow)
     }
 
     func fetchWikimediaPlacePhotos(subject: String) async -> [CloudSearchImageItem] {
@@ -831,6 +845,14 @@ public final class URLSessionDirectAiClient: DirectAiGateway, Sendable {
         return decoded.licence
     }
 
+    /// OpenRouter's public list: no key or other detail is sent.
+    public func fetchOpenRouterFreeModels() async throws -> [ModelOption] {
+        let url = try makeURL("https://openrouter.ai/api/v1/models")
+        let (data, response) = try await session.data(for: URLRequest(url: url))
+        try checkStatus(response, data, fallback: "OpenRouter's model list is unavailable.")
+        return try Self.parseOpenRouterFreeModels(data)
+    }
+
     public func renewPlan(billingUrl: String, licence: String) async throws -> String {
         let url = try makeURL("\(billingUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/v1/renew")
         var req = URLRequest(url: url)
@@ -891,25 +913,34 @@ public final class URLSessionDirectAiClient: DirectAiGateway, Sendable {
         approxLon: Double?,
         tomorrow: Bool
     ) async -> MobileWeatherForecast? {
+        await fetchOpenMeteoWeather(
+            locationQuery: locationQuery, approxLat: approxLat, approxLon: approxLon, tomorrow: tomorrow, homeCountry: nil
+        )
+    }
+
+    public func fetchOpenMeteoWeather(
+        locationQuery: String?, approxLat: Double?, approxLon: Double?, tomorrow: Bool, homeCountry: String?
+    ) async -> MobileWeatherForecast? {
         var lat = approxLat
         var lon = approxLon
         var resolvedName = locationQuery?.trimmingCharacters(in: .whitespacesAndNewlines)
         if resolvedName?.isEmpty == true { resolvedName = nil }
         if let query = resolvedName, !query.isEmpty {
             // Try full query first, then comma-separated sub-parts (e.g. "Gibside, Consett, UK" -> "Gibside", "Consett")
-            var candidates: [String] = [query]
+            let area = TownChoice.area(query, home: homeCountry)
+            var candidates: [String] = [area?.town, query].compactMap(\.self)
             let commaParts = query.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 2 }
             for part in commaParts where !candidates.contains(part) {
                 candidates.append(part)
             }
             for candidate in candidates {
                 let encoded = candidate.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? candidate
-                if let geoUrl = URL(string: "https://geocoding-api.open-meteo.com/v1/search?name=\(encoded)&count=1&language=en&format=json"),
+                if let geoUrl = URL(string: "https://geocoding-api.open-meteo.com/v1/search?name=\(encoded)&count=10&language=en&format=json"),
                    let (data, res) = try? await session.data(from: geoUrl),
                    let http = res as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                    let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let results = obj["results"] as? [[String: Any]],
-                   let first = results.first,
+                   let first = TownChoice.best(results, said: candidate == area?.town ? "\(candidate), UK" : query, home: homeCountry),
                    let gLat = (first["latitude"] as? NSNumber)?.doubleValue,
                    let gLon = (first["longitude"] as? NSNumber)?.doubleValue
                 {
@@ -917,6 +948,7 @@ public final class URLSessionDirectAiClient: DirectAiGateway, Sendable {
                     lon = gLon
                     let parts = [first["name"] as? String, first["country"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
                     if !parts.isEmpty { resolvedName = parts.joined(separator: ", ") }
+                    if let area, candidate == area.town { resolvedName = area.name }
                     break
                 }
             }
@@ -2010,7 +2042,8 @@ public final class URLSessionDirectAiClient: DirectAiGateway, Sendable {
         planId: String?,
         hasPaidLicence: Bool,
         hasFreePass: Bool,
-        configuredProviders: Set<String>
+        configuredProviders: Set<String>,
+        openRouterFreeModels: [ModelOption] = []
     ) -> [ModelOption] {
         var out: [ModelOption] = []
         if hasPaidLicence, ["professional", "pro", "business"].contains(planId ?? "") {
@@ -2019,7 +2052,7 @@ public final class URLSessionDirectAiClient: DirectAiGateway, Sendable {
             out.append(makeModel("teyrin", "kimi-k3.1-pro", "Kimi K3.1 Pro", "Teyrin Plan"))
         }
         if hasPaidLicence || hasFreePass {
-            out.append(makeModel("teyrin", "nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning (Free)", "Teyrin Free"))
+            out.append(makeModel("teyrin", "nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning (Free)", "Teyrin Free", free: true))
         }
         if configuredProviders.contains("anthropic") {
             out.append(makeModel("anthropic", "claude-sonnet-4-5", "Claude Sonnet 4.5", "Anthropic"))
@@ -2046,8 +2079,34 @@ public final class URLSessionDirectAiClient: DirectAiGateway, Sendable {
             out.append(makeModel("openrouter", "anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5 (OpenRouter)", "OpenRouter"))
             out.append(makeModel("openrouter", "openai/gpt-5-mini", "GPT-5 Mini (OpenRouter)", "OpenRouter"))
             out.append(makeModel("openrouter", "google/gemini-2.5-flash", "Gemini 2.5 Flash (OpenRouter)", "OpenRouter"))
+            out.append(makeModel("openrouter", "openrouter/auto", "OpenRouter Auto", "OpenRouter"))
+            // Last, so a free model is only ever used by someone who chose it.
+            out.append(makeModel("openrouter", openRouterFreeRouter, "OpenRouter Free", "OpenRouter", free: true))
+            out += openRouterFreeModels
         }
         return out
+    }
+
+    private static let openRouterFreeRouter = "openrouter/free"
+
+    /// The `:free` text models in OpenRouter's public list. Its names are only ever shown as text.
+    static func parseOpenRouterFreeModels(_ body: Data) throws -> [ModelOption] {
+        struct Listing: Decodable {
+            struct Row: Decodable {
+                var id: String?
+                var name: String?
+            }
+            var data: [Row]
+        }
+        var seen: Set<String> = []
+        return try JSONDecoder().decode(Listing.self, from: body).data.compactMap { row -> ModelOption? in
+            // The tool-call model answers with no text, so a chat with it would stay blank.
+            guard let id = row.id, id.wholeMatch(of: /~?[A-Za-z0-9][A-Za-z0-9._\/\-]{0,180}:free/) != nil,
+                  !id.hasSuffix("/toolcall:free"), seen.insert(id).inserted
+            else { return nil }
+            let name = String((row.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+            return makeModel("openrouter", id, name.isEmpty ? id : name, "OpenRouter", free: true)
+        }.prefix(60).map(\.self)
     }
 
     public static func parseDirectModelValue(_ value: String) -> (providerId: String, modelId: String)? {
@@ -2065,8 +2124,11 @@ public final class URLSessionDirectAiClient: DirectAiGateway, Sendable {
         switch providerId {
         case "teyrin":
             supportsImages = modelId == "deepseek-v4.1-flash" || modelId == "kimi-k3.1-pro"
-        case "openai", "anthropic", "mistral", "google", "openrouter":
+        case "openai", "anthropic", "mistral", "google":
             supportsImages = true
+        case "openrouter":
+            // Free models may keep what they are sent, so photos never go to one.
+            supportsImages = modelId != openRouterFreeRouter && !modelId.hasSuffix(":free")
         default:
             supportsImages = false
         }
@@ -2083,14 +2145,15 @@ public final class URLSessionDirectAiClient: DirectAiGateway, Sendable {
             ?? providerId.capitalized
     }
 
-    private static func makeModel(_ providerId: String, _ modelId: String, _ label: String, _ providerLabel: String) -> ModelOption {
+    private static func makeModel(_ providerId: String, _ modelId: String, _ label: String, _ providerLabel: String, free: Bool = false) -> ModelOption {
         ModelOption(
             value: "\(directModelPrefix)\(providerId):\(modelId)",
             routeId: "direct:\(providerId)",
             modelId: modelId,
             label: label,
             provider: providerLabel,
-            local: false
+            local: false,
+            free: free
         )
     }
 

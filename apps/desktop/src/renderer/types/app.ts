@@ -12,6 +12,7 @@ import type {
   TaskRouteDecisionViewV1,
 } from "../store/chat-store";
 import { formatPersistedRunError } from "./run-errors";
+import { isFreeCloudModel, routersFirst } from "../../main/free-models";
 import {
   currencyLocaleFor,
   currencySymbolFor,
@@ -115,8 +116,8 @@ export interface ModelOption {
   readonly local: boolean;
   /** The provider's own default model, when known. */
   readonly isDefault?: boolean;
-  /** True when this option is one of Teyrin's always-on free models. */
-  readonly freePlanModel?: boolean;
+  /** A cloud model that costs nothing, from Teyrin or another service. */
+  readonly free?: boolean;
   /** A signed-in subscription CLI or Teyrin plan ($0 per request). */
   readonly subscription?: boolean;
   readonly tier?: ModelQualityTierView;
@@ -976,10 +977,9 @@ export function buildModelOptions(
           local: profile.local,
         });
       } else {
-        for (const m of models) {
+        for (const m of routersFirst(models, (id) => id)) {
           const entry = profile.modelEntries?.find(({ id }) => id === m);
           const isTeyrinPlan = profile.id === "teyrin";
-          const isFreePlan = isTeyrinPlan && m.endsWith("-free");
           options.push({
             value: `${profile.id}|${m}`,
             routeId: profile.id,
@@ -990,7 +990,14 @@ export function buildModelOptions(
             local: profile.local,
             ...(profile.model === m ? { isDefault: true } : {}),
             ...(isTeyrinPlan ? { subscription: true } : {}),
-            ...(isFreePlan ? { freePlanModel: true } : {}),
+            ...(isFreeCloudModel({
+              local: profile.local,
+              modelId: m,
+              ...(entry?.price ? { price: entry.price } : {}),
+              providerId: profile.id,
+            })
+              ? { free: true }
+              : {}),
             ...(entry?.price ? { price: entry.price } : {}),
             ...(entry?.tier ? { tier: entry.tier } : {}),
           });

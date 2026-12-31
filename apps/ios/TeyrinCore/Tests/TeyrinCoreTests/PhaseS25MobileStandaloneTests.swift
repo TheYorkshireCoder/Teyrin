@@ -286,8 +286,8 @@ struct PhaseS25MobileStandaloneTests {
     @MainActor
     func appleConsumptionConsentLiveSyncAndFailureTruthfulness() async throws {
         final class ConsentFakeDirect: DirectAiGateway, @unchecked Sendable {
-            var failNext = false
-            var calls: [(licence: String, consent: Bool)] = []
+            @Locked var failNext = false
+            @Locked var calls: [(licence: String, consent: Bool)] = []
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "teyrinf1.fake.sig" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { PhaseS25MobileStandaloneTests.fakeLicence() }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
@@ -354,10 +354,10 @@ struct PhaseS25MobileStandaloneTests {
     @MainActor
     func privatePromptsNeverForwardedToPublicSearchOrFalseConnectors() async throws {
         final class RecordingDirect: DirectAiGateway, @unchecked Sendable {
-            var searchQueries: [String] = []
-            var fetchUrls: [String] = []
-            var weatherCalls = 0
-            var offeredToolNamesPerCall: [[String]] = []
+            @Locked var searchQueries: [String] = []
+            @Locked var fetchUrls: [String] = []
+            @Locked var weatherCalls = 0
+            @Locked var offeredToolNamesPerCall: [[String]] = []
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "teyrinf1.fake.sig" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { PhaseS25MobileStandaloneTests.fakeLicence() }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
@@ -445,13 +445,13 @@ struct PhaseS25MobileStandaloneTests {
     @MainActor
     func multiStepToolLoopGibsideBackMarketAndRoundCap() async throws {
         final class ScriptedToolDirect: DirectAiGateway, @unchecked Sendable {
-            var scenario = "gibside"
-            var stepCount = 0
-            var seenSystemPrompts: [String] = []
-            var seenToolsCounts: [Int] = []
-            var searchQueries: [String] = []
-            var fetchedUrls: [String] = []
-            var weatherArgs: [(location: String?, lat: Double?, lon: Double?, tomorrow: Bool)] = []
+            @Locked var scenario = "gibside"
+            @Locked var stepCount = 0
+            @Locked var seenSystemPrompts: [String] = []
+            @Locked var seenToolsCounts: [Int] = []
+            @Locked var searchQueries: [String] = []
+            @Locked var fetchedUrls: [String] = []
+            @Locked var weatherArgs: [(location: String?, lat: Double?, lon: Double?, tomorrow: Bool)] = []
 
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "teyrinf1.fake.sig" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { PhaseS25MobileStandaloneTests.fakeLicence() }
@@ -863,7 +863,7 @@ struct PhaseS25MobileStandaloneTests {
         #expect(!URLSessionCloudConnectorClient.availableCloudProviders.contains(where: { $0.kind == "google_workspace" }))
 
         final class GoogleStepDirect: DirectAiGateway, @unchecked Sendable {
-            var calls: [(providerId: String, systemPrompt: String, toolNames: [String])] = []
+            @Locked var calls: [(providerId: String, systemPrompt: String, toolNames: [String])] = []
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "teyrinf1.fake.sig" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { PhaseS25MobileStandaloneTests.fakeLicence(plan: "pro") }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
@@ -1057,7 +1057,7 @@ struct PhaseS25MobileStandaloneTests {
 
         // 3. End-to-end AppStore send: photo on text-only glm-5.3 offers one-tap switch to deepseek-v4.1-flash -> sends image + PDF!
         final class MultimodalCapturingDirect: DirectAiGateway, @unchecked Sendable {
-            var capturedTurns: [DirectChatTurn] = []
+            @Locked var capturedTurns: [DirectChatTurn] = []
             var lastModelId: String?
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "teyrinf1.fake.sig" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { PhaseS25MobileStandaloneTests.fakeLicence() }
@@ -1109,8 +1109,8 @@ struct PhaseS25MobileStandaloneTests {
     @MainActor
     func encryptedPersonalMemorySyncAndToolSave() async throws {
         final class MemoryToolDirect: DirectAiGateway, @unchecked Sendable {
-            var step = 0
-            var seenSystemPrompts: [String] = []
+            @Locked var step = 0
+            @Locked var seenSystemPrompts: [String] = []
             func requestFreePass(billingUrl: String, deviceId: String) async throws -> String { "teyrinf1.fake.sig" }
             func activatePlan(billingUrl: String, code: String, deviceId: String) async throws -> String { PhaseS25MobileStandaloneTests.fakeLicence() }
             func renewPlan(billingUrl: String, licence: String) async throws -> String { licence }
@@ -1236,22 +1236,13 @@ struct PhaseS25MobileStandaloneTests {
         #expect(rejected == nil)
         #expect(store.personalMemories.count == 3)
 
-        // 3. Model invokes memory_save tool -> creates pending suggestion ONLY (never active or synced until user confirms!)
+        // 3. The owner asked for it to be remembered, so the model's memory_save is stored and synced, with Undo.
         store.chat.draft = "Remember I prefer oat flat whites"
         await store.send()
         #expect(direct.seenSystemPrompts.first?.contains("Lives near Consett") == true)
-        #expect(!store.personalMemories.contains(where: { $0.slot == "user.preference.coffee" }))
-        #expect(sync.pushed.filter { $0.kind == "memory" }.isEmpty)
-        let suggestion = try #require(store.pendingMemorySuggestions.first(where: { $0.slot == "user.preference.coffee" }))
-        #expect(suggestion.status == .pendingConfirmation)
-        #expect(suggestion.text == "Prefers oat flat whites")
-
-        // User explicitly taps Save -> promotes suggestion to active AND pushes E2EE kind:"memory" record!
-        _ = await store.confirmPendingMemorySuggestion(id: suggestion.id)
-        #expect(store.pendingMemorySuggestions.isEmpty)
         let activeCoffee = try #require(store.personalMemories.first(where: { $0.slot == "user.preference.coffee" }))
         #expect(activeCoffee.text == "Prefers oat flat whites")
-        #expect(activeCoffee.status == .active)
+        #expect(store.memoryNotices.first?.id == activeCoffee.id)
         let pushedMem = try #require(sync.pushed.last(where: { $0.kind == "memory" }))
         #expect(pushedMem.payload["slot"]?.string == "user.preference.coffee")
         #expect(pushedMem.payload["category"]?.string == "preferences")

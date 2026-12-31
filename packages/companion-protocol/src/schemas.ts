@@ -767,6 +767,8 @@ export interface CompanionModelOptionV1 {
   readonly label: string;
   readonly provider: string;
   readonly local: boolean;
+  /** A cloud model that costs nothing to use. */
+  readonly free?: boolean;
 }
 
 const PAIRING_CODE_RE = /^[A-Za-z0-9_-]{12,128}$/u;

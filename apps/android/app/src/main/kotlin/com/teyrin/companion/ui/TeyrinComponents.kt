@@ -390,7 +390,7 @@ internal fun TeyrinSheet(
 ) {
     if (LocalInspectionMode.current) {
         // Previews cannot run the slide-in, so show the sheet's contents in place.
-        Column(Modifier.background(MaterialTheme.colorScheme.background).padding(top = 24.dp)) {
+        Column(Modifier.background(LocalTeyrinColors.current.sidebar).padding(top = 24.dp)) {
             SheetBody(title, subtitle, onBack, content)
         }
         return
@@ -398,7 +398,7 @@ internal fun TeyrinSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = LocalTeyrinColors.current.sidebar,
     ) {
         SheetBody(title, subtitle, onBack, content)
     }
@@ -500,7 +500,7 @@ internal fun TeyrinNavBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
+            .background(LocalTeyrinColors.current.sidebar)
             .navigationBarsPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceAround,

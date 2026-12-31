@@ -56,6 +56,7 @@ import type { BuildEnvironmentV1 } from "@teyrin/release-fabric";
 import { isFounderRouteProviderId } from "./local-cli-providers.js";
 import type { ApprovalBrokerV1 } from "./approval-broker.js";
 import { HIGH_RISK_ALWAYS_ALLOW_TOOLS_V1 } from "./autonomy-presets.js";
+import { isFreeCloudModel, routersFirst } from "./free-models.js";
 import { resolveTaskRouteV1, type TaskRouteDepsV1 } from "./task-router.js";
 import { canAlwaysAllowRuleKey } from "./tool-approval.js";
 import type { CodeWorkspaceV1 } from "./code-workspaces.js";
@@ -2881,7 +2882,7 @@ function buildCompanionModelOptions(
     if (!profile.configured && !profile.local) continue;
     if (profile.modelEntries && profile.modelEntries.length > 0) {
       seen.add(profile.id);
-      for (const entry of profile.modelEntries) {
+      for (const entry of routersFirst(profile.modelEntries, ({ id }) => id)) {
         options.push({
           value: `${profile.id}|${entry.id}`,
           routeId: profile.id,
@@ -2889,6 +2890,14 @@ function buildCompanionModelOptions(
           label: entry.label,
           provider: profile.provider,
           local: profile.local,
+          ...(isFreeCloudModel({
+            local: profile.local,
+            modelId: entry.id,
+            ...(entry.price ? { price: entry.price } : {}),
+            providerId: profile.id,
+          })
+            ? { free: true }
+            : {}),
         });
       }
       continue;

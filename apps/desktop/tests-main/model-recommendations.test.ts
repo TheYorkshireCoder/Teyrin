@@ -83,3 +83,31 @@ test("Recommended never offers abliterated or batch variants and keeps the curre
   assert.equal(picks.length, 4);
   assert.equal(picks.at(-1)?.modelId, "agentica/aaa-first-alphabetically");
 });
+
+test("a free model that may keep what is typed is never recommended", () => {
+  const option = (modelId: string, more: object = {}) => ({
+    group: "OpenRouter",
+    label: modelId,
+    local: false,
+    modelId,
+    value: `openrouter|${modelId}`,
+    ...more,
+  });
+  const picks = pickRecommendedModelOptions(
+    [
+      option("new/model:free", { free: true, isDefault: true }),
+      option("vendor/paid", { tier: "strong" }),
+      option("nemotron-3.5-lightning-free", {
+        free: true,
+        group: "Teyrin",
+        subscription: true,
+      }),
+    ],
+    "auto",
+  );
+  assert.deepEqual(
+    picks.map(({ modelId }) => modelId),
+    // Teyrin's own free model keeps nothing.
+    ["nemotron-3.5-lightning-free", "vendor/paid"],
+  );
+});

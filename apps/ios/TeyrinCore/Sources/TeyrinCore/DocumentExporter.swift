@@ -97,6 +97,9 @@ public enum ArtifactDetector {
         "teyrin-weather",
         "teyrin-gallery",
         "teyrin-bars",
+        "teyrin-chart",
+        "teyrin-cards",
+        "teyrin-map",
     ]
 
     /// Detects substantial structured assistant outputs eligible for the
@@ -169,7 +172,7 @@ public enum ArtifactDetector {
 
     private static func stripRichCardFences(_ text: String) -> String {
         text.replacingOccurrences(
-            of: #"```(?:teyrin-weather|teyrin-gallery|teyrin-bars)[\s\S]*?```"#,
+            of: #"```teyrin-(?:weather|gallery|bars|chart|cards|map|generated-image)[\s\S]*?```"#,
             with: "",
             options: [.regularExpression]
         )
@@ -369,7 +372,7 @@ public enum DocumentExporter {
     private static func docxCodeLine(_ line: String) -> String {
         let display = line.isEmpty ? " " : line
         return """
-        <w:p><w:pPr><w:ind w:left="240"/><w:spacing w:after="20"/><w:shd w:val="clear" w:color="auto" w:fill="F3F1EB"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">\(xmlEscape(display))</w:t></w:r></w:p>
+        <w:p><w:pPr><w:ind w:left="240"/><w:spacing w:after="20"/><w:shd w:val="clear" w:color="auto" w:fill="F6F7F9"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">\(xmlEscape(display))</w:t></w:r></w:p>
         """
     }
 

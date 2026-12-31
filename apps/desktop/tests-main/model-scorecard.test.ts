@@ -619,7 +619,11 @@ test("ModelScorecardStoreV1.recordVerifiedTaskOutcome persists and reloads clean
       profileId: "founder-verified",
     });
     const secondRepo = new FounderStateRepository(secondDb, scope);
-    const secondStore = new ModelScorecardStoreV1(secondRepo);
+    // The same day: scores are dropped after 30, whenever this test is run.
+    const secondStore = new ModelScorecardStoreV1(
+      secondRepo,
+      () => new Date("2026-12-01T12:00:00.000Z"),
+    );
 
     const loaded = secondStore.load();
     assert.equal(loaded.buckets.length, 2);

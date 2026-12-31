@@ -1070,7 +1070,11 @@ export class FounderStateRepository {
     return memory;
   }
 
+  /** Goes up whenever what is remembered is saved. */
+  public memorySaves = 0;
+
   public saveMemory(memory: MemoryEngine): void {
+    this.memorySaves += 1;
     const state = memory.exportTenantState(this.scope.tenantId);
     if (this.principalState) this.principalState.save("memory", state);
     else this.#append(MEMORY_TABLE, "memory", state);

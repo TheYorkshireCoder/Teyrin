@@ -1,4 +1,5 @@
 import type { RuntimeProviderDefinition } from "./local-cli-providers.js";
+import { isOpenRouterFreeModelId } from "./free-models.js";
 
 /**
  * Tool names that read from or write to a connected Google Workspace account
@@ -124,7 +125,9 @@ export function isOpenRouterFreeModelSlug(
   modelId: string | undefined,
 ): boolean {
   if (!modelId) return false;
-  return modelId.trim().toLowerCase().includes(":free");
+  return (
+    modelId.toLowerCase().includes(":free") || isOpenRouterFreeModelId(modelId)
+  );
 }
 
 export function requiresOpenRouterZeroRetentionPayload(

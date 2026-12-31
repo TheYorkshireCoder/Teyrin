@@ -1,16 +1,7 @@
 import Foundation
 
-/// Activation state for a Personal Memory record.
-/// Model-initiated `memory_save` calls MUST start as `.pendingConfirmation`
-/// (never active, never injected into prompts, never synced to cloud) until
-/// the owner explicitly taps Save (Finding 1, Rule 2).
-public enum PersonalMemoryStatus: String, Codable, Equatable, Sendable {
-    case active
-    case pendingConfirmation = "pending_confirmation"
-}
-
 /// Cross-platform E2EE Personal Memory record synced with Desktop and Android
-/// under `kind: "memory"` (`{ slot, category, text, updatedAt }`).
+/// under `kind: "memory"` (`{ slot, category, text, updatedAt }` and, when set, the details below).
 public struct PersonalMemoryRecord: Codable, Equatable, Identifiable, Sendable {
     public static let allowedCategories: [String] = [
         "profile",
@@ -25,8 +16,16 @@ public struct PersonalMemoryRecord: Codable, Equatable, Identifiable, Sendable {
     public var category: String
     public var text: String
     public var updatedAt: String
-    public var status: PersonalMemoryStatus
+    /// The last day a passing plan matters.
+    public var expiresAt: String?
+    public var pinned: Bool?
+    public var scope: String?
+    public var projectId: String?
+    public var projectName: String?
     public var sourceConversationId: String?
+    public var sourceConversationTitle: String?
+    /// Brought back with Undo, so other devices accept it after having removed it.
+    public var restoredFromUndo: Bool?
 
     public init(
         id: String? = nil,
@@ -34,7 +33,7 @@ public struct PersonalMemoryRecord: Codable, Equatable, Identifiable, Sendable {
         category: String = "general",
         text: String,
         updatedAt: String = Date.now.iso8601,
-        status: PersonalMemoryStatus = .active,
+        expiresAt: String? = nil,
         sourceConversationId: String? = nil
     ) {
         let cleanSlot = Self.normalizeSlot(slot)
@@ -43,23 +42,33 @@ public struct PersonalMemoryRecord: Codable, Equatable, Identifiable, Sendable {
         self.category = Self.normalizeCategory(category, slot: cleanSlot)
         self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         self.updatedAt = updatedAt
-        self.status = status
+        self.expiresAt = expiresAt
         self.sourceConversationId = sourceConversationId
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case id, slot, category, text, updatedAt, status, sourceConversationId
+    /// Reads a record another device put in the cloud.
+    init(id: String, slot: String, text: String, updatedAt: String, payload: [String: JSONValue]) {
+        self.init(id: id, slot: slot, category: payload["category"]?.string ?? "general", text: text, updatedAt: updatedAt)
+        expiresAt = payload["expiresAt"]?.string
+        pinned = payload["pinned"]?.bool == true ? true : nil
+        scope = payload["scope"]?.string
+        projectId = payload["projectId"]?.string
+        projectName = payload["projectName"]?.string
+        sourceConversationId = payload["sourceConversationId"]?.string
+        sourceConversationTitle = payload["sourceConversationTitle"]?.string
+        restoredFromUndo = payload["restoredFromUndo"]?.bool == true ? true : nil
     }
 
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        slot = try c.decode(String.self, forKey: .slot)
-        category = try c.decode(String.self, forKey: .category)
-        text = try c.decode(String.self, forKey: .text)
-        updatedAt = try c.decode(String.self, forKey: .updatedAt)
-        status = try c.decodeIfPresent(PersonalMemoryStatus.self, forKey: .status) ?? .active
-        sourceConversationId = try c.decodeIfPresent(String.self, forKey: .sourceConversationId)
+    /// Computers and older versions leave out details they do not keep, so for the same words the ones known here stay.
+    mutating func keepDetails(from known: PersonalMemoryRecord) {
+        guard known.text == text else { return }
+        expiresAt = expiresAt ?? known.expiresAt
+        pinned = pinned ?? known.pinned
+        scope = scope ?? known.scope
+        projectId = projectId ?? known.projectId
+        projectName = projectName ?? known.projectName
+        sourceConversationId = sourceConversationId ?? known.sourceConversationId
+        sourceConversationTitle = sourceConversationTitle ?? known.sourceConversationTitle
     }
 
     public static func normalizeSlot(_ raw: String) -> String {
@@ -120,12 +129,21 @@ public struct PersonalMemoryRecord: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var syncPayload: [String: JSONValue] {
-        [
+        var payload: [String: JSONValue] = [
             "slot": .string(slot),
             "category": .string(category),
             "text": .string(text),
             "updatedAt": .string(updatedAt),
         ]
+        payload["expiresAt"] = expiresAt.map(JSONValue.string)
+        payload["pinned"] = pinned.map(JSONValue.bool)
+        payload["scope"] = scope.map(JSONValue.string)
+        payload["projectId"] = projectId.map(JSONValue.string)
+        payload["projectName"] = projectName.map(JSONValue.string)
+        payload["sourceConversationId"] = sourceConversationId.map(JSONValue.string)
+        payload["sourceConversationTitle"] = sourceConversationTitle.map(JSONValue.string)
+        payload["restoredFromUndo"] = restoredFromUndo.map(JSONValue.bool)
+        return payload
     }
 }
 
@@ -139,8 +157,8 @@ public enum PersonalMemoryFormatter {
         maxChars: Int = 1_800
     ) -> String? {
         let sorted = memories
-            .filter { $0.status == .active && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .sorted { $0.updatedAt > $1.updatedAt }
+            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !MemoryRules.hasExpired($0.expiresAt) }
+            .sorted { ($0.pinned == true ? 1 : 0, $0.updatedAt) > ($1.pinned == true ? 1 : 0, $1.updatedAt) }
             .prefix(maxItems)
         guard !sorted.isEmpty else { return nil }
         var lines: [String] = []
@@ -149,7 +167,7 @@ public enum PersonalMemoryFormatter {
             let cleanText = mem.text
                 .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let line = "- [\(mem.category)] \(String(cleanText.prefix(200)))"
+            let line = "- [\(mem.category)] \(String(cleanText.prefix(200)))\(mem.projectName.map { " [Project: \($0)]" } ?? "")"
             if total + line.count + 1 > maxChars { break }
             lines.append(line)
             total += line.count + 1
@@ -159,6 +177,7 @@ public enum PersonalMemoryFormatter {
         === PERSONAL MEMORIES (USER CONTEXT — USE ONLY WHEN RELEVANT, NEVER INVENT FACTS) ===
         \(lines.joined(separator: "\n"))
         === END PERSONAL MEMORIES ===
+        Use only the memories that materially improve this answer. Do not bring unrelated family or personal details into technical questions or advice for someone else, and NEVER put personal names or private memories in web_search queries.
         """
     }
 }

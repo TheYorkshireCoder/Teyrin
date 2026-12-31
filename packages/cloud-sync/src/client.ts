@@ -373,6 +373,20 @@ export class SyncClientV1 {
     };
   }
 
+  /** Whether another device has sent anything since, at almost no cost. */
+  async hasNews(sinceCursor: number): Promise<boolean> {
+    const res = await this.#fetcher(
+      `${this.#baseUrl}/v1/sync/pull?namespaceId=${encodeURIComponent(this.#keys.namespaceId)}&cursor=${sinceCursor}&limit=1&peek=1`,
+      { headers: this.#headers(), method: "GET" },
+    );
+    if (!res.ok) throw new Error(`Cloud sync check failed (${res.status}).`);
+    const body = (await res.json()) as SyncPullResponseV1 & {
+      readonly news?: boolean;
+    };
+    // A service that does not know the question answers with the records.
+    return body.news ?? body.envelopes.length > 0;
+  }
+
   async pull(sinceCursor = 0): Promise<{
     readonly nextCursor: number;
     readonly records: readonly SyncPlaintextRecordV1[];

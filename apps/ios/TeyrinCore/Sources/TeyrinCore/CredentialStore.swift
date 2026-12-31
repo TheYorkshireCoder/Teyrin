@@ -31,6 +31,8 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
     public var syncCursor: Int64
     public var lastSyncedAt: String?
     public var syncProviderKeys: Bool
+    /// Subscribed with the plan's features described, which starts them all once.
+    public var planAgreed = false
     public var providerApiKeys: [String: StoredProviderKey]
     public var knownSyncedProviderDigests: [String: String]
     public var suppressedSyncedProviderDigests: [String: String]
@@ -167,6 +169,7 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
         syncCursor = try c.decodeIfPresent(Int64.self, forKey: .syncCursor) ?? 0
         lastSyncedAt = try c.decodeIfPresent(String.self, forKey: .lastSyncedAt)
         syncProviderKeys = try c.decodeIfPresent(Bool.self, forKey: .syncProviderKeys) ?? false
+        planAgreed = try c.decodeIfPresent(Bool.self, forKey: .planAgreed) ?? false
         providerApiKeys = try c.decodeIfPresent([String: StoredProviderKey].self, forKey: .providerApiKeys) ?? [:]
         knownSyncedProviderDigests = try c.decodeIfPresent([String: String].self, forKey: .knownSyncedProviderDigests) ?? [:]
         suppressedSyncedProviderDigests = try c.decodeIfPresent([String: String].self, forKey: .suppressedSyncedProviderDigests) ?? [:]
@@ -192,6 +195,15 @@ public struct CloudAccountVault: Codable, Equatable, Sendable {
         storeAccountToken = (decodedStoreToken?.isEmpty == false) ? decodedStoreToken! : UUID().uuidString.lowercased()
         let decodedStoreSecret = try c.decodeIfPresent(String.self, forKey: .storeAccountSecret)?.trimmingCharacters(in: .whitespacesAndNewlines)
         storeAccountSecret = (decodedStoreSecret?.isEmpty == false) ? decodedStoreSecret! : Self.generateRandomSecretHex()
+    }
+
+    /// Subscribing starts everything the plan covers, once, and a later no is kept.
+    /// People who already had a plan were told these were off, so theirs stay as set.
+    mutating func agreeToPlan() {
+        guard !planAgreed, (licenceToken ?? "").isEmpty else { return }
+        planAgreed = true
+        if !syncProviderKeys { syncCursor = 0 }
+        syncProviderKeys = true
     }
 
     public static func ownerId(forRecoveryKey rawKey: String) -> String {

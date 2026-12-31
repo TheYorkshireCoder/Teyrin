@@ -27,7 +27,10 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
     public var projects: [Project]
     public var syncedProjects: [SyncedProjectRecord]
     public var personalMemories: [PersonalMemoryRecord]
-    public var pendingMemorySuggestions: [PersonalMemoryRecord]
+    /// Memories removed on this phone, without their words, so a computer hears of it.
+    public var forgottenMemories: [PersonalMemoryRecord]
+    /// One-way keys of what the owner did not want remembered, and when they said so.
+    public var declinedMemories: [String: Date]
     public var conversationSecurityById: [String: ConversationSecurityState]
     public var pendingExternalToolApprovals: [PendingExternalToolApproval]
     public var pendingExternalContinuationsByConvId: [String: PendingExternalToolContinuation]
@@ -38,6 +41,8 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
     public var computerConversations: [ConversationSummary]
     public var computerProjects: [Project]
     public var computerMessagesById: [String: [ChatMessage]]
+    /// Written while the computer was off.
+    public var waitingMessages: [WaitingMessage]
 
     public init(
         cloudAccountId: String? = nil,
@@ -47,7 +52,8 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         projects: [Project] = [],
         syncedProjects: [SyncedProjectRecord] = [],
         personalMemories: [PersonalMemoryRecord] = [],
-        pendingMemorySuggestions: [PersonalMemoryRecord] = [],
+        forgottenMemories: [PersonalMemoryRecord] = [],
+        declinedMemories: [String: Date] = [:],
         conversationSecurityById: [String: ConversationSecurityState] = [:],
         pendingExternalToolApprovals: [PendingExternalToolApproval] = [],
         pendingExternalContinuationsByConvId: [String: PendingExternalToolContinuation] = [:],
@@ -57,7 +63,8 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         computerScopeId: String? = nil,
         computerConversations: [ConversationSummary] = [],
         computerProjects: [Project] = [],
-        computerMessagesById: [String: [ChatMessage]] = [:]
+        computerMessagesById: [String: [ChatMessage]] = [:],
+        waitingMessages: [WaitingMessage] = []
     ) {
         self.cloudAccountId = cloudAccountId
         self.cloudVaultNamespaceId = cloudVaultNamespaceId
@@ -66,7 +73,8 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         self.projects = projects
         self.syncedProjects = syncedProjects
         self.personalMemories = personalMemories
-        self.pendingMemorySuggestions = pendingMemorySuggestions
+        self.forgottenMemories = forgottenMemories
+        self.declinedMemories = declinedMemories
         self.conversationSecurityById = conversationSecurityById
         self.pendingExternalToolApprovals = pendingExternalToolApprovals
         self.pendingExternalContinuationsByConvId = pendingExternalContinuationsByConvId
@@ -77,6 +85,7 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         self.computerConversations = computerConversations
         self.computerProjects = computerProjects
         self.computerMessagesById = computerMessagesById
+        self.waitingMessages = waitingMessages
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -87,7 +96,8 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         case projects
         case syncedProjects
         case personalMemories
-        case pendingMemorySuggestions
+        case forgottenMemories
+        case declinedMemories
         case conversationSecurityById
         case pendingExternalToolApprovals
         case pendingExternalContinuationsByConvId
@@ -98,6 +108,7 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         case computerConversations
         case computerProjects
         case computerMessagesById
+        case waitingMessages
     }
 
     public init(from decoder: Decoder) throws {
@@ -109,7 +120,8 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         projects = try c.decodeIfPresent([Project].self, forKey: .projects) ?? []
         syncedProjects = try c.decodeIfPresent([SyncedProjectRecord].self, forKey: .syncedProjects) ?? []
         personalMemories = try c.decodeIfPresent([PersonalMemoryRecord].self, forKey: .personalMemories) ?? []
-        pendingMemorySuggestions = try c.decodeIfPresent([PersonalMemoryRecord].self, forKey: .pendingMemorySuggestions) ?? []
+        forgottenMemories = try c.decodeIfPresent([PersonalMemoryRecord].self, forKey: .forgottenMemories) ?? []
+        declinedMemories = try c.decodeIfPresent([String: Date].self, forKey: .declinedMemories) ?? [:]
         conversationSecurityById = try c.decodeIfPresent([String: ConversationSecurityState].self, forKey: .conversationSecurityById) ?? [:]
         pendingExternalToolApprovals = try c.decodeIfPresent([PendingExternalToolApproval].self, forKey: .pendingExternalToolApprovals) ?? []
         pendingExternalContinuationsByConvId = try c.decodeIfPresent([String: PendingExternalToolContinuation].self, forKey: .pendingExternalContinuationsByConvId) ?? [:]
@@ -120,6 +132,7 @@ public struct CloudCacheSnapshot: Codable, Equatable, Sendable {
         computerConversations = try c.decodeIfPresent([ConversationSummary].self, forKey: .computerConversations) ?? []
         computerProjects = try c.decodeIfPresent([Project].self, forKey: .computerProjects) ?? []
         computerMessagesById = try c.decodeIfPresent([String: [ChatMessage]].self, forKey: .computerMessagesById) ?? [:]
+        waitingMessages = try c.decodeIfPresent([WaitingMessage].self, forKey: .waitingMessages) ?? []
     }
 }
 

@@ -206,11 +206,17 @@ object RegionalFormatting {
 
     fun buildUnitsPromptHint(prefs: CompanionPreferences): String {
         val units = resolveEffectiveUnitSystem(prefs.unitSystem, prefs.regionCountry)
-        return when (units) {
-            "us" -> "Preferred units: US (°F, mph, miles)."
-            "uk" -> "Preferred units: UK (°C, mph, miles)."
-            else -> "Preferred units: Metric (°C, km/h, km)."
-        }
+        val parts = mutableListOf(
+            when (units) {
+                "us" -> "Preferred units: US (°F, mph, miles)."
+                "uk" -> "Preferred units: UK (°C, mph, miles)."
+                else -> "Preferred units: Metric (°C, km/h, km)."
+            },
+        )
+        val currency = prefs.currencyDisplay.uppercase()
+        if (currency != "AUTO") parts += "Preferred currency: $currency."
+        if (prefs.dateFormat.lowercase() != "auto") parts += "Write dates in the style ${dateFormatLabel(prefs.dateFormat)}."
+        return parts.joinToString(" ")
     }
 
     fun countryLabel(code: String): String =

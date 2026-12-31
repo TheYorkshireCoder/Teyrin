@@ -272,7 +272,7 @@ fun AutomationsScreen(
         items(orderedCampaigns, key = { "run-${it.goalRunId}" }) { campaign ->
             MissionControlCampaignCard(
                 campaign = campaign,
-                projectLabel = campaign.projectId?.takeUnless { it == "workspace_root" }?.let { projectNames[it] ?: it },
+                projectLabel = campaign.projectId?.takeUnless { it == "workspace_root" }?.let { projectNames[it] },
                 busyStepKey = state.missionControlBusyStepKey,
                 isMerging = state.missionControlBusyGoalId == campaign.goalRunId,
                 isOffline = isDisconnected,
@@ -290,7 +290,7 @@ fun AutomationsScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(modifier = modifier.fillMaxSize().background(LocalTeyrinColors.current.sidebar)) {
         ScreenHeader(
             title = if (showBuilds) "Builds and releases" else "Automations",
             // The notice below says more than the small status line would.

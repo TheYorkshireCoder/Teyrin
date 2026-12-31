@@ -12,8 +12,14 @@ import {
   type SyncPlaintextRecordV1,
 } from "@teyrin/cloud-sync";
 import { signLicence, verifyLicence } from "@teyrin/licensing";
+import { ProjectCatalogueRepository } from "@teyrin/workspace-catalogue";
 
 import {
+  applySyncedProject,
+  arrangeSyncedProjects,
+} from "../src/main/cloud-sync-projects.js";
+import {
+  canonicalSyncProjectKey,
   CloudSyncRuntime,
   type CloudSyncDataBridgeV1,
   type CloudSyncPaidLicenceV1,
@@ -423,3 +429,397 @@ test("CloudSyncRuntime cleanly syncs mobile E2EE kind:'project' records (create,
     rmSync(dir, { force: true, recursive: true });
   }
 });
+
+/** A computer with a real project list, sharing one vault with the others. */
+async function makeComputer(options: {
+  readonly deviceId: string;
+  readonly dir: string;
+  readonly nowMs: number;
+  readonly privateKey: KeyObject;
+  readonly server: ReturnType<typeof makeStatefulSyncServer>;
+}) {
+  const stored = new Map<string, unknown>();
+  const list = new ProjectCatalogueRepository(
+    {
+      load: <T>(resource: string) => stored.get(resource) as T | undefined,
+      save: <T>(resource: string, payload: T) =>
+        void stored.set(resource, payload),
+    },
+    "workspace_one",
+  );
+  const workspace = {
+    archiveProject: list.archive.bind(list),
+    createProject: list.create.bind(list),
+    moveProject: list.move.bind(list),
+    projectCatalogue: list.safeCatalogue.bind(list),
+    renameProject: list.rename.bind(list),
+    restoreProject: list.restore.bind(list),
+    selectProject: list.select.bind(list),
+    selectProjectRoot: list.selectRoot.bind(list),
+  };
+  const conversations = new Map<string, CloudSyncConversationRecordV1>();
+  const bridge: CloudSyncDataBridgeV1 = {
+    ...makeFakeBridge().bridge,
+    applyConversation(record) {
+      conversations.set(record.id, record);
+      return { action: "updated", conversationId: record.id };
+    },
+    applyProject: (record) => applySyncedProject(workspace, undefined, record),
+    exportConversations: () => [...conversations.values()],
+    exportProjects: () =>
+      list.safeCatalogue().projects.map((project) => ({
+        archived: project.status === "archived",
+        id: project.id,
+        instructions: "",
+        name: project.name,
+        ...(project.parentProjectId
+          ? { parentProjectId: project.parentProjectId }
+          : {}),
+        updatedAt: project.updatedAt,
+      })),
+    arrangeProjects: (incoming, agreed) =>
+      arrangeSyncedProjects(workspace, incoming, agreed),
+  };
+  const token = signLicence(
+    {
+      deviceId: options.deviceId,
+      expiresAt: options.nowMs + 30 * 86_400_000,
+      issuedAt: options.nowMs,
+      paidThrough: options.nowMs + 30 * 86_400_000,
+      plan: "pro",
+      seats: 1,
+      subscriptionId: "sub_two_computers",
+      v: 1,
+    },
+    options.privateKey,
+  );
+  const runtime = await CloudSyncRuntime.create({
+    channel: { schemaVersion: 1, serviceUrl: "https://sync.teyrin.app" },
+    dataBridge: bridge,
+    deviceName: options.deviceId,
+    encryption: makeFakeEncryption(),
+    fetcher: options.server.fetcher,
+    file: join(options.dir, `${options.deviceId}.enc`),
+    getPaidLicence: async () => ({
+      deviceId: options.deviceId,
+      planId: "pro",
+      planName: "Pro",
+      state: "active",
+      token,
+    }),
+    now: () => options.nowMs,
+    platform: "macos",
+  });
+  let step = 0;
+  const change = () => ({
+    expectedRevision: list.safeCatalogue().revision,
+    idempotencyKey: `owner_step_${(step += 1)}`,
+  });
+  const id = (name: string) => {
+    const found = list
+      .safeCatalogue()
+      .projects.find((project) => project.name === name);
+    assert.ok(found, `${name} is missing`);
+    return found.id;
+  };
+  return {
+    add: (name: string, inside?: string) =>
+      list.create({
+        ...change(),
+        name,
+        ...(inside ? { parentProjectId: id(inside) } : {}),
+      }),
+    archive: (name: string) =>
+      list.archive({ ...change(), projectId: id(name) }),
+    close: () => list.selectRoot(change()),
+    conversations,
+    id,
+    move: (name: string, inside?: string) =>
+      list.move({
+        ...change(),
+        projectId: id(name),
+        ...(inside ? { parentProjectId: id(inside) } : {}),
+      }),
+    open: (name: string) => list.select({ ...change(), projectId: id(name) }),
+    openProject: () => list.safeCatalogue().selectedProjectId,
+    rename: (from: string, to: string) =>
+      list.rename({ ...change(), name: to, projectId: id(from) }),
+    restore: (name: string) =>
+      list.restore({ ...change(), projectId: id(name) }),
+    runtime,
+    /** Every project as "Parent > Name", in alphabetical order. */
+    tree: () => {
+      const { projects } = list.safeCatalogue();
+      return projects
+        .map(({ name, parentProjectId, status }) => {
+          const parent = projects.find((item) => item.id === parentProjectId);
+          return `${parent ? `${parent.name} > ` : ""}${name}${status === "archived" ? " (archived)" : ""}`;
+        })
+        .sort();
+    },
+  };
+}
+
+async function withTwoComputers(
+  run: (computers: {
+    readonly home: Awaited<ReturnType<typeof makeComputer>>;
+    readonly inject: (record: SyncPlaintextRecordV1) => void;
+    readonly office: Awaited<ReturnType<typeof makeComputer>>;
+  }) => Promise<void>,
+  before?: (home: Awaited<ReturnType<typeof makeComputer>>) => void,
+): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "teyrin-two-computers-"));
+  try {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const shared = {
+      dir,
+      nowMs: Date.parse("2026-12-31T10:00:00.000Z"),
+      privateKey,
+      server: makeStatefulSyncServer(publicKey),
+    };
+    const home = await makeComputer({
+      ...shared,
+      deviceId: "11111111-1111-4111-8111-111111111111",
+    });
+    before?.(home);
+    const { recoveryKey } = await home.runtime.setupNewVault();
+    const office = await makeComputer({
+      ...shared,
+      deviceId: "22222222-2222-4222-8222-222222222222",
+    });
+    await office.runtime.connectExistingVault(recoveryKey);
+    await run({
+      home,
+      inject: (record) =>
+        shared.server.injectRemoteRecord(
+          "sub_two_computers",
+          recoveryKey,
+          record,
+        ),
+      office,
+    });
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+}
+
+test("a second computer gets the projects in the same places, and stays where it was", () =>
+  withTwoComputers(
+    async ({ home, office }) => {
+      assert.deepEqual(office.tree(), [
+        "Development",
+        "Development > Alphalab",
+        "Development > Fieldradar",
+        "Holiday",
+      ]);
+      assert.equal(office.openProject(), undefined);
+
+      // Nothing is left to say, however often either one checks.
+      for (const computer of [home, office, home, office]) {
+        assert.equal((await computer.runtime.syncNow()).pushed, 0);
+      }
+    },
+    (home) => {
+      home.add("Development");
+      home.add("Fieldradar", "Development");
+      home.add("Alphalab", "Development");
+      home.add("Holiday");
+      home.close();
+    },
+  ));
+
+type ComputerV1 = Awaited<ReturnType<typeof makeComputer>>;
+
+/** The change is on both computers, and neither has anything more to say. */
+async function assertSettled(
+  from: ComputerV1,
+  to: ComputerV1,
+  tree: readonly string[],
+): Promise<void> {
+  await from.runtime.syncNow();
+  await to.runtime.syncNow();
+  assert.deepEqual(from.tree(), tree);
+  assert.deepEqual(to.tree(), tree);
+  for (const computer of [from, to, from, to]) {
+    assert.equal((await computer.runtime.syncNow()).pushed, 0);
+  }
+  assert.deepEqual(from.tree(), tree);
+  assert.deepEqual(to.tree(), tree);
+}
+
+const twoJobs = (home: ComputerV1) => {
+  home.add("Jobs");
+  home.add("Roof", "Jobs");
+  home.add("Done");
+  home.close();
+};
+
+test("a project moved on either computer moves on the other", () =>
+  withTwoComputers(async ({ home, office }) => {
+    office.move("Roof", "Done");
+    await assertSettled(office, home, ["Done", "Done > Roof", "Jobs"]);
+    home.move("Roof");
+    await assertSettled(home, office, ["Done", "Jobs", "Roof"]);
+    office.move("Roof", "Jobs");
+    await assertSettled(office, home, ["Done", "Jobs", "Jobs > Roof"]);
+
+    // Turned inside out: the inner project has to come out first.
+    home.move("Roof");
+    home.move("Jobs", "Roof");
+    await assertSettled(home, office, ["Done", "Roof", "Roof > Jobs"]);
+  }, twoJobs));
+
+test("a move is not lost or undone when the other computer changes something else", () =>
+  withTwoComputers(async ({ home, office }) => {
+    office.move("Roof", "Done");
+    home.rename("Roof", "New roof");
+    await home.runtime.syncNow();
+    await assertSettled(office, home, ["Done", "Done > New roof", "Jobs"]);
+
+    // Both moved it. The first to reach the cloud stands, on both.
+    home.move("New roof", "Jobs");
+    office.move("New roof");
+    await home.runtime.syncNow();
+    await assertSettled(office, home, ["Done", "Jobs", "Jobs > New roof"]);
+  }, twoJobs));
+
+test("a project archived or brought back on one computer is on the other", () =>
+  withTwoComputers(async ({ home, office }) => {
+    home.archive("Done");
+    await assertSettled(home, office, [
+      "Done (archived)",
+      "Jobs",
+      "Jobs > Roof",
+    ]);
+    office.restore("Done");
+    await assertSettled(office, home, ["Done", "Jobs", "Jobs > Roof"]);
+
+    home.archive("Roof");
+    home.archive("Jobs");
+    const away = ["Done", "Jobs (archived)", "Jobs > Roof (archived)"];
+    await assertSettled(home, office, away);
+    home.restore("Jobs");
+    home.restore("Roof");
+    await assertSettled(home, office, ["Done", "Jobs", "Jobs > Roof"]);
+  }, twoJobs));
+
+test("the project open on this computer is archived once it is closed", () =>
+  withTwoComputers(async ({ home, office }) => {
+    office.open("Done");
+    home.archive("Done");
+    await home.runtime.syncNow();
+    await office.runtime.syncNow();
+    assert.ok(office.tree().includes("Done"));
+    assert.equal(office.openProject(), office.id("Done"));
+
+    // Working in it meanwhile does not bring it back on the other computer.
+    office.rename("Done", "Finished");
+    await office.runtime.syncNow();
+    await home.runtime.syncNow();
+    assert.ok(home.tree().includes("Finished (archived)"));
+
+    office.close();
+    await assertSettled(office, home, [
+      "Finished (archived)",
+      "Jobs",
+      "Jobs > Roof",
+    ]);
+  }, twoJobs));
+
+test("a copy of Teyrin that ignores moves cannot undo one", () =>
+  withTwoComputers(async ({ home, inject, office }) => {
+    home.move("Roof", "Done");
+    home.archive("Jobs");
+    const tree = ["Done", "Done > Roof", "Jobs (archived)"];
+    await assertSettled(home, office, tree);
+    for (const [name, parent] of [
+      ["Roof", canonicalSyncProjectKey("Jobs")],
+      ["Jobs", null],
+    ] as const) {
+      inject({
+        id: canonicalSyncProjectKey(name),
+        kind: "project",
+        payload: {
+          archived: false,
+          instructions: "",
+          name,
+          parentProjectId: parent,
+        },
+        revision: 9,
+        updatedAt: "2026-12-31T12:00:00.000Z",
+      });
+    }
+    await assertSettled(home, office, tree);
+  }, twoJobs));
+
+test("a project renamed on one computer is renamed on the other, not added again", () =>
+  withTwoComputers(
+    async ({ home, office }) => {
+      const before = office.id("Unit K");
+      home.rename("Unit K", "C012 Unit K, Riverside");
+      await home.runtime.syncNow();
+      await office.runtime.syncNow();
+      assert.deepEqual(office.tree(), [
+        "Meadow",
+        "Meadow > C012 Unit K, Riverside",
+      ]);
+      assert.equal(office.id("C012 Unit K, Riverside"), before);
+      for (const computer of [home, office, home, office]) {
+        assert.equal((await computer.runtime.syncNow()).pushed, 0);
+      }
+
+      // The old name is free again, for a different project.
+      office.add("Unit K");
+      await office.runtime.syncNow();
+      await home.runtime.syncNow();
+      assert.deepEqual(home.tree(), [
+        "Meadow",
+        "Meadow > C012 Unit K, Riverside",
+        "Unit K",
+      ]);
+      assert.deepEqual(office.tree(), home.tree());
+    },
+    (home) => {
+      home.add("Meadow");
+      home.add("Unit K", "Meadow");
+      home.close();
+    },
+  ));
+
+test("a phone's new name for a project is used, and its old one is not brought back", () =>
+  withTwoComputers(
+    async ({ home, inject }) => {
+      const id = home.id("Trip");
+      const fromPhone = (projectId: string, name: string, minute: number) =>
+        inject({
+          id: mobileProjectRecordId(projectId),
+          kind: "project",
+          payload: {
+            conversationIds: [],
+            instructions: "",
+            name,
+            projectId,
+            updatedAt: `2026-12-31T11:${String(minute).padStart(2, "0")}:00.000Z`,
+          },
+          revision: minute,
+          updatedAt: `2026-12-31T11:${String(minute).padStart(2, "0")}:00.000Z`,
+        });
+      const tripId = canonicalSyncProjectKey("Trip");
+
+      fromPhone(tripId, "Italy trip", 1);
+      await home.runtime.syncNow();
+      assert.deepEqual(home.tree(), ["Italy trip"]);
+      assert.equal(home.id("Italy trip"), id);
+
+      // Renamed on the computer since. The phone still says the name it knows.
+      home.rename("Italy trip", "Italy 2027");
+      await home.runtime.syncNow();
+      fromPhone(tripId, "Italy trip", 2);
+      await home.runtime.syncNow();
+      assert.deepEqual(home.tree(), ["Italy 2027"]);
+    },
+    (home) => {
+      home.add("Trip");
+      home.close();
+    },
+  ));

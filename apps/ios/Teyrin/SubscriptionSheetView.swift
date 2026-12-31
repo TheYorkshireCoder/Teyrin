@@ -18,7 +18,7 @@ struct SubscriptionSheetView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("Subscribe with Apple In-App Purchase to use Teyrin standalone on this iPhone and unlock your Mac, Windows or Linux computers with a one-time activation code.")
+                    Text("Nothing to set up. Subscribing turns all of this on: \(planCovers) You can turn any of it off in Settings.")
                         .font(.subheadline)
                         .foregroundStyle(Color.muted)
                 }
@@ -146,6 +146,8 @@ struct SubscriptionSheetView: View {
                     Text("Payment is charged to your Apple Account at confirmation of purchase. Subscriptions renew automatically unless cancelled at least 24 hours before the end of the current period in App Store Account Settings.")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.sidebar)
             .navigationTitle("Teyrin Plans")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

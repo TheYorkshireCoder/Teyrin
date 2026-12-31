@@ -69,6 +69,7 @@ import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ConversationSearchMatch
 import com.teyrin.companion.data.ConversationSummaryDto
 import com.teyrin.companion.data.filterConversationsWithSnippets
+import com.teyrin.companion.ui.theme.LocalTeyrinColors
 import java.time.Duration
 import java.time.Instant
 
@@ -156,7 +157,7 @@ fun ChatsScreen(
             conv = conv,
             matchedSnippet = snippetByConvId[conv.id],
             place = listOfNotNull(
-                conv.projectId?.takeUnless { it.isBlank() || it == "workspace_root" }?.let { projectNames[it] ?: it },
+                conv.projectId?.takeUnless { it.isBlank() || it == "workspace_root" }?.let { projectNames[it] },
                 conv.codeWorkspaceId?.let { workspacesById[it]?.name },
             ).distinct().joinToString(" · "),
             selectMode = selectMode,
@@ -191,7 +192,7 @@ fun ChatsScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = LocalTeyrinColors.current.sidebar,
         floatingActionButton = {
             if (!selectMode) {
                 ExtendedFloatingActionButton(

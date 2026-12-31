@@ -55,7 +55,7 @@ public final class CompanionAPI: Sendable {
 
     // MARK: Requests
 
-    public static func pair(_ link: PairingLink, deviceName: String, appVersion: String) async throws -> Credentials {
+    public static func pair(_ link: PairingLink, deviceName: String, appVersion: String) async throws -> (credentials: Credentials, isPlanReady: Bool) {
         var credentials = Credentials(
             serverUrl: link.serverUrl, accessToken: "", deviceId: "", hostName: link.hostName,
             fingerprint: link.fingerprint
@@ -69,7 +69,7 @@ public final class CompanionAPI: Sendable {
         credentials.accessToken = response.accessToken
         credentials.deviceId = response.deviceId
         credentials.hostName = response.hostName
-        return credentials
+        return (credentials, response.cloudHandoffReady == true)
     }
 
     public func bootstrap() async throws -> Bootstrap { try await call("GET", "/api/v1/bootstrap") }
@@ -129,8 +129,9 @@ public final class CompanionAPI: Sendable {
         try await call("POST", "/api/v1/automations/\(Self.segment(id))/enabled", ["enabled": enabled])
     }
 
-    public func requestCloudSyncHandoff() async throws -> CloudSyncHandoffResponse {
-        try await call("POST", "/api/v1/cloud-sync/handoff", [String: String]())
+    /// `automatic` when nobody pressed anything, so the computer must not ask.
+    public func requestCloudSyncHandoff(automatic: Bool) async throws -> CloudSyncHandoffResponse {
+        try await call("POST", "/api/v1/cloud-sync/handoff", automatic ? ["automatic": true] : [:])
     }
 
     public func missionControl() async throws -> MissionControlResponse {
@@ -155,6 +156,31 @@ public final class CompanionAPI: Sendable {
 
     public func dismissChiefOfStaffProposal(id: String) async throws -> ChiefOfStaffResponse {
         try await call("POST", "/api/v1/chief-of-staff/proposals/\(Self.segment(id))/dismiss", [String: String]())
+    }
+
+    public func memories(since: String?) async throws -> SharedMemories {
+        let from = since.map { "?since=\(Self.segment($0))" } ?? ""
+        return try await call("GET", "/api/v1/memories/sync\(from)")
+    }
+
+    public func share(_ memories: [SharedMemory]) async throws -> SharedMemories {
+        try await call("POST", "/api/v1/memories/sync", ["items": memories])
+    }
+
+    public func undoMemory(_ undo: MemoryUndo) async throws {
+        try await send("POST", "/api/v1/memories/undo", undo)
+    }
+
+    public func connections() async throws -> ComputerConnections { try await call("GET", "/api/v1/connections") }
+
+    public func shareConnections(_ enabled: Bool, only id: String?) async throws -> ComputerConnections {
+        let body = try JSONEncoder().encode(ConnectionSharingRequest(enabled: enabled, connectionId: id))
+        // Someone may have to walk over to the computer and say yes.
+        return try JSONDecoder().decode(ComputerConnections.self, from: await raw("POST", "/api/v1/connections/sharing", body, timeout: 180))
+    }
+
+    public func answerMemoryQuestion(_ id: String, remember: Bool) async throws {
+        try await send("POST", "/api/v1/memories/pending/respond", ["pendingId": id, "decision": remember ? "accept" : "dismiss"])
     }
 
     /// Saves a file the assistant made. What arrives must match the checksum
@@ -232,8 +258,9 @@ public final class CompanionAPI: Sendable {
         _ = try await raw(method, path, JSONEncoder().encode(body))
     }
 
-    private func raw(_ method: String, _ path: String, _ body: Data?) async throws -> Data {
+    private func raw(_ method: String, _ path: String, _ body: Data?, timeout: TimeInterval? = nil) async throws -> Data {
         var request = request(method, path)
+        if let timeout { request.timeoutInterval = timeout }
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

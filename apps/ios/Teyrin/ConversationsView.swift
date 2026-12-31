@@ -8,11 +8,11 @@ struct ConversationsView: View {
     @Environment(AppStore.self) private var store
     @Binding var search: String
     let onOpenChat: (ConversationSummary) -> Void
+    let onOpenWaiting: (WaitingMessage) -> Void
     let onStartVoice: () -> Void
     @State private var renaming: ConversationSummary?
     @State private var newTitle = ""
     @State private var deleting: ConversationSummary?
-    @State private var assigningProjectFor: ConversationSummary?
     @State private var isShowingProjectsManager = false
 
     var body: some View {
@@ -20,6 +20,23 @@ struct ConversationsView: View {
             if let approval = store.approvals.first {
                 Section { ApprovalCard(approval: approval, more: store.approvals.count - 1) }
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            }
+            if store.canLinkToComputerPlan && !store.cloudSyncBusy && !store.hidesPlanCard {
+                Section { linkPlanCard }
+            }
+            if !store.waitingMessages.isEmpty {
+                Section("Waiting for your computer") {
+                    ForEach(store.waitingMessages) { message in
+                        Button { onOpenWaiting(message) } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(message.text).foregroundStyle(Color.ink).lineLimit(2)
+                                Text(message.problem ?? "Sends when it reconnects")
+                                    .font(.subheadline)
+                                    .foregroundStyle(message.problem == nil ? Color.muted : Color.danger)
+                            }
+                        }
+                    }
+                }
             }
             if store.phase != .demo {
                 Section {
@@ -34,28 +51,12 @@ struct ConversationsView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Color.canvas)
+        .background(Color.sidebar)
         .overlay { emptyState }
         .searchable(text: $search, prompt: "Search chats & messages")
         .refreshable { await store.refresh() }
         .sheet(isPresented: $isShowingProjectsManager) {
             ProjectsManagerSheet()
-        }
-        .confirmationDialog(
-            "Assign “\(assigningProjectFor?.title ?? "")” to a Project",
-            isPresented: Binding(get: { assigningProjectFor != nil }, set: { if !$0 { assigningProjectFor = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let target = assigningProjectFor {
-                Button("No project") {
-                    Task { await store.assignConversation(target.id, toProject: nil) }
-                }
-                ForEach(store.userProjects) { proj in
-                    Button(proj.name) {
-                        Task { await store.assignConversation(target.id, toProject: proj.projectId) }
-                    }
-                }
-            }
         }
         .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newTitle)
@@ -88,15 +89,35 @@ struct ConversationsView: View {
         }
     }
 
+    /// Only for an owner who has not yet said yes on the computer, or if linking failed.
+    private var linkPlanCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(
+                store.computerCloudStatus?.planName.map { "\(store.hostName) has Teyrin \($0)" }
+                    ?? "Cloud Sync is on for \(store.hostName)"
+            )
+            .font(.subheadline.weight(.semibold))
+            Text("Turn on your plan and encrypted sync on this phone too.")
+                .font(.footnote).foregroundStyle(Color.muted)
+            HStack {
+                Button("Not now") { store.hidesPlanCard = true }.buttonStyle(QuietButton())
+                Button("Turn on") { Task { await store.importCloudFromPairedComputer() } }.buttonStyle(PrimaryButton())
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
     private var projectFilterStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 filterChip(title: "All", isSelected: store.selectedProjectFilterId == nil) {
                     store.selectedProjectFilterId = nil
                 }
-                ForEach(store.userProjects) { proj in
-                    filterChip(title: proj.name, systemImage: "folder", isSelected: store.selectedProjectFilterId == proj.projectId) {
-                        store.selectedProjectFilterId = (store.selectedProjectFilterId == proj.projectId) ? nil : proj.projectId
+                ForEach(ProjectGroup.organise(store.projects)) { group in
+                    projectChip(group.project, systemImage: "folder")
+                    // What is inside a project shows once it is chosen.
+                    if group.contains(store.selectedProjectFilterId) {
+                        ForEach(group.children) { projectChip($0, systemImage: "arrow.turn.down.right") }
                     }
                 }
                 Button {
@@ -111,6 +132,13 @@ struct ConversationsView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+
+    private func projectChip(_ project: Project, systemImage: String) -> some View {
+        let isSelected = store.selectedProjectFilterId == project.id
+        return filterChip(title: project.name, systemImage: systemImage, isSelected: isSelected) {
+            store.selectedProjectFilterId = isSelected ? nil : project.id
         }
     }
 
@@ -161,14 +189,14 @@ struct ConversationsView: View {
                 systemImage: "folder",
                 description: Text("Start a new chat or long-press any chat to assign it to this project.")
             )
-        } else if store.conversations.isEmpty, store.approvals.isEmpty {
+        } else if store.conversations.isEmpty, store.approvals.isEmpty, store.waitingMessages.isEmpty {
             ContentUnavailableView {
                 Label("No chats yet", systemImage: "bubble.left.and.bubble.right")
             } description: {
                 Text("Start typing, or tap Voice to talk hands-free.")
             } actions: {
                 Button("Start Voice Chat", systemImage: "waveform", action: onStartVoice)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).foregroundStyle(Color.onAccent)
             }
         }
     }
@@ -191,16 +219,27 @@ struct ConversationsView: View {
     @ViewBuilder private func actions(_ chat: ConversationSummary) -> some View {
         pinButton(chat)
         if store.phase == .paired || store.phase == .standalone {
-            if !store.userProjects.isEmpty {
-                Button("Assign to Project", systemImage: "folder") {
-                    assigningProjectFor = chat
-                }
-            }
+            moveMenu(chat)
             Button("Rename", systemImage: "pencil") {
                 newTitle = chat.title
                 renaming = chat
             }
             deleteButton(chat)
+        }
+    }
+
+    @ViewBuilder private func moveMenu(_ chat: ConversationSummary) -> some View {
+        let groups = ProjectGroup.organise(store.projects)
+        if !groups.isEmpty {
+            Menu("Move to project", systemImage: "folder") {
+                Picker("Project", selection: Binding(
+                    get: { chat.projectId ?? "workspace_root" },
+                    set: { id in Task { await store.assignConversation(chat.id, toProject: id == "workspace_root" ? nil : id) } }
+                )) {
+                    Text("No project").tag("workspace_root")
+                    ProjectChoices(groups: groups)
+                }
+            }
         }
     }
 
@@ -256,13 +295,7 @@ private struct ConversationRowView: View {
     }
 
     private var resolvedProjectName: String? {
-        if let userProj = store.project(for: chat.id) {
-            return userProj.name
-        }
-        if let project = store.projects.first(where: { $0.id == chat.projectId && $0.id != "workspace_root" }) {
-            return project.name
-        }
-        return nil
+        store.projects.first { $0.id == chat.projectId && $0.id != "workspace_root" }?.name
     }
 
     private var when: String {
@@ -279,53 +312,42 @@ struct ProjectsManagerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editingProject: SyncedProjectRecord?
     @State private var isCreating = false
+    @State private var closed: Set<String> = []
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Text("Projects group related standalone chats and share custom instructions with Teyrin. Projects sync end-to-end encrypted across your devices and are excluded from Incognito and Google Workspace chats.")
+                    Text("Projects keep related chats together and share instructions with Teyrin. They are the same on all your devices, encrypted so that only you can read them. Incognito and Google Workspace chats are left out.")
                         .font(.footnote)
                         .foregroundStyle(Color.muted)
                 }
 
-                Section("Your projects (\(store.userProjects.count))") {
-                    if store.userProjects.isEmpty {
+                let groups = ProjectGroup.organise(store.projects)
+                Section {
+                    if groups.isEmpty {
                         Text("No projects yet. Tap + to create one.")
                             .foregroundStyle(Color.muted)
-                    } else {
-                        ForEach(store.userProjects) { proj in
-                            Button {
-                                editingProject = proj
+                    }
+                    ForEach(groups) { group in
+                        if group.children.isEmpty {
+                            row(group.project)
+                        } else {
+                            DisclosureGroup(isExpanded: isOpen(group.id)) {
+                                ForEach(group.children) { row($0) }
                             } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Label(proj.name, systemImage: "folder")
-                                            .font(.headline)
-                                            .foregroundStyle(Color.ink)
-                                        Spacer()
-                                        Text("\(proj.conversationIds.count) chats")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.muted)
-                                    }
-                                    if !proj.instructions.isEmpty {
-                                        Text(proj.instructions)
-                                            .font(.footnote)
-                                            .foregroundStyle(Color.muted)
-                                            .lineLimit(2)
-                                    }
-                                }
-                                .padding(.vertical, 2)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button("Delete", role: .destructive) {
-                                    Task { await store.deleteUserProject(projectId: proj.projectId) }
-                                }
+                                row(group.project)
                             }
                         }
                     }
+                } footer: {
+                    if groups.flatMap({ [$0.project] + $0.children }).contains(where: { store.editableProject($0.id) == nil }) {
+                        Text("Projects made on your computer are renamed, moved and deleted there.")
+                    }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.sidebar)
             .navigationTitle("Projects")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -341,6 +363,60 @@ struct ProjectsManagerSheet: View {
             }
             .sheet(item: $editingProject) { proj in
                 ProjectEditorSheet(existing: proj)
+            }
+        }
+    }
+
+    private func isOpen(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { !closed.contains(id) },
+            set: { open in if open { closed.remove(id) } else { closed.insert(id) } }
+        )
+    }
+
+    @ViewBuilder private func row(_ project: Project) -> some View {
+        let chats = store.conversations.count { $0.projectId == project.id }
+        let label = VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Label(project.name, systemImage: "folder")
+                    .font(.headline)
+                    .foregroundStyle(Color.ink)
+                Spacer()
+                Text(chats == 1 ? "1 chat" : "\(chats) chats")
+                    .font(.caption)
+                    .foregroundStyle(Color.muted)
+            }
+            if let instructions = store.userProject(project.id)?.instructions, !instructions.isEmpty {
+                Text(instructions)
+                    .font(.footnote)
+                    .foregroundStyle(Color.muted)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.vertical, 2)
+        if let own = store.editableProject(project.id) {
+            Button { editingProject = own } label: { label }
+                .buttonStyle(.plain)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button("Delete", role: .destructive) {
+                        Task { await store.deleteUserProject(projectId: own.projectId) }
+                    }
+                }
+        } else {
+            label.accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// Every project as a choice in a picker, with those inside another set in.
+struct ProjectChoices: View {
+    let groups: [ProjectGroup]
+
+    var body: some View {
+        ForEach(groups) { group in
+            Text(group.project.name).tag(group.project.id)
+            ForEach(group.children) { child in
+                Text("\(group.project.name) › \(child.name)").tag(child.id)
             }
         }
     }
@@ -374,6 +450,8 @@ private struct ProjectEditorSheet: View {
                     Text("Automatically included in standalone Cloud Chats assigned to this project (never used in Incognito or Google Workspace chats, and never store passwords or API keys here).")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.sidebar)
             .navigationTitle(existing == nil ? "New Project" : "Edit Project")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

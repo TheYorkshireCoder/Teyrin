@@ -88,6 +88,8 @@ data class StandaloneProjectV1(
     val conversationIds: List<String> = emptyList(),
     val updatedAt: String,
     val deleted: Boolean = false,
+    /** The project this one sits inside, as arranged on a computer. */
+    val parentProjectId: String? = null,
 )
 
 @Serializable
@@ -109,6 +111,8 @@ data class CloudAccountVaultV1(
     val syncProviderKeys: Boolean = false,
     /** Subscribed with the plan's features described, which starts them all once. */
     val planAgreed: Boolean = false,
+    /** Cleared from this phone by its owner, which lasts until they link it again. */
+    val staysOutOfComputerPlan: Boolean = false,
     val providerApiKeys: Map<String, StoredProviderKeyV1> = emptyMap(),
     val knownSyncedProviderDigests: Map<String, String> = emptyMap(),
     val suppressedSyncedProviderDigests: Map<String, String> = emptyMap(),

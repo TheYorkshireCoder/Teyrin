@@ -3564,6 +3564,32 @@ export function resolveConversationalComparisonCorrectionHintV1(
   return resolveConversationalComparisonCorrectionDetailV1(messages)?.hint;
 }
 
+/** Tells the model how the owner likes things written; only what they chose. */
+export function regionalStyleHintV1(prefs: {
+  readonly currencyDisplay: string;
+  readonly dateFormat: string;
+  readonly unitSystem: string;
+}): string | undefined {
+  const units: Record<string, string> = {
+    metric: "Preferred units: Metric (°C, km/h, km).",
+    uk: "Preferred units: UK (°C, mph, miles).",
+    us: "Preferred units: US (°F, mph, miles).",
+  };
+  const dates: Record<string, string> = {
+    dmy: "Write dates in the style 30 Dec.",
+    iso: "Write dates in the style 2026-12-30.",
+    mdy: "Write dates in the style Dec 30.",
+  };
+  const parts = [
+    units[prefs.unitSystem],
+    prefs.currencyDisplay === "AUTO"
+      ? undefined
+      : `Preferred currency: ${prefs.currencyDisplay}.`,
+    dates[prefs.dateFormat],
+  ].filter((part) => part !== undefined);
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
 export function applyHouseAnswerStyleAndLocalMemoryGuard(
   request: ModelRequest,
   options: {

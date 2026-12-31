@@ -1294,11 +1294,11 @@ export async function runIndependentVerifier(input: {
   const preExistingSuffix =
     preExistingNotes.length > 0 ? ` Note: ${preExistingNotes.join(" ")}` : "";
   const summary = allPassed
-    ? `All ${checks.length} independent verification check(s) passed.${preExistingSuffix}`.slice(
+    ? `${checks.length === 1 ? "The independent verification check" : `All ${checks.length} independent verification checks`} passed.${preExistingSuffix}`.slice(
         0,
         1_200,
       )
-    : `${passedCount}/${checks.length} independent verification check(s) passed. ${failedSummaries.join("; ")}${preExistingSuffix}`.slice(
+    : `${passedCount}/${checks.length} independent verification checks passed. ${failedSummaries.join("; ")}${preExistingSuffix}`.slice(
         0,
         1_200,
       );

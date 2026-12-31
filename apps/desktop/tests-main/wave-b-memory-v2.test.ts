@@ -7,9 +7,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import os, { tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 
 import { recallCosineSimilarity } from "@teyrin/context-engine";
 import {
@@ -50,6 +50,7 @@ import {
   rtSaveMemoryVectorCache,
 } from "../src/main/founder-runtime-memory.js";
 import type { FounderRuntimeContext } from "../src/main/founder-runtime-types.js";
+import { GB, mockHostMemory } from "./mock-host-memory.js";
 
 const mockEncryption: FounderRuntimeEncryption = {
   decryptString: (buffer) => buffer.toString("utf8"),
@@ -120,16 +121,8 @@ function withTempDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
   });
 }
 
-function mockHealthyHostMemory(t: TestContext): void {
-  // Isolate local Ollama context-budget decisions from real host RAM pressure
-  // so busy CI/dev machines (>90% RAM used) do not clamp local prompt budgets
-  // to 4K tokens and strip memory/instruction context messages mid-test.
-  t.mock.method(os, "totalmem", () => 32 * 1024 * 1024 * 1024);
-  t.mock.method(os, "freemem", () => 16 * 1024 * 1024 * 1024);
-}
-
 test("(a) zero-Ollama local semantic embedder matches 'allergic to peanuts' -> 'what snacks can I eat?' and 'I live in Leeds' <-> 'I moved to York'", async (t) => {
-  mockHealthyHostMemory(t);
+  mockHostMemory(t, 12 * GB);
   const embedder = new LocalSemanticEmbedder();
   const status = await embedder.resolveStatus();
   assert.equal(status.backend, "local-semantic");
@@ -466,7 +459,7 @@ test("(c) persisted encrypted SQLite vector cache reloads across restart with ze
 });
 
 test("(e) conversational memory tools enforce Rule 2 untrusted candidate gating and emit persisted memorySaved/memoryUsed telemetry", async (t) => {
-  mockHealthyHostMemory(t);
+  mockHostMemory(t, 12 * GB);
   // Direct unit check on memoryTools definitions & handlers.
   const calls: string[] = [];
   const tools = memoryTools(
@@ -756,7 +749,7 @@ test("(f) Markdown export/import round-trip preserves scope, category, and pinne
 });
 
 test("(g) excludeMemory: true performs 0 memory reads, 0 writes, and omits memory tools", async (t) => {
-  mockHealthyHostMemory(t);
+  mockHostMemory(t, 12 * GB);
   await withTempDir(async (dir) => {
     let offeredTools: string[] = [];
     let promptText = "";
@@ -855,7 +848,7 @@ test("(g) excludeMemory: true performs 0 memory reads, 0 writes, and omits memor
 });
 
 test("Tier 2 & 3 + CLI-only fallback: globalInstructions, non-coding .teyrin/instructions.md, crossProjectRecall, and deterministic checkpoints", async (t) => {
-  mockHealthyHostMemory(t);
+  mockHostMemory(t, 12 * GB);
   await withTempDir(async (dir) => {
     const nonCodingProjectDir = join(dir, "marketing-project");
     mkdirSync(join(nonCodingProjectDir, ".teyrin"), { recursive: true });
@@ -1034,7 +1027,7 @@ test("Tier 2 & 3 + CLI-only fallback: globalInstructions, non-coding .teyrin/ins
 });
 
 test("(h) Step 2 memory injection enforces localOnly on cloud routes, includes relevance/privacy guidance, and keeps concise house answer-style guidance", async (t) => {
-  mockHealthyHostMemory(t);
+  mockHostMemory(t, 12 * GB);
   await withTempDir(async (dir) => {
     const capturedByProvider: {
       readonly provider: string;

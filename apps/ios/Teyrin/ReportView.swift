@@ -27,7 +27,7 @@ struct ReportView: View {
                 if let problem { Text(problem).foregroundStyle(Color.danger) }
             }
             .scrollContentBackground(.hidden)
-            .background(Color.canvas)
+            .background(Color.sidebar)
             .navigationTitle("Report this reply")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

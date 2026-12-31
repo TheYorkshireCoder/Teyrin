@@ -30,6 +30,12 @@ import type {
   "resolution-mode": "import",
 };
 
+import {
+  addBriefingItems,
+  orderOpenItems,
+  type DatedOpenItemV1,
+  type OwnerOpenItemV1,
+} from "./briefing-open-items.js";
 import { isSubscriptionBackedCliProvider } from "./external-engine-accounting.js";
 import { SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR } from "./founder-runtime-types.js";
 import type { ProactiveStateV1 } from "./proactive-heartbeat.js";
@@ -479,6 +485,8 @@ export function computeProactiveSourceCoverage(input: {
   ];
 }
 
+const NOTHING_WAITING_HEADLINE = "No waiting items in the checked window.";
+
 export interface PersistentAgentsServiceOptionsV1 {
   readonly founderState: FounderStateRepository;
   readonly usageLog?: UsageLog;
@@ -495,6 +503,8 @@ export interface PersistentAgentsServiceOptionsV1 {
   readonly synthesizeBriefing?: (
     input: ChiefOfStaffSynthesisInputV1,
   ) => Promise<ChiefOfStaffSynthesisOutputV1 | undefined>;
+  /** Things the owner told Teyrin they still have to do. Shown, never sent to a model. */
+  readonly getOpenItems?: () => readonly OwnerOpenItemV1[];
   readonly hasGoogleWorkspaceConnected?: () => boolean;
   readonly hasMicrosoftWorkspaceConnected?: () => boolean;
 }
@@ -582,6 +592,7 @@ export class PersistentAgentsServiceV1 {
         input: ChiefOfStaffSynthesisInputV1,
       ) => Promise<ChiefOfStaffSynthesisOutputV1 | undefined>)
     | undefined;
+  readonly #getOpenItems: (() => readonly OwnerOpenItemV1[]) | undefined;
   readonly #hasGoogleWorkspaceConnected: (() => boolean) | undefined;
   readonly #hasMicrosoftWorkspaceConnected: (() => boolean) | undefined;
   readonly #triggerFingerprints = new Map<string, number>();
@@ -598,6 +609,7 @@ export class PersistentAgentsServiceV1 {
     this.#getSourceCoverage = options.getSourceCoverage;
     this.#executeObjective = options.executeObjective;
     this.#synthesizeBriefing = options.synthesizeBriefing;
+    this.#getOpenItems = options.getOpenItems;
     this.#hasGoogleWorkspaceConnected = options.hasGoogleWorkspaceConnected;
     this.#hasMicrosoftWorkspaceConnected =
       options.hasMicrosoftWorkspaceConnected;
@@ -1989,7 +2001,7 @@ export class PersistentAgentsServiceV1 {
     } else if (isQuietBriefing) {
       headline = isFreshIdle ? "Ready when you are." : "All quiet today.";
     } else {
-      headline = "No waiting items in the checked window.";
+      headline = NOTHING_WAITING_HEADLINE;
     }
     let summary = deterministicSummary;
     let finalPriorities: readonly string[] = isQuietBriefing ? [] : priorities;
@@ -2061,6 +2073,40 @@ export class PersistentAgentsServiceV1 {
         }
       } catch {
         // Offline or synthesis failure always falls back cleanly to deterministic briefing.
+      }
+    }
+
+    let openItems: readonly DatedOpenItemV1[] = [];
+    try {
+      openItems = orderOpenItems(this.#getOpenItems?.() ?? [], this.#now());
+    } catch {
+      // A briefing without the saved list is better than no briefing.
+    }
+    if (openItems.length > 0) {
+      const shown = openItems.slice(0, 6);
+      sections = addBriefingItems(
+        addBriefingItems(
+          sections,
+          "today",
+          "Today",
+          shown.filter((item) => item.daysAway === 0).map((item) => item.text),
+        ),
+        "commitments",
+        "Open commitments",
+        shown
+          .filter((item) => item.daysAway !== 0)
+          .map((item) =>
+            item.daysAway !== undefined && item.daysAway < 0
+              ? `${item.text} (date has passed)`
+              : item.text,
+          ),
+      );
+      if (isQuietBriefing || headline === NOTHING_WAITING_HEADLINE) {
+        headline = `${plural(openItems.length, "thing")} on your list.`;
+        const next = openItems.find((item) => (item.daysAway ?? -1) >= 0);
+        summary = next
+          ? `Next up: ${next.text.replace(/[.!\s]+$/u, "")}.`
+          : "Nothing with a date coming up.";
       }
     }
 

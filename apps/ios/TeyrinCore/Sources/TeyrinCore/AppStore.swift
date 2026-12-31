@@ -16,6 +16,8 @@ public struct OpenChat: Equatable, Sendable {
     let token = UUID()
     public internal(set) var id: String?
     public internal(set) var title = "New chat"
+    /// Where a new chat goes, until it is on the list of chats.
+    var projectId: String?
     public internal(set) var messages: [ChatMessage] = []
     public internal(set) var messageOrigins: [String: TranscriptOrigin] = [:]
     public internal(set) var transcriptOrigin: TranscriptOrigin = .empty
@@ -28,6 +30,8 @@ public struct OpenChat: Equatable, Sendable {
     public var isLocalOnly = false
     public var draft = ""
     public var attachments: [Attachment] = []
+    /// Sent while an answer was being written. Each goes when the one before it is answered.
+    public internal(set) var followUps: [FollowUp] = []
 
     public var isWorking: Bool { isSending || activeRunId != nil }
 }
@@ -77,7 +81,13 @@ public final class AppStore {
     public private(set) var issuedDesktopActivationExpiresAt: Int64?
     public private(set) var issuedStoreTransferCode: String?
     public private(set) var issuedStoreTransferCodeExpiresAt: Int64?
-    public private(set) var generatedRecoveryKeyToBackup: String?
+    public internal(set) var shownRecoveryKey: String?
+    public internal(set) var computerCloudStatus: ComputerCloudStatus?
+    /// Set while pairing, for a computer whose owner has already said yes.
+    @ObservationIgnored var pairedWithPlanReady = false
+    /// "Not now" on the card that offers the computer's plan.
+    public var hidesPlanCard = false
+    @ObservationIgnored var triedLinkingTo: Set<String> = []
     public private(set) var storeAccountMismatchMessage: String?
     public private(set) var pendingReclaimSignedTransactions: [String] = []
     public private(set) var needsStoreAccountSecretSync = false
@@ -88,9 +98,27 @@ public final class AppStore {
     public private(set) var pendingExternalToolApprovals: [PendingExternalToolApproval] = []
     public private(set) var conversationSecurityById: [String: ConversationSecurityState] = [:]
     public private(set) var cloudConnectorBusy = false
+    /// The apps signed in to on the computer, while it can be reached.
+    public internal(set) var computerConnections: ComputerConnections?
+    public internal(set) var isSharingConnections = false
     public private(set) var googleWorkspaceIsolatedConversationIds: Set<String> = []
-    public private(set) var personalMemories: [PersonalMemoryRecord] = []
-    public private(set) var pendingMemorySuggestions: [PersonalMemoryRecord] = []
+    public internal(set) var personalMemories: [PersonalMemoryRecord] = []
+    /// Sensitive facts waiting for a yes. Kept in memory only: nothing is stored before the yes.
+    public internal(set) var memoryQuestions: [MemoryQuestion] = []
+    /// What was just remembered or removed, each with Undo.
+    public internal(set) var memoryNotices: [MemoryNotice] = []
+    var forgottenMemories: [PersonalMemoryRecord] = []
+    var declinedMemories: [String: Date] = [:]
+    /// The latest questions sent with files, to ask again without choosing the files again. Only while the app is open.
+    var sentFiles: [(question: String, files: [Attachment])] = []
+    /// What was being typed when an earlier question was asked again.
+    var keptDraft: KeptDraft?
+    @ObservationIgnored var followUpTask: Task<Void, Never>?
+    var unreadMessages: [String: [UnreadMessage]] = [:]
+    var memoryTimers: [String: Task<Void, Never>] = [:]
+    var memoryPass: Task<Void, Never>?
+    var memoriesSharedUntil: String?
+    var memoryQuietTime: Duration = .seconds(20)
     public private(set) var userProjects: [SyncedProjectRecord] = []
     public private(set) var enhancedCloudVoiceEnabled = false
     public private(set) var hasPaidTeyrinPlan = false
@@ -105,14 +133,23 @@ public final class AppStore {
     public private(set) var pendingOfflineCodePrompt: PendingOfflineCodePrompt?
     public private(set) var pendingRouteSwitchPrompt: PendingRouteSwitchPrompt?
     public private(set) var pendingVisionModelSwitchPrompt: PendingVisionModelSwitchPrompt?
-    public private(set) var pendingKeySyncConsentFromImport = false
     public private(set) var approximateLocationPreview: String?
     public var chat = OpenChat()
     /// One thing to tell the owner. Cleared when they dismiss it.
     public var notice: String?
 
     public var selectedModel: String { didSet { defaults.set(selectedModel, forKey: "model") } }
+    public private(set) var favouriteModels: [String] { didSet { defaults.set(favouriteModels, forKey: "favouriteModels") } }
+    public private(set) var openModelProviders: [String] { didSet { defaults.set(openModelProviders, forKey: "openModelProviders") } }
+    private var openRouterFreeModels: [ModelOption] = []
+    private var openRouterFreeDueAt = Date.distantPast
     public var selectedMode: String { didSet { defaults.set(selectedMode, forKey: "mode") } }
+    /// Remembers everyday facts from the owner's own messages by itself.
+    public var remembersByItself: Bool { didSet { defaults.set(remembersByItself, forKey: "remembersByItself") } }
+    /// Units, country, currency and date style.
+    public internal(set) var region: RegionChoices {
+        didSet { if let data = try? JSONEncoder().encode(region) { defaults.set(data, forKey: "region") } }
+    }
     public var asksForFace: Bool { didSet { defaults.set(asksForFace, forKey: "asksForFace") } }
     public var notificationsEnabled: Bool {
         didSet {
@@ -163,6 +200,9 @@ public final class AppStore {
         return pendingExternalContinuationsByConvId[conversationId] != nil
     }
 
+    /// A chat's messages, as last kept on this phone.
+    func savedMessages(of id: String) -> [ChatMessage]? { localCloudMessages[id] ?? computerMessagesById[id] }
+
     public func securityState(for conversationId: String?) -> ConversationSecurityState {
         guard let conversationId, !conversationId.isEmpty else { return ConversationSecurityState() }
         return conversationSecurityById[conversationId] ?? ConversationSecurityState()
@@ -171,11 +211,6 @@ public final class AppStore {
     public func pendingExternalToolApprovals(for conversationId: String?) -> [PendingExternalToolApproval] {
         guard let conversationId, !conversationId.isEmpty else { return [] }
         return pendingExternalToolApprovals.filter { $0.conversationId == conversationId }
-    }
-
-    public func pendingMemorySuggestions(for conversationId: String?) -> [PersonalMemoryRecord] {
-        guard let conversationId, !conversationId.isEmpty else { return [] }
-        return pendingMemorySuggestions.filter { $0.sourceConversationId == conversationId }
     }
 
     /// Returns ONLY cloud connector approvals bound to `conversationId` whose
@@ -279,7 +314,10 @@ public final class AppStore {
         let attachments: [AttachmentFingerprint]
     }
 
-    private var drafts: [String: String] = [:]
+    var drafts: [String: String] = [:]
+    /// Messages for the computer, written while it was off.
+    public internal(set) var waitingMessages: [WaitingMessage] = []
+    @ObservationIgnored var waitingTask: Task<Void, Never>?
     /// The last message that may or may not have arrived. Sending the exact same
     /// submission again reuses its id, so the computer can't start it twice.
     private var uncertain: (id: String, fingerprint: SubmissionFingerprint)?
@@ -287,7 +325,7 @@ public final class AppStore {
     private var finishedRuns: [String] = []
     private var sequence = 0
     private var isSynced = false
-    private var computer: (any Computer)?
+    var computer: (any Computer)?
     private var session: Task<Void, Never>?
     private var refreshing: Task<Void, Never>?
     private var dailyBriefTask: Task<Void, Never>?
@@ -300,6 +338,7 @@ public final class AppStore {
     /// Cloud-origin history for the currently signed-in cloud identity / vault only.
     private var cloudConversations: [ConversationSummary] = []
     private var cloudProjects: [Project] = []
+    private var joinedProjects = JoinedProjects()
     private var localCloudMessages: [String: [ChatMessage]] = [:]
     /// Pending sync edits strictly isolated by origin vault namespaceId.
     private var pendingSyncByVault: [String: [ScopedPendingSyncRecord]] = [:]
@@ -308,6 +347,11 @@ public final class AppStore {
     private var cloudAccountGeneration: UInt64 = 0
     private var keySyncConsentGeneration: UInt64 = 0
     private var activeSyncToken: UUID?
+    private var keepingInStep: Task<Void, Never>?
+    /// How often a phone in use asks whether another device has sent something.
+    private static let lookEvery = Duration.seconds(20)
+    /// A full sync goes with every so many looks, in case one missed something.
+    private static let looksPerFullSync = 9
     private var hasLoadedCloudConnectors = false
     private var activeComputerScopeId: String? { vault.load()?.deviceId }
 
@@ -323,12 +367,12 @@ public final class AppStore {
         return pendingSyncByVault.filter { ns, list in !list.isEmpty && ns != activeNs }.count
     }
 
-    private let vault: any CredentialStore
+    let vault: any CredentialStore
     private let cloudCache: any CloudCacheStore
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let appVersion: String
     private let connect: @Sendable (Credentials) async throws -> any Computer
-    private let directAi: any DirectAiGateway
+    let directAi: any DirectAiGateway
     private let cloudSyncApi: any CloudSyncNetworkAPI
     private let cloudConnectorApi: any CloudConnectorGateway
     private let cloudPushAndBriefingsApi: any CloudPushAndBriefingsGateway
@@ -365,7 +409,11 @@ public final class AppStore {
             defaults.set(true, forKey: "hasRun")
         }
         selectedModel = defaults.string(forKey: "model") ?? "auto"
+        favouriteModels = defaults.stringArray(forKey: "favouriteModels") ?? []
+        openModelProviders = defaults.stringArray(forKey: "openModelProviders") ?? []
         selectedMode = defaults.string(forKey: "mode") ?? "auto"
+        remembersByItself = defaults.object(forKey: "remembersByItself") as? Bool ?? true
+        region = defaults.data(forKey: "region").flatMap { try? JSONDecoder().decode(RegionChoices.self, from: $0) } ?? RegionChoices()
         asksForFace = defaults.object(forKey: "asksForFace") as? Bool ?? true
         notificationsEnabled = defaults.object(forKey: "notificationsEnabled") as? Bool ?? true
         quietHoursEnabled = defaults.object(forKey: "quietHoursEnabled") as? Bool ?? false
@@ -417,15 +465,15 @@ public final class AppStore {
                 cloudProjects = mergeUserProjectsIntoProjects(userProjects, existing: cloudProjects)
             }
             localCloudMessages = cached.messagesById.filter { !$0.key.hasPrefix("incog_") }
-            personalMemories = cached.personalMemories.filter { $0.status == .active }
-            pendingMemorySuggestions = cached.pendingMemorySuggestions.filter {
-                $0.status == .pendingConfirmation && !($0.sourceConversationId?.hasPrefix("incog_") == true)
-            }
+            personalMemories = cached.personalMemories
+            forgottenMemories = cached.forgottenMemories
+            declinedMemories = cached.declinedMemories
             conversationSecurityById = cached.conversationSecurityById.filter { !$0.key.hasPrefix("incog_") }
             pendingExternalToolApprovals = cached.pendingExternalToolApprovals.filter { !$0.conversationId.hasPrefix("incog_") }
             pendingExternalContinuationsByConvId = cached.pendingExternalContinuationsByConvId.filter { !$0.key.hasPrefix("incog_") }
             cloudBriefingRuns = cached.cloudBriefingRuns
         }
+        waitingMessages = cached.waitingMessages.filter { $0.computerId == credentials?.deviceId }
         if let credentials, cached.computerScopeId == credentials.deviceId {
             computerConversations = cached.computerConversations
             computerProjects = cached.computerProjects
@@ -445,8 +493,13 @@ public final class AppStore {
             session = Task { await follow(credentials) }
         }
         let cloud = vault.loadCloudAccount()
-        if cloud.syncEnabled, !(cloud.recoveryKey ?? "").isEmpty, !(cloud.licenceToken ?? "").isEmpty {
-            Task { await syncCloudVaultNow(silent: true) }
+        keepingInStep?.cancel()
+        keepingInStep = Task { [weak self] in
+            var looks = 0
+            while !Task.isCancelled {
+                if await self?.catchUpWithCloud(everything: looks % Self.looksPerFullSync == 0) == true { looks += 1 }
+                try? await Task.sleep(for: Self.lookEvery)
+            }
         }
         if !(cloud.licenceToken ?? "").isEmpty {
             Task { await refreshCloudConnectors(silent: true) }
@@ -477,6 +530,8 @@ public final class AppStore {
 
     /// The app has left the screen. iOS would close the connection anyway.
     public func suspend() {
+        keepingInStep?.cancel()
+        keepingInStep = nil
         session?.cancel()
         session = nil
         refreshing?.cancel()
@@ -545,11 +600,13 @@ public final class AppStore {
             let bootstrap = try await computer.bootstrap()
             guard computer === self.computer else { return }
             show(bootstrap)
+            linkToComputerPlan(bootstrap.computerCloudStatus)
             if !isSynced {
                 isSynced = true
                 sequence = bootstrap.latestSeq
                 if let id = chat.id, !chat.isIncognito, !chat.isSending { await loadMessages(id) }
             }
+            sendWaiting()
             await renewIfNeeded(bootstrap.tokenExpiresAt, computer)
         } catch CompanionError.unpaired(let expired) {
             forget(CompanionError.unpaired(expired: expired).localizedDescription)
@@ -609,8 +666,11 @@ public final class AppStore {
         defer { isPairing = false }
         do {
             let link = try PairingLink(text)
-            try vault.save(try await CompanionAPI.pair(link, deviceName: deviceName, appVersion: appVersion))
+            let paired = try await CompanionAPI.pair(link, deviceName: deviceName, appVersion: appVersion)
+            try vault.save(paired.credentials)
             reset()
+            pairedWithPlanReady = paired.isPlanReady
+            staysOutOfComputerPlan = false
             hostName = link.hostName
             phase = .paired
             activate()
@@ -623,11 +683,15 @@ public final class AppStore {
     /// the computer changes.
     public func unpair() { forget(nil) }
 
-    private func forget(_ reason: String?) {
+    func forget(_ reason: String?) {
         vault.clear()
+        waitingTask?.cancel()
+        waitingTask = nil
+        waitingMessages = []
         computerConversations = []
         computerProjects = []
         computerMessagesById = [:]
+        memoriesSharedUntil = nil
         reset()
         try? FileManager.default.removeItem(at: Self.downloads)
         let cloud = vault.loadCloudAccount()
@@ -648,6 +712,9 @@ public final class AppStore {
 
     private func reset() {
         suspend()
+        computerCloudStatus = nil
+        computerConnections = nil
+        pairedWithPlanReady = false
         dailyBriefTask?.cancel()
         dailyBriefTask = nil
         pairingGeneration &+= 1
@@ -680,7 +747,7 @@ public final class AppStore {
 
     // MARK: Chats
 
-    private func recomputeTranscriptOrigin() {
+    func recomputeTranscriptOrigin() {
         let liveIds = Set(chat.messages.map(\.id))
         chat.messageOrigins = chat.messageOrigins.filter { liveIds.contains($0.key) }
         guard let first = chat.messages.first,
@@ -771,6 +838,7 @@ public final class AppStore {
     }
 
     private func leaveChat() {
+        returnFollowUps()
         if chat.isIncognito {
             if let id = chat.id, let computer { Task { try? await computer.clearIncognito(id) } }
         } else {
@@ -805,9 +873,16 @@ public final class AppStore {
     public func send() async {
         let text = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = chat.attachments
-        guard !text.isEmpty || !attachments.isEmpty, !chat.isWorking else { return }
+        guard !text.isEmpty || !attachments.isEmpty else { return }
+        guard !chat.isWorking else {
+            if phase != .demo { holdFollowUp(text, attachments) }
+            return
+        }
         let prompt = text.isEmpty ? "Please look at the attached file." : text
         if phase == .demo { return sendDemo(prompt, attachments) }
+        // An answer that never began has nothing to keep.
+        chat.messages.removeAll { $0.outcome != nil && $0.content.isEmpty }
+        if !attachments.isEmpty { sentFiles = sentFiles.suffix(2) + [(prompt, attachments)] }
         let cloud = vault.loadCloudAccount()
         let computerOnline = phase == .paired && computer != nil && connection == .connected
         if chat.isLocalOnly && (!computerOnline || phase == .standalone) {
@@ -818,9 +893,8 @@ public final class AppStore {
             (phase == .standalone || preferCloudChat || !computerOnline) &&
             (!chat.isIncognito || (phase == .standalone && !chat.isLocalOnly))
         if useDirectCloud {
-            let activeWs = codeWorkspaces.first {
-                $0.id == activeCodeWorkspaceId && ($0.projectId == nil || $0.projectId == activeProjectId)
-            }
+            let folderId = codeWorkspaceId(forChat: chat.id)
+            let activeWs = codeWorkspaces.first { $0.id == folderId }
             if !chat.isIncognito, phase == .paired, !computerOnline, !preferCloudChat, let activeWs {
                 pendingOfflineCodePrompt = PendingOfflineCodePrompt(
                     prompt: prompt,
@@ -832,57 +906,29 @@ public final class AppStore {
             await sendDirectCloudChat(prompt: prompt, account: cloud)
             return
         }
-        guard let computer, connection == .connected else {
-            notice = "Your computer isn't connected. Your message is still here to send later."
-            return
-        }
+        guard let computer, connection == .connected else { return waitForComputer(prompt, attachments) }
         let mode = selectedMode == "auto" ? nil : selectedMode
         if mode != nil, !capabilities.chatModesV1 {
             notice = "Update Teyrin on your computer before using this chat mode."
             return
         }
         let before = chat
-        let effectiveProjectId = before.isIncognito ? nil : activeProjectId
-        let effectiveCodeWorkspaceId = before.isIncognito ? nil : codeWorkspaces.first {
-            $0.id == activeCodeWorkspaceId && ($0.projectId == nil || $0.projectId == activeProjectId)
-        }?.id
-        let fingerprint = SubmissionFingerprint(
-            conversationId: before.id,
-            prompt: prompt,
-            projectId: effectiveProjectId,
-            codeWorkspaceId: effectiveCodeWorkspaceId,
-            mode: mode,
-            selectedModel: selectedModel,
-            isIncognito: before.isIncognito,
-            isLocalOnly: before.isLocalOnly,
-            attachments: attachments.map {
-                AttachmentFingerprint(fileName: $0.fileName, mimeType: $0.mimeType, data: $0.data)
-            }
-        )
-        let isRepeat = uncertain?.fingerprint == fingerprint
-        let messageId = isRepeat ? uncertain!.id : "out_\(UUID().uuidString.lowercased())"
-        appendOpenMessage(
-            ChatMessage(
-                id: messageId, role: "user", content: prompt, attachedNames: attachments.map(\.fileName)
-            ),
-            origin: activeComputerScopeId.map { .computer(hostId: $0) } ?? .empty
-        )
-        chat.draft = ""
-        chat.attachments = []
-        chat.isSending = true
-        early = []
+        let (fingerprint, messageId) = submission(prompt, attachments, mode)
+        let effectiveProjectId = fingerprint.projectId, effectiveCodeWorkspaceId = fingerprint.codeWorkspaceId
+        if !before.isIncognito, before.id == nil { chat.projectId = effectiveProjectId }
+        showSent(messageId, prompt, attachments.map(\.fileName))
+        chat.draft = keptDraft?.text ?? ""
+        chat.attachments = keptDraft?.files ?? []
+        keptDraft = nil
         do {
-            let started = try await submit(prompt, attachments, mode, messageId, before, computer)
+            let started = try await submit(
+                prompt, attachments, mode, messageId, before, computer,
+                projectId: effectiveProjectId, codeWorkspaceId: effectiveCodeWorkspaceId, model: selectedModel
+            )
             uncertain = nil
             drafts[before.id ?? "new"] = nil
             guard chat.token == before.token else { return }
-            chat.isSending = false
-            chat.id = started.conversationId
-            if before.id == nil, !before.isIncognito { chat.title = String(prompt.prefix(60)) }
-            if started.runActive != false, !finishedRuns.contains(started.runId) { chat.activeRunId = started.runId }
-            // The reply can begin before the computer has said which chat it is.
-            for payload in early where payload["conversationId"]?.string == started.conversationId { applyReply(payload) }
-            early = []
+            showStarted(started, title: String(prompt.prefix(60)))
         } catch CompanionError.unpaired(let expired) {
             forget(CompanionError.unpaired(expired: expired).localizedDescription)
         } catch {
@@ -892,18 +938,130 @@ public final class AppStore {
             if !before.isIncognito { drafts[before.id ?? "new"] = text }
             if !(error is CancellationError) { notice = error.localizedDescription }
             guard chat.token == before.token else { return }
-            chat.isSending = false
-            chat.messages.removeAll { $0.id == messageId }
-            chat.messageOrigins.removeValue(forKey: messageId)
-            recomputeTranscriptOrigin()
+            showNotSent(messageId)
+            // Something may have been typed since. A question asked again is still in the chat above.
             if chat.draft.isEmpty { chat.draft = text }
+            else if !chat.messages.contains(where: { $0.role == "user" && $0.content == prompt }), !text.isEmpty {
+                chat.draft = "\(text)\n\n\(chat.draft)"
+            }
             if chat.attachments.isEmpty { chat.attachments = attachments }
         }
     }
 
-    private func submit(
+    /// What a message to the computer is, and the id it had if it may already have arrived.
+    private func submission(_ prompt: String, _ attachments: [Attachment], _ mode: String?) -> (SubmissionFingerprint, id: String) {
+        let fingerprint = SubmissionFingerprint(
+            conversationId: chat.id,
+            prompt: prompt,
+            projectId: chat.isIncognito ? nil : computerProjectId(forChat: chat.id),
+            codeWorkspaceId: chat.isIncognito ? nil : codeWorkspaceId(forChat: chat.id),
+            mode: mode,
+            selectedModel: selectedModel,
+            isIncognito: chat.isIncognito,
+            isLocalOnly: chat.isLocalOnly,
+            attachments: attachments.map {
+                AttachmentFingerprint(fileName: $0.fileName, mimeType: $0.mimeType, data: $0.data)
+            }
+        )
+        let id = uncertain.flatMap { $0.fingerprint == fingerprint ? $0.id : nil }
+        return (fingerprint, id ?? "out_\(UUID().uuidString.lowercased())")
+    }
+
+    /// The computer is off, so the message waits for it. Incognito messages are never stored.
+    private func waitForComputer(_ prompt: String, _ attachments: [Attachment]) {
+        let mode = selectedMode == "auto" ? nil : selectedMode
+        let (what, id) = submission(prompt, attachments, mode)
+        guard phase == .paired, !chat.isIncognito, let computerId = activeComputerScopeId, holdForComputer(WaitingMessage(
+            id: id, computerId: computerId, chatId: chat.id, place: chat.token, text: prompt,
+            files: attachments.map { .init(fileName: $0.fileName, mimeType: $0.mimeType, data: $0.data) },
+            projectId: what.projectId, codeWorkspaceId: what.codeWorkspaceId, mode: mode, model: selectedModel, wasTried: uncertain?.id == id
+        )) else {
+            notice = "Your computer isn't connected. Your message is still here to send later."
+            return
+        }
+        if uncertain?.id == id { uncertain = nil }
+        drafts[chat.id ?? "new"] = nil
+        chat.draft = keptDraft?.text ?? ""
+        chat.attachments = keptDraft?.files ?? []
+        keptDraft = nil
+    }
+
+    private func showSent(_ id: String, _ text: String, _ fileNames: [String]) {
+        appendOpenMessage(
+            ChatMessage(id: id, role: "user", content: text, attachedNames: fileNames),
+            origin: activeComputerScopeId.map { .computer(hostId: $0) } ?? .empty
+        )
+        chat.isSending = true
+        early = []
+    }
+
+    func showSending(_ message: WaitingMessage) { showSent(message.id, message.text, message.fileNames) }
+
+    func showStarted(_ started: ChatStarted, title: String) {
+        if chat.id == nil, !chat.isIncognito { chat.title = title }
+        chat.isSending = false
+        chat.id = started.conversationId
+        if started.runActive != false, !finishedRuns.contains(started.runId) { chat.activeRunId = started.runId }
+        // The reply can begin before the computer has said which chat it is.
+        for payload in early where payload["conversationId"]?.string == started.conversationId { applyReply(payload) }
+        early = []
+    }
+
+    func showNotSent(_ id: String) {
+        chat.isSending = false
+        chat.messages.removeAll { $0.id == id }
+        chat.messageOrigins.removeValue(forKey: id)
+        recomputeTranscriptOrigin()
+    }
+
+    /// The project a message goes to on the computer. An open chat stays in the
+    /// project it was started in; only a new one follows the selection.
+    private func computerProjectId(forChat id: String?) -> String {
+        guard let id else { return activeProjectId }
+        if let own = computerConversations.first(where: { $0.id == id }) {
+            return own.projectId.flatMap { $0.isEmpty ? nil : $0 } ?? "workspace_root"
+        }
+        if let shown = conversations.first(where: { $0.id == id }) {
+            // A chat from the cloud can sit in a project this computer does not have.
+            return computerProjects.first { $0.id == shown.projectId }?.id ?? "workspace_root"
+        }
+        return (chat.id == id ? chat.projectId : nil) ?? activeProjectId
+    }
+
+    /// The coding folder a message uses: the chat's own, or the one that is open.
+    private func codeWorkspaceId(forChat id: String?) -> String? {
+        let own = computerConversations.first { $0.id == id }?.codeWorkspaceId
+        guard let wanted = own ?? activeCodeWorkspaceId else { return nil }
+        let projectId = computerProjectId(forChat: id)
+        if codeWorkspaces.isEmpty {
+            // Without a list, a folder opened for another project can't be trusted here.
+            return own != nil || projectId == activeProjectId ? wanted : nil
+        }
+        return codeWorkspaces.first { $0.id == wanted && ($0.projectId == nil || $0.projectId == projectId) }?.id
+    }
+
+    /// The project the open chat is in, or a new one will be. "workspace_root" is none.
+    public var openChatProjectId: String {
+        if let id = chat.id, let listed = conversations.first(where: { $0.id == id }) {
+            return listed.projectId.flatMap { $0.isEmpty ? nil : $0 } ?? "workspace_root"
+        }
+        if let chosen = chat.projectId { return joinedProjects.shownId(chosen) ?? chosen }
+        if isCloudChatActive, let filter = selectedProjectFilterId { return filter }
+        return activeProjectId
+    }
+
+    /// Chooses the project for the open chat without changing the computer.
+    public func moveOpenChat(toProject projectId: String?) async {
+        if let id = chat.id, conversations.contains(where: { $0.id == id }) {
+            await assignConversation(id, toProject: projectId)
+        } else {
+            chat.projectId = projectId ?? "workspace_root"
+        }
+    }
+
+    func submit(
         _ prompt: String, _ attachments: [Attachment], _ mode: String?, _ messageId: String, _ chat: OpenChat,
-        _ computer: any Computer
+        _ computer: any Computer, projectId: String?, codeWorkspaceId: String?, model selectedModel: String
     ) async throws -> ChatStarted {
         var start = ChatStart(prompt: prompt, chatMode: mode)
         start.conversationId = chat.id
@@ -914,10 +1072,8 @@ public final class AppStore {
             start.privacyMode = "incognito"
             start.incognitoLocalOnly = chat.isLocalOnly
         } else {
-            start.projectId = activeProjectId
-            start.codeWorkspaceId = codeWorkspaces.first {
-                $0.id == activeCodeWorkspaceId && ($0.projectId == nil || $0.projectId == activeProjectId)
-            }?.id
+            start.projectId = projectId
+            start.codeWorkspaceId = codeWorkspaceId
             start.clientMessageId = messageId
         }
         var ids: [String] = []
@@ -944,6 +1100,8 @@ public final class AppStore {
     }
 
     public func stop() async {
+        // Stop means stop: anything waiting goes back to the box instead of starting a new answer.
+        returnFollowUps()
         if let directTask {
             directTask.cancel()
             self.directTask = nil
@@ -975,7 +1133,7 @@ public final class AppStore {
                 cloudConversations[index].title = title
                 cloudConversations[index].updatedAt = now.iso8601
             } else if let existing = conversations.first(where: { $0.id == id }) {
-                var copy = existing
+                var copy = cloudCopy(of: existing)
                 copy.title = title
                 copy.updatedAt = now.iso8601
                 cloudConversations.insert(copy, at: 0)
@@ -1005,7 +1163,7 @@ public final class AppStore {
                 cloudConversations[index].updatedAt = now.iso8601
                 updatedTitle = cloudConversations[index].title
             } else if let existing = conversations.first(where: { $0.id == id }) {
-                var copy = existing
+                var copy = cloudCopy(of: existing)
                 copy.pinned = pinned
                 copy.updatedAt = now.iso8601
                 updatedTitle = copy.title
@@ -1035,7 +1193,7 @@ public final class AppStore {
                 cloudConversations[index].updatedAt = now.iso8601
                 updatedTitle = cloudConversations[index].title
             } else if let existing = conversations.first(where: { $0.id == id }) {
-                var copy = existing
+                var copy = cloudCopy(of: existing)
                 copy.archived = archived
                 if archived { copy.pinned = false }
                 copy.updatedAt = now.iso8601
@@ -1057,8 +1215,9 @@ public final class AppStore {
             conversationSecurityById.removeValue(forKey: id)
             pendingExternalToolApprovals.removeAll { $0.conversationId == id }
             pendingExternalContinuationsByConvId.removeValue(forKey: id)
-            pendingMemorySuggestions.removeAll { $0.sourceConversationId == id }
+            dropUnsavedMemories(from: id)
             drafts[id] = nil
+            dropWaiting(in: id)
             rebuildVisibleHistory()
             if chat.id == id, !conversations.contains(where: { $0.id == id }) { newChat() }
             persistCloudCache()
@@ -1075,8 +1234,9 @@ public final class AppStore {
             conversationSecurityById.removeValue(forKey: id)
             pendingExternalToolApprovals.removeAll { $0.conversationId == id }
             pendingExternalContinuationsByConvId.removeValue(forKey: id)
-            pendingMemorySuggestions.removeAll { $0.sourceConversationId == id }
+            dropUnsavedMemories(from: id)
             drafts[id] = nil
+            dropWaiting(in: id)
             rebuildVisibleHistory()
             persistCloudCache()
             if chat.id == id { newChat() }
@@ -1348,6 +1508,7 @@ public final class AppStore {
         let isPrivate = conversationId?.hasPrefix("incog_") == true
         switch event.type {
         case "connected":
+            shareMemoriesSoon()
             // The computer has restarted and counts from the beginning again.
             if event.seq < sequence { sequence = event.seq }
             if let pending = payload["pendingApprovals"]?.decoded(as: [Approval].self) { approvals = pending }
@@ -1391,6 +1552,9 @@ public final class AppStore {
                     Task { await notify(pending) }
                 }
             }
+        case "cloud_status.changed": linkToComputerPlan(payload.decoded(as: ComputerCloudStatus.self))
+        case "memory.synced": shareMemoriesSoon()
+        case "memory.notice": receiveMemoryNotice(payload)
         case "safety.bypass_permissions_changed":
             if let enabled = payload["enabled"]?.bool { isWorkingWithoutAsking = enabled }
         case "conversations.changed", "briefing.completed": refreshSoon()
@@ -1437,6 +1601,9 @@ public final class AppStore {
 
     private func mark(_ id: String?, isRunning: Bool) {
         if let index = conversations.firstIndex(where: { $0.id == id }) { conversations[index].hasActiveRun = isRunning }
+        if let index = computerConversations.firstIndex(where: { $0.id == id }) {
+            computerConversations[index].hasActiveRun = isRunning
+        }
     }
 
     // MARK: Demo mode
@@ -1469,14 +1636,14 @@ public final class AppStore {
         pendingOfflineCodePrompt = nil
     }
 
-    public func resolveOfflineCodePrompt(useCloudChat: Bool) async {
-        guard let pending = pendingOfflineCodePrompt else { return }
+    /// Pass what was on screen: closing the question forgets it before the button acts.
+    public func resolveOfflineCodePrompt(_ asked: PendingOfflineCodePrompt? = nil, useCloudChat: Bool) async {
+        guard let pending = asked ?? pendingOfflineCodePrompt else { return }
         pendingOfflineCodePrompt = nil
         if useCloudChat {
             await sendDirectCloudChat(prompt: pending.prompt, account: vault.loadCloudAccount())
         } else {
-            chat.draft = pending.prompt
-            notice = "Kept your message in the composer until \(pending.computerName) reconnects."
+            waitForComputer(pending.prompt, chat.attachments)
         }
     }
 
@@ -1486,8 +1653,8 @@ public final class AppStore {
         if chat.draft.isEmpty { chat.draft = pending.prompt }
     }
 
-    public func resolveRouteSwitchPrompt(confirmSwitch: Bool) async {
-        guard let pending = pendingRouteSwitchPrompt else { return }
+    public func resolveRouteSwitchPrompt(_ asked: PendingRouteSwitchPrompt? = nil, confirmSwitch: Bool) async {
+        guard let pending = asked ?? pendingRouteSwitchPrompt else { return }
         pendingRouteSwitchPrompt = nil
         guard confirmSwitch else {
             if chat.draft.isEmpty { chat.draft = pending.prompt }
@@ -1503,8 +1670,8 @@ public final class AppStore {
         if chat.draft.isEmpty { chat.draft = pending.prompt }
     }
 
-    public func resolveVisionModelSwitchPrompt(confirmSwitch: Bool) async {
-        guard let pending = pendingVisionModelSwitchPrompt else { return }
+    public func resolveVisionModelSwitchPrompt(_ asked: PendingVisionModelSwitchPrompt? = nil, confirmSwitch: Bool) async {
+        guard let pending = asked ?? pendingVisionModelSwitchPrompt else { return }
         pendingVisionModelSwitchPrompt = nil
         guard confirmSwitch else {
             if chat.draft.isEmpty { chat.draft = pending.prompt }
@@ -1512,21 +1679,6 @@ public final class AppStore {
         }
         selectedModel = pending.visionModelValue
         await sendDirectCloudChat(prompt: pending.prompt, account: vault.loadCloudAccount())
-    }
-
-    public func resolveImportedKeySyncConsent(accept: Bool) async {
-        pendingKeySyncConsentFromImport = false
-        if accept {
-            await setCloudSyncProviderKeys(true)
-        } else {
-            var account = vault.loadCloudAccount()
-            if account.syncProviderKeys {
-                account.syncProviderKeys = false
-                try? vault.saveCloudAccount(account)
-            }
-            applyCloudAccountState(account)
-            notice = "Keeping chats only on this iPhone — AI model API keys were not imported."
-        }
     }
 
     public func setPreferCloudChat(_ enabled: Bool) {
@@ -1612,10 +1764,6 @@ public final class AppStore {
     public func dismissIssuedStoreTransferCode() {
         issuedStoreTransferCode = nil
         issuedStoreTransferCodeExpiresAt = nil
-    }
-
-    public func dismissGeneratedRecoveryKey() {
-        generatedRecoveryKeyToBackup = nil
     }
 
     public func dismissStoreAccountMismatch() {
@@ -1881,7 +2029,7 @@ public final class AppStore {
                     updatedAt: .now,
                     pinned: existing?.pinned ?? false,
                     archived: existing?.archived ?? false,
-                    projectId: existing?.projectId,
+                    projectId: joinedProjects.cloudId(existing?.projectId),
                     preview: String(text.prefix(120))
                 )
                 cloudConversations.removeAll { $0.id == targetConvId }
@@ -2176,14 +2324,12 @@ public final class AppStore {
     ) {
         var account = vault.loadCloudAccount()
         let createdKeyPostVerify = (account.recoveryKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        var newlyGeneratedKey: String? = nil
+        account.agreeToPlan()
         if createdKeyPostVerify {
             let key = CloudSyncCrypto.generateRecoveryKey()
             account.recoveryKey = key
             account.isRecoveryKeySharedWithOtherDevices = false
-            newlyGeneratedKey = key
         } else if let pending = pendingBackupRecoveryKey, pending == account.recoveryKey {
-            newlyGeneratedKey = pending
             pendingBackupRecoveryKey = nil
         } else if markExistingKeyShared {
             account.isRecoveryKeySharedWithOtherDevices = true
@@ -2211,9 +2357,6 @@ public final class AppStore {
             hasLoaded = true
             connection = .connected
         }
-        if let newlyGeneratedKey {
-            generatedRecoveryKeyToBackup = newlyGeneratedKey
-        }
         if let message {
             notice = message
         }
@@ -2232,7 +2375,11 @@ public final class AppStore {
                 billingUrl: account.billingUrl,
                 licence: licence
             )
-            issuedDesktopActivationCode = issued.code
+            // A colleague's code must not open the owner's own chats.
+            let bringsChats = account.syncEnabled && account.planId != "business"
+            issuedDesktopActivationCode = PlanCode(
+                activationCode: issued.code, recoveryKey: bringsChats ? account.recoveryKey : nil
+            ).text
             issuedDesktopActivationExpiresAt = issued.expiresAt
         } catch {
             notice = error.localizedDescription
@@ -2273,18 +2420,23 @@ public final class AppStore {
     }
 
     public func activateCloudPlan(_ code: String) async {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { notice = "Enter your activation code."; return }
+        let planCode: PlanCode
+        do { planCode = try PlanCode(reading: code) } catch { notice = error.localizedDescription; return }
+        guard let activationCode = planCode.activationCode else {
+            await connectCloudSyncVault(planCode.recoveryKey ?? "")
+            return
+        }
         let startedGen = cloudAccountGeneration
         let initialAccount = vault.loadCloudAccount()
         isPairing = true
         defer { if cloudAccountGeneration == startedGen { isPairing = false } }
         do {
-            let licence = try await directAi.activatePlan(billingUrl: initialAccount.billingUrl, code: trimmed, deviceId: initialAccount.deviceId)
+            let licence = try await directAi.activatePlan(billingUrl: initialAccount.billingUrl, code: activationCode, deviceId: initialAccount.deviceId)
             guard cloudAccountGeneration == startedGen else { return }
             var live = vault.loadCloudAccount()
             guard live.deviceId == initialAccount.deviceId else { return }
             let claims = URLSessionDirectAiClient.parseLicenceClaims(licence)
+            live.agreeToPlan()
             live.licenceToken = licence
             live.planId = claims?.plan
             live.planName = URLSessionDirectAiClient.planDisplayName(claims?.plan)
@@ -2297,8 +2449,13 @@ public final class AppStore {
                 hasLoaded = true
                 connection = .connected
             }
-            if live.syncEnabled, !(live.recoveryKey ?? "").isEmpty {
+            if let recoveryKey = planCode.recoveryKey {
+                await connectCloudSyncVault(recoveryKey)
+            } else if live.syncEnabled, !(live.recoveryKey ?? "").isEmpty {
                 await syncCloudVaultNow(silent: true)
+            } else if live.planId == "business" {
+                // A colleague's code, so there are no chats of theirs to find elsewhere.
+                await setCloudSyncEnabled(true)
             }
             await refreshCloudConnectors(silent: true)
         } catch {
@@ -2415,8 +2572,7 @@ public final class AppStore {
             cloudProjects = []
             userProjects = []
             localCloudMessages = [:]
-            personalMemories = []
-            pendingMemorySuggestions = []
+            clearMemories()
             conversationSecurityById = [:]
             pendingExternalToolApprovals = []
             pendingExternalContinuationsByConvId = [:]
@@ -2571,7 +2727,6 @@ public final class AppStore {
             try vault.saveCloudAccount(account)
             persistCloudCache()
             applyCloudAccountState(account)
-            generatedRecoveryKeyToBackup = newKey
             if !(account.licenceToken ?? "").isEmpty {
                 await syncCloudVaultNow(silent: false)
                 await refreshCloudConnectors(silent: true)
@@ -2603,7 +2758,7 @@ public final class AppStore {
             return
         }
         do {
-            var newlyGenerated: String? = nil
+            var isNewKey = false
             let targetKey: String
             if let existing = account.recoveryKey?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
                 targetKey = existing
@@ -2615,17 +2770,14 @@ public final class AppStore {
                 account.recoveryKey = key
                 account.isRecoveryKeySharedWithOtherDevices = false
                 targetKey = key
-                newlyGenerated = key
+                isNewKey = true
             }
             account.pinnedOwnerId = CloudAccountVault.ownerId(forRecoveryKey: targetKey)
             account.syncEnabled = true
             try vault.saveCloudAccount(account)
             applyCloudAccountState(account)
-            if let newlyGenerated {
-                generatedRecoveryKeyToBackup = newlyGenerated
-                if account.storeSubscriptionOrigin == "apple", !(account.licenceToken ?? "").isEmpty {
-                    needsStoreAccountSecretSync = true
-                }
+            if isNewKey, account.storeSubscriptionOrigin == "apple", !(account.licenceToken ?? "").isEmpty {
+                needsStoreAccountSecretSync = true
             }
             if !(account.licenceToken ?? "").isEmpty {
                 await syncCloudVaultNow(silent: true)
@@ -2678,8 +2830,7 @@ public final class AppStore {
             cloudProjects = []
             userProjects = []
             localCloudMessages = [:]
-            personalMemories = []
-            pendingMemorySuggestions = []
+            clearMemories()
             conversationSecurityById = [:]
             pendingExternalToolApprovals = []
             pendingExternalContinuationsByConvId = [:]
@@ -2723,15 +2874,18 @@ public final class AppStore {
         }
     }
 
-    public func importCloudFromPairedComputer() async {
-        guard let computer else { notice = Self.notConnected; return }
+    public func importCloudFromPairedComputer(automatic: Bool = false) async {
+        guard let computer else {
+            if !automatic { notice = Self.notConnected }
+            return
+        }
         let startedGen = cloudAccountGeneration
         var activeGen = startedGen
         let initialAccount = vault.loadCloudAccount()
         cloudSyncBusy = true
         defer { if cloudAccountGeneration == activeGen { cloudSyncBusy = false } }
         do {
-            let handoff = try await computer.requestCloudSyncHandoff()
+            let handoff = try await computer.requestCloudSyncHandoff(automatic: automatic)
             guard cloudAccountGeneration == startedGen else { return }
             var account = vault.loadCloudAccount()
             guard account.deviceId == initialAccount.deviceId else { return }
@@ -2750,17 +2904,15 @@ public final class AppStore {
                 account.planName = handoff.planName ?? URLSessionDirectAiClient.planDisplayName(claims?.plan)
                 account.paidThroughMs = claims?.paidThrough
             }
-            var computerHadKeySyncEnabled = false
             if handoff.syncEnabled, let recoveryKey = handoff.recoveryKey, !recoveryKey.isEmpty {
-                computerHadKeySyncEnabled = handoff.syncProviderKeys
                 let cleanedKey = recoveryKey
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .uppercased()
                     .replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
                 try await migratePreSyncCloudOwnerIfNeeded(account: account, targetRecoveryKey: cleanedKey)
                 guard cloudAccountGeneration == startedGen else { return }
-                // P0: Never inherit the desktop's key-sync choice automatically and
-                // apply the exact same vault-transition isolation rules as manual entry.
+                // The same vault isolation rules as entering the key by hand. Model keys
+                // follow the computer, where the owner has already said yes or no.
                 _ = try applyCloudVaultTransition(
                     rawRecoveryKey: recoveryKey,
                     account: &account,
@@ -2768,13 +2920,16 @@ public final class AppStore {
                     markSharedWithOtherDevices: true
                 )
                 activeGen = cloudAccountGeneration
+                account.planAgreed = true
+                account.syncProviderKeys = handoff.syncProviderKeys
             }
+            staysOutOfComputerPlan = false
             try vault.saveCloudAccount(account)
             persistCloudCache()
             applyCloudAccountState(account)
             if account.syncEnabled, !(account.recoveryKey ?? "").isEmpty, !(account.licenceToken ?? "").isEmpty {
-                await syncCloudVaultNow(silent: false)
-            } else {
+                await syncCloudVaultNow(silent: automatic)
+            } else if !automatic {
                 notice = account.hasAnyDirectAi
                     ? "Imported from \(hostName). Cloud Chat is ready even when your computer is off."
                     : "No active Teyrin plan or Cloud Sync vault was found on \(hostName)."
@@ -2784,11 +2939,8 @@ public final class AppStore {
                 await refreshCloudBriefings(silent: true)
                 await syncPushDeviceRegistration()
             }
-            if computerHadKeySyncEnabled, cloudAccountGeneration == activeGen {
-                pendingKeySyncConsentFromImport = true
-            }
         } catch {
-            if cloudAccountGeneration == activeGen { handle(error) }
+            if cloudAccountGeneration == activeGen, !automatic { handle(error) }
         }
     }
 
@@ -2818,8 +2970,7 @@ public final class AppStore {
         cloudProjects = []
         userProjects = []
         localCloudMessages = [:]
-        personalMemories = []
-        pendingMemorySuggestions = []
+        clearMemories()
         conversationSecurityById = [:]
         pendingExternalToolApprovals = []
         pendingExternalContinuationsByConvId = [:]
@@ -2838,13 +2989,13 @@ public final class AppStore {
         issuedDesktopActivationExpiresAt = nil
         issuedStoreTransferCode = nil
         issuedStoreTransferCodeExpiresAt = nil
-        generatedRecoveryKeyToBackup = nil
+        shownRecoveryKey = nil
         pendingBackupRecoveryKey = nil
         storeAccountMismatchMessage = nil
         pendingReclaimSignedTransactions = []
         needsStoreAccountSecretSync = false
         vault.clearCloudAccount()
-        pendingKeySyncConsentFromImport = false
+        staysOutOfComputerPlan = true
         pendingRouteSwitchPrompt = nil
         pendingVisionModelSwitchPrompt = nil
         pendingOfflineCodePrompt = nil
@@ -2936,6 +3087,35 @@ public final class AppStore {
         cloudAccountGeneration == startedGen &&
             keySyncConsentGeneration == startedKeyConsentGen &&
             live.syncProviderKeys
+    }
+
+    /// Keeps this phone in step with the owner's other devices while it is on
+    /// screen. False when it has to wait, so as not to change a chat being answered.
+    func catchUpWithCloud(everything: Bool) async -> Bool {
+        guard !chat.isWorking, activeSyncToken == nil else { return false }
+        let account = vault.loadCloudAccount()
+        guard account.syncEnabled, let key = account.recoveryKey, !key.isEmpty,
+              let token = account.licenceToken, !token.isEmpty
+        else { return true }
+        if !everything {
+            guard let keys = try? CloudSyncCrypto.deriveSyncKeys(recoveryKey: key) else { return false }
+            let unsent = activePendingRecords(for: account, namespaceId: keys.namespaceId)
+                .contains {
+                    !account.googleWorkspaceIsolatedConversationIds.contains($0.record.id)
+                        && (account.syncProviderKeys || $0.record.kind != "provider_key_vault")
+                }
+            if !unsent {
+                guard let news = try? await cloudSyncApi.hasNews(
+                    baseUrl: account.syncServiceUrl, licenceToken: token, deviceName: "iPhone",
+                    keys: keys, sinceCursor: account.syncCursor
+                ) else { return false }
+                guard news else { return true }
+                // A reply may have begun while the service was being asked.
+                guard !chat.isWorking else { return false }
+            }
+        }
+        await syncCloudVaultNow(silent: true)
+        return true
     }
 
     public func syncCloudVaultNow(silent: Bool = false) async {
@@ -3055,12 +3235,24 @@ public final class AppStore {
                     live.pushedDigests[recKey] = Self.payloadDigest(rec.payload)
                     switch rec.kind {
                     case "project":
-                        let hasPendingLocalWrite = self.activePendingRecords(for: live, namespaceId: keys.namespaceId)
-                            .contains(where: { $0.record.kind == "project" && $0.record.id == rec.id })
-                        if hasPendingLocalWrite { break }
                         let isDeleted = rec.deleted == true || rec.payload["deleted"]?.bool == true || rec.payload["archived"]?.bool == true
                         let rawProjId = rec.payload["projectId"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         let incomingProjectId = rawProjId.isEmpty ? rec.id : rawProjId
+                        if !isDeleted {
+                            let formerIds = (rec.payload["formerIds"]?.array ?? []).compactMap(\.string)
+                            self.renameProject(from: formerIds, to: incomingProjectId)
+                            // Only a computer says where a project sits, so its word stands
+                            // even while a change made here is waiting to be sent.
+                            if let place = rec.payload["parentProjectId"],
+                               let idx = self.userProjects.firstIndex(where: { $0.id == rec.id || $0.projectId == incomingProjectId })
+                            {
+                                self.userProjects[idx].parentProjectId = place.string
+                                self.cloudProjects = self.mergeUserProjectsIntoProjects(self.userProjects, existing: self.cloudProjects)
+                            }
+                        }
+                        let hasPendingLocalWrite = self.activePendingRecords(for: live, namespaceId: keys.namespaceId)
+                            .contains(where: { $0.record.kind == "project" && $0.record.id == rec.id })
+                        if hasPendingLocalWrite { break }
                         let incomingUpdatedAt = rec.payload["updatedAt"]?.string ?? rec.updatedAt
                         let incomingDate = Date(iso8601: incomingUpdatedAt) ?? .distantPast
                         let existingIdx = self.userProjects.firstIndex { existing in
@@ -3084,13 +3276,16 @@ public final class AppStore {
                             let instructions = rec.payload["instructions"]?.string
                                 ?? rec.payload["description"]?.string
                                 ?? ""
-                            let convIds = (rec.payload["conversationIds"]?.array ?? []).compactMap(\.string)
+                            let known = existingIdx.map { self.userProjects[$0] }
+                            let convIds = rec.payload["conversationIds"]?.array?.compactMap(\.string)
+                                ?? known?.conversationIds ?? []
                             let syncedProj = SyncedProjectRecord(
                                 projectId: incomingProjectId,
                                 name: name,
                                 instructions: CloudSyncCrypto.containsForbiddenSecret(instructions) ? "" : instructions,
                                 conversationIds: convIds,
-                                updatedAt: incomingUpdatedAt
+                                updatedAt: incomingUpdatedAt,
+                                parentProjectId: rec.payload["parentProjectId"].map(\.string) ?? known?.parentProjectId
                             )
                             if let idx = existingIdx {
                                 self.userProjects[idx] = syncedProj
@@ -3149,7 +3344,11 @@ public final class AppStore {
                                           let locator = c["locator"]?.string, !locator.isEmpty
                                     else { return nil }
                                     let ctitle = c["title"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? cid
-                                    return Citation(id: cid, title: ctitle, locator: locator)
+                                    let claim = c["claim"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240)
+                                    return Citation(
+                                        id: cid, title: ctitle, locator: locator,
+                                        claim: claim.flatMap { $0.isEmpty ? nil : String($0) }
+                                    )
                                 }
                                 let syncedSteps: [ToolStep] = (item["toolSteps"]?.array ?? []).enumerated().compactMap { sIdx, s in
                                     guard let sName = s["name"]?.string, !sName.isEmpty else { return nil }
@@ -3164,13 +3363,15 @@ public final class AppStore {
                                         durationMs: nil
                                     )
                                 }
+                                let drawn = item["richContent"]?.string
                                 return ChatMessage(
                                     id: "sync_\(rec.id)_\(idx)",
                                     role: role,
                                     content: content,
                                     createdAt: rec.updatedAt,
                                     toolSteps: syncedSteps,
-                                    citations: syncedCitations
+                                    citations: syncedCitations,
+                                    richContent: role == "assistant" && (drawn?.count ?? 0) <= 40_000 ? drawn : nil
                                 )
                             }
                             if !msgs.isEmpty {
@@ -3179,7 +3380,9 @@ public final class AppStore {
                                 let title = rec.payload["title"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? existing?.title ?? "Synced chat"
                                 let pinned = rec.payload["pinned"]?.bool ?? existing?.pinned ?? false
                                 let archived = rec.payload["archived"]?.bool ?? existing?.archived ?? false
-                                let projectId = rec.payload["projectId"]?.string ?? existing?.projectId
+                                // Said to be in no project is not the same as not saying.
+                                let projectId = rec.payload["projectId"].map(\.string)
+                                    ?? self.joinedProjects.cloudId(existing?.projectId)
                                 self.localCloudMessages[rec.id] = msgs
                                 let summary = ConversationSummary(
                                     id: rec.id,
@@ -3188,7 +3391,7 @@ public final class AppStore {
                                     pinned: pinned,
                                     archived: archived,
                                     projectId: projectId,
-                                    preview: String((msgs.last?.content ?? "").prefix(120))
+                                    preview: AnswerFinish.preview(msgs.last?.content ?? "")
                                 )
                                 self.cloudConversations.removeAll { $0.id == rec.id }
                                 self.cloudConversations.insert(summary, at: 0)
@@ -3216,6 +3419,8 @@ public final class AppStore {
                         if let idx = existingIdx {
                             let localDate = Date(iso8601: self.personalMemories[idx].updatedAt) ?? .distantPast
                             if localDate > incomingDate { break }
+                            // A fact that took over this topic at the same moment is not the one being removed.
+                            if isDeleted, localDate == incomingDate, self.personalMemories[idx].id != rec.id { break }
                         }
                         if isDeleted {
                             if let idx = existingIdx {
@@ -3228,15 +3433,11 @@ public final class AppStore {
                                   !CloudSyncCrypto.containsForbiddenSecret(text)
                         {
                             let slot = incomingSlot ?? PersonalMemoryRecord.normalizeSlot(rec.id)
-                            let category = PersonalMemoryRecord.normalizeCategory(rec.payload["category"]?.string ?? "general", slot: slot)
-                            let mem = PersonalMemoryRecord(
-                                id: rec.id,
-                                slot: slot,
-                                category: category,
-                                text: text,
-                                updatedAt: incomingUpdatedAt
+                            var mem = PersonalMemoryRecord(
+                                id: rec.id, slot: slot, text: text, updatedAt: incomingUpdatedAt, payload: rec.payload
                             )
                             if let idx = existingIdx {
+                                mem.keepDetails(from: self.personalMemories[idx])
                                 self.personalMemories[idx] = mem
                             } else {
                                 self.personalMemories.append(mem)
@@ -3248,6 +3449,11 @@ public final class AppStore {
                             live.knownRecordRevisions[memKey] = max(live.knownRecordRevisions[memKey] ?? 0, rec.revision)
                             live.pushedDigests[memKey] = Self.payloadDigest(mem.syncPayload)
                         }
+                    case RegionChoices.recordKind where rec.id == RegionChoices.recordId && rec.deleted != true:
+                        if let sent = RegionChoices(payload: rec.payload, updatedAt: rec.updatedAt), sent.isNewer(than: self.region) {
+                            self.region = sent
+                            live.pushedDigests[recKey] = Self.payloadDigest(sent.payload)
+                        }
                     default:
                         break
                     }
@@ -3255,9 +3461,9 @@ public final class AppStore {
                 self.rebuildVisibleHistory()
 
                 // 4a. Push locally created/modified ACTIVE personal memories that haven't been pushed yet.
-                // Pending suggestions (`status == .pendingConfirmation`) are NEVER pushed!
+                // Questions the owner has not answered are not in this list, so they are NEVER pushed!
                 var memoryRecordsToPush: [SyncPlaintextRecord] = []
-                for mem in self.personalMemories where mem.status == .active {
+                for mem in self.personalMemories {
                     guard !CloudSyncCrypto.containsForbiddenSecret(mem.text) else { continue }
                     let recKey = "memory:\(mem.id)"
                     let payload = mem.syncPayload
@@ -3274,6 +3480,14 @@ public final class AppStore {
                             )
                         )
                     }
+                }
+
+                let regionKey = "\(RegionChoices.recordKind):\(RegionChoices.recordId)"
+                if let chosenAt = self.region.updatedAt, live.pushedDigests[regionKey] != Self.payloadDigest(self.region.payload) {
+                    memoryRecordsToPush.append(SyncPlaintextRecord(
+                        id: RegionChoices.recordId, kind: RegionChoices.recordKind, payload: self.region.payload,
+                        revision: (live.knownRecordRevisions[regionKey] ?? 0) + 1, updatedAt: chosenAt
+                    ))
                 }
 
                 // 4a-ii. Push locally created/modified user Projects (`kind: "project"`) that haven't been pushed yet.
@@ -3442,14 +3656,42 @@ public final class AppStore {
         await task.value
     }
 
+    /// Looks up today's free OpenRouter models, for someone using their own key on the phone.
+    private func refreshOpenRouterFreeModels(_ account: CloudAccountVault) {
+        guard account.providerApiKeys["openrouter"] != nil, openRouterFreeDueAt <= .now else { return }
+        openRouterFreeDueAt = .now + 6 * 60 * 60
+        Task { [weak self, directAi] in
+            let found = (try? await directAi.fetchOpenRouterFreeModels()) ?? []
+            guard let self else { return }
+            // The last list stays, and it is asked for again in a few minutes.
+            guard !found.isEmpty else { return self.openRouterFreeDueAt = .now + 5 * 60 }
+            self.openRouterFreeModels = found
+            self.applyCloudAccountState(self.vault.loadCloudAccount())
+        }
+    }
+
+    public func toggleFavouriteModel(_ value: String) {
+        favouriteModels = Self.toggled(favouriteModels, value)
+    }
+
+    public func toggleModelProvider(_ provider: String) {
+        openModelProviders = Self.toggled(openModelProviders, provider)
+    }
+
+    private static func toggled(_ list: [String], _ entry: String) -> [String] {
+        list.contains(entry) ? list.filter { $0 != entry } : Array((list + [entry]).suffix(64))
+    }
+
     private func applyCloudAccountState(_ account: CloudAccountVault) {
         let direct = URLSessionDirectAiClient.buildAvailableDirectModels(
             planId: account.planId,
             hasPaidLicence: !(account.licenceToken ?? "").isEmpty,
             hasFreePass: account.freePassEnabled && !(account.freePassToken ?? "").isEmpty,
-            configuredProviders: Set(account.providerApiKeys.keys)
+            configuredProviders: Set(account.providerApiKeys.keys),
+            openRouterFreeModels: openRouterFreeModels
         )
         directModels = direct
+        refreshOpenRouterFreeModels(account)
         cloudPlanId = account.planId
         cloudPlanName = account.planName
         freeStarterEnabled = account.freePassEnabled
@@ -3490,113 +3732,6 @@ public final class AppStore {
         }
     }
 
-    // MARK: Personal Memories (Phase A — E2EE Sync)
-
-    @discardableResult
-    public func savePersonalMemory(
-        slot: String? = nil,
-        category: String = "general",
-        text: String
-    ) async -> PersonalMemoryRecord? {
-        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanText.isEmpty else {
-            notice = "Enter something to remember first."
-            return nil
-        }
-        guard !CloudSyncCrypto.containsForbiddenSecret(cleanText) else {
-            notice = "Secrets, passwords, tokens, and API keys cannot be saved to Personal Memories."
-            return nil
-        }
-        let cleanCategory = PersonalMemoryRecord.normalizeCategory(category)
-        let cleanSlot: String
-        if let slot, !slot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cleanSlot = PersonalMemoryRecord.normalizeSlot(slot)
-        } else {
-            cleanSlot = PersonalMemoryRecord.makeSlotFromText(cleanText, category: cleanCategory)
-        }
-        let nowIso = Date.now.iso8601
-        let existing = personalMemories.first { $0.slot == cleanSlot }
-        let record = PersonalMemoryRecord(
-            id: existing?.id ?? PersonalMemoryRecord.stableId(forSlot: cleanSlot),
-            slot: cleanSlot,
-            category: cleanCategory,
-            text: cleanText,
-            updatedAt: nowIso
-        )
-        personalMemories.removeAll { $0.id == record.id || $0.slot == record.slot }
-        personalMemories.insert(record, at: 0)
-        persistCloudCache()
-        await pushPersonalMemoryRecord(record, deleted: false)
-        return record
-    }
-
-    public func deletePersonalMemory(id: String) async {
-        guard let existing = personalMemories.first(where: { $0.id == id }) else { return }
-        personalMemories.removeAll { $0.id == id }
-        persistCloudCache()
-        await pushPersonalMemoryRecord(existing, deleted: true)
-    }
-
-    /// Saves a model-initiated `memory_save` strictly as a pending suggestion
-    /// (`status: .pendingConfirmation`, NEVER active, NEVER injected into prompts,
-    /// NEVER synced to cloud) until the user explicitly taps Save (Finding 1, Rule 2).
-    @discardableResult
-    public func proposePersonalMemory(
-        slot: String? = nil,
-        category: String = "general",
-        text: String,
-        conversationId: String? = nil
-    ) -> PersonalMemoryRecord? {
-        if let conversationId, isGoogleWorkspaceIsolated(conversationId) || conversationId.hasPrefix("incog_") {
-            return nil
-        }
-        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanText.isEmpty else { return nil }
-        guard !CloudSyncCrypto.containsForbiddenSecret(cleanText) else { return nil }
-        let cleanCategory = PersonalMemoryRecord.normalizeCategory(category)
-        let cleanSlot: String
-        if let slot, !slot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cleanSlot = PersonalMemoryRecord.normalizeSlot(slot)
-        } else {
-            cleanSlot = PersonalMemoryRecord.makeSlotFromText(cleanText, category: cleanCategory)
-        }
-        let suggestion = PersonalMemoryRecord(
-            id: "sug_\(PersonalMemoryRecord.stableId(forSlot: cleanSlot))",
-            slot: cleanSlot,
-            category: cleanCategory,
-            text: cleanText,
-            updatedAt: Date.now.iso8601,
-            status: .pendingConfirmation,
-            sourceConversationId: conversationId
-        )
-        pendingMemorySuggestions.removeAll { $0.id == suggestion.id || $0.slot == suggestion.slot }
-        pendingMemorySuggestions.insert(suggestion, at: 0)
-        persistCloudCache()
-        return suggestion
-    }
-
-    /// Confirms a model-suggested personal memory, promoting it to `.active`,
-    /// persisting it, and pushing it to E2EE Cloud Sync.
-    @discardableResult
-    public func confirmPendingMemorySuggestion(id: String) async -> PersonalMemoryRecord? {
-        guard let suggestion = pendingMemorySuggestions.first(where: { $0.id == id }) else { return nil }
-        pendingMemorySuggestions.removeAll { $0.id == id }
-        persistCloudCache()
-        return await savePersonalMemory(
-            slot: suggestion.slot,
-            category: suggestion.category,
-            text: suggestion.text
-        )
-    }
-
-    public func dismissPendingMemorySuggestion(id: String) {
-        let before = pendingMemorySuggestions.count
-        pendingMemorySuggestions.removeAll { $0.id == id }
-        if pendingMemorySuggestions.count != before {
-            persistCloudCache()
-        }
-    }
-
     private func recordUserTypedUrls(_ prompt: String, for convId: String, persist: Bool) {
         guard !convId.isEmpty, !convId.hasPrefix("incog_") else { return }
         let urls = MobileCloudResearch.extractHttpsUrls(from: prompt)
@@ -3626,7 +3761,7 @@ public final class AppStore {
         }
     }
 
-    private func markConversationUntrustedContent(_ convId: String, privateConnectorData: Bool, persist: Bool) {
+    func markConversationUntrustedContent(_ convId: String, privateConnectorData: Bool, persist: Bool) {
         guard !convId.isEmpty, !convId.hasPrefix("incog_") else { return }
         var state = conversationSecurityById[convId] ?? ConversationSecurityState()
         state.hasUntrustedExternalContent = true
@@ -3690,7 +3825,7 @@ public final class AppStore {
                 updatedAt: .now,
                 pinned: existing?.pinned ?? false,
                 archived: existing?.archived ?? false,
-                projectId: existing?.projectId,
+                projectId: joinedProjects.cloudId(existing?.projectId),
                 preview: String(text.prefix(120))
             )
             cloudConversations.removeAll { $0.id == convId }
@@ -3842,6 +3977,7 @@ public final class AppStore {
                     isIncognitoTurn: cont.isIncognito,
                     isLocalOnlyTurn: cont.isLocalOnly,
                     chatToken: activeChatToken,
+                    startedProjectId: nil,
                     startedGen: startedGen,
                     startedDeviceId: startedDeviceId,
                     currentNs: currentNs,
@@ -4072,7 +4208,8 @@ public final class AppStore {
                 locationQuery: hasExplicit ? explicit : approx?.placeLabel,
                 approxLat: hasExplicit ? nil : approx?.roundedLat,
                 approxLon: hasExplicit ? nil : approx?.roundedLon,
-                tomorrow: approval.tomorrow
+                tomorrow: approval.tomorrow,
+                homeCountry: region.homeCountry()
             ) {
                 guard isSameAccountAndVault() else { return }
                 var citesCopy = pendingExternalContinuationsByConvId[convId]?.citations ?? []
@@ -4087,7 +4224,7 @@ public final class AppStore {
                 let bestPart = weather.bestWindow.map { " Best drier window: \($0)." } ?? ""
                 let toolOut = "[\(cid)] Live Weather for \(weather.location) (\(weather.dateLabel)): \(weather.tempRangeC), \(weather.summary).\(bestPart) Hourly: \(hourlyLine). Cite using [[cite:\(cid)]]."
                 let fallbackText = (fence.map { "\($0)\n\n" } ?? "")
-                    + "Weather for \(weather.location) (\(weather.dateLabel)): \(weather.tempRangeC), \(weather.summary) [[cite:\(cid)]]."
+                    + "Weather for \(weather.location) (\(weather.dateLabel)): \(region.temperatures(weather.tempRangeC)), \(weather.summary) [[cite:\(cid)]]."
                 await commitToContinuationOrFallback(
                     toolOutput: toolOut,
                     fallbackText: fallbackText,
@@ -4196,7 +4333,7 @@ public final class AppStore {
         }
     }
 
-    private func pushPersonalMemoryRecord(_ memory: PersonalMemoryRecord, deleted: Bool) async {
+    func pushPersonalMemoryRecord(_ memory: PersonalMemoryRecord, deleted: Bool) async {
         let startedGen = cloudAccountGeneration
         let startedKeyConsentGen = keySyncConsentGeneration
         let account = vault.loadCloudAccount()
@@ -4256,7 +4393,7 @@ public final class AppStore {
         // Remove any pending external approvals, continuations, or memory suggestions for this isolated chat.
         pendingExternalToolApprovals.removeAll { $0.conversationId == convId }
         pendingExternalContinuationsByConvId.removeValue(forKey: convId)
-        pendingMemorySuggestions.removeAll { $0.sourceConversationId == convId }
+        dropUnsavedMemories(from: convId)
         // Purge any queued outbound sync records for this conversation so it can NEVER sync to cloud.
         var removedPending = false
         for (ns, entries) in pendingSyncByVault {
@@ -4340,6 +4477,10 @@ public final class AppStore {
         let isIncognitoTurn = chat.isIncognito
         let isLocalOnlyTurn = chat.isLocalOnly
         let existingConvIsolated = isGoogleWorkspaceIsolated(chat.id)
+        // Fixed when the message is sent, so choosing another project meanwhile can't move the reply.
+        let startedProjectId = isIncognitoTurn || openChatProjectId == "workspace_root"
+            ? nil : joinedProjects.cloudId(openChatProjectId)
+        if !isIncognitoTurn { chat.projectId = startedProjectId ?? "workspace_root" }
 
         guard let route = pickDirectRoute(account, requireZdr: existingConvIsolated) else {
             // P1: Never silently switch away from a manually chosen model/provider.
@@ -4439,7 +4580,7 @@ public final class AppStore {
                 DirectChatTurn(
                     role: $0.role,
                     content: MobileCloudResearch.stripLegacyInlineImageData(
-                        from: Self.stripCitationMarkers($0.content),
+                        from: Self.stripCitationMarkers($0.role == "assistant" ? AnswerFinish.forModel($0.content) : $0.content),
                         role: $0.role
                     )
                 )
@@ -4454,11 +4595,15 @@ public final class AppStore {
             content: prompt,
             attachedNames: attachedNames
         )
-        let assistantMsg = ChatMessage(id: assistantId, role: "assistant", content: "", modelLabel: route.modelId)
+        var assistantMsg = ChatMessage(id: assistantId, role: "assistant", content: "", modelLabel: route.modelId)
+        if !isIncognitoTurn, !isLocalOnlyTurn, !existingConvIsolated {
+            assistantMsg.memoriesUsed = MemoryUsed.fitting(prompt, in: personalMemories)
+        }
         chat.id = convId
         chat.title = nextTitle
-        chat.draft = ""
-        chat.attachments = []
+        chat.draft = keptDraft?.text ?? ""
+        chat.attachments = keptDraft?.files ?? []
+        keptDraft = nil
         chat.messages = confirmedMessages
         appendOpenMessage(userMsg, origin: cloudOrigin)
         appendOpenMessage(assistantMsg, origin: cloudOrigin)
@@ -4527,9 +4672,10 @@ public final class AppStore {
                     """
                 )
             }
+            systemLines.append("\(Today.instruction()) \(self.region.instruction)\n\(Today.everydayCare)")
             if !isIncognitoTurn, !isLocalOnlyTurn, !convGoogleIsolated {
                 let activeProject = self.project(for: convId)
-                    ?? self.selectedProjectFilterId.flatMap { pid in self.userProjects.first(where: { $0.projectId == pid }) }
+                    ?? self.userProject(self.joinedProjects.shownId(self.cloudProjectId(forChat: convId, startedIn: startedProjectId)))
                 if let projectBlock = ProjectPromptFormatter.buildPromptBlock(activeProject) {
                     systemLines.append(projectBlock)
                 }
@@ -4540,6 +4686,7 @@ public final class AppStore {
             if let approx {
                 systemLines.append(approx.promptContextLine)
             }
+            if let quotes = QuoteComparison(prompt) { systemLines.append(quotes.guidance) }
             let systemPrompt = systemLines.joined(separator: "\n\n")
 
             // Safe standalone Wikimedia place photo lookup in parallel for public attractions ONLY
@@ -4577,6 +4724,7 @@ public final class AppStore {
                 isIncognitoTurn: isIncognitoTurn,
                 isLocalOnlyTurn: isLocalOnlyTurn,
                 chatToken: token,
+                startedProjectId: startedProjectId,
                 startedGen: startedGen,
                 startedDeviceId: startedDeviceId,
                 currentNs: currentNs,
@@ -4609,6 +4757,7 @@ public final class AppStore {
         isIncognitoTurn: Bool,
         isLocalOnlyTurn: Bool,
         chatToken: UUID?,
+        startedProjectId: String?,
         startedGen: UInt64,
         startedDeviceId: String,
         currentNs: String?,
@@ -4672,6 +4821,7 @@ public final class AppStore {
                 "weather_check",
                 "generate_image",
                 "memory_save",
+                PastChats.toolName,
             ]
             let maxToolRounds = 4
             let effectiveStart = min(startRound, maxToolRounds)
@@ -4937,7 +5087,8 @@ public final class AppStore {
                             locationQuery: hasExplicit ? explicitLocation : approx?.placeLabel,
                             approxLat: hasExplicit ? nil : approx?.roundedLat,
                             approxLon: hasExplicit ? nil : approx?.roundedLon,
-                            tomorrow: tomorrow
+                            tomorrow: tomorrow,
+                            homeCountry: self.region.homeCountry()
                         ) {
                             let cid = addCitation(title: "Open-Meteo Forecast · \(weather.location)", url: weather.sourceUrl)
                             toolSteps.append(ToolStep(
@@ -4958,6 +5109,25 @@ public final class AppStore {
                             toolOutput = "Weather forecast could not be resolved for the requested location."
                         }
 
+                    case PastChats.toolName:
+                        guard !isIncognitoTurn, !isLocalOnlyTurn, !convGoogleIsolatedNow else {
+                            toolOutput = "Refused: past-chat search is disabled in Incognito, Local-only, and Google Workspace chats."
+                            break
+                        }
+                        let query = args["query"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let hits = await self.searchPastChats(for: query, from: convId)
+                        guard self.cloudAccountGeneration == startedGen else { throw CancellationError() }
+                        let caution = self.caution(from: hits)
+                        if caution.isPrivate || caution.isUntrusted {
+                            self.markConversationUntrustedContent(convId, privateConnectorData: caution.isPrivate, persist: true)
+                        }
+                        toolSteps.append(ToolStep(
+                            id: "past_\(toolSteps.count + 1)", name: PastChats.toolName,
+                            label: hits.isEmpty ? "Checked past chats" : "Searched past chats",
+                            status: "done", argsPreview: String(query.prefix(80)), durationMs: nil
+                        ))
+                        toolOutput = PastChats.answer(hits, for: query)
+
                     case "memory_save":
                         // Finding 1 (Rule 2): Unconditionally reject in Incognito/Local-only/Google-isolated chats.
                         // In ordinary chats, save ONLY as a pending suggestion awaiting explicit owner confirmation!
@@ -4965,27 +5135,23 @@ public final class AppStore {
                             toolOutput = "Personal memory saving is disabled in Incognito, Local-only, and Google Workspace chats."
                             break
                         }
-                        let slot = args["slot"]?.string
-                        let category = args["category"]?.string ?? "general"
-                        let text = args["text"]?.string ?? ""
-                        if let suggested = self.proposePersonalMemory(
-                            slot: slot,
-                            category: category,
-                            text: text,
-                            conversationId: convId
-                        ) {
-                            toolSteps.append(ToolStep(
-                                id: "mem_\(toolSteps.count + 1)",
-                                name: "memory_save",
-                                label: "Suggested personal memory (awaiting confirmation)",
-                                status: "done",
-                                argsPreview: suggested.slot,
-                                durationMs: nil
-                            ))
-                            toolOutput = "Suggested personal memory [\(suggested.category)] \(suggested.slot) for owner confirmation. It is NOT active or synced until the user taps Save."
-                        } else {
-                            toolOutput = "Could not suggest personal memory (empty or contained sensitive credentials)."
+                        guard !self.securityState(for: convId).hasUntrustedExternalContent,
+                              !self.securityState(for: convId).hasPrivateConnectorData
+                        else {
+                            toolOutput = "Refused: memories cannot be saved from chats that have read web pages, files or connected accounts."
+                            break
                         }
+                        let outcome = await self.rememberForModel(
+                            args["text"]?.string ?? "", slot: args["slot"]?.string, category: args["category"]?.string,
+                            said: userPrompt, in: convId, title: nextTitle, project: startedProjectId
+                        )
+                        if let label = outcome.label {
+                            toolSteps.append(ToolStep(
+                                id: "mem_\(toolSteps.count + 1)", name: "memory_save", label: label,
+                                status: "done", argsPreview: nil, durationMs: nil
+                            ))
+                        }
+                        toolOutput = outcome.answer
 
                     case "generate_image":
                         guard !isIncognitoTurn, !isLocalOnlyTurn, !convGoogleIsolatedNow else {
@@ -5167,7 +5333,7 @@ public final class AppStore {
                                             updatedAt: .now,
                                             pinned: existing?.pinned ?? false,
                                             archived: existing?.archived ?? false,
-                                            projectId: existing?.projectId,
+                                            projectId: self.cloudProjectId(forChat: convId, startedIn: startedProjectId),
                                             preview: "Waiting for approval · \(binding.connector.displayName)"
                                         )
                                         self.cloudConversations.removeAll { $0.id == convId }
@@ -5336,7 +5502,7 @@ public final class AppStore {
                             updatedAt: .now,
                             pinned: existing?.pinned ?? false,
                             archived: existing?.archived ?? false,
-                            projectId: existing?.projectId,
+                            projectId: self.cloudProjectId(forChat: convId, startedIn: startedProjectId),
                             preview: "Waiting for confirmation"
                         )
                         self.cloudConversations.removeAll { $0.id == convId }
@@ -5373,18 +5539,9 @@ public final class AppStore {
             let sanitizedReply = allowedCiteIds.isEmpty
                 ? Self.stripCitationMarkers(finalRawReply)
                 : MobileCloudResearch.sanitizeCitations(finalRawReply, allowedIds: allowedCiteIds)
-            let filteredCards = cardBlocks.filter { block in
-                if block.contains("```teyrin-weather") && sanitizedReply.contains("```teyrin-weather") { return false }
-                if block.contains("```teyrin-gallery") && sanitizedReply.contains("```teyrin-gallery") { return false }
-                return true
-            }
-            let cardPrefix = filteredCards.isEmpty ? nil : filteredCards.joined(separator: "\n\n")
-            let cleanReply: String
-            if let cardPrefix, !cardPrefix.isEmpty {
-                cleanReply = "\(cardPrefix)\n\n\(sanitizedReply)"
-            } else {
-                cleanReply = sanitizedReply
-            }
+            let cleanReply = AnswerFinish.finish(
+                sanitizedReply, cards: cardBlocks, after: initialChatSnapshot.filter { $0.id != assistantId }
+            )
 
             guard self.cloudAccountGeneration == startedGen,
                   self.vault.loadCloudAccount().deviceId == startedDeviceId
@@ -5441,9 +5598,7 @@ public final class AppStore {
                 self.localCloudMessages[convId] = finalPersistedMessages
                 let existing = self.cloudConversations.first { $0.id == convId }
                     ?? self.computerConversations.first { $0.id == convId }
-                let resolvedProjectId = existing?.projectId
-                    ?? (!self.isGoogleWorkspaceIsolated(convId) ? self.selectedProjectFilterId : nil)
-                    ?? (self.activeProjectId == "workspace_root" ? nil : self.activeProjectId)
+                let resolvedProjectId = self.cloudProjectId(forChat: convId, startedIn: startedProjectId)
                 let summary = ConversationSummary(
                     id: convId,
                     title: nextTitle,
@@ -5451,13 +5606,13 @@ public final class AppStore {
                     pinned: existing?.pinned ?? false,
                     archived: existing?.archived ?? false,
                     projectId: resolvedProjectId,
-                    preview: String(cleanReply.prefix(120))
+                    preview: AnswerFinish.preview(cleanReply)
                 )
                 self.cloudConversations.removeAll { $0.id == convId }
                 self.cloudConversations.insert(summary, at: 0)
                 if let assignedPid = resolvedProjectId,
                    !self.isGoogleWorkspaceIsolated(convId),
-                   let pIdx = self.userProjects.firstIndex(where: { $0.projectId == assignedPid }),
+                   let pIdx = self.userProjects.firstIndex(where: { $0.projectId == assignedPid && !$0.belongsToComputer }),
                    !self.userProjects[pIdx].conversationIds.contains(convId)
                 {
                     self.userProjects[pIdx].conversationIds.append(convId)
@@ -5470,6 +5625,12 @@ public final class AppStore {
                 self.persistCloudCache()
                 if self.notificationsEnabled, let notify = self.onCloudReplyReady {
                     await notify(convId)
+                }
+                if !isLocalOnlyTurn {
+                    self.noteForMemory(
+                        userPrompt, in: convId, title: nextTitle, project: resolvedProjectId, route: route,
+                        billingUrl: account.billingUrl
+                    )
                 }
                 // Codex #9: NEVER push Google Workspace isolated conversations to E2EE Cloud Sync!
                 if !self.isGoogleWorkspaceIsolated(convId) {
@@ -5488,8 +5649,7 @@ public final class AppStore {
                 if isLiveOpenChat() {
                     self.chat.isSending = false
                     self.chat.activeRunId = nil
-                    self.chat.messages.removeAll { $0.id == assistantId && $0.content.isEmpty }
-                    self.recomputeTranscriptOrigin()
+                    self.endEarly(assistantId, "stopped")
                 }
                 self.directTask = nil
             }
@@ -5499,13 +5659,18 @@ public final class AppStore {
                 if isLiveOpenChat() {
                     self.chat.isSending = false
                     self.chat.activeRunId = nil
-                    self.chat.messages.removeAll { $0.id == assistantId && $0.content.isEmpty }
-                    self.recomputeTranscriptOrigin()
+                    self.endEarly(assistantId, "failed")
                 }
                 self.directTask = nil
                 self.notice = error.localizedDescription
             }
         }
+    }
+
+    /// Keeps the answer's place in the chat, so it can say what happened and be tried again.
+    private func endEarly(_ replyId: String, _ outcome: String) {
+        if let index = chat.messages.firstIndex(where: { $0.id == replyId }) { chat.messages[index].outcome = outcome }
+        recomputeTranscriptOrigin()
     }
 
     private static func vaultNamespaceId(for recoveryKey: String?) -> String? {
@@ -5530,7 +5695,13 @@ public final class AppStore {
         if showCloud {
             for item in cloudConversations {
                 if let existing = convById[item.id] {
-                    convById[item.id] = item.date >= existing.date ? item : existing
+                    if item.date >= existing.date {
+                        var newer = item
+                        // Only the computer knows these two.
+                        newer.codeWorkspaceId = existing.codeWorkspaceId
+                        newer.hasActiveRun = existing.hasActiveRun
+                        convById[item.id] = newer
+                    }
                 } else {
                     convById[item.id] = item
                 }
@@ -5542,15 +5713,44 @@ public final class AppStore {
             conversations = convById.values.sorted { $0.date > $1.date }
         }
 
-        var projById: [String: Project] = [:]
-        for p in baseProjs { projById[p.id] = p }
-        if showCloud {
-            for p in cloudProjects { projById[p.id] = p }
+        let filter = joinedProjects.cloudId(selectedProjectFilterId)
+        joinedProjects = JoinedProjects(computer: baseProjs, cloud: showCloud ? cloudProjects : [])
+        projects = joinedProjects.projects
+        for index in conversations.indices {
+            conversations[index].projectId = joinedProjects.shownId(conversations[index].projectId)
         }
-        if phase == .paired && (!showCloud || cloudProjects.isEmpty) {
-            projects = baseProjs
-        } else {
-            projects = Array(projById.values)
+        // The same project can have another id once a computer is linked or removed.
+        let shownFilter = joinedProjects.shownId(filter)
+        if shownFilter != selectedProjectFilterId { selectedProjectFilterId = shownFilter }
+        if let shownFilter, !projects.contains(where: { $0.id == shownFilter }) { selectedProjectFilterId = nil }
+    }
+
+    /// A chat from the list as the cloud keeps it.
+    private func cloudCopy(of conversation: ConversationSummary) -> ConversationSummary {
+        var copy = conversation
+        copy.projectId = joinedProjects.cloudId(copy.projectId)
+        return copy
+    }
+
+    /// Where a cloud chat belongs: its own project, or the one its first message was sent from.
+    private func cloudProjectId(forChat id: String, startedIn: String?) -> String? {
+        guard let listed = conversations.first(where: { $0.id == id }) else { return startedIn }
+        return joinedProjects.cloudId(listed.projectId).flatMap { $0 == "workspace_root" ? nil : $0 }
+    }
+
+    /// The saved project behind a row of the list, with its instructions.
+    public func userProject(_ projectId: String?) -> SyncedProjectRecord? {
+        guard let projectId, !projectId.isEmpty else { return nil }
+        let copies = userProjects.filter { joinedProjects.shownId($0.projectId) == projectId || $0.projectId == projectId }
+        return copies.first { !$0.instructions.isEmpty } ?? copies.first
+    }
+
+    /// The saved project behind a row, when this phone may change it. A project
+    /// made on a computer is named, moved and archived there.
+    public func editableProject(_ projectId: String?) -> SyncedProjectRecord? {
+        guard let projectId, !projectId.isEmpty else { return nil }
+        return userProjects.first {
+            !$0.belongsToComputer && (joinedProjects.shownId($0.projectId) == projectId || $0.projectId == projectId)
         }
     }
 
@@ -5580,7 +5780,7 @@ public final class AppStore {
         return entries.map(\.record)
     }
 
-    private func persistCloudCache() {
+    func persistCloudCache() {
         let cloud = vault.loadCloudAccount()
         let creds = vault.load()
         let snapshot = CloudCacheSnapshot(
@@ -5590,10 +5790,9 @@ public final class AppStore {
             messagesById: localCloudMessages.filter { !$0.key.hasPrefix("incog_") },
             projects: cloudProjects,
             syncedProjects: userProjects,
-            personalMemories: personalMemories.filter { $0.status == .active },
-            pendingMemorySuggestions: pendingMemorySuggestions.filter {
-                $0.status == .pendingConfirmation && !($0.sourceConversationId?.hasPrefix("incog_") == true)
-            },
+            personalMemories: personalMemories,
+            forgottenMemories: forgottenMemories,
+            declinedMemories: declinedMemories,
             conversationSecurityById: conversationSecurityById.filter { !$0.key.hasPrefix("incog_") },
             pendingExternalToolApprovals: pendingExternalToolApprovals.filter { !$0.conversationId.hasPrefix("incog_") },
             pendingExternalContinuationsByConvId: pendingExternalContinuationsByConvId.filter { !$0.key.hasPrefix("incog_") },
@@ -5603,7 +5802,8 @@ public final class AppStore {
             computerScopeId: creds?.deviceId,
             computerConversations: computerConversations,
             computerProjects: computerProjects,
-            computerMessagesById: computerMessagesById
+            computerMessagesById: computerMessagesById,
+            waitingMessages: waitingMessages
         )
         try? cloudCache.save(snapshot)
     }
@@ -5731,15 +5931,19 @@ public final class AppStore {
             .map { msg in
                 var dict: [String: JSONValue] = [
                     "role": .string(msg.role),
-                    "content": .string(MobileCloudResearch.stripLegacyInlineImageData(from: msg.content, role: msg.role)),
+                    "content": .string(MobileCloudResearch.stripLegacyInlineImageData(from: msg.contentToShare, role: msg.role)),
                 ]
+                // Without this, the chat would lose its charts and cards everywhere.
+                if let drawn = msg.richContent { dict["richContent"] = .string(drawn) }
                 if !msg.citations.isEmpty {
                     dict["citations"] = .array(msg.citations.prefix(20).map { cite in
-                        .object([
+                        var entry: [String: JSONValue] = [
                             "id": .string(cite.id),
                             "title": .string(cite.title),
                             "locator": .string(cite.locator),
-                        ])
+                        ]
+                        if let claim = cite.claim { entry["claim"] = .string(claim) }
+                        return .object(entry)
                     })
                 }
                 if !msg.toolSteps.isEmpty {
@@ -5763,9 +5967,10 @@ public final class AppStore {
             "hasUntrustedExternalContent": .bool(sec.hasUntrustedExternalContent),
             "messages": .array(msgValues),
         ]
-        if let projectId = existing?.projectId {
-            payload["projectId"] = .string(projectId)
-        }
+        let projectId = joinedProjects.cloudId(existing?.projectId).flatMap { $0.isEmpty || $0 == "workspace_root" ? nil : $0 }
+        payload["projectId"] = projectId.map { .string($0) } ?? .null
+        // Moves made here count on the computers, because this phone keeps to theirs.
+        payload["followsPlaces"] = .bool(true)
         let rec = SyncPlaintextRecord(
             id: convId,
             kind: "conversation_delta",
@@ -5972,15 +6177,7 @@ public final class AppStore {
         guard canRegenerateLastAssistantMessage,
               let userIdx = latestUserIndexPrecedingAssistant()
         else { return }
-        let originalPrompt = chat.messages[userIdx].content
-        let removedIds = Set(chat.messages[userIdx...].map(\.id))
-        chat.messages.removeSubrange(userIdx...)
-        for id in removedIds {
-            chat.messageOrigins.removeValue(forKey: id)
-        }
-        recomputeTranscriptOrigin()
-        chat.draft = originalPrompt
-        await send()
+        await askAgain(from: userIdx, isReplacing: true)
     }
 
     // MARK: - Phase D: On-Device Full-Text Chat Search
@@ -5993,9 +6190,9 @@ public final class AppStore {
             for (k, v) in computerMessagesById { combinedMessages[k] = v }
             for (k, v) in localCloudMessages { combinedMessages[k] = v }
         }
-        let projectConvIds: Set<String>? = projectId.flatMap { pid in
-            userProjects.first(where: { $0.projectId == pid }).map { Set($0.conversationIds) }
-        }
+        // A chat that says which project it is in is only in that one.
+        let placed = Set(conversations.filter { $0.projectId?.isEmpty == false }.map(\.id))
+        let projectConvIds: Set<String>? = userProject(projectId).map { Set($0.conversationIds).subtracting(placed) }
         return ConversationSearcher.search(
             conversations: conversations,
             messagesById: combinedMessages,
@@ -6018,10 +6215,8 @@ public final class AppStore {
 
     public func project(for conversationId: String?) -> SyncedProjectRecord? {
         guard let conversationId, !conversationId.isEmpty else { return nil }
-        if let convProjectId = conversations.first(where: { $0.id == conversationId })?.projectId,
-           let matched = userProjects.first(where: { $0.projectId == convProjectId })
-        {
-            return matched
+        if let own = conversations.first(where: { $0.id == conversationId })?.projectId, !own.isEmpty {
+            return userProject(own)
         }
         return userProjects.first(where: { $0.conversationIds.contains(conversationId) })
     }
@@ -6050,7 +6245,8 @@ public final class AppStore {
             name: cleanName,
             instructions: cleanInstructions,
             conversationIds: existing?.conversationIds ?? [],
-            updatedAt: Date.now.iso8601
+            updatedAt: Date.now.iso8601,
+            parentProjectId: existing?.parentProjectId
         )
         userProjects.removeAll { $0.projectId == record.projectId || $0.id == record.id }
         userProjects.insert(record, at: 0)
@@ -6065,7 +6261,6 @@ public final class AppStore {
         guard let existing = userProjects.first(where: { $0.projectId == projectId }) else { return }
         userProjects.removeAll { $0.projectId == projectId }
         cloudProjects.removeAll { $0.id == projectId || $0.id == existing.id }
-        if selectedProjectFilterId == projectId { selectedProjectFilterId = nil }
         for idx in cloudConversations.indices where cloudConversations[idx].projectId == projectId {
             cloudConversations[idx].projectId = nil
         }
@@ -6074,12 +6269,38 @@ public final class AppStore {
         await pushUserProjectRecord(existing, deleted: true)
     }
 
-    public func assignConversation(_ conversationId: String, toProject projectId: String?) async {
+    /// Carries a renamed project's chats and place over from the ids it used to have.
+    private func renameProject(from formerIds: [String], to projectId: String) {
+        let former = Set(formerIds).subtracting([projectId])
+        guard !former.isEmpty else { return }
+        let old = userProjects.filter { former.contains($0.projectId) && $0.belongsToComputer }
+        userProjects.removeAll { old.contains($0) }
+        cloudProjects.removeAll { former.contains($0.id) }
+        if let last = old.first, !userProjects.contains(where: { $0.projectId == projectId }) {
+            userProjects.append(SyncedProjectRecord(
+                projectId: projectId, name: last.name, instructions: last.instructions,
+                conversationIds: old.flatMap(\.conversationIds), updatedAt: last.updatedAt,
+                parentProjectId: last.parentProjectId
+            ))
+        }
+        for idx in userProjects.indices where userProjects[idx].parentProjectId.map(former.contains) == true {
+            userProjects[idx].parentProjectId = projectId
+        }
+        for idx in cloudConversations.indices where cloudConversations[idx].projectId.map(former.contains) == true {
+            cloudConversations[idx].projectId = projectId
+        }
+        if selectedProjectFilterId.map(former.contains) == true { selectedProjectFilterId = projectId }
+        if chat.projectId.map(former.contains) == true { chat.projectId = projectId }
+    }
+
+    /// `projectId` is the id on the list of projects, or nil for none.
+    public func assignConversation(_ conversationId: String, toProject shownProjectId: String?) async {
         guard !conversationId.isEmpty, !conversationId.hasPrefix("incog_") else { return }
+        let projectId = joinedProjects.cloudId(shownProjectId).flatMap { $0 == "workspace_root" ? nil : $0 }
         let nowIso = Date.now.iso8601
         var touchedProjects: [SyncedProjectRecord] = []
 
-        for idx in userProjects.indices {
+        for idx in userProjects.indices where !userProjects[idx].belongsToComputer {
             let currentlyMember = userProjects[idx].conversationIds.contains(conversationId)
             let shouldBeMember = (userProjects[idx].projectId == projectId)
             if currentlyMember && !shouldBeMember {
@@ -6376,6 +6597,6 @@ public final class AppStore {
     }
 }
 
-private func === (left: any Computer, right: (any Computer)?) -> Bool {
+func === (left: any Computer, right: (any Computer)?) -> Bool {
     (left as AnyObject) === (right as AnyObject?)
 }

@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.ProjectSummaryDto
 import com.teyrin.companion.data.StandaloneProjectV1
+import com.teyrin.companion.data.editableProjectFor
+import com.teyrin.companion.ui.theme.LocalTeyrinColors
 
 @Composable
 fun ProjectsScreen(
@@ -57,8 +59,8 @@ fun ProjectsScreen(
     val hierarchy = remember(state.projects) {
         organizeProjectsHierarchy(state.projects)
     }
-    val standaloneById = remember(state.standaloneProjects) {
-        state.standaloneProjects.associateBy { it.projectId }
+    val chatCounts = remember(state.conversations) {
+        state.conversations.filterNot { it.archived }.groupingBy { it.projectId }.eachCount()
     }
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingProject by remember { mutableStateOf<StandaloneProjectV1?>(null) }
@@ -79,7 +81,7 @@ fun ProjectsScreen(
         state.codeWorkspaces.groupBy { it.projectId ?: "workspace_root" }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(modifier = modifier.fillMaxSize().background(LocalTeyrinColors.current.sidebar)) {
         ScreenHeader(
             title = "Projects",
             connectionState = state.connectionState,
@@ -126,9 +128,9 @@ fun ProjectsScreen(
                     for (item in visibleHierarchy) {
                         val project = item.project
                         val collapsed = project.id !in openParents
-                        val standalone = standaloneById[project.id]
+                        val standalone = editableProjectFor(project, state.standaloneProjects)
                         val baseSubtitle = projectSubtitle(
-                            project.conversationCount,
+                            maxOf(project.conversationCount, chatCounts[project.id] ?: 0),
                             foldersByProject[project.id]?.firstOrNull()?.name,
                             projectCount = if (item.isChild) 0 else item.childCount,
                         )
@@ -157,6 +159,8 @@ fun ProjectsScreen(
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             iconSize = 18.dp,
                                         )
+                                    }
+                                    if (standalone != null && standalone.projectId == project.id) {
                                         CircleIconButton(
                                             icon = Icons.Outlined.DeleteOutline,
                                             contentDescription = "Delete ${project.name}",

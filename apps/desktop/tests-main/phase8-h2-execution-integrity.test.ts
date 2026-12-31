@@ -1794,6 +1794,37 @@ test("plain Chat offers computer control for 'open notes on this computer and ty
   }
 });
 
+test("a private chat asked to use the browser says ordinary chats can, and is offered no browser", async () => {
+  const harness = await createH2Harness({
+    respond: (call) => textReplyResponse(call.body.model ?? "gpt-5.2", "Done."),
+  });
+  const ask = async (prompt: string, privacyMode?: "incognito") => {
+    await collectChat(harness.runtime, {
+      chatMode: "ask",
+      conversationId: `conv_private_browser_${harness.calls.length}`,
+      ...(privacyMode ? { privacyMode } : {}),
+      prompt,
+      routeId: "openai",
+    });
+    return JSON.stringify(harness.calls.at(-1)?.body ?? {});
+  };
+  const note = "private chats cannot use the owner's browser";
+  try {
+    const request =
+      "use my Chrome to open https://example.com and click a link";
+    const incognito = await ask(request, "incognito");
+    assert.ok(incognito.includes(note));
+    assert.equal(incognito.includes("browser__open"), false);
+    assert.equal((await ask(request)).includes(note), false);
+    assert.equal(
+      (await ask("write a haiku about rain", "incognito")).includes(note),
+      false,
+    );
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test("switching computer control off in Settings removes the computer tools from chats", async () => {
   const harness = await createH2Harness({
     respond: (call) => textReplyResponse(call.body.model ?? "gpt-5.2", "Done."),

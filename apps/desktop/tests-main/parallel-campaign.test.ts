@@ -3027,3 +3027,140 @@ test("hydrateOfflinePnpmWorktree excludes node_modules cleanly and returns false
   const excludeContents = readFileSync(excludeFile, "utf8");
   assert.match(excludeContents, /node_modules\//u);
 });
+
+/** Two helpers who both rewrote notes.txt, and a check that needs their work. */
+async function runClashingCampaign(
+  settle: (worktree: string, pkg: WorkPackageV1) => void,
+) {
+  const { repoPath, hostGit } = createRepo();
+  writeFileSync(join(repoPath, "notes.txt"), "start\n", "utf8");
+  runGit(repoPath, ["add", "."]);
+  runGit(repoPath, ["commit", "-q", "-m", "notes"]);
+  const joins: WorkPackageV1[] = [];
+  const instructions = new Map<string, string>();
+  const runtime = new DesktopOrchestratorRuntimeV1({ hostGit });
+  const state = await runtime.runParallelCampaign({
+    goalRunId: "par-clash",
+    repoPath,
+    goal: "Add prices and dates, then check everything",
+    workspaceId: "ws-1",
+    baseBranch: "main",
+    estimatePlanSpendUsd: null,
+    estimateStepSpendUsd: null,
+    verificationCommands: ["node --test"],
+    planSteps: async () => ({
+      steps: [
+        {
+          id: "prices",
+          title: "Add prices",
+          description: "Add prices",
+          targetFiles: ["notes.txt"],
+        },
+        {
+          id: "dates",
+          title: "Add dates",
+          description: "Add dates",
+          targetFiles: ["dates.txt"],
+        },
+        {
+          id: "check",
+          title: "Check everything",
+          description: "Check",
+          dependencies: ["prices", "dates"],
+        },
+      ],
+    }),
+    runLocalWorker: async (pkg) => {
+      const worktree = pkg.context.worktreePath;
+      const id = pkg.identity.workPackageId.replace("par-clash-", "");
+      if (id.startsWith("join-")) {
+        joins.push(pkg);
+        // The helper starts from a normal worktree, not a half-done merge.
+        assert.equal(runGit(worktree, ["status", "--porcelain"]), "");
+        settle(worktree, pkg);
+      } else {
+        instructions.set(id, pkg.intent.summary);
+        if (id === "check") {
+          writeFileSync(join(worktree, "checked.txt"), "yes\n", "utf8");
+        } else {
+          writeFileSync(join(worktree, "notes.txt"), `start\n${id}\n`, "utf8");
+          if (id === "dates")
+            writeFileSync(join(worktree, "dates.txt"), "dates\n", "utf8");
+        }
+      }
+      return {
+        changedFiles: [],
+        providerId: "fixture",
+        modelId: "fixture",
+        actualSpendUsd: 0,
+      };
+    },
+    verifierCommandRunner: async () => ({
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+      durationMs: 1,
+      timedOut: false,
+    }),
+    requestMergeApproval: async () => ({
+      approved: true,
+      approvedBy: "owner",
+    }),
+    executeMerge: async ({ commitSha }) => {
+      assert.ok(commitSha);
+      runGit(repoPath, ["merge", "--ff-only", commitSha]);
+      return {
+        mergeCommitSha: runGit(repoPath, ["rev-parse", "HEAD"]),
+        summary: "ok",
+      };
+    },
+  });
+  return { instructions, joins, repoPath, state };
+}
+
+test("two helpers who change the same lines have their work joined, once, and the run finishes", async () => {
+  const { instructions, joins, repoPath, state } = await runClashingCampaign(
+    (worktree) => {
+      const file = join(worktree, "notes.txt");
+      assert.match(readFileSync(file, "utf8"), /^<{7} /mu);
+      writeFileSync(file, "start\nprices\ndates\n", "utf8");
+    },
+  );
+  assert.equal(state.lastError, undefined);
+  assert.equal(state.status, "completed");
+  assert.equal(
+    runGit(repoPath, ["show", "main:notes.txt"]),
+    "start\nprices\ndates",
+  );
+  assert.equal(runGit(repoPath, ["show", "main:checked.txt"]), "yes");
+  // The last step settled the clash, so the final join does not repeat it.
+  assert.equal(joins.length, 1);
+  assert.deepEqual(joins[0]!.intent.targetFiles, ["notes.txt"]);
+  assert.match(joins[0]!.intent.summary, /Add prices: notes\.txt/u);
+  // The markers never reach the project's history.
+  assert.equal(
+    runGit(repoPath, ["log", "main", "--format=%h", "-S<<<<<<< "]),
+    "",
+  );
+  // Each helper is told what the others are doing; finished work is not listed.
+  assert.match(
+    instructions.get("prices") ?? "",
+    /- Add dates \(dates\.txt\)\n- Check everything/u,
+  );
+  assert.doesNotMatch(instructions.get("check") ?? "", /other helpers/u);
+});
+
+test("a clash nobody can join stops the run in plain words and leaves the project alone", async () => {
+  const { joins, repoPath, state } = await runClashingCampaign((worktree) => {
+    // Leaves the markers in place.
+    const file = join(worktree, "notes.txt");
+    writeFileSync(file, `${readFileSync(file, "utf8")}more\n`, "utf8");
+  });
+  assert.equal(state.status, "failed");
+  assert.ok(joins.length >= 1);
+  assert.match(
+    JSON.stringify(state),
+    /Two helpers changed the same part of notes\.txt and the changes could not be joined safely\. Your project was not changed\./u,
+  );
+  assert.equal(runGit(repoPath, ["show", "main:notes.txt"]), "start");
+});

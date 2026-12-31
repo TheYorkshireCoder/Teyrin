@@ -52,6 +52,7 @@ import com.teyrin.companion.ui.SettingsScreen
 import com.teyrin.companion.ui.TeyrinNavBar
 import com.teyrin.companion.ui.computeAutomationsBadgeCount
 import com.teyrin.companion.ui.theme.TeyrinTheme
+import com.teyrin.companion.ui.theme.LocalTeyrinColors
 
 enum class AppTab {
     CHATS,
@@ -366,7 +367,7 @@ fun TeyrinApp(
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = LocalTeyrinColors.current.sidebar,
                     bottomBar = {
                         TeyrinNavBar(active = activeTab, automationsBadge = automationsBadgeCount, onSelect = { activeTab = it })
                     },

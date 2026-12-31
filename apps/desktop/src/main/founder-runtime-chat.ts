@@ -160,6 +160,7 @@ import {
   isReadOnlyReviewTurn,
   resolveProjectContext,
   rtActiveSession,
+  regionalStyleHintV1,
 } from "./founder-runtime-helpers.js";
 import {
   getAlwaysAllowedTools,
@@ -3303,16 +3304,8 @@ async function* streamTimedChat(
             quickPrefetchAutoQuickEligible ||
             isLeanLocalAsk ||
             chat.pace === "quick");
-        const explicitUnitSystem =
-          ctx.state.founderState.loadRegionalPreferences?.().unitSystem;
-        const preferredUnitsHint =
-          explicitUnitSystem === "us"
-            ? "Preferred units: US (°F, mph, miles)."
-            : explicitUnitSystem === "uk"
-              ? "Preferred units: UK (°C, mph, miles)."
-              : explicitUnitSystem === "metric"
-                ? "Preferred units: Metric (°C, km/h, km)."
-                : undefined;
+        const regional = ctx.state.founderState.loadRegionalPreferences?.();
+        const preferredUnitsHint = regional && regionalStyleHintV1(regional);
         let preparedRequest = applyQuickEverydayOllamaReasoningEffortV1(
           sanitizeProviderToolResultMessages(
             applyHouseAnswerStyleAndLocalMemoryGuard(egressRequest, {

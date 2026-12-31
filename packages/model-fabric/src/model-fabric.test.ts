@@ -1341,6 +1341,11 @@ test("unreadable or missing catalogue pricing stays unknown rather than becoming
           id: "vendor/verified-free",
           pricing: { completion: "0", prompt: "0" },
         },
+        {
+          ...openRouterRow,
+          id: "vendor/charged-per-song",
+          pricing: { completion: "0", prompt: "0", request: "0.1" },
+        },
       ]),
     now: () => new Date("2026-08-15T12:00:00.000Z"),
   });
@@ -1356,6 +1361,14 @@ test("unreadable or missing catalogue pricing stays unknown rather than becoming
   );
   assert.equal(free?.pricing?.promptPerMillionTokens, 0);
   assert.equal(free?.pricing?.completionPerMillionTokens, 0);
+
+  // Nothing per token but a fee per request is not free.
+  assert.equal(
+    catalogue.models.find(
+      (model) => model.modelId === "vendor/charged-per-song",
+    )?.pricing,
+    undefined,
+  );
 
   // A price ceiling excludes unknown pricing, because it cannot prove cost.
   const capped = searchCatalogue(catalogue, {

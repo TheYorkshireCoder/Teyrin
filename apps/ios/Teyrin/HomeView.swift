@@ -18,6 +18,10 @@ struct HomeView: View {
                     store.open(chat)
                     isChatOpen = true
                 },
+                onOpenWaiting: { message in
+                    store.openWaiting(message)
+                    isChatOpen = true
+                },
                 onStartVoice: {
                     store.newChat()
                     isChatOpen = true

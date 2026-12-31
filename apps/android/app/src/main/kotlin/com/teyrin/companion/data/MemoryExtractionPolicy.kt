@@ -563,7 +563,12 @@ If nothing durable should be changed, return {"operations":[]}."""
         "mistral" -> "mistral" to "mistral-5-nano-latest"
         "google" -> "google" to "gemini-2.5-flash"
         "deepseek" -> "deepseek" to "deepseek-chat"
-        "openrouter" -> "openrouter" to "openai/gpt-5-mini"
+        // Someone chatting on a free model must not be charged for remembering.
+        "openrouter" -> "openrouter" to if (activeModelId.endsWith(":free") || activeModelId == "openrouter/free") {
+            activeModelId
+        } else {
+            "openai/gpt-5-mini"
+        }
         "teyrin" -> "teyrin" to "nemotron-3.5-lightning-free"
         else -> activeProviderId to activeModelId
     }

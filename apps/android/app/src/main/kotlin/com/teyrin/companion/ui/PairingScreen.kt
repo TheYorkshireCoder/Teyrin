@@ -50,6 +50,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.teyrin.companion.data.CompanionUiState
 import com.teyrin.companion.data.OkHttpDirectAiClient
+import com.teyrin.companion.ui.theme.LocalTeyrinColors
 
 private const val SCANNER_FAILED =
     "The scanner couldn't open. It may still be downloading, so try again in a minute, or paste the link below."
@@ -110,7 +111,7 @@ fun PairingScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(LocalTeyrinColors.current.sidebar)
             .systemBarsPadding()
             .imePadding()
             .verticalScroll(rememberScrollState())

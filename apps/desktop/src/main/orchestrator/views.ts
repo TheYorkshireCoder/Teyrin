@@ -354,7 +354,7 @@ export class OrchestrationAgentTracker {
         status: "running",
         currentActivity:
           pkg.verification.commands.length > 0
-            ? `Running ${pkg.verification.commands.length} verification check(s)`
+            ? `Running ${pkg.verification.commands.length} verification ${pkg.verification.commands.length === 1 ? "check" : "checks"}`
             : "Checking worktree diff & boundaries",
         emit: false,
       });

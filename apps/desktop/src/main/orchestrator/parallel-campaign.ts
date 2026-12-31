@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
 import type * as TaskRuntimeModule from "@teyrin/task-runtime" with {
   "resolution-mode": "import",
@@ -71,6 +72,61 @@ function formatBoundaryViolationError(
   );
 }
 
+/** Two helpers changed the same lines and the changes could not be joined. */
+class MergeClashErrorV1 extends Error {
+  public constructor(public readonly files: readonly string[]) {
+    super(
+      `Two helpers changed the same part of ${files.join(", ")} and the changes could not be joined safely. Your project was not changed.`,
+    );
+    this.name = "MergeClashErrorV1";
+  }
+}
+
+const CONFLICT_MARKER_RE = /^(?:<{7}|>{7})(?: |$)/mu;
+
+type PlannedStep = Pick<
+  TaskRuntimeModule.ParallelStepStateV1,
+  "dependencies" | "id" | "targetFiles" | "title"
+>;
+
+/** Every step this one builds on, directly or through another step. */
+function stepAncestors(
+  id: string,
+  steps: readonly PlannedStep[],
+  seen = new Set<string>(),
+): ReadonlySet<string> {
+  for (const dependency of steps.find((step) => step.id === id)?.dependencies ??
+    []) {
+    if (seen.has(dependency)) continue;
+    seen.add(dependency);
+    stepAncestors(dependency, steps, seen);
+  }
+  return seen;
+}
+
+/** Tells a helper which parts of the plan belong to the other helpers. */
+export function otherHelpersNote(
+  step: PlannedStep,
+  steps: readonly PlannedStep[],
+): string | undefined {
+  const done = stepAncestors(step.id, steps);
+  const others = steps.filter(
+    (other) => other.id !== step.id && !done.has(other.id),
+  );
+  if (others.length === 0) return undefined;
+  return [
+    `Do only the current step: ${step.title}. The rest of the owner's goal is being done by other helpers in their own copies, and Teyrin joins the work afterwards.`,
+    "Leave these parts, and the files they name, to those helpers:",
+    ...others
+      .slice(0, 20)
+      .map(
+        (other) =>
+          `- ${other.title.slice(0, 200)}${other.targetFiles?.length ? ` (${other.targetFiles.slice(0, 10).join(", ")})` : ""}`,
+      ),
+    "If a check fails only because one of those parts is not finished here, leave it and say so in your summary. All the checks run again once the work is joined.",
+  ].join("\n");
+}
+
 export async function runParallelCampaignImpl(
   ctx: ParallelRuntimeContextV1,
   input: DesktopParallelCampaignRunInputV1,
@@ -138,30 +194,6 @@ export async function runParallelCampaignImpl(
         ? { provisionDependencies: ctx.provisionWorktreeDependencies }
         : {}),
     });
-  const mergeCommits = async (
-    worktree: TaskRuntimeModule.WorktreePrepareResultV1,
-    steps: readonly { readonly id: string; readonly commitSha?: string }[],
-    signal?: AbortSignal,
-  ) => {
-    for (const step of steps) {
-      if (
-        !step.commitSha ||
-        !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(step.commitSha)
-      ) {
-        throw new Error(`Step "${step.id}" has no verified Git commit.`);
-      }
-      const merged = await git(
-        worktree,
-        ["merge", "--no-edit", step.commitSha],
-        signal,
-      );
-      if (merged.exitCode !== 0) {
-        throw new Error(
-          `Could not integrate verified step "${step.id}": ${merged.output.trim()}`,
-        );
-      }
-    }
-  };
   const head = async (
     worktree: TaskRuntimeModule.WorktreePrepareResultV1,
     signal?: AbortSignal,
@@ -344,6 +376,255 @@ export async function runParallelCampaignImpl(
       ...(signal ? { signal } : {}),
       requireComplete: true,
     });
+  const discardWorktreeEdits = async (
+    worktree: TaskRuntimeModule.WorktreePrepareResultV1,
+    sha: string,
+    signal?: AbortSignal,
+  ) => {
+    await git(worktree, ["reset", "-q", "--hard", sha], signal);
+    await git(worktree, ["clean", "-fdq"], signal);
+  };
+
+  /** Asks a helper to join two finished pieces that changed the same lines. */
+  const joinClash = async (
+    worktree: TaskRuntimeModule.WorktreePrepareResultV1,
+    step: TaskRuntimeModule.ParallelStepStateV1,
+    options: {
+      readonly allSteps: readonly TaskRuntimeModule.ParallelStepStateV1[];
+      readonly beforeSha: string;
+      readonly spendGuard: TaskRuntimeModule.ModelRequestSpendGuardV1;
+    },
+    signal?: AbortSignal,
+  ): Promise<number | undefined> => {
+    const unmerged = await git(
+      worktree,
+      ["ls-files", "--unmerged", "-z"],
+      signal,
+    );
+    const versions = new Map<string, Set<string>>();
+    for (const entry of unmerged.output.split("\0")) {
+      const match = /^\d+ [a-f0-9]+ ([123])\t([\s\S]+)$/u.exec(entry);
+      if (!match) continue;
+      const known = versions.get(match[2]!) ?? new Set<string>();
+      known.add(match[1]!);
+      versions.set(match[2]!, known);
+    }
+    const files = [...versions.keys()];
+    const giveUp = async (): Promise<never> => {
+      await discardWorktreeEdits(worktree, options.beforeSha, signal);
+      throw new MergeClashErrorV1(files);
+    };
+    const hasMarkers = async (): Promise<boolean[]> =>
+      Promise.all(
+        files.map(async (file) =>
+          CONFLICT_MARKER_RE.test(
+            await readFile(join(worktree.worktreePath, file), "utf8").catch(
+              () => "",
+            ),
+          ),
+        ),
+      );
+    // A file one helper deleted, or one that is not text, has no lines to join.
+    if (
+      unmerged.exitCode !== 0 ||
+      files.length === 0 ||
+      [...versions.values()].some((v) => !v.has("2") || !v.has("3")) ||
+      (await hasMarkers()).includes(false)
+    ) {
+      return giveUp();
+    }
+
+    // Record the join with its markers, so the helper starts from a normal,
+    // clean worktree. The commit is amended below and the markers never leave.
+    for (const args of [
+      ["add", "-A"],
+      ["commit", "-q", "--no-edit"],
+    ]) {
+      if ((await git(worktree, args, signal)).exitCode !== 0) return giveUp();
+    }
+    const markedSha = await head(worktree, signal);
+    const assigned = options.allSteps.filter((candidate) =>
+      taskRuntime.stepsOverlapTargetFiles({ targetFiles: files }, candidate),
+    );
+    const pkg = makePackage(
+      { ...worktree, baseHeadSha: markedSha },
+      `join-${step.id}`,
+      {
+        goal: `Join two finished pieces of work in ${files.join(", ")}`,
+        ownerGoal: input.goal,
+        summary: [
+          "Two helpers worked at the same time and changed the same lines. Each clash is marked in the file with <<<<<<<, ======= and >>>>>>>.",
+          "Rewrite each marked part so it keeps what both helpers were adding, once each, and remove every marker. Where both did the same job in different ways, keep one version and make the rest of the file agree with it.",
+          ...(assigned.length > 0
+            ? [
+                "Who was given which files:",
+                ...assigned.map(
+                  (owner) =>
+                    `- ${owner.title}: ${(owner.targetFiles ?? []).join(", ")}`,
+                ),
+                "When the two versions cannot both be right, prefer the helper who was given the file.",
+              ]
+            : []),
+          "Change only the files with markers.",
+        ].join("\n"),
+        targetFiles: files,
+        acceptanceCriteria: [
+          "No conflict markers remain.",
+          "Nothing either helper added is lost.",
+        ],
+      },
+      [],
+      true,
+    );
+    const routes = [
+      step.route,
+      input.owner?.workerRoute,
+      escalationRouteCandidate,
+      input.owner?.architectRoute,
+      ...(input.codingWorkerPool ?? []),
+    ].filter(
+      (route, index, all): route is TaskRuntimeModule.OrchestratorRouteRefV1 =>
+        route !== undefined &&
+        !quotaExhaustedProviders.has(route.providerId) &&
+        all.findIndex(
+          (other) =>
+            other?.providerId === route.providerId &&
+            other.modelId === route.modelId,
+        ) === index,
+    );
+    let spentUsd: number | undefined = 0;
+    let answered = 0;
+    for (const route of input.runRoutedWorker && routes.length > 0
+      ? routes
+      : [undefined]) {
+      if (answered >= 2) break;
+      signal?.throwIfAborted();
+      const attempt: TaskRuntimeModule.WorkerAttemptContextV1 = {
+        attemptNumber: answered + 1,
+        stage: "local_worker",
+        localRepairCount: 0,
+        cloudEscalationCount: 0,
+        spendGuard: options.spendGuard,
+      };
+      const plain: {
+        -readonly [
+          K in keyof TaskRuntimeModule.ParallelStepStateV1
+        ]: TaskRuntimeModule.ParallelStepStateV1[K];
+      } = { ...step };
+      delete plain.engine;
+      delete plain.route;
+      const joinStep: TaskRuntimeModule.ParallelStepStateV1 = {
+        ...plain,
+        title: pkg.intent.goal,
+        description: pkg.intent.summary,
+        readOnly: false,
+        workerRole: "repair",
+        targetFiles: files,
+        worktreePath: worktree.worktreePath,
+        ...(route ? { route, engine: route.engineId ?? "native" } : {}),
+      };
+      try {
+        const worker = input.runRoutedWorker
+          ? await input.runRoutedWorker(joinStep, pkg, attempt, signal)
+          : await input.runLocalWorker(pkg, attempt, signal);
+        spentUsd =
+          spentUsd === undefined || worker.actualSpendUsd === undefined
+            ? undefined
+            : spentUsd + worker.actualSpendUsd;
+        answered += 1;
+      } catch (error: unknown) {
+        if (signal?.aborted) throw error;
+        if (isQuotaFailure(error) && route) {
+          quotaExhaustedProviders.add(route.providerId);
+        }
+        await discardWorktreeEdits(worktree, markedSha, signal);
+        if (!isRetryableParallelRouteFailure(error, signal)) break;
+        continue;
+      }
+      const changed =
+        (await head(worktree, signal)) === markedSha
+          ? (await observed(worktree, markedSha, signal)).changedFiles
+          : [];
+      if (
+        changed.length > 0 &&
+        changed.every((file) => files.includes(file)) &&
+        !(await hasMarkers()).includes(true)
+      ) {
+        const added = await git(worktree, ["add", "-A"], signal);
+        const amended = await git(
+          worktree,
+          ["commit", "-q", "--amend", "--no-edit"],
+          signal,
+        );
+        if (added.exitCode === 0 && amended.exitCode === 0) return spentUsd;
+      }
+      await discardWorktreeEdits(worktree, markedSha, signal);
+    }
+    return giveUp();
+  };
+
+  /** Joins finished steps, returning what any clash cost (undefined: unknown). */
+  const mergeCommits = async (
+    worktree: TaskRuntimeModule.WorktreePrepareResultV1,
+    steps: readonly { readonly id: string; readonly commitSha?: string }[],
+    options: {
+      readonly allSteps: readonly TaskRuntimeModule.ParallelStepStateV1[];
+      readonly spendGuard: TaskRuntimeModule.ModelRequestSpendGuardV1;
+      readonly onClash?: () => void;
+    },
+    signal?: AbortSignal,
+  ): Promise<number | undefined> => {
+    let spentUsd: number | undefined = 0;
+    // A step already contains the steps it was built on, along with any clash
+    // it settled, so the furthest-along steps go in first.
+    const depth = new Map(
+      steps.map((step) => [
+        step.id,
+        stepAncestors(step.id, options.allSteps).size,
+      ]),
+    );
+    const ordered = [...steps].sort(
+      (left, right) => depth.get(right.id)! - depth.get(left.id)!,
+    );
+    for (const step of ordered) {
+      if (
+        !step.commitSha ||
+        !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(step.commitSha)
+      ) {
+        throw new Error(`Step "${step.id}" has no verified Git commit.`);
+      }
+      const beforeSha = await head(worktree, signal);
+      const merged = await git(
+        worktree,
+        ["merge", "--no-edit", step.commitSha],
+        signal,
+      );
+      if (merged.exitCode === 0) continue;
+      const planned = options.allSteps.find((entry) => entry.id === step.id);
+      const unmerged = await git(worktree, ["ls-files", "--unmerged"], signal);
+      if (!planned || !unmerged.output.trim()) {
+        throw new Error(
+          `Could not integrate verified step "${step.id}": ${merged.output.trim()}`,
+        );
+      }
+      options.onClash?.();
+      const cost = await joinClash(
+        worktree,
+        planned,
+        {
+          allSteps: options.allSteps,
+          beforeSha,
+          spendGuard: options.spendGuard,
+        },
+        signal,
+      );
+      spentUsd =
+        spentUsd === undefined || cost === undefined
+          ? undefined
+          : spentUsd + cost;
+    }
+    return spentUsd;
+  };
   const stepBaselineCache = new Map<
     string,
     Map<string, VerificationBaselineCheckV1>
@@ -368,7 +649,17 @@ export async function runParallelCampaignImpl(
       { step, worktree, completedDependencies, spendGuard, heartbeat },
       signal,
     ) => {
-      await mergeCommits(worktree, completedDependencies, signal);
+      const allSteps = (await store.get(input.goalRunId))?.steps ?? [step];
+      const joinSpentUsd = await mergeCommits(
+        worktree,
+        completedDependencies,
+        {
+          allSteps,
+          onClash: () => heartbeat("Joining two helpers' changes"),
+          spendGuard,
+        },
+        signal,
+      );
       const dependencyHead = await head(worktree, signal);
       const pkg = makePackage(
         { ...worktree, baseHeadSha: dependencyHead },
@@ -376,7 +667,12 @@ export async function runParallelCampaignImpl(
         {
           goal: `${step.title}: ${step.description}`,
           ownerGoal: input.goal,
-          summary: `Overall owner goal:\n${input.goal}`,
+          summary: [
+            `Overall owner goal:\n${input.goal}`,
+            otherHelpersNote(step, allSteps),
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
           ...(step.targetFiles ? { targetFiles: step.targetFiles } : {}),
           ...(step.requiredFiles ? { requiredFiles: step.requiredFiles } : {}),
           acceptanceCriteria: step.acceptanceCriteria ?? [],
@@ -478,8 +774,8 @@ export async function runParallelCampaignImpl(
         cloudEscalationsUsed: 0,
         lastFailureDiagnostics: undefined,
         previousSignature: undefined,
-        cumulativeSpentUsd: 0,
-        sawUnknownSpend: false,
+        cumulativeSpentUsd: joinSpentUsd ?? 0,
+        sawUnknownSpend: joinSpentUsd === undefined,
         lastChecks: [],
         lastChangedFiles: [],
         lastSummary: undefined,
@@ -1321,35 +1617,28 @@ export async function runParallelCampaignImpl(
       signal,
     ) => {
       const integration = await prepare("integration", signal);
+      let joinSpentUsd: number | undefined;
       try {
-        await mergeCommits(integration, steps, signal);
-      } catch (error) {
-        const unmerged = await git(
+        joinSpentUsd = await mergeCommits(
           integration,
-          ["diff", "--name-only", "--diff-filter=U"],
+          steps,
+          { allSteps: steps, spendGuard },
           signal,
-        ).catch(() => undefined);
-        const conflictingFiles = unmerged
-          ? unmerged.output
-              .split(/\r?\n/u)
-              .map((line) => line.trim())
-              .filter(Boolean)
-          : [];
-        if (conflictingFiles.length > 0) {
+        );
+      } catch (error) {
+        if (error instanceof MergeClashErrorV1) {
           return {
             passed: false,
-            summary:
-              error instanceof Error
-                ? error.message
-                : "Integration merge conflict detected.",
+            summary: error.message,
             checks: [],
-            conflictingFiles,
+            conflictingFiles: error.files,
             worktree: integration,
-            spentUsd: 0,
           };
         }
         throw error;
       }
+      const joinSpend =
+        joinSpentUsd === undefined ? {} : { spentUsd: joinSpentUsd };
       const commitSha = await head(integration, signal);
       const changes = await observed(integration, baseHeadSha, signal);
       await assertClean(integration, commitSha, signal);
@@ -1379,7 +1668,7 @@ export async function runParallelCampaignImpl(
               },
             ],
             changedFiles: changes.changedFiles,
-            spentUsd: 0,
+            ...joinSpend,
           };
         }
         return {
@@ -1388,7 +1677,7 @@ export async function runParallelCampaignImpl(
           checks: [],
           changedFiles: [],
           changesPresent: false,
-          spentUsd: 0,
+          ...joinSpend,
         };
       }
       if (!changes.changedFiles.length)
@@ -1413,7 +1702,7 @@ export async function runParallelCampaignImpl(
               },
             ],
             changedFiles: changes.changedFiles,
-            spentUsd: 0,
+            ...joinSpend,
           };
         }
       }
@@ -1478,6 +1767,7 @@ export async function runParallelCampaignImpl(
         }
         combinedSpend = (combinedSpend ?? 0) + amount;
       };
+      addIntegrationSpend(joinSpentUsd);
 
       const buildIntegrationRepairCandidates = (): readonly (
         TaskRuntimeModule.OrchestratorRouteRefV1 | undefined
