@@ -1807,7 +1807,13 @@ export function buildModelMessages(
       classification: "internal",
       message: {
         content: [
-          { text: budgetWrapUpInstruction(context.budgetWrapUp), type: "text" },
+          {
+            text: budgetWrapUpInstruction(
+              context.budgetWrapUp,
+              dependencies.policy.codingHandoff,
+            ),
+            type: "text",
+          },
         ],
         id: `budget_wrap_up_${sha256(context.runId).slice(0, 24)}`,
         role: "user",
@@ -2428,8 +2434,8 @@ const WRAP_UP_WALL_CLOCK_RESERVE_MS = 3 * 60_000;
 
 /**
  * A long run that is about to hit its round, tool-call or time limit gets one
- * last round without tools to hand over its progress, instead of failing and
- * losing the work's thread. Short runs and tiny limits fail as before.
+ * last round without tools for a direct answer or a coding handoff.
+ * Short runs and tiny limits fail as before.
  */
 export function budgetWrapUpReason(
   limits: {
@@ -2467,9 +2473,21 @@ const WRAP_UP_LIMIT_NAMES: Record<ChatLoopBudgetWrapUpV1, string> = {
   wall_clock: "time",
 };
 
-function budgetWrapUpInstruction(reason: ChatLoopBudgetWrapUpV1): string {
+function budgetWrapUpInstruction(
+  reason: ChatLoopBudgetWrapUpV1,
+  coding = false,
+): string {
+  const limit = `This run has reached its ${WRAP_UP_LIMIT_NAMES[reason]} limit. Do not call any more tools.`;
+  if (!coding) {
+    return [
+      limit,
+      "Give the person your final answer now using the evidence already gathered. Address their original request directly, in their language, respecting the requested format and leading with the most useful result.",
+      "Use the relevant details from their messages and attachments. Cite checked facts inline with exact [[cite:ID]] markers from the sources. Clearly separate estimates and important gaps from confirmed facts.",
+      "Leave out internal progress reports, tool errors, raw IDs, handoff notes and instructions to write another reply. If the evidence is thin, answer the parts you can and say briefly what remains unknown.",
+    ].join(" ");
+  }
   return [
-    `This run has reached its ${WRAP_UP_LIMIT_NAMES[reason]} limit. Do not call any more tools.`,
+    limit,
     "Write a progress handoff so the work can carry on in the next run:",
     "1. Goal: one line.",
     "2. Done: what changed, with file paths and commits.",

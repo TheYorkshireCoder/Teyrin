@@ -4,6 +4,16 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.37 (1 January 2027)
+
+- New Android chats start without the last coding folder. Ordinary replies now finish with an answer, including when research runs reach a limit.
+- With Always Allow enabled, public browsing opens in an isolated session. Signed-in Chrome keeps its site permissions.
+- PDFs and Word documents support labelled layouts, dimensions and exploded views. Failed drawing exports explain what happened.
+- Opt-in calendar preparation flags upcoming meetings and deadlines. Completed drafts are easier to read and copy on Android.
+- Automations exclude Claude subscription plans. Scheduled instructions stay out of automatic memory.
+- Quota exhaustion shows a message about model limits.
+- Teyrin reviews new documents for consistency, calculations and missing evidence before handing them over.
+
 ## 0.10.35 (31 December 2026)
 
 ### Added

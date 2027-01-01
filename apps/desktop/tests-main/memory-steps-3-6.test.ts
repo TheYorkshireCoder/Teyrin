@@ -686,7 +686,7 @@ test("M3: completeInBackground allows signed-in claude-cli (haiku) & codex-cli (
         );
       }
 
-      // Asked by the owner it answers; set off by itself it waits for a yes.
+      // Asked by the owner it answers; set off by itself it never uses Claude.
       const agent = runtime.persistentAgents.create({
         name: "Chief of Staff",
         roleTemplate: "chief_of_staff",
@@ -702,7 +702,7 @@ test("M3: completeInBackground allows signed-in claude-cli (haiku) & codex-cli (
         "What comes first today?",
         { unattended: true },
       );
-      assert.match(alone.blockedReason ?? "", /not used while you are away/u);
+      assert.match(alone.blockedReason ?? "", /never used in automations/u);
       assert.equal(cliCalls.length, before + 1);
       runtime.setSubscriptionCliGuardrail(false);
       const allowed = await runtime.persistentAgents.run(
@@ -710,7 +710,9 @@ test("M3: completeInBackground allows signed-in claude-cli (haiku) & codex-cli (
         "What comes first today?",
         { unattended: true },
       );
-      assert.equal(allowed.activity.status, "completed");
+      // Allowing plans opens ChatGPT and Gemini, never Claude.
+      assert.equal(allowed.activity.status, "blocked");
+      assert.equal(cliCalls.length, before + 1);
     } finally {
       runtime.close();
     }

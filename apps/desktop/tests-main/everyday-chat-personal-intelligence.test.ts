@@ -23,6 +23,9 @@ import {
 } from "../src/main/founder-runtime-helpers.js";
 import {
   shouldOfferBrowserToolsForChatV1,
+  prefersPublicBrowser,
+  shouldOfferChatHelpers,
+  isAutoQuickGeneralChatV1,
   shouldSkipMcpAddOnsForEverydayChatV1,
 } from "../src/main/founder-runtime-chat-tools.js";
 import {
@@ -33,7 +36,10 @@ import {
   computeVerifiedQuoteComparisonGuidanceV1,
   evaluateQuoteComparisonV1,
 } from "../src/main/quote-comparison.js";
-import { detectAmbiguousShopOrPersonVenueClarificationV1 } from "../src/main/everyday-public-prefetch.js";
+import {
+  detectAmbiguousShopOrPersonVenueClarificationV1,
+  sanitizeAssistantSourceTagsV1,
+} from "../src/main/everyday-public-prefetch.js";
 import { formatCompanionConversationPreview } from "../src/main/companion-bridge.js";
 import { PLANS } from "@teyrin/licensing";
 import { existsSync, readFileSync } from "node:fs";
@@ -1696,4 +1702,98 @@ test("the model hears only the units, currency and dates the owner chose", () =>
     }),
     "Preferred units: UK (°C, mph, miles). Preferred currency: GBP. Write dates in the style 30 Dec.",
   );
+});
+
+test("a family booking needs a trip plan, not a forecast for the ferry port", () => {
+  const prompt =
+    "Just booked this for the summer. Getting the ferry from Hull to Rotterdam. Could you look into things we can do with the kids there";
+  assert.equal(
+    classifyPersonalChatContextV1(prompt, [], { hasAttachedImages: true }),
+    "everyday_life",
+  );
+  assert.equal(
+    isAutoQuickGeneralChatV1({
+      prompt,
+      attachedImagesCount: 0,
+      codingSessionActive: false,
+      conversationFilesCount: 0,
+      effectiveChatMode: "ask",
+      heavyWorkflow: false,
+      reviewOnly: false,
+    }),
+    false,
+  );
+  assert.equal(
+    prefersPublicBrowser(
+      "Test routes in several areas and compare the UI against competitors",
+    ),
+    true,
+  );
+  assert.equal(prefersPublicBrowser("Open my account in Chrome"), false);
+});
+
+test("raw search handles become verified citations or disappear, leaving code alone", () => {
+  const id = "web_" + "a".repeat(64);
+  const unknown = "web_" + "f".repeat(64);
+  const input = `Tickets (source ${id}). Entry ${unknown}. [[source:${id}]] \`${unknown}\``;
+  assert.equal(
+    sanitizeAssistantSourceTagsV1(input, new Set([id])),
+    `Tickets [[cite:${id}]]. Entry. [[cite:${id}]] \`${unknown}\``,
+  );
+});
+
+test("routine questions stay in context while explicit delegation and independent work retain helpers", () => {
+  for (const prompt of [
+    "Is this quote reasonable?",
+    "Compare these monitors for photo editing",
+    "What does this letter say?",
+    "Summarise these papers",
+    "Why is my bread so dense?",
+    "Peux-tu expliquer cette facture ?",
+  ]) {
+    assert.equal(
+      shouldOfferChatHelpers({
+        prompt,
+        hasAttachments: true,
+        complexTask: true,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldOfferChatHelpers({
+        prompt,
+        hasAttachments: false,
+        complexTask: false,
+      }),
+      false,
+    );
+  }
+  assert.equal(
+    shouldOfferChatHelpers({
+      prompt: "Delegate the independent checks",
+      hasAttachments: true,
+      complexTask: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldOfferChatHelpers({
+      prompt: "Investigate these topics",
+      hasAttachments: false,
+      complexTask: true,
+    }),
+    true,
+  );
+  assert.equal(extractPlaceGallerySubjectV1({ prompt: "The" }), undefined);
+});
+
+test("no gallery is shown for unrelated article titles, even when ranked first", async () => {
+  const result = await fetchPublicPlaceGalleryV1("Alnwick Castle", {
+    retryDelayMs: 1,
+    fetchImplementation: async () =>
+      Response.json({
+        query: { search: [{ title: "The" }, { title: "Unrelated Museum" }] },
+      }),
+  });
+  assert.equal(result, undefined);
 });

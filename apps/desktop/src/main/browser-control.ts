@@ -296,6 +296,8 @@ export interface BrowserControlManagerOptionsV1 {
   readonly allowedLoopbackOrigins?: readonly string[];
   readonly closeTimeoutMs?: number;
   readonly driver?: BrowserDriverV1;
+  /** Test seam for public browsing, which must never use the connected driver. */
+  readonly publicDriver?: BrowserDriverV1;
   readonly headless?: boolean;
   readonly maxScreenshotBytes?: number;
   readonly onStateChange?: (state: BrowserControlStateV1) => void;
@@ -893,6 +895,8 @@ export class BrowserControlManager {
   readonly #allowDownloads: boolean;
   readonly #closeTimeoutMs: number;
   readonly #driver: BrowserDriverV1;
+  readonly #publicDriver: BrowserDriverV1;
+  #publicSession = false;
   readonly #ephemeralBuffers = new Set<Buffer>();
   readonly #headless: boolean;
   readonly #userDataDir: string | undefined;
@@ -906,6 +910,8 @@ export class BrowserControlManager {
 
   public constructor(options: BrowserControlManagerOptionsV1 = {}) {
     this.#driver = options.driver ?? createPlaywrightBrowserDriver();
+    this.#publicDriver =
+      options.publicDriver ?? createPlaywrightBrowserDriver();
     this.#allowDownloads = options.allowDownloads === true;
     this.#headless = options.headless ?? true;
     this.#userDataDir = options.userDataDir;
@@ -934,6 +940,10 @@ export class BrowserControlManager {
     return this.#state;
   }
 
+  public get publicSession(): boolean {
+    return this.#publicSession;
+  }
+
   public getEphemeralBufferCount(): number {
     return this.#ephemeralBuffers.size;
   }
@@ -950,6 +960,7 @@ export class BrowserControlManager {
   public async open(
     rawUrl: string,
     signal?: AbortSignal,
+    publicOnly = false,
   ): Promise<{
     readonly url: string;
     readonly title: string;
@@ -963,7 +974,7 @@ export class BrowserControlManager {
     const requestedOrigin = safeOrigin(validated.url);
 
     return this.#runAction("Opening page…", signal, async (actionSignal) => {
-      const session = await this.#ensureSession(actionSignal);
+      const session = await this.#ensureSession(actionSignal, publicOnly);
       // Set the requested origin before goto so remote-to-loopback redirects
       // during navigation are intercepted immediately.
       this.#currentOrigin = requestedOrigin;
@@ -1191,6 +1202,7 @@ export class BrowserControlManager {
   public async perform(
     action: BrowserActionV1,
     signal?: AbortSignal,
+    publicOnly = false,
   ): Promise<BrowserActionResultV1> {
     const safe = checkedBrowserAction(action);
     if (safe.kind === "tab_new") {
@@ -1200,6 +1212,9 @@ export class BrowserControlManager {
     const label = describeBrowserAction(safe);
     return this.#runAction(label, signal, async (actionSignal) => {
       const session = this.#requireActiveSession();
+      if (publicOnly && !this.#publicSession) {
+        throw new Error("Open a public browser session first.");
+      }
       if (!session.perform) {
         throw new Error("This browser does not support that action.");
       }
@@ -1246,6 +1261,7 @@ export class BrowserControlManager {
     const session = this.#session;
     this.#sessionAbort = undefined;
     this.#session = undefined;
+    this.#publicSession = false;
     this.#currentOrigin = undefined;
 
     this.#clearEphemeralBuffers();
@@ -1292,16 +1308,29 @@ export class BrowserControlManager {
     });
   }
 
-  async #ensureSession(signal: AbortSignal): Promise<BrowserSessionDriverV1> {
-    if (this.#session) return this.#session;
+  async #ensureSession(
+    signal: AbortSignal,
+    publicOnly: boolean,
+  ): Promise<BrowserSessionDriverV1> {
+    if (this.#session) {
+      if (publicOnly !== this.#publicSession) {
+        throw new Error(
+          "Stop the current browser session before switching between public browsing and the configured browser.",
+        );
+      }
+      return this.#session;
+    }
     if (signal.aborted) {
       throw toAbortError(signal.reason);
     }
-    const launched = await this.#driver.launch(
+    const driver = publicOnly ? this.#publicDriver : this.#driver;
+    const launched = await driver.launch(
       {
         ...(this.#allowDownloads ? { allowDownloads: true } : {}),
         headless: this.#headless,
-        ...(this.#userDataDir ? { userDataDir: this.#userDataDir } : {}),
+        ...(!publicOnly && this.#userDataDir
+          ? { userDataDir: this.#userDataDir }
+          : {}),
         validateNavigationUrl: (rawUrl, overrides) =>
           this.#validateUrl(
             rawUrl,
@@ -1310,14 +1339,16 @@ export class BrowserControlManager {
       },
       signal,
     );
-    if (signal.aborted) {
+    if (signal.aborted || this.#session) {
       await withBoundedTimeout(
         launched.close().catch(() => undefined),
         this.#closeTimeoutMs,
         undefined,
       );
-      throw toAbortError(signal.reason);
+      if (signal.aborted) throw toAbortError(signal.reason);
+      throw new Error("Another browser session opened first. Retry this page.");
     }
+    this.#publicSession = publicOnly;
     this.#session = launched;
     this.#updateState({
       active: true,

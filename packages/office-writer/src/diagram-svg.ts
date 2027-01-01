@@ -1,5 +1,5 @@
 import type { DocumentPaletteTokensV1 } from "./document-normalize.js";
-import type { DocumentDiagramStepV1 } from "./plan.js";
+import type { DocumentDiagramStepV1, DocumentDiagramTypeV1 } from "./plan.js";
 
 /*
  * Pure-TypeScript deterministic SVG renderer for hierarchical org charts,
@@ -168,13 +168,129 @@ function renderNodeSvg(
   ].join("");
 }
 
+// Both the print surface and the Word snapshot use the same 920 × 520 viewport.
+// Keep the vocabulary closed. Only escaped text and validated coordinates enter SVG.
+function drawingSvg(
+  steps: readonly DocumentDiagramStepV1[],
+  palette: DocumentPaletteTokensV1,
+  title: string,
+  layers: boolean,
+): string {
+  const ink = `#${palette.navy}`;
+  const colours = [
+    [`#${palette.accent}`, `#${palette.accentSoft}`],
+    ["#0E766E", "#D8F3EA"],
+    ["#B56516", "#FCE9C8"],
+    ["#5F56A6", "#EBE8FB"],
+    ["#2472A4", "#DCF0FC"],
+    ["#B04459", "#FAE1E8"],
+    ["#487431", "#E4F3D8"],
+    ["#495F78", "#E4EBF3"],
+  ] as const;
+  const shapes: string[] = [];
+  const labels: string[] = [];
+  // Constrain long labels without dropping part numbers or measurements.
+  const fit = (value: string, width: number, size: number) =>
+    Array.from(value).length * size * 0.62 > width
+      ? ` textLength="${width}" lengthAdjust="spacingAndGlyphs"`
+      : "";
+  for (const [index, step] of steps.entries()) {
+    const [stroke, fill] = step.tone
+      ? [
+          toneColors(step.tone, palette).border,
+          toneColors(step.tone, palette).fill,
+        ]
+      : colours[index % colours.length]!;
+    const label = escapeXmlText(step.label);
+    if (layers) {
+      const pitch = Math.min(84, 410 / Math.max(1, steps.length - 1));
+      const y = 260 + (index - (steps.length - 1) / 2) * pitch;
+      shapes.unshift(`<g transform="translate(50 ${y})" stroke="${stroke}" stroke-width="2" stroke-linejoin="round">
+        <path d="M0 0 92 -37 330 -37 238 0Z" fill="${fill}"/>
+        <path d="M0 0H238L330 -37V-21L238 16H0Z" fill="${stroke}"/>
+        <path d="M238 0L330 -37V-21L238 16Z" fill="#000" opacity=".16"/>
+        <path d="M258 -5H364" stroke-dasharray="5 4"/>
+        <circle cx="258" cy="-5" r="4" fill="#fff"/>
+        </g>`);
+      labels.push(`<circle cx="433" cy="${y - 5}" r="17" fill="${stroke}"/><text x="433" y="${y + 1}" text-anchor="middle" fill="#fff" font-size="17">${index + 1}</text>
+        <text x="466" y="${y + (step.detail ? -9 : 2)}"${fit(step.label, 428, 20)}>${label}</text>`);
+      if (step.detail)
+        labels.push(
+          `<text x="466" y="${y + 13}" font-weight="400" font-size="17" fill="#${palette.body}"${fit(step.detail, 428, 17)}>${escapeXmlText(step.detail)}</text>`,
+        );
+      continue;
+    }
+
+    if (!step.bounds) return "";
+    const [x, y, x2, y2] = step.bounds;
+    const w = x2 - x,
+      h = y2 - y,
+      cx = x + w / 2,
+      cy = y + h / 2;
+    if (step.shape === "box" || step.shape === "ellipse") {
+      const shape =
+        step.shape === "box"
+          ? `rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4"`
+          : `ellipse cx="${cx}" cy="${cy}" rx="${w / 2}" ry="${h / 2}"`;
+      shapes.push(
+        `<${shape} stroke="${stroke}" stroke-width="2.5" fill="${fill}"/>`,
+      );
+      const lines = [step.label];
+      if (w < step.label.length * 12 && h >= 60 && step.label.includes(" ")) {
+        const split = step.label.indexOf(
+          " ",
+          Math.floor(step.label.length / 3),
+        );
+        if (split > 0)
+          lines.splice(
+            0,
+            1,
+            step.label.slice(0, split),
+            step.label.slice(split + 1),
+          );
+      }
+      lines.forEach((line, i) =>
+        labels.push(
+          `<text x="${cx}" y="${cy + 7 + 23 * (i - (lines.length - 1) / 2)}" text-anchor="middle"${fit(line, Math.max(20, w - 16), 20)}>${escapeXmlText(line)}</text>`,
+        ),
+      );
+      continue;
+    }
+    const length = Math.hypot(w, h),
+      angle = (Math.atan2(h, w) * 180) / Math.PI;
+    const dimension = step.shape === "dimension";
+    const colour = step.tone ? stroke : ink;
+    const transform = `translate(${x} ${y}) rotate(${angle})`;
+    shapes.push(`<g transform="${transform}" fill="${colour}" stroke="${colour}" stroke-width="${dimension ? 2 : 4}">
+      <path d="M0 0H${length}"/>
+      ${dimension ? `<path d="M0 -10V10M${length} -10v20M0 0l10 -4v8Z"/>` : ""}
+      ${step.shape !== "line" ? `<path d="M${length} 0l-10 -4v8Z"/>` : ""}
+      </g>`);
+    labels.push(
+      `<text transform="translate(${cx} ${cy}) rotate(${angle > 90 ? angle - 180 : angle < -90 ? angle + 180 : angle})" y="-10" text-anchor="middle" stroke="#fff" stroke-width="5" paint-order="stroke" font-size="19"${fit(step.label, Math.max(30, length), 19)}>${label}</text>`,
+    );
+  }
+  const description = steps
+    .map((s) => [s.label, s.detail].filter(Boolean).join(" — "))
+    .join(", ");
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 520" width="920" height="520" role="img" aria-label="${escapeXmlText(title)}"><desc>${escapeXmlText(description)}</desc><rect width="920" height="520" fill="#fff"/><g transform="translate(${layers ? "0 0" : "60 35"})" font-family="Arial, sans-serif" font-size="20" font-weight="600" fill="${ink}">${shapes.join("")}${labels.join("")}</g></svg>`;
+}
+
 export function renderDiagramSvg(
-  diagramType: "flowchart" | "org_chart" | "process" | "timeline",
+  diagramType: DocumentDiagramTypeV1,
   steps: readonly DocumentDiagramStepV1[],
   palette: DocumentPaletteTokensV1,
   title?: string,
 ): string {
   if (steps.length === 0) return "";
+  if (diagramType === "schematic" || diagramType === "layers") {
+    return drawingSvg(
+      steps,
+      palette,
+      title ?? diagramType,
+      diagramType === "layers",
+    );
+  }
   const safeTitle = title ? `<desc>${escapeXmlText(title)}</desc>` : "";
 
   if (diagramType === "process" || diagramType === "timeline") {

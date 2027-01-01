@@ -36,8 +36,8 @@ import {
   type DatedOpenItemV1,
   type OwnerOpenItemV1,
 } from "./briefing-open-items.js";
-import { isSubscriptionBackedCliProvider } from "./external-engine-accounting.js";
-import { SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR } from "./founder-runtime-types.js";
+import { mayRunWhileAway } from "./external-engine-accounting.js";
+import { planBlockedWhileAwayMessage } from "./founder-runtime-types.js";
 import type { ProactiveStateV1 } from "./proactive-heartbeat.js";
 import type { UsageLog } from "./usage-log.js";
 
@@ -923,10 +923,14 @@ export class PersistentAgentsServiceV1 {
           })
         : await this.run(target.id, proposal.objective);
 
-      const summary = (result.outputText || result.activity.summary).slice(
-        0,
-        1_200,
-      );
+      // The paired phone reads this field as the draft itself. Keep ordinary
+      // drafts intact and explicitly mark an oversized result as incomplete.
+      const draft = result.outputText || result.activity.summary;
+      const summary =
+        draft.length > 16_000
+          ? draft.slice(0, 16_000).trimEnd() +
+            "\n\n[Preview ends here. The draft exceeds the display limit.]"
+          : draft;
       const finishedAt = this.#now().toISOString();
       if (result.activity.status === "completed" && !result.blockedReason) {
         this.#recordProposalDecision({
@@ -2395,9 +2399,11 @@ export class PersistentAgentsServiceV1 {
 
     if (
       input.isUnattended &&
-      !this.#founderState.loadAllowSubscriptionCliUnattended() &&
       agent.modelPreference &&
-      isSubscriptionBackedCliProvider(agent.modelPreference.providerId)
+      !mayRunWhileAway(
+        agent.modelPreference.providerId,
+        this.#founderState.loadAllowSubscriptionCliUnattended(),
+      )
     ) {
       const activity = this.#appendActivity({
         agentId: agent.id,
@@ -2413,7 +2419,9 @@ export class PersistentAgentsServiceV1 {
       return {
         activity,
         outputText: "",
-        blockedReason: SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR,
+        blockedReason: planBlockedWhileAwayMessage(
+          agent.modelPreference.providerId,
+        ),
       };
     }
 

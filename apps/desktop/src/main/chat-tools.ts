@@ -12,6 +12,7 @@ import type {
   SourceCitation,
 } from "@teyrin/contracts" with { "resolution-mode": "import" };
 
+import { refuseTypedDrawings } from "./document-content-check.js";
 import {
   NOT_SAVED,
   withTypeOf,
@@ -661,6 +662,7 @@ export class DocumentRequestError extends Error {
 }
 
 export interface DocumentToolHandlersV1 {
+  readonly preserveTextArt?: boolean;
   readonly artifactClassification?: (
     artifactId: string,
   ) => DataClassification | undefined;
@@ -800,6 +802,16 @@ const KEY_VALUE_ITEM: JsonObject = {
 const DIAGRAM_STEP: JsonObject = {
   additionalProperties: false,
   properties: {
+    bounds: {
+      ...LIST({ type: "number", minimum: 0, maximum: 800 }, 4),
+      minItems: 4,
+      description:
+        "Schematic [x1,y1,x2,y2] on 800×450, origin top left. Opposite corners for areas or endpoints for strokes.",
+    },
+    shape: {
+      enum: ["box", "ellipse", "line", "arrow", "dimension"],
+      type: "string",
+    },
     branchLabel: TEXT(60),
     date: TEXT(80),
     detail: TEXT(600),
@@ -832,7 +844,14 @@ const INNER_BLOCK = (withChart: boolean): JsonObject => ({
     columnWidthsPct: LIST({ maximum: 100, minimum: 1, type: "number" }, 50),
     columns: LIST(TEXT(300), 50),
     diagramType: {
-      enum: ["flowchart", "org_chart", "process", "timeline"],
+      enum: [
+        "flowchart",
+        "org_chart",
+        "process",
+        "timeline",
+        "schematic",
+        "layers",
+      ],
       type: "string",
     },
     fields: LIST(KEY_VALUE_ITEM, 60),
@@ -1623,7 +1642,7 @@ export function documentTools(
     withSaving({
       definition: {
         description:
-          "Create a polished, branded Word document, PDF, PowerPoint deck, Excel workbook, or validated structured deliverable (XML, CSV, TSV, JSON, JSONL, Markdown, HTML, SVG). For Word and PDF reports, plans, proposals, specifications, policies, or SOPs, use coverPage (with documentNumber, preparedBy, approvedBy, clientName, clientLogoImageId, addressLines, controlTable), brandProfile (with primaryColor, accentColor, surfaceColor, headingFont, bodyFont, logoImageId, logoPlacement, headerText, footerText, headingStyle='banner'), includeTableOfContents=true, callout (info/warning/danger/success/key_finding), diagram (org_chart/flowchart/process/timeline with parentId branches), key_value grids, page_break, table (bordered, highlightRows), bullets (dot/check/square/arrow/dash), inline **bold**, *italic*, ==yellow highlight==, paragraph styling (align, bold, underline, highlight, textColor), image (imageId), and appendix blocks. When revising an existing Word file the user already has, prefer documents.edit to preserve its original styling, logos, headers, footers and diagrams instead of rebuilding from scratch. Write in the person's language and give language when not English.",
+          "Create a polished, branded Word document, PDF, PowerPoint deck, Excel workbook, or validated structured deliverable (XML, CSV, TSV, JSON, JSONL, Markdown, HTML, SVG). For Word and PDF, lead with the substance. Use the title once. Reserve coverPage, control tables and contents for formal or long documents. Use brandProfile, short sections, callout, table, bullets (check), page_break and **bold** to guide the reader. Keep the exact supplied components, counts, units and order. Verify labels against the source and omit invented parts. Illustrate guides where an arrangement, sequence or assembly is easier to see. Put labelled diagram blocks beside the relevant steps with a short caption. Never substitute ASCII art, placeholder text or a table for a drawing. For plans, sections and layouts use type=diagram, diagramType=schematic, steps with shape, bounds and short label (e.g. {shape:'box',bounds:[100,80,360,180],label:'Station A'}). Leave room for labels at centres and along lines. Use dimension for known measurements only. Mark illustrative views as such. For exploded views use diagramType=layers with 1–8 steps in order, each with label and brief detail. Use process, timeline, flowchart or org_chart for relationships, figure with chart for data, image with imageId for supplied pictures. When revising an existing Word file the user already has, prefer documents.edit to preserve its original styling, logos, headers, footers and diagrams instead of rebuilding from scratch. Write in the person's language and give language when not English.",
         inputSchema: {
           additionalProperties: false,
           properties: {
@@ -1773,7 +1792,11 @@ export function documentTools(
         name: "documents.create",
       },
       label: "Creating the document…",
-      make: (args, signal) => handlers.create(args, signal),
+      make: (args, signal) => {
+        if (!handlers.preserveTextArt)
+          refuseTypedDrawings(args["blocks"], args["slides"]);
+        return handlers.create(args, signal);
+      },
     }),
     {
       ...base,
@@ -2000,6 +2023,7 @@ export function documentTools(
         const operations = argumentsValue["operations"];
         if (!Array.isArray(operations))
           throw new DocumentRequestError("operations must be a list.");
+        if (!handlers.preserveTextArt) refuseTypedDrawings(operations);
         return handlers.edit(
           {
             ...(artifactId ? { artifactId } : {}),

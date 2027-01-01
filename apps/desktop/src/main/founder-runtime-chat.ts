@@ -244,7 +244,6 @@ import {
   type FounderRuntimeContext,
   type FounderStreamChatOptions,
   type FounderToolProgressV1,
-  SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR,
 } from "./founder-runtime-types.js";
 import {
   type ConversationTurnIntentV1,
@@ -1686,6 +1685,9 @@ async function* streamTimedChat(
         hasAttachedImages: attachedImages.length > 0,
       },
     );
+    // The subject of a supplied image may differ from a place mentioned
+    // incidentally in the text. Don't guess it before reading the image.
+    if (attachedImages.length > 0) return;
     const town = extractTownSubjectV1(chat.prompt);
     // The checks above only read English.
     const inAnotherLanguage = town !== undefined && town.language !== "en";
@@ -3920,7 +3922,7 @@ async function* streamTimedChat(
       }
       cachedResolvedRoute = undefined;
       let autoReason: string | undefined;
-      const { blockedOnlySubscriptionClis, blockSubscriptionCli, configured } =
+      const { configured, onlyBlockedPlans, planBlocked } =
         await rtLoadProvidersForRun(ctx, options?.scheduledReadOnly === true);
       const enforceGoogleIsolation =
         turnState.googleWorkspaceIsolated === true ||
@@ -4207,7 +4209,7 @@ async function* streamTimedChat(
             }
             if (sawRateLimitFailure) {
               throw new TypeError(
-                "All your models have reached their limits for now. Switch to another model in Models & Keys, let another one see private files, or try again after your limit resets.",
+                "All your models have reached their limits for now. Add another model in Models & Keys, or try again after your limit resets.",
               );
             }
             if (
@@ -4219,7 +4221,7 @@ async function* streamTimedChat(
               "The model failed and no other eligible model is configured.",
             );
           }
-          if (configured.length === 0 && !blockedOnlySubscriptionClis) {
+          if (configured.length === 0 && !onlyBlockedPlans) {
             throw new TypeError(NO_AI_CONNECTED_MESSAGE);
           }
           if (enforceGoogleIsolation) {
@@ -4236,9 +4238,7 @@ async function* streamTimedChat(
           ) {
             throw new TypeError(confidentialBlockedMessage());
           }
-          if (blockedOnlySubscriptionClis) {
-            throw new TypeError(SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR);
-          }
+          if (onlyBlockedPlans) throw new TypeError(onlyBlockedPlans);
           throw new TypeError("No approved provider route is configured.");
         }
       } else {
@@ -4278,13 +4278,8 @@ async function* streamTimedChat(
             reason: blockedMessage,
           });
         }
-        if (
-          blockSubscriptionCli &&
-          requestedRoute &&
-          isSubscriptionBackedCliProvider(requestedRoute)
-        ) {
-          throw new TypeError(SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR);
-        }
+        const blocked = planBlocked(requestedRoute);
+        if (blocked) throw new TypeError(blocked);
         let requestedModel = continuedProviderId
           ? previous?.policy.endpointProfile.permittedModels[0]
           : chat.modelId;
@@ -5141,7 +5136,7 @@ async function* streamTimedChat(
           });
           const hasUnverifiedSourceTagCandidate =
             candidateStreamContent !== undefined &&
-            /\[\[(?:source|cite):[^\]]+\]\]|\[source:(?:id|source_?id|<[^>]+>)\]/iu.test(
+            /\[\[(?:source|cite):[^\]]+\]\]|\[source:(?:id|source_?id|<[^>]+>)\]|\bweb_[a-f0-9]{64}\b/iu.test(
               candidateStreamContent,
             );
           const degradedSearchWithoutOfficialFetch =
@@ -5307,7 +5302,7 @@ async function* streamTimedChat(
             // A coding run that stopped at a limit and wrote a handoff: the
             // app continues it automatically (bounded, and Stop halts it).
             ...(runtime.lastBudgetWrapUp !== undefined &&
-            codingSessionActive &&
+            chatLoopPolicy.codingHandoff &&
             !isPrivate
               ? { autoContinue: true }
               : {}),
@@ -5800,6 +5795,7 @@ async function* streamTimedChat(
     turnState.observedClassification,
     effectiveExcludeMemory || turnState.googleWorkspaceIsolated === true,
     completedConvTitle,
+    options?.scheduledReadOnly === true,
   );
 }
 

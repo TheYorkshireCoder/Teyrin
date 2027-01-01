@@ -21,6 +21,7 @@ import { codingEngineDescriptor } from "../src/main/coding-engine.js";
 import {
   defaultExternalEngineAccounting,
   isSubscriptionBackedCliProvider,
+  mayRunWhileAway,
   resolveExternalEngineAccounting,
   resolveExternalEngineMaxExposure,
   SUBSCRIPTION_CLI_PROVIDER_IDS,
@@ -1306,4 +1307,14 @@ test("Health benching benches 402/403 billing or blocked providers for 6 hours a
   const keysAfter503 = rtActiveCooldownKeys(ctx);
   assert.equal(keysAfter503.has("deepseek::deepseek-flash"), true);
   assert.equal(keysAfter503.has("deepseek"), false);
+});
+
+test("a Claude plan never runs while the owner is away, whatever they allow", () => {
+  assert.equal(mayRunWhileAway("claude-cli", false), false);
+  assert.equal(mayRunWhileAway("claude-cli", true), false);
+  assert.equal(mayRunWhileAway("codex-cli", false), false);
+  assert.equal(mayRunWhileAway("codex-cli", true), true);
+  // An Anthropic API key is not a plan.
+  assert.equal(mayRunWhileAway("anthropic", false), true);
+  assert.equal(mayRunWhileAway("teyrin", false), true);
 });

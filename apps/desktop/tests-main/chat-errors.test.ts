@@ -534,7 +534,7 @@ test("safeChatError maps model-fabric, classification, cancellation, and network
   assert.match(
     safeChatError(
       new Error(
-        "Your Claude, ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.",
+        "Your ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.",
       ),
     ),
     /not used while you are away/u,
@@ -659,7 +659,7 @@ test("safeChatError preserves actionable post-failover Confidential and usage-li
   );
 
   const allRateLimited =
-    "All your models have reached their limits for now. Switch to another model in Models & Keys, let another one see private files, or try again after your limit resets.";
+    "All your models have reached their limits for now. Add another model in Models & Keys, or try again after your limit resets.";
   assert.equal(safeChatError(new TypeError(allRateLimited)), allRateLimited);
   assert.equal(
     safeChatError(loopError("provider_failed", allRateLimited)),

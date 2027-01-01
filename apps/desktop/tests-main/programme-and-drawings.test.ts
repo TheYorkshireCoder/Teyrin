@@ -382,3 +382,118 @@ test("a programme request reaches the programme and drawing tools", () => {
     if (chatMode === "ask") assert.ok(!names.includes("mail.send"));
   }
 });
+
+test("chat repairs text drawings and prints illustrated PDF, Word and Word revisions", async () => {
+  const snapshots: string[] = [];
+  await withRuntime(
+    async ({ authoring, printed, documents }) => {
+      const tool = pick(
+        documentTools(
+          {
+            create: (plan) =>
+              authoring.create(plan, "task_plan", "request_plan"),
+            edit: (request) =>
+              authoring.edit(request, CHAT, "task_plan", "request_plan"),
+            read: (id, part) => authoring.read(id, part),
+          },
+          24000,
+        ),
+        "documents.create",
+      );
+      assert.match(JSON.stringify(tool.definition.inputSchema), /schematic/u);
+      const broken = await tool.execute(
+        {
+          kind: "pdf",
+          title: "Exhibition",
+          blocks: [{ type: "quote", text: "+-------+\n| Lobby |\n+-------+" }],
+        },
+        SIGNAL,
+      );
+      assert.equal(broken.status, "error");
+      assert.match(broken.content, /schematic/u);
+      assert.equal(printed.length, 0);
+      const blocks: JsonObject[] = [
+        {
+          type: "diagram",
+          diagramType: "schematic",
+          steps: [{ label: "Gallery", shape: "box", bounds: [0, 0, 320, 180] }],
+        },
+        {
+          type: "diagram",
+          diagramType: "layers",
+          steps: [
+            { label: "Glass", detail: "Face" },
+            { label: "Print" },
+            { label: "Backing" },
+          ],
+        },
+      ];
+      const pdf = await tool.execute(
+        { blocks, kind: "pdf", title: "Exhibition" },
+        SIGNAL,
+      );
+      assert.equal(pdf.status, "success", pdf.content);
+      assert.equal(printed[0]?.match(/<svg /gu)?.length, 2);
+      assert.match(printed[0]!, />Glass<.*>Face<.*>Print<.*>Backing</su);
+      const word = await authoring.create(
+        { blocks, kind: "document", title: "Exhibition" },
+        "task_plan",
+        "request_word",
+      );
+      assert.ok(word.artifactId);
+      assert.equal(snapshots.length, 2);
+      assert.match(snapshots[0]!, />Gallery</u);
+      assert.match(snapshots[1]!, />Backing</u);
+      const revision = await authoring.edit(
+        {
+          artifactId: word.artifactId,
+          operations: [{ op: "append_blocks", blocks: blocks.slice(0, 1) }],
+        },
+        CHAT,
+        "task_plan",
+        "request_edit",
+      );
+      assert.ok(
+        revision.artifactId && documents.officeArtifact(revision.artifactId),
+      );
+      assert.equal(snapshots.length, 3);
+    },
+    {
+      renderHtmlToPng: async (html, size) => {
+        if (size.width === 920 && size.height === 520) snapshots.push(html);
+        return PNG;
+      },
+    },
+  );
+});
+
+test("a failed illustration render cannot silently turn a drawing into text", async () => {
+  await withRuntime(
+    async ({ authoring }) => {
+      for (const kind of ["pdf", "document"]) {
+        await assert.rejects(
+          authoring.create(
+            {
+              kind,
+              title: "Exhibit",
+              blocks: [
+                {
+                  type: "diagram",
+                  diagramType: "layers",
+                  steps: [{ label: "Glass" }],
+                },
+              ],
+            },
+            "task_plan",
+            "request_plan",
+          ),
+          /render the drawing/u,
+        );
+      }
+    },
+    {
+      renderHtmlToPdf: async () => undefined,
+      renderHtmlToPng: async () => undefined,
+    },
+  );
+});

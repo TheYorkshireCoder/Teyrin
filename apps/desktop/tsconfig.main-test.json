@@ -77,6 +77,7 @@
     "tests-main/window-startup.test.ts",
     "tests-main/workspace-switch.test.ts",
     "tests-main/secure-key-entry.test.ts",
+    "tests-main/document-content-check.test.ts",
     "tests-main/document-runtime.test.ts",
     "tests-main/explicit-memory.test.ts",
     "tests-main/work-intent.test.ts",

@@ -110,7 +110,6 @@ import {
   type RuntimeProviderDefinition,
   estimateRuntimeScheduledCostUsdCents,
   isLocalCliProviderId,
-  isSubscriptionBackedCliProvider,
   localCliModelLabelFor,
   runtimeScheduledProviderPolicy,
 } from "./local-cli-providers.js";
@@ -190,6 +189,7 @@ import {
   rtPersistMemoryAndVectorCacheSync,
 } from "./founder-runtime-memory.js";
 import {
+  automationsBlockedBy,
   rtConfiguredProviders,
   rtHasProviderCredential,
   rtLoadProvidersForRun,
@@ -217,7 +217,6 @@ import {
   type FounderRuntimeContext,
   type FounderStreamChatOptions,
   SCHEDULED_DENY_WRITE_GATE,
-  SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR,
 } from "./founder-runtime-types.js";
 import {
   rtApplyStoredOrHostGitAuthor,
@@ -916,7 +915,7 @@ export function filterActiveCodingSessionTools<
 }
 
 const DEEP_GENERAL_PROMPT_RE =
-  /\b(?:deep(?:ly)?|in[- ]depth|comprehensive|architecture|architectural|legal|contract|audit|security review|mathematical proof|prove that|step[- ]by[- ]step proof|translat(?:e|ion|ing)|whitepaper|specification)\b/iu;
+  /\b(?:deep(?:ly)?|in[- ]depth|comprehensive|architecture|architectural|legal|contract|audit|security review|mathematical proof|prove that|step[- ]by[- ]step proof|translat(?:e|ion|ing)|whitepaper|specification|look into|research|compare|weigh up|pros and cons|analyse|analyze|help me plan|plan (?:a|our|my)|itinerary)\b/iu;
 
 export function hasComplexPriorUserTurnV1(
   priorTurns: readonly { readonly role: string; readonly content: string }[],
@@ -1095,6 +1094,28 @@ export function shouldOfferBrowserToolsForChatV1(input: {
   // On everyday personal / buying turns, prefer fast web.search / web.fetch /
   // weather.forecast unless the user explicitly requested browser interaction.
   return false;
+}
+
+/** Helpers start with an empty context. Ordinary questions and anything
+ * depending on an attachment stay with the model that can see the evidence. */
+export function shouldOfferChatHelpers(input: {
+  readonly prompt: string;
+  readonly hasAttachments: boolean;
+  readonly complexTask: boolean;
+}): boolean {
+  if (
+    /\b(?:sub[- ]?agents?|helpers?|delegate|in parallel|parallel agents?|multiple agents?)\b/iu.test(
+      input.prompt,
+    )
+  )
+    return true;
+  return input.complexTask && !input.hasAttachments;
+}
+
+export function prefersPublicBrowser(prompt: string): boolean {
+  return !/\b(?:chrome|signed[- ]?in|sign (?:me )?in|log (?:me )?in|logged[- ]?in|my (?:account|profile|inbox|orders|bookings|dashboard|browser|tabs?)|existing (?:session|tab)|already open)\b/iu.test(
+    prompt,
+  );
 }
 
 export function isAutoQuickGeneralChatV1(input: {
@@ -2038,6 +2059,10 @@ export async function assembleChatTurnToolsAndContext(
           ? documentTools(
               {
                 ...(documentFolder ? { folder: documentFolder } : {}),
+                preserveTextArt:
+                  /\b(?:ascii|text art|box drawing|verbatim|transcribe)\b/iu.test(
+                    chat.prompt,
+                  ),
                 artifactClassification: (artifactId) =>
                   ctx.state.documentRuntime.officeArtifact(artifactId)
                     ?.classification ??
@@ -2541,7 +2566,12 @@ export async function assembleChatTurnToolsAndContext(
                 },
                 ...(ctx.state.chromeAccess &&
                 ctx.state.founderState.loadBrowserPlace() === "chrome"
-                  ? { sites: ctx.state.chromeAccess }
+                  ? {
+                      sites: ctx.state.chromeAccess,
+                      publicOnly:
+                        ctx.state.founderState.loadBypassPermissionsPreference() &&
+                        prefersPublicBrowser(chat.prompt),
+                    }
                   : {}),
                 ...(uploadRoot
                   ? { resolveUploads: uploadResolver(uploadRoot) }
@@ -3134,7 +3164,18 @@ export async function assembleChatTurnToolsAndContext(
     return undefined;
   };
   const subagentTools: readonly ChatRuntimeModule.TrustedChatToolV1[] =
-    toolsAvailable && !isPrivate
+    toolsAvailable &&
+    !isPrivate &&
+    (codingSessionActive ||
+      shouldOfferChatHelpers({
+        prompt: chat.prompt,
+        hasAttachments:
+          attachedImages.length > 0 || conversationFiles.length > 0,
+        complexTask:
+          heavyWorkflow ||
+          chat.intent === "research" ||
+          chat.pace === "thorough",
+      }))
       ? ctx.state.createSubagentToolsV1({
           classifyPrompt: (text) => classifyUserPrompt(text).classification,
           compactMidLoop,
@@ -3320,14 +3361,11 @@ export async function assembleChatTurnToolsAndContext(
               turnState.observedClassification,
               requirements.effectiveDataClassification,
             ]);
-            const {
-              blockedOnlySubscriptionClis,
-              blockSubscriptionCli,
-              configured,
-            } = await rtLoadProvidersForRun(
-              ctx,
-              options?.scheduledReadOnly === true,
-            );
+            const { configured, onlyBlockedPlans, planBlocked } =
+              await rtLoadProvidersForRun(
+                ctx,
+                options?.scheduledReadOnly === true,
+              );
             const googleIsolatedSubagent =
               getTurnGoogleWorkspaceIsolated?.() === true;
             const effectiveConfigured = googleIsolatedSubagent
@@ -3366,13 +3404,8 @@ export async function assembleChatTurnToolsAndContext(
                   ),
                 );
               }
-              if (
-                blockSubscriptionCli &&
-                chat.routeId &&
-                isSubscriptionBackedCliProvider(chat.routeId)
-              ) {
-                throw new TypeError(SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR);
-              }
+              const blocked = planBlocked(chat.routeId);
+              if (blocked) throw new TypeError(blocked);
               if (failed.length > 0) {
                 throw new TypeError(
                   "The selected provider could not complete this request. Check Models & Keys or switch models.",
@@ -3459,9 +3492,7 @@ export async function assembleChatTurnToolsAndContext(
                     "None of your configured providers meet Google Workspace data-isolation rules.",
                 });
               }
-              if (blockedOnlySubscriptionClis) {
-                throw new TypeError(SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR);
-              }
+              if (onlyBlockedPlans) throw new TypeError(onlyBlockedPlans);
               definition = await rtResolveProvider(
                 ctx,
                 "auto",
@@ -3575,9 +3606,7 @@ export async function assembleChatTurnToolsAndContext(
             options.isApprovalDenied,
           ),
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          waitsForPlan: async () =>
-            (await rtLoadProvidersForRun(ctx, true))
-              .blockedOnlySubscriptionClis,
+          blockedBy: () => automationsBlockedBy(ctx),
         })
       : [];
   const autoRequested =
@@ -3666,6 +3695,7 @@ export async function assembleChatTurnToolsAndContext(
     configuration: { parallelToolCalls: true },
     enabled: true as const,
     limits: loopRunStore.limits,
+    codingHandoff: codingTurn,
     monotonicNowMs: () => Date.now(),
     registry: composeChatToolRegistry(tools),
     runStore: loopRunStore,

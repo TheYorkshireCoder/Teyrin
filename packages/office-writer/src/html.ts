@@ -19,6 +19,7 @@ import type {
   DocumentBrandProfileV1,
   DocumentCoverPageV1,
   DocumentDiagramStepV1,
+  DocumentDiagramTypeV1,
   DocumentPaletteNameV1,
   DocumentTemplateV1,
 } from "./plan.js";
@@ -88,7 +89,7 @@ function tableHtml(
 
 /** Steps as numbered cards. Text wraps, so nothing is ever cut short. */
 function stepCardsHtml(
-  diagramType: "flowchart" | "org_chart" | "process" | "timeline",
+  diagramType: DocumentDiagramTypeV1,
   steps: readonly DocumentDiagramStepV1[],
 ): string {
   const columns =
@@ -148,7 +149,7 @@ function blockHtml(
         ? BULLET_GLYPHS[block.bulletStyle]
         : undefined;
       if (glyph && block.bulletStyle !== "dot") {
-        return `<ul class="custom-bullets">${block.items.map((item) => `<li><span class="bullet-glyph">${glyph}</span>${inline(item)}</li>`).join("")}</ul>`;
+        return `<ul class="custom-bullets">${block.items.map((item) => `<li><span class="bullet-glyph">${glyph}</span><span>${inline(item)}</span></li>`).join("")}</ul>`;
       }
       return `<ul>${block.items.map((item) => `<li>${inline(item)}</li>`).join("")}</ul>`;
     }

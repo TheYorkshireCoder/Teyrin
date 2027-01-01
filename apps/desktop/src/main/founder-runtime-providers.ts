@@ -44,6 +44,7 @@ import {
   approvePreparedEvidencePlan,
   prepareEvidencePlan,
 } from "./evidence-planner.js";
+import { mayRunWhileAway } from "./external-engine-accounting.js";
 import { sanitizeModelRequestInlineDataImages } from "./rich-answer-cards.js";
 import {
   type ConfidentialOptInProviderId,
@@ -53,7 +54,6 @@ import {
   isConfidentialOptInProviderId,
   isFounderRouteProviderId,
   isLocalCliProviderId,
-  isSubscriptionBackedCliProvider,
   isValidLocalCliModelSlug,
   localCliDefaultModelFor,
   localCliDisplayNameFor,
@@ -117,8 +117,10 @@ import {
 } from "./founder-runtime-routing-helpers.js";
 import {
   CATALOGUE_CHECK_MS,
+  type AutomationsBlockedByV1,
   CATALOGUE_REFRESH_AHEAD_MS,
   CATALOGUE_WAIT_MS,
+  CLAUDE_PLAN_UNATTENDED_BLOCKED_ERROR,
   type FounderChatEvidenceSource,
   type FounderChatInput,
   type FounderConfidentialCloudAccessState,
@@ -130,6 +132,7 @@ import {
   OLLAMA_DISCOVERY_TTL_MS,
   PROVIDER_MODELS_REFRESH_MS,
   WEB_SESSION_MAX_MS,
+  planBlockedWhileAwayMessage,
 } from "./founder-runtime-types.js";
 import {
   type ProviderFailureDiagnosticV1,
@@ -1746,34 +1749,45 @@ export async function rtLoadProvidersForRun(
   ctx: FounderRuntimeContext,
   scheduledReadOnly: boolean,
 ): Promise<{
-  readonly blockedOnlySubscriptionClis: boolean;
-  readonly blockSubscriptionCli: boolean;
+  /** Set when every model set up is a plan kept out of this run: why. */
+  readonly onlyBlockedPlans: string | undefined;
+  /** Why this provider may not be used in this run, when it may not. */
+  readonly planBlocked: (providerId: unknown) => string | undefined;
   readonly configured: readonly RuntimeProviderDefinition[];
 }> {
   const allConfigured = await rtConfiguredProviders(ctx);
-  const blockSubscriptionCli =
-    scheduledReadOnly &&
-    !ctx.state.founderState.loadAllowSubscriptionCliUnattended();
-  const configured = blockSubscriptionCli
-    ? allConfigured.filter(
-        (definition) => !isSubscriptionBackedCliProvider(definition.id),
-      )
-    : allConfigured;
+  const plansAllowed =
+    ctx.state.founderState.loadAllowSubscriptionCliUnattended();
+  const planBlocked = (providerId: unknown) =>
+    scheduledReadOnly && !mayRunWhileAway(providerId, plansAllowed)
+      ? planBlockedWhileAwayMessage(providerId)
+      : undefined;
+  const configured = allConfigured.filter(({ id }) => !planBlocked(id));
+  // Offer to allow a plan only when there is one that allowing would help.
+  const first =
+    allConfigured.find(
+      ({ id }) => planBlocked(id) && !plansAllowed && id !== "claude-cli",
+    ) ?? allConfigured[0];
   return {
-    blockedOnlySubscriptionClis:
-      blockSubscriptionCli &&
-      allConfigured.length > 0 &&
-      configured.length === 0,
-    blockSubscriptionCli,
     configured,
+    onlyBlockedPlans:
+      first && configured.length === 0 ? planBlocked(first.id) : undefined,
+    planBlocked,
   };
 }
 
-/** True when the only models set up are plans kept out of automations. */
-export async function automationsWaitForPlan(
+/**
+ * What stops every automation, if anything does: a plan the owner could allow,
+ * or having nothing but a Claude plan, which automations never use.
+ */
+export async function automationsBlockedBy(
   ctx: FounderRuntimeContext,
-): Promise<boolean> {
-  return (await rtLoadProvidersForRun(ctx, true)).blockedOnlySubscriptionClis;
+): Promise<AutomationsBlockedByV1 | undefined> {
+  const { onlyBlockedPlans } = await rtLoadProvidersForRun(ctx, true);
+  if (!onlyBlockedPlans) return undefined;
+  return onlyBlockedPlans === CLAUDE_PLAN_UNATTENDED_BLOCKED_ERROR
+    ? "claude_only"
+    : "plan_not_allowed";
 }
 
 export async function rtConfigureCredentialledProvider(

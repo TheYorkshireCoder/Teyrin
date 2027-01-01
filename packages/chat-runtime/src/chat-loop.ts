@@ -1656,8 +1656,9 @@ export class BoundedDesktopChatLoopV1 {
             : undefined;
         if (!verificationStatus && context.budgetWrapUp) {
           verificationStatus = "incomplete";
-          verificationReason =
-            "Teyrin reached this run's limit and wrote a progress handoff.";
+          verificationReason = this.dependencies.policy.codingHandoff
+            ? "Teyrin reached this run's limit and wrote a progress handoff."
+            : "Teyrin reached the research limit. Some details may still need checking.";
         }
         if (!verificationStatus && this.dependencies.hooks?.hasStop) {
           const stopDecision = await this.dependencies.hooks.runStop(
@@ -3030,6 +3031,15 @@ function fallbackBudgetWrapUpHandoff(
   dependencies: BoundedChatLoopDependenciesV1,
   context: LoopRunContext,
 ): string {
+  const limitLabel =
+    context.budgetWrapUp === "model_rounds"
+      ? "step limit"
+      : context.budgetWrapUp === "tool_calls"
+        ? "tool-call limit"
+        : "time limit";
+  if (!dependencies.policy.codingHandoff) {
+    return `I reached the ${limitLabel} before I could put together a reliable answer. I can continue from the information already gathered.`;
+  }
   const events = dependencies.policy.runStore.events(
     context.input.session.scope,
     context.runId,
@@ -3053,12 +3063,6 @@ function fallbackBudgetWrapUpHandoff(
     sourceRunId: context.runId,
     updatedAt: dependencies.now().toISOString(),
   });
-  const limitLabel =
-    context.budgetWrapUp === "model_rounds"
-      ? "step limit"
-      : context.budgetWrapUp === "tool_calls"
-        ? "tool-call limit"
-        : "time limit";
   const parts = [
     `I reached the ${limitLabel} for this run after ${context.budget.toolCalls} tool ${context.budget.toolCalls === 1 ? "call" : "calls"} across ${context.budget.modelRounds} ${context.budget.modelRounds === 1 ? "step" : "steps"}.`,
   ];

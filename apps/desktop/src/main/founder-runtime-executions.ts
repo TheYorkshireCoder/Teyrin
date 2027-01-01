@@ -1,4 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import {
+  registrationPlan,
+  registrationFollowUp,
+} from "./proactive-preparation.js";
 import type {
   ChatLoopLimitsV1,
   ChatRunArtifactLocatorV1,
@@ -1659,6 +1663,22 @@ export function scanCommitmentsDetailed(
       const text = entry.message.content.replace(/\s+/gu, " ").trim();
       if (!text) continue;
 
+      const promise =
+        COMMITMENT_PROMISE_RE.test(text) || registrationPlan(text);
+      if (
+        /\b(?:already|have|['’]ve) (?:registered|entered|signed up)\b/iu.test(
+          text,
+        )
+      ) {
+        const registrations = openTurns.filter((turn) =>
+          registrationFollowUp(turn.text),
+        );
+        if (registrations.length === 1) {
+          const registration = registrations[0]!;
+          resolvedIds.add(`${id}:${registration.id}`);
+          openTurns = openTurns.filter((turn) => turn !== registration);
+        }
+      }
       if (openTurns.length > 0 && COMMITMENT_RESOLVED_RE.test(text)) {
         if (openTurns.length === 1) {
           const only = openTurns[0]!;
@@ -1684,15 +1704,15 @@ export function scanCommitmentsDetailed(
             }
           }
           openTurns = remaining;
-          if (!COMMITMENT_PROMISE_RE.test(text)) continue;
+          if (!promise) continue;
         } else {
           // Ambiguous generic resolution ("Sent it.") when multiple promises are open:
           // keep all open turns unresolved rather than closing the wrong one.
-          if (!COMMITMENT_PROMISE_RE.test(text)) continue;
+          if (!promise) continue;
         }
       }
 
-      if (COMMITMENT_PROMISE_RE.test(text)) {
+      if (promise) {
         openTurns.push({
           createdAt: entry.occurredAt,
           id: entry.eventId,

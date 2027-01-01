@@ -264,7 +264,9 @@ test("consumer subscription CLIs are blocked for unattended, triggered, and sche
       assert.equal(unattendedRes.activity.status, "blocked");
       assert.match(
         unattendedRes.blockedReason ?? "",
-        /not used while you are away/u,
+        cliProvider === "claude-cli"
+          ? /never used in automations/u
+          : /not used while you are away/u,
       );
 
       const schedRes = await harness.service.fireTrigger(
@@ -282,6 +284,18 @@ test("consumer subscription CLIs are blocked for unattended, triggered, and sche
       assert.equal(mailRes.activity.status, "blocked");
     }
     assert.equal(executedCalls, 0);
+
+    // Allowing plans opens the others, never a Claude plan.
+    harness.founderState.saveAllowSubscriptionCliUnattended(true);
+    for (const agent of harness.service.list()) {
+      const allowed = await harness.service.run(agent.id, "Check status", {
+        unattended: true,
+      });
+      assert.equal(
+        allowed.activity.status === "blocked",
+        agent.modelPreference?.providerId === "claude-cli",
+      );
+    }
   } finally {
     harness.cleanup();
   }

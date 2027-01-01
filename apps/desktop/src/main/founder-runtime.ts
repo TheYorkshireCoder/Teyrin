@@ -240,8 +240,8 @@ import type {
   BrowserPlaceV1,
   ChromeAccessV1,
   PersistedExtendedChatRunMetadataV1,
+  AutomationsBlockedByV1,
 } from "./founder-runtime-types.js";
-import { SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR } from "./founder-runtime-types.js";
 import { rtHostGitClient } from "./founder-runtime-workspaces.js";
 import * as buildReleaseOps from "./founder-runtime-build-release.js";
 import * as chatOps from "./founder-runtime-chat.js";
@@ -271,6 +271,7 @@ export type { FounderRollingSpendCapsState } from "./founder-runtime-routing.js"
 export { RollingSpendCapExceededError } from "./usage-log.js";
 
 export {
+  CLAUDE_PLAN_UNATTENDED_BLOCKED_ERROR,
   SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR,
   MEMORY_RELEVANCE_SEMANTIC_THRESHOLD,
   HOUSE_ANSWER_STYLE_SYSTEM_GUIDANCE_V1,
@@ -1052,6 +1053,7 @@ export class FounderDesktopRuntime {
           ownPlan:
             !execCtx.isUnattended ||
             ctx.state.founderState.loadAllowSubscriptionCliUnattended(),
+          whileAway: execCtx.isUnattended,
           purpose: "checkpoint",
           system,
           user,
@@ -1062,10 +1064,11 @@ export class FounderDesktopRuntime {
             costUsdCents: 0,
             status: "blocked",
             blockedReason:
-              execCtx.isUnattended &&
-              !ctx.state.founderState.loadAllowSubscriptionCliUnattended()
-                ? SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR
-                : "None of your AI models can do this one. Add an API key or a model on this computer in Models & Keys.",
+              (execCtx.isUnattended
+                ? (await providerOps.rtLoadProvidersForRun(ctx, true))
+                    .onlyBlockedPlans
+                : undefined) ??
+              "None of your AI models can do this one. Add an API key or a model on this computer in Models & Keys.",
           };
         }
         const afterUsd = ctx.state.usageLog.summary().today.costUsd;
@@ -3337,9 +3340,11 @@ export class FounderDesktopRuntime {
     return integrationOps.getSubscriptionCliGuardrail(this.#ctx);
   }
 
-  /** True when the only models set up are plans kept out of automations. */
-  public async automationsWaitForPlan(): Promise<boolean> {
-    return providerOps.automationsWaitForPlan(this.#ctx);
+  /** What stops every automation, if anything does. */
+  public async automationsBlockedBy(): Promise<
+    AutomationsBlockedByV1 | undefined
+  > {
+    return providerOps.automationsBlockedBy(this.#ctx);
   }
 
   public setSubscriptionCliGuardrail(blockUnattended: unknown): {

@@ -1703,6 +1703,7 @@ export function rtAfterChatTurn(
   classification: DataClassification,
   excludeMemory = false,
   conversationTitle?: string,
+  scheduled = false,
 ): void {
   if (excludeMemory) {
     rtPurgeEphemeralMemoryForConversation(ctx, conversationId);
@@ -1720,6 +1721,8 @@ export function rtAfterChatTurn(
         `[memory] checkpoint skipped (${backgroundErrorName(error)})`,
       );
     });
+  // An automation repeats the same instructions: the person said nothing new.
+  if (scheduled) return;
   if (ctx.state.founderState.loadAutomaticMemoryPreference() !== "on") return;
   rtQueueUserMessageForMemoryExtraction(ctx, {
     classification,

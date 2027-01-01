@@ -99,7 +99,12 @@ export interface DocumentCoverPageV1 {
   readonly version?: string;
 }
 
+export type DocumentDiagramTypeV1 =
+  "flowchart" | "org_chart" | "process" | "timeline" | "schematic" | "layers";
+
 export interface DocumentDiagramStepV1 {
+  readonly bounds?: readonly [number, number, number, number];
+  readonly shape?: "box" | "ellipse" | "line" | "arrow" | "dimension";
   readonly branchLabel?: string;
   readonly date?: string;
   readonly detail?: string;
@@ -189,7 +194,7 @@ export type DocumentBlockV1 =
     }
   | {
       readonly caption?: string;
-      readonly diagramType: "flowchart" | "org_chart" | "process" | "timeline";
+      readonly diagramType: DocumentDiagramTypeV1;
       readonly renderedImageDataUrl?: string;
       readonly sourceRef?: string;
       readonly steps: readonly DocumentDiagramStepV1[];
@@ -1047,7 +1052,11 @@ function documentBlock(value: unknown, path: string): DocumentBlockV1 {
       return {
         ...(banner ? { banner } : {}),
         level,
-        text: text(block["text"], `${path}.text`, PLAN_LIMITS.title),
+        text: text(
+          block["text"] ?? block["title"],
+          `${path}.text`,
+          PLAN_LIMITS.title,
+        ),
         type: "heading",
       };
     }
@@ -1296,13 +1305,15 @@ function documentBlock(value: unknown, path: string): DocumentBlockV1 {
     case "diagram": {
       const diagramType = block["diagramType"];
       if (
+        diagramType !== "schematic" &&
+        diagramType !== "layers" &&
         diagramType !== "flowchart" &&
         diagramType !== "org_chart" &&
         diagramType !== "process" &&
         diagramType !== "timeline"
       ) {
         throw new DocumentPlanError(
-          `${path}.diagramType must be flowchart, org_chart, process or timeline.`,
+          `${path}.diagramType must be schematic, layers, flowchart, org_chart, process or timeline.`,
         );
       }
       const title = optionalText(
@@ -1320,68 +1331,78 @@ function documentBlock(value: unknown, path: string): DocumentBlockV1 {
         block["renderedImageDataUrl"],
         `${path}.renderedImageDataUrl`,
       );
-      const steps = list(block["steps"], `${path}.steps`, 24, 1).map(
-        (raw, index) => {
-          const step = record(raw, `${path}.steps[${index}]`);
-          const id = optionalText(step["id"], `${path}.steps[${index}].id`, 64);
-          const parentId = optionalText(
-            step["parentId"],
-            `${path}.steps[${index}].parentId`,
-            64,
+      const steps = list(
+        block["steps"],
+        `${path}.steps`,
+        diagramType === "layers" ? 8 : 24,
+        1,
+      ).map((raw, index) => {
+        const step = record(raw, `${path}.steps[${index}]`);
+        const id = optionalText(step["id"], `${path}.steps[${index}].id`, 64);
+        const parentId = optionalText(
+          step["parentId"],
+          `${path}.steps[${index}].parentId`,
+          64,
+        );
+        const branchLabel = optionalText(
+          step["branchLabel"],
+          `${path}.steps[${index}].branchLabel`,
+          60,
+        );
+        const label = text(
+          step["label"],
+          `${path}.steps[${index}].label`,
+          diagramType === "schematic"
+            ? 40
+            : diagramType === "layers"
+              ? 50
+              : 180,
+        );
+        const detail = optionalText(
+          step["detail"],
+          `${path}.steps[${index}].detail`,
+          diagramType === "layers" ? 60 : 600,
+        );
+        const date = optionalText(
+          step["date"],
+          `${path}.steps[${index}].date`,
+          80,
+        );
+        const status = optionalText(
+          step["status"],
+          `${path}.steps[${index}].status`,
+          80,
+        );
+        const stepTone = step["tone"];
+        if (
+          stepTone !== undefined &&
+          stepTone !== "primary" &&
+          stepTone !== "accent" &&
+          stepTone !== "warning" &&
+          stepTone !== "danger"
+        ) {
+          throw new DocumentPlanError(
+            `${path}.steps[${index}].tone must be primary, accent, warning or danger.`,
           );
-          const branchLabel = optionalText(
-            step["branchLabel"],
-            `${path}.steps[${index}].branchLabel`,
-            60,
-          );
-          const label = text(
-            step["label"],
-            `${path}.steps[${index}].label`,
-            180,
-          );
-          const detail = optionalText(
-            step["detail"],
-            `${path}.steps[${index}].detail`,
-            600,
-          );
-          const date = optionalText(
-            step["date"],
-            `${path}.steps[${index}].date`,
-            80,
-          );
-          const status = optionalText(
-            step["status"],
-            `${path}.steps[${index}].status`,
-            80,
-          );
-          const stepTone = step["tone"];
-          if (
-            stepTone !== undefined &&
-            stepTone !== "primary" &&
-            stepTone !== "accent" &&
-            stepTone !== "warning" &&
-            stepTone !== "danger"
-          ) {
-            throw new DocumentPlanError(
-              `${path}.steps[${index}].tone must be primary, accent, warning or danger.`,
-            );
-          }
-          return {
-            ...(branchLabel ? { branchLabel } : {}),
-            ...(date ? { date } : {}),
-            ...(detail ? { detail } : {}),
-            ...(id ? { id } : {}),
-            label,
-            ...(parentId ? { parentId } : {}),
-            ...(status ? { status } : {}),
-            ...(stepTone
-              ? {
-                  tone: stepTone as NonNullable<DocumentDiagramStepV1["tone"]>,
-                }
-              : {}),
-          };
-        },
-      );
+        }
+        return {
+          ...(diagramType === "schematic"
+            ? schematicGeometry(step, `${path}.steps[${index}]`)
+            : {}),
+          ...(branchLabel ? { branchLabel } : {}),
+          ...(date ? { date } : {}),
+          ...(detail ? { detail } : {}),
+          ...(id ? { id } : {}),
+          label,
+          ...(parentId ? { parentId } : {}),
+          ...(status ? { status } : {}),
+          ...(stepTone
+            ? {
+                tone: stepTone as NonNullable<DocumentDiagramStepV1["tone"]>,
+              }
+            : {}),
+        };
+      });
       return {
         ...(caption ? { caption } : {}),
         diagramType,
@@ -2037,6 +2058,52 @@ function record(value: unknown, path: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new DocumentPlanError(`${path} must be an object.`);
   return value as Record<string, unknown>;
+}
+
+function schematicGeometry(
+  step: Record<string, unknown>,
+  path: string,
+): Pick<DocumentDiagramStepV1, "bounds" | "shape"> {
+  const shape = step["shape"] ?? "box";
+  if (
+    shape !== "box" &&
+    shape !== "ellipse" &&
+    shape !== "line" &&
+    shape !== "arrow" &&
+    shape !== "dimension"
+  ) {
+    throw new DocumentPlanError(
+      `${path}.shape must be box, ellipse, line, arrow or dimension.`,
+    );
+  }
+  const coords = list(step["bounds"], `${path}.bounds`, 4, 4);
+  const coordinate = (index: number) => {
+    const value = coords[index];
+    if (
+      typeof value !== "number" ||
+      !Number.isFinite(value) ||
+      value < 0 ||
+      value > (index % 2 ? 450 : 800)
+    ) {
+      throw new DocumentPlanError(
+        `${path}.bounds must be [x1,y1,x2,y2] within an 800 × 450 canvas.`,
+      );
+    }
+    return value;
+  };
+  const x = coordinate(0),
+    y = coordinate(1),
+    endX = coordinate(2),
+    endY = coordinate(3);
+  if (shape === "box" || shape === "ellipse") {
+    if (endX <= x || endY <= y)
+      throw new DocumentPlanError(
+        `${path}.bounds needs top-left and bottom-right corners.`,
+      );
+  } else if (x === endX && y === endY) {
+    throw new DocumentPlanError(`${path}.bounds needs two distinct endpoints.`);
+  }
+  return { shape, bounds: [x, y, endX, endY] };
 }
 
 function list(

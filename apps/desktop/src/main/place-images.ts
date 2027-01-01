@@ -69,6 +69,7 @@ const OUTING_STOPWORDS = new Set([
   "take",
   "taking",
   "that",
+  "the",
   "there",
   "thing",
   "things",
@@ -625,6 +626,7 @@ export function isSafePublicPlacePhraseV1(candidate: string): boolean {
 function isSafeCandidatePhrase(candidate: string): boolean {
   const trimmed = candidate.trim();
   if (trimmed.length < 3 || trimmed.length > 80) return false;
+  if (OUTING_STOPWORDS.has(trimmed.toLowerCase())) return false;
   if (PRIVATE_ADDRESS_OR_POSTCODE_RE.test(trimmed)) return false;
   if (PERSONAL_RELATION_SUBJECT_RE.test(trimmed)) return false;
   if (hasPrivateHouseMention(trimmed)) return false;
@@ -1046,7 +1048,17 @@ async function attemptPublicPlaceGalleryLookupV1(
         readonly search?: readonly { readonly title?: string }[];
       };
     };
-    articleTitle = searchJson.query?.search?.[0]?.title?.trim();
+    // Search rank alone can return an unrelated article. Require a name
+    // match where the query has distinctive Latin words.
+    const words = tokenizeDistinctiveWords(querySubject);
+    articleTitle = searchJson.query?.search
+      ?.map(({ title }) => title?.trim())
+      .find((title) => {
+        if (!title || OUTING_STOPWORDS.has(title.toLowerCase())) return false;
+        if (language !== "en" || !words.length) return true;
+        const candidates = new Set(tokenizeDistinctiveWords(title));
+        return words.some((word) => candidates.has(word));
+      });
   } catch {
     logPlaceImageFailure(
       { attempt, reason: "invalid_json", stage: "search" },

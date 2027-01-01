@@ -4933,12 +4933,24 @@ function sanitizeProseAssistantSourceTags(
   if (
     !prose.includes("[[source:") &&
     !prose.includes("[[cite:") &&
-    !prose.includes("[source:")
+    !prose.includes("[source:") &&
+    !prose.includes("web_")
   ) {
     return prose;
   }
   const cleanedInput = prose.replaceAll(ASSISTANT_DROPPED_TAG_SENTINEL, "");
-  let out = cleanedInput.replace(
+  // Some models copy the raw search handle as "(source web_…)" instead of
+  // a citation. Only a verified handle can become a citation.
+  const normalized = cleanedInput.replace(
+    /\((?:source:?\s*)?(web_[a-f0-9]{64})\)|(?<!\[)\[source:\s*(web_[a-f0-9]{64})\]|(?<![\w:/])\b(web_[a-f0-9]{64})\b/giu,
+    (_match, parenthesized: string, source: string, bare: string) => {
+      const id = parenthesized || source || bare;
+      return validSourceIds.has(id)
+        ? `[[cite:${id}]]`
+        : ASSISTANT_DROPPED_TAG_SENTINEL;
+    },
+  );
+  let out = normalized.replace(
     /\[\[(source|cite):([^\]]+)\]\]/giu,
     (full, rawKind: string, rawTag: string) => {
       const kind = rawKind.toLowerCase();
@@ -4972,7 +4984,8 @@ export function sanitizeAssistantSourceTagsV1(
   if (
     !content.includes("[[source:") &&
     !content.includes("[[cite:") &&
-    !content.includes("[source:")
+    !content.includes("[source:") &&
+    !content.includes("web_")
   ) {
     return content;
   }

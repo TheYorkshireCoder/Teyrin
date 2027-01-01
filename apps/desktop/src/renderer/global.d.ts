@@ -3627,8 +3627,8 @@ declare global {
         ) => Promise<readonly string[]>;
         readonly subscriptionGuardrail?: {
           readonly get: () => Promise<{
-            /** The only models set up are plans kept out of automations. */
-            readonly automationsBlocked?: boolean;
+            /** Why no automation can run, if none can. */
+            readonly automationsBlockedBy?: "claude_only" | "plan_not_allowed";
             readonly blockUnattended: boolean;
           }>;
           readonly set: (

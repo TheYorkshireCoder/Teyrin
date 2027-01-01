@@ -14,7 +14,10 @@ import {
   ChromeBridge,
   siteOf,
 } from "../src/main/browser-chrome-bridge.js";
-import { BrowserControlManager } from "../src/main/browser-control.js";
+import {
+  BrowserControlManager,
+  type BrowserSessionDriverV1,
+} from "../src/main/browser-control.js";
 import { buildBrowserTools } from "../src/main/browser-tools.js";
 import type { ToolWriteRequestV1 } from "../src/main/connector-tools.js";
 import { approvalSafetyFloor } from "../src/main/approval-safety-floor.js";
@@ -113,6 +116,74 @@ test("each new site in the owner's Chrome needs their yes", async () => {
   assert.equal(asked.length, 2, "once allowed it is not asked again");
   assert.match(asked[0]!.question, /mail\.example\.com in your own Chrome/u);
   assert.equal(approvalSafetyFloor(asked[0]!), "unverified");
+});
+
+test("a public comparison uses a temporary session and never grants Chrome access", async () => {
+  const opened: string[] = [];
+  let closed = false;
+  let asked = 0;
+  const manager = new BrowserControlManager({
+    driver: {
+      launch: async () => {
+        throw new Error("signed-in driver");
+      },
+    },
+    userDataDir: "/unused/saved-profile",
+    publicDriver: {
+      async launch(options) {
+        assert.equal(options.userDataDir, undefined);
+        return {
+          async goto(url: string) {
+            opened.push(url);
+            return { url, text: "Routes", title: "Routes" };
+          },
+          async perform(action: { url: string }) {
+            opened.push(action.url);
+            return { url: action.url, title: "Comparison" };
+          },
+          async close() {
+            closed = true;
+          },
+        } as unknown as BrowserSessionDriverV1;
+      },
+    },
+  });
+  const tools = buildBrowserTools({
+    manager,
+    publicOnly: true,
+    maxResultBytes: 8192,
+    gate: {
+      run: () => {
+        asked++;
+        throw new Error("unexpected prompt");
+      },
+    } as never,
+    sites: {
+      allowSite: () => assert.fail("must not grant"),
+      siteAllowed: () => false,
+    },
+  });
+  const open = tools.find((t) => t.name === "browser.open")!;
+  const tabs = tools.find((t) => t.name === "browser.tabs")!;
+  assert.equal(
+    (await open.execute({ url: "https://example.com/routes" }, undefined))
+      .status,
+    "success",
+  );
+  await tabs.execute(
+    { action: "open", url: "https://other.example.com/" },
+    undefined,
+  );
+  assert.deepEqual(opened, [
+    "https://example.com/routes",
+    "https://other.example.com/",
+  ]);
+  assert.equal(asked, 0);
+  assert.equal(manager.getState().active, true);
+  await assert.rejects(manager.open("https://example.com/"), /switching/u);
+  await manager.stopAll();
+  assert.equal(closed, true);
+  assert.equal(manager.publicSession, false);
 });
 
 test("only an extension holding the code gets in", async () => {

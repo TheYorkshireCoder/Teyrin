@@ -462,7 +462,8 @@ export async function completeInBackground(
   const planFallbackDefinitions = planEligible
     ? allConfigured.filter(
         (definition) =>
-          (definition.id === "claude-cli" || definition.id === "codex-cli") &&
+          (definition.id === "codex-cli" ||
+            (definition.id === "claude-cli" && input.whileAway !== true)) &&
           definition.manualOnly !== true,
       )
     : [];

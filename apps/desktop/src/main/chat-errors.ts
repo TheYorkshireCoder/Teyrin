@@ -212,16 +212,20 @@ const KNOWN_EXACT_MESSAGES = new Map<string, string>([
     "The selected model failed and no backup model is available. Check Models or try again shortly.",
   ],
   [
-    "All your models have reached their limits for now. Switch to another model in Models & Keys, let another one see private files, or try again after your limit resets.",
-    "All your models have reached their limits for now. Switch to another model in Models & Keys, let another one see private files, or try again after your limit resets.",
+    "All your models have reached their limits for now. Add another model in Models & Keys, or try again after your limit resets.",
+    "All your models have reached their limits for now. Add another model in Models & Keys, or try again after your limit resets.",
   ],
   [
     "Provider endpoint is not eligible for restricted data.",
     "This request contains restricted data, which can only be sent to a local model. Switch to a local model in Models and try again.",
   ],
   [
-    "Your Claude, ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.",
-    "Your Claude, ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.",
+    "Your ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.",
+    "Your ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.",
+  ],
+  [
+    "Claude plans are never used in automations. Choose another model, or add an API key, a Teyrin plan or a model on this computer.",
+    "Claude plans are never used in automations. Choose another model, or add an API key, a Teyrin plan or a model on this computer.",
   ],
   [
     "Provider endpoint is not eligible for confidential data.",

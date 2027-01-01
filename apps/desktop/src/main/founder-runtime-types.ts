@@ -785,7 +785,21 @@ export const CATALOGUE_WAIT_MS = 3_000;
 export const EMBEDDING_DISCOVERY_TTL_MS = 600_000;
 
 export const SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR =
-  "Your Claude, ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.";
+  "Your ChatGPT or Gemini plan is not used while you are away unless you allow it. Allow it on the Automations screen, or add an API key or a model on this computer.";
+
+/** Why no automation can run: a plan to allow, or only a Claude plan. */
+export type AutomationsBlockedByV1 = "claude_only" | "plan_not_allowed";
+
+/** Allowing plans cannot help here, so this must not suggest it. */
+export const CLAUDE_PLAN_UNATTENDED_BLOCKED_ERROR =
+  "Claude plans are never used in automations. Choose another model, or add an API key, a Teyrin plan or a model on this computer.";
+
+/** What to say when a plan was refused because the owner is away. */
+export function planBlockedWhileAwayMessage(providerId: unknown): string {
+  return providerId === "claude-cli"
+    ? CLAUDE_PLAN_UNATTENDED_BLOCKED_ERROR
+    : SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR;
+}
 
 export const HIGH_RISK_ALWAYS_ALLOW_SET = new Set<string>(
   HIGH_RISK_ALWAYS_ALLOW_TOOLS_V1,

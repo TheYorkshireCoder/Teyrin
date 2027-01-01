@@ -24,6 +24,7 @@ const contracts = createRequire(__filename)(
 const assertScheduleModelRouteIdV1: typeof ContractsModule.assertScheduleModelRouteIdV1 =
   contracts.assertScheduleModelRouteIdV1;
 
+import type { AutomationsBlockedByV1 } from "./founder-runtime-types.js";
 import {
   type ToolWriteGateV1,
   type ToolWriteRequestV1,
@@ -61,8 +62,8 @@ export interface AutomationToolContextV1 {
     readonly nextRunAt?: string;
   }>;
   readonly gate: ToolWriteGateV1;
-  /** The only models set up are plans the person keeps out of automations. */
-  readonly waitsForPlan?: () => Promise<boolean>;
+  /** What stops every automation, if anything does. */
+  readonly blockedBy?: () => Promise<AutomationsBlockedByV1 | undefined>;
   readonly now?: () => Date;
   readonly timeZone: string;
 }
@@ -351,7 +352,7 @@ export function buildAutomationTools(
         } catch (error) {
           return failure(error);
         }
-        const waits = (await context.waitsForPlan?.()) ?? false;
+        const blockedBy = await context.blockedBy?.();
         const request: ToolWriteRequestV1 = {
           destination: "Automations on this computer",
           fields: [
@@ -362,12 +363,14 @@ export function buildAutomationTools(
               label: "Cost cap",
               value: built.costCap,
             },
-            ...(waits
+            ...(blockedBy
               ? [
                   {
                     label: "Before it can run",
                     value:
-                      "Allow your AI plan on the Automations screen. Until then it cannot run while you are away.",
+                      blockedBy === "claude_only"
+                        ? "Add an API key, a Teyrin plan or a model on this computer. Claude plans are never used in automations."
+                        : "Allow your AI plan on the Automations screen. Until then it cannot run while you are away.",
                   },
                 ]
               : []),
@@ -390,9 +393,11 @@ export function buildAutomationTools(
                     ? ` First run ${new Date(created.nextRunAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: context.timeZone })}.`
                     : ""
                 } The person can pause or change it on the Automations screen.${
-                  waits
-                    ? " It cannot run yet: their AI plan is kept out of automations until they press Allow my plan on the Automations screen. Tell them so."
-                    : ""
+                  blockedBy === "claude_only"
+                    ? " It cannot run yet: Claude plans are never used in automations, so they need an API key, a Teyrin plan or a model on this computer. Tell them so."
+                    : blockedBy
+                      ? " It cannot run yet: their AI plan is kept out of automations until they press Allow my plan on the Automations screen. Tell them so."
+                      : ""
                 }`,
               };
             },

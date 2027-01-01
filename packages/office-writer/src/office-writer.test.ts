@@ -2373,3 +2373,68 @@ test("org chart SVG expands node box height for wrapped 3-line subtitles", () =>
   assert.ok(maxRectH(longSvg) > maxRectH(shortSvg));
   assert.ok(maxRectH(longSvg) >= 100);
 });
+
+test("checklist emphasis stays in the same line box as its surrounding words", () => {
+  const plan = parseDocumentPlan({
+    kind: "document",
+    title: "Workshop",
+    blocks: [
+      { type: "heading", title: "Opening checklist" },
+      {
+        type: "bullets",
+        bulletStyle: "check",
+        items: ["Open the **main** door."],
+      },
+    ],
+  });
+  assert.ok(plan.kind === "document");
+  const html = buildDocumentHtml(plan);
+  assert.match(html, /Opening checklist/u);
+  assert.ok(html.includes("<span>Open the <strong>main</strong> door.</span>"));
+});
+
+test("spatial diagrams preserve labels, dimensions and geometry without embedding markup", () => {
+  const drawing = (shape: string, bounds: unknown[]) =>
+    parseDocumentPlan({
+      kind: "document",
+      title: "Gallery",
+      blocks: [
+        {
+          type: "diagram",
+          diagramType: "schematic",
+          steps: [
+            { shape, bounds, label: "Entry & <script>" },
+            { shape: "dimension", bounds: [450, 410, 30, 410], label: "42 cm" },
+            { shape: "arrow", bounds: [75, 90, 75, 220], label: "Route" },
+            {
+              shape: "ellipse",
+              bounds: [240, 180, 420, 340],
+              label: "Seating",
+            },
+          ],
+        },
+      ],
+    });
+  const plan = drawing("box", [20, 30, 180, 75]);
+  assert.ok(plan.kind === "document");
+  const html = buildDocumentHtml(plan);
+  assert.match(html, /<rect x="20" y="30" width="160" height="45"/u);
+  assert.match(html, /<ellipse cx="330" cy="260"/u);
+  assert.match(html, /rotate\(90\)/u);
+  assert.match(html, /42 cm/u);
+  assert.match(html, /Entry &amp; &lt;script&gt;/u);
+  assert.doesNotMatch(html, /<script>/iu);
+  for (const bounds of [
+    [0, 0, 20],
+    [0, 0, 801, 20],
+    [0, 0, 30, 451],
+    [0, 0, NaN, 1],
+    [10, 0, 1, 2],
+    [-1, 0, 1, 2],
+    ["0", 0, 1, 2],
+  ]) {
+    assert.throws(() => drawing("box", bounds), DocumentPlanError);
+  }
+  assert.throws(() => drawing("line", [10, 0, 10, 0]), DocumentPlanError);
+  assert.throws(() => drawing("script", [0, 0, 1, 2]), DocumentPlanError);
+});

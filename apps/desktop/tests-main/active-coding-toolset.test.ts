@@ -1021,6 +1021,49 @@ test("active coding sessions exclude non-coding bloat (including browser.* on Pl
     assert.ok(explicitBrowserReq.toolNames.includes("browser.read_page"));
     assert.ok(explicitBrowserReq.toolNames.includes("browser.screenshot"));
     assert.ok(explicitBrowserReq.messagesJson.includes("browser.open"));
+
+    // Same running desktop and selected project, different conversation.
+    // Verify what actually reaches the provider after a phone sends no folder.
+    for (const [index, prompt] of [
+      "Compare two lightweight laptops for photo editing",
+      "Explain why a loaf collapses after proving",
+      "Look into activities we can do with the kids there",
+      "Résume les principales conclusions de cette étude.",
+    ].entries()) {
+      const before = captured.length;
+      for await (const event of runtime.streamChat(
+        {
+          chatMode: "ask",
+          codeWorkspaceId: null,
+          conversationId: `conv_new_ordinary_${index}`,
+          prompt,
+          routeId: "openai",
+        },
+        undefined,
+        { approveWrite: async () => ({ alwaysAllow: false, approved: false }) },
+      )) {
+        void event;
+      }
+      const request = captured
+        .slice(before)
+        .find(
+          (entry) =>
+            entry.messagesJson.includes(prompt) && entry.toolNames.length > 0,
+        );
+      assert.ok(request, prompt);
+      assert.equal(request.toolNames.includes("agents.run"), false, prompt);
+      assert.equal(request.toolNames.includes("code.run"), false, prompt);
+      assert.equal(request.messagesJson.includes(repoDir), false, prompt);
+      assert.equal(
+        request.messagesJson.includes("Fix src/index.ts"),
+        false,
+        prompt,
+      );
+      assert.match(
+        request.messagesJson,
+        /Base the answer on the actual question/u,
+      );
+    }
   } finally {
     runtime.close();
     rmSync(userDataDir, { force: true, recursive: true });

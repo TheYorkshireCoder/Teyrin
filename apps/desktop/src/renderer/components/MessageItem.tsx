@@ -774,6 +774,10 @@ export function isGoogleWorkspaceRouteBlockError(message: string): boolean {
 }
 
 function isConfidentialRouteBlockError(message: string): boolean {
+  // Older saved chats mention private files in the used-up message.
+  if (message.startsWith("All your models have reached their limits")) {
+    return false;
+  }
   return /classified as confidential|see private files|no approved provider route|confidential data|not eligible for the scoped request data/iu.test(
     message,
   );

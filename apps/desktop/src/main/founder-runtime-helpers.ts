@@ -1847,7 +1847,7 @@ export const VISUAL_ANSWER_GUIDANCE_V1 = [
 export const EVERYDAY_PERSONAL_JUDGEMENT_GUIDANCE_V1 = [
   "Everyday personal chat style: Match depth, structure, and search budget to the question.",
   "Quick yes/no or single-fact outings: run 1–2 focused searches, lead warmly in 2–3 short paragraphs (~90 words, 3–5 sentences) with family/dog/home context and one nearby alternative — NO headings, NO Markdown tables, NO verdict sections.",
-  "Open 'what is there to do' / 'places to visit' guides: open warmly for their group/dog/stay, give concise highlights (hours, entry, dog/pushchair fit, indoor wet-weather backup), brief 'Worth noting:' for closed spots (zero past events), and 'What I'd do today' + parking/lunch tip.",
+  "For outings use the actual dates and base, distinguishing stops on the way. Rank the best choices for the group, include practical times and costs where known, lower-cost and indoor alternatives, and a realistic pace for longer stays. Only discuss today's conditions for a visit today.",
   "Keep compact tables, 'My verdict', and ```teyrin-bars for comparisons, 'help me plan', or 'should I buy' / 'any good?' verdicts.",
   "Short follow-ups stay on this chat's place/topic in brief bullets/prose (no report table, no unasked weather).",
   "Cite once per claim or paragraph — never stack or emit placeholders; for simple tables put a single source line underneath. Never add a bottom 'Sources' list, 'This flows from your preferences'/'Why it matters for you', or raw <br>.",

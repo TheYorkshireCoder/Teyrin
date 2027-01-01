@@ -169,7 +169,7 @@ test("a scheduled task is only created after the owner approves the card", async
 
 test("a schedule made in chat says up front when it waits for the owner's plan", async () => {
   const seen: ToolWriteRequestV1[] = [];
-  const run = async (waits: boolean) => {
+  const run = async (blockedBy?: "claude_only" | "plan_not_allowed") => {
     const [tool] = buildAutomationTools({
       create: async () => ({ name: "Inbox brief" }),
       gate: {
@@ -181,7 +181,7 @@ test("a schedule made in chat says up front when it waits for the owner's plan",
       },
       now: () => NOW,
       timeZone: "Europe/London",
-      waitsForPlan: async () => waits,
+      blockedBy: async () => blockedBy,
     });
     assert.ok(tool);
     return tool.execute(
@@ -195,12 +195,16 @@ test("a schedule made in chat says up front when it waits for the owner's plan",
       { toolCallId: "call_1" } as never,
     );
   };
-  const waiting = await run(true);
-  assert.match(waiting.content, /cannot run yet/u);
+  const waiting = await run("plan_not_allowed");
+  assert.match(waiting.content, /press Allow my plan/u);
   assert.ok(seen[0]?.fields.some(({ label }) => label === "Before it can run"));
-  const ready = await run(false);
+  const ready = await run();
   assert.doesNotMatch(ready.content, /cannot run yet/u);
   assert.ok(
     !seen[1]?.fields.some(({ label }) => label === "Before it can run"),
   );
+  // Nothing to allow when the only model is a Claude plan.
+  const claudeOnly = await run("claude_only");
+  assert.match(claudeOnly.content, /never used in automations/u);
+  assert.doesNotMatch(claudeOnly.content, /Allow my plan/u);
 });

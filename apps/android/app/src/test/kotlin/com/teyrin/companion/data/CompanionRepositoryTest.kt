@@ -1936,10 +1936,27 @@ class CompanionRepositoryTest {
         childScope.advanceUntilIdle()
         assertEquals("ws_1b", repo.uiState.value.chatCodeWorkspaceId)
 
-        // A new chat follows the selection.
+        // New chat keeps the selected project, but neither a pending change nor a
+        // subsequent refresh can attach the computer's coding folder to the draft.
+        repo.setSelectedChatMode("build")
+        repo.selectCodeWorkspace("ws_1")
         repo.openConversation(null)
+        childScope.advanceUntilIdle()
         assertEquals("proj_1", repo.uiState.value.chatProjectId)
-        assertEquals("ws_1", repo.uiState.value.chatCodeWorkspaceId)
+        assertNull(repo.uiState.value.chatCodeWorkspaceId)
+        assertEquals("auto", repo.uiState.value.preferences.selectedChatMode)
+        repo.sendMessage("What can we do with the kids on holiday?")
+        childScope.advanceUntilIdle()
+        val sent = api.startRequests.last()
+        assertNull(sent.codeWorkspaceId)
+        assertNull(sent.chatMode)
+        val codec = Json { encodeDefaults = true; explicitNulls = false }
+        val wire = codec.parseToJsonElement(codec.encodeChatStart(sent)).jsonObject
+        assertEquals(kotlinx.serialization.json.JsonNull, wire["codeWorkspaceId"])
+        assertFalse("chatMode" in wire)
+        repo.openConversation("conv_1b")
+        childScope.advanceUntilIdle()
+        assertEquals("ws_1b", repo.uiState.value.chatCodeWorkspaceId)
     }
 
     @Test

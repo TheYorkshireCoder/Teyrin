@@ -3106,20 +3106,38 @@ function wordBlockXml(
     case "diagram": {
       const parts: string[] = [];
       if (block.title) parts.push(paragraph(marked(block.title, true)));
-      parts.push(
-        wordBlockXml(
-          {
-            columns: ["Step", "Detail"],
-            rows: block.steps.map((s) => [
-              s.label,
-              [s.date, s.detail, s.status].filter(Boolean).join(" — "),
-            ]),
-            type: "table",
-          },
-          hasStyle,
-          addPicture,
-        ),
-      );
+      if (block.renderedImageDataUrl) {
+        parts.push(
+          wordBlockXml(
+            {
+              type: "image",
+              dataUrl: block.renderedImageDataUrl,
+              mediaType: block.renderedImageDataUrl.startsWith(
+                "data:image/jpeg",
+              )
+                ? "image/jpeg"
+                : "image/png",
+              altText: block.steps.map((s) => s.label).join(", "),
+            },
+            hasStyle,
+            addPicture,
+          ),
+        );
+      } else
+        parts.push(
+          wordBlockXml(
+            {
+              columns: ["Step", "Detail"],
+              rows: block.steps.map((s) => [
+                s.label,
+                [s.date, s.detail, s.status].filter(Boolean).join(" — "),
+              ]),
+              type: "table",
+            },
+            hasStyle,
+            addPicture,
+          ),
+        );
       if (block.caption || block.sourceRef) {
         parts.push(
           paragraph(

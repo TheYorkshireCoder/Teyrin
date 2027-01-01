@@ -1574,7 +1574,21 @@ private fun DailyBriefCard(
                     )
                 }
             }
-            visibleProposals.take(2).forEach { proposal ->
+            var showAll by remember(briefing.generatedAt) { mutableStateOf(false) }
+            val shown = if (showAll) visibleProposals else visibleProposals.take(2)
+            if (visibleProposals.size > 2) {
+                val ready = visibleProposals.drop(2).count { it.status == "completed" }
+                TextButton(onClick = { showAll = !showAll }) {
+                    Text(
+                        when {
+                            showAll -> "Show fewer"
+                            ready > 0 -> "Show all ${visibleProposals.size} ($ready more ready)"
+                            else -> "Show all ${visibleProposals.size}"
+                        },
+                    )
+                }
+            }
+            shown.forEach { proposal ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1600,11 +1614,13 @@ private fun DailyBriefCard(
                         }
                     }
                     if (proposal.status == "completed" && !proposal.resultSummary.isNullOrBlank()) {
-                        Text(
-                            text = "Draft ready — ${proposal.resultSummary}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = muted,
-                        )
+                        Text("Draft ready", style = MaterialTheme.typography.labelMedium, color = muted)
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Text(
+                                text = proposal.resultSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                     if (!proposal.blockedReason.isNullOrBlank()) {
                         Text(

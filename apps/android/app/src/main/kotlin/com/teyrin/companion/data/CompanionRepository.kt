@@ -104,6 +104,7 @@ class CompanionRepository(
     private val keySyncConsentGeneration = AtomicLong(0L)
     private val pairingGeneration = AtomicLong(0L)
     private val summaryRevision = AtomicLong()
+    private val folderSelectionRevision = AtomicLong()
     private val tokenRenewInFlight = AtomicBoolean(false)
     private val demoMessages = mutableMapOf<String, MutableList<ChatMessageDto>>()
     private val finishedRunIds = LinkedHashSet<String>()
@@ -1472,6 +1473,7 @@ class CompanionRepository(
                 activeProjectId = targetProjectId,
                 activeCodeWorkspaceId = targetWorkspaceId,
                 activeConversationId = null,
+                chatFolderChoice = ChatFolderChoice(null, targetWorkspaceId),
                 activeConversationTitle = prompt.lineSequence().firstOrNull().orEmpty().take(140).ifBlank { "New job" },
                 activeMessages = listOf(optimisticMsg),
                 activeMessageOrigins = mapOf(optimisticMsg.id to TranscriptOrigin.Computer(creds.deviceId)),
@@ -1747,12 +1749,17 @@ class CompanionRepository(
     }
 
     fun openConversation(conversationId: String?) {
+        folderSelectionRevision.incrementAndGet()
         val current = _uiState.value
+        if (conversationId == null && current.preferences.selectedChatMode in setOf("build", "plan", "orchestrate")) {
+            setSelectedChatMode("auto")
+        }
         if (current.isDemoMode) {
             if (conversationId == null) {
                 _uiState.update {
                     it.copy(
                         activeConversationId = null,
+                        chatFolderChoice = null,
                         activeConversationTitle = "New demo chat",
                         activeMessages = emptyList(),
                         activeMessageOrigins = emptyMap(),
@@ -1770,7 +1777,7 @@ class CompanionRepository(
             _uiState.update {
                 it.copy(
                     activeConversationId = conversationId,
-                    folderChosenForConversationId = null,
+                    chatFolderChoice = null,
                     activeConversationTitle = summaryTitle,
                     activeMessages = msgs,
                     activeMessageOrigins = stampedOrigins(msgs, TranscriptOrigin.Demo),
@@ -1792,6 +1799,7 @@ class CompanionRepository(
             _uiState.update {
                 it.copy(
                     activeConversationId = null,
+                    chatFolderChoice = null,
                     activeConversationTitle = "New chat",
                     activeMessages = emptyList(),
                     activeMessageOrigins = emptyMap(),
@@ -1849,7 +1857,7 @@ class CompanionRepository(
             }
             state.copy(
                 activeConversationId = conversationId,
-                folderChosenForConversationId = null,
+                chatFolderChoice = null,
                 activeConversationTitle = cached?.title ?: summaryTitle ?: "Chat",
                 activeMessages = cachedMessages + queuedForThis,
                 activeMessageOrigins = nextOrigins,
@@ -1880,6 +1888,7 @@ class CompanionRepository(
         _uiState.update { state ->
             state.copy(
                 activeConversationId = null,
+                chatFolderChoice = null,
                 activeConversationTitle = "Incognito chat",
                 activeMessages = emptyList(),
                 activeMessageOrigins = emptyMap(),
@@ -1923,6 +1932,7 @@ class CompanionRepository(
         _uiState.update { state ->
             state.copy(
                 activeConversationId = null,
+                chatFolderChoice = null,
                 activeConversationTitle = "New chat",
                 activeMessages = emptyList(),
                 activeMessageOrigins = emptyMap(),
@@ -2665,6 +2675,9 @@ class CompanionRepository(
             state.copy(
                 conversations = mergedConvs,
                 activeConversationId = if (stillViewingSubmission) started.conversationId else state.activeConversationId,
+                chatFolderChoice = if (stillViewingSubmission && item.conversationId == null) {
+                    ChatFolderChoice(started.conversationId, item.codeWorkspaceId)
+                } else state.chatFolderChoice,
                 activeConversationTitle = if (stillViewingSubmission) summary.title else state.activeConversationTitle,
                 activeRunId = if (stillViewingSubmission) started.runId.takeUnless { alreadyFinished } else state.activeRunId,
                 activeMessages = if (stillViewingSubmission) state.activeMessages.map { msg ->
@@ -2724,7 +2737,10 @@ class CompanionRepository(
                 if (state.activeConversationId == null && !state.isIncognito &&
                     state.activeMessages.any { it.id == item.id }
                 ) {
-                    state.copy(activeConversationId = resolvedConvId)
+                    state.copy(
+                        activeConversationId = resolvedConvId,
+                        chatFolderChoice = ChatFolderChoice(resolvedConvId, item.codeWorkspaceId),
+                    )
                 } else {
                     state
                 }
@@ -3091,6 +3107,7 @@ class CompanionRepository(
                     activeProjectId = projectId,
                     activeCodeWorkspaceId = matchingWorkspace,
                     activeConversationId = null,
+                    chatFolderChoice = null,
                     activeMessages = emptyList(),
                     activeMessageOrigins = emptyMap(),
                     statusMessage = "Switched to $label (demo).",
@@ -3109,6 +3126,7 @@ class CompanionRepository(
                 state.copy(
                     activeProjectId = projectId,
                     activeConversationId = null,
+                    chatFolderChoice = null,
                     activeMessages = emptyList(),
                     activeMessageOrigins = emptyMap(),
                     statusMessage = "Switched to $label.",
@@ -3142,6 +3160,7 @@ class CompanionRepository(
                         codeWorkspaces = nextWorkspaces,
                         activeCodeWorkspaceId = nextActiveWorkspace,
                         activeConversationId = null,
+                        chatFolderChoice = null,
                         activeMessages = emptyList(),
                         activeMessageOrigins = emptyMap(),
                         errorMessage = null,
@@ -3217,6 +3236,7 @@ class CompanionRepository(
     }
 
     fun selectCodeWorkspace(codeWorkspaceId: String?) {
+        val revision = folderSelectionRevision.incrementAndGet()
         if (_uiState.value.isDemoMode) {
             val label = codeWorkspaceId?.let { id ->
                 _uiState.value.codeWorkspaces.find { it.id == id }?.name ?: id
@@ -3224,7 +3244,7 @@ class CompanionRepository(
             _uiState.update {
                 it.copy(
                     activeCodeWorkspaceId = codeWorkspaceId,
-                    folderChosenForConversationId = it.activeConversationId,
+                    chatFolderChoice = ChatFolderChoice(it.activeConversationId, codeWorkspaceId),
                     statusMessage = if (label != null) "Folder: $label (demo)." else "No folder (demo).",
                 )
             }
@@ -3235,7 +3255,7 @@ class CompanionRepository(
         scope.launch {
             try {
                 val res = api.selectCodeWorkspace(creds, codeWorkspaceId)
-                if (credentialStore.loadCredentials() != creds) return@launch
+                if (credentialStore.loadCredentials() != creds || revision != folderSelectionRevision.get()) return@launch
                 summaryRevision.incrementAndGet()
                 val selectedName = res.activeCodeWorkspaceId?.let { id ->
                     _uiState.value.codeWorkspaces.find { it.id == id }?.name
@@ -3243,7 +3263,7 @@ class CompanionRepository(
                 _uiState.update { state ->
                     state.copy(
                         activeCodeWorkspaceId = res.activeCodeWorkspaceId,
-                        folderChosenForConversationId = chosenInChat,
+                        chatFolderChoice = ChatFolderChoice(chosenInChat, res.activeCodeWorkspaceId),
                         statusMessage = if (selectedName != null) {
                             "Folder: $selectedName."
                         } else if (res.activeCodeWorkspaceId == null) {
@@ -8611,6 +8631,7 @@ class CompanionRepository(
             if (compSummary == null) {
                 return@update state.copy(
                     activeConversationId = null,
+                    chatFolderChoice = null,
                     activeConversationTitle = "New chat",
                     activeMessages = emptyList(),
                     activeMessageOrigins = emptyMap(),

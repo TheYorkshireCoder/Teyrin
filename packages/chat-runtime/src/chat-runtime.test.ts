@@ -1102,6 +1102,7 @@ function createLoopRuntime(
     >
   >,
   policyPatch?: {
+    readonly codingHandoff?: boolean;
     readonly pace?: "quick" | "thorough";
     readonly systemPolicy?: string;
   },
@@ -4140,74 +4141,92 @@ test("aggregates cacheReadTokens and cacheCreationTokens in run usage totals acr
   state.close();
 });
 
-test("a run at its round limit hands over its progress instead of failing", async () => {
-  const requests: ModelRequest[] = [];
-  const providerFabric: ChatProviderFabric = {
-    async *stream(request) {
-      requests.push(request);
-      yield started(request);
-      if (request.toolChoice === "none") {
-        const last = request.messages.at(-1);
-        assert.equal(last?.role, "user");
-        assert.match(
-          last?.content[0]?.type === "text" ? last.content[0].text : "",
-          /reached its step limit\. Do not call any more tools/u,
-        );
+for (const coding of [true, false]) {
+  test(`the reserved last round delivers a ${coding ? "coding handoff" : "direct research answer"}`, async () => {
+    const requests: ModelRequest[] = [];
+    const providerFabric: ChatProviderFabric = {
+      async *stream(request) {
+        requests.push(request);
+        yield started(request);
+        if (request.toolChoice === "none") {
+          const last = request.messages.at(-1);
+          assert.equal(last?.role, "user");
+          assert.match(
+            last?.content[0]?.type === "text" ? last.content[0].text : "",
+            /reached its step limit\. Do not call any more tools/u,
+          );
+          const note =
+            last?.content[0]?.type === "text" ? last.content[0].text : "";
+          if (coding) assert.match(note, /file paths and commits/u);
+          else {
+            assert.match(note, /final answer now/u);
+            assert.doesNotMatch(note, /file paths|commits|1\. Goal/u);
+          }
+          yield completed(
+            request,
+            [
+              {
+                text: coding
+                  ? "Done: looked up the project. Next: write the tests."
+                  : "Start with the dunes.",
+                type: "text",
+              },
+            ],
+            "stop",
+          );
+          return;
+        }
         yield completed(
           request,
           [
             {
-              text: "Done: looked up the project. Next: write the tests.",
-              type: "text",
+              argumentsJson: '{"query":"project"}',
+              id: `call_wrap_up_${requests.length}`,
+              name: "fixture.lookup",
+              type: "tool_call" as const,
             },
           ],
-          "stop",
+          "tool_call",
         );
-        return;
-      }
-      yield completed(
-        request,
-        [
-          {
-            argumentsJson: '{"query":"project"}',
-            id: `call_wrap_up_${requests.length}`,
-            name: "fixture.lookup",
-            type: "tool_call" as const,
+      },
+    };
+    const fixture = createLoopRuntime(
+      providerFabric,
+      {
+        lookup: {
+          project: {
+            classification: "internal",
+            content: "Project notes.",
+            status: "success",
           },
-        ],
-        "tool_call",
-      );
-    },
-  };
-  const fixture = createLoopRuntime(
-    providerFabric,
-    {
-      lookup: {
-        project: {
-          classification: "internal",
-          content: "Project notes.",
-          status: "success",
         },
       },
-    },
-    { ...DEFAULT_CHAT_LOOP_LIMITS_V1, maxModelRounds: 4 },
-  );
-  let text = "";
-  for await (const event of fixture.runtime.stream(
-    loopInput("looprun_budget_wrap_up"),
-  )) {
-    if (event.type === "chat.delta") text += event.content;
-  }
-  assert.equal(requests.length, 4);
-  assert.deepEqual(
-    requests.map((request) => request.toolChoice),
-    ["auto", "auto", "auto", "none"],
-  );
-  assert.match(text, /Next: write the tests\./u);
-  assert.equal(fixture.runtime.lastBudgetWrapUp, "model_rounds");
-  assert.equal(fixture.runtime.lastVerificationStatus, "incomplete");
-  fixture.state.close();
-});
+      { ...DEFAULT_CHAT_LOOP_LIMITS_V1, maxModelRounds: 4 },
+      undefined,
+      undefined,
+      undefined,
+      { codingHandoff: coding },
+    );
+    let text = "";
+    for await (const event of fixture.runtime.stream(
+      loopInput("looprun_budget_wrap_up"),
+    )) {
+      if (event.type === "chat.delta") text += event.content;
+    }
+    assert.equal(requests.length, 4);
+    assert.deepEqual(
+      requests.map((request) => request.toolChoice),
+      ["auto", "auto", "auto", "none"],
+    );
+    assert.match(
+      text,
+      coding ? /Next: write the tests\./u : /Start with the dunes/u,
+    );
+    assert.equal(fixture.runtime.lastBudgetWrapUp, "model_rounds");
+    assert.equal(fixture.runtime.lastVerificationStatus, "incomplete");
+    fixture.state.close();
+  });
+}
 
 test("a long coding run stays readable by a store with the default chat limits", async () => {
   const rounds = DEFAULT_CHAT_LOOP_LIMITS_V1.maxModelRounds + 6;

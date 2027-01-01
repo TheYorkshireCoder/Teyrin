@@ -28,6 +28,7 @@ import {
 import { DesktopSessionAuthority } from "../src/main/desktop-session.js";
 import {
   FounderDesktopRuntime,
+  CLAUDE_PLAN_UNATTENDED_BLOCKED_ERROR,
   SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR,
   type FounderRuntimeEncryption,
 } from "../src/main/founder-runtime.js";
@@ -341,7 +342,7 @@ test("Stage H0 subscription CLI guardrail blocks unattended scheduled runs by de
     };
     const schedule = repo.create(createReq);
     // The app can say so before the first run instead of after it.
-    assert.equal(await runtime.automationsWaitForPlan(), true);
+    assert.equal(await runtime.automationsBlockedBy(), "plan_not_allowed");
     const blockedRes = await engine.runScheduleNow(schedule.scheduleId);
     assert.equal(blockedRes.run.status, "failed");
     assert.equal(
@@ -361,24 +362,39 @@ test("Stage H0 subscription CLI guardrail blocks unattended scheduled runs by de
     assert.equal(blockedExplicitRes.run.status, "failed");
     assert.equal(
       blockedExplicitRes.log.errorMessage,
-      SUBSCRIPTION_CLI_UNATTENDED_BLOCKED_ERROR,
+      CLAUDE_PLAN_UNATTENDED_BLOCKED_ERROR,
     );
 
     // 4. Once an API key provider is configured, scheduled Auto routes around subscription CLIs to the API provider.
     await runtime.configureProvider("openai", "sk-test-h0-api-key-1234567890");
-    assert.equal(await runtime.automationsWaitForPlan(), false);
+    assert.equal(await runtime.automationsBlockedBy(), undefined);
     const apiRes = await engine.runScheduleNow(schedule.scheduleId);
     assert.equal(apiRes.run.status, "completed");
     assert.ok(apiCalls.length >= 1);
     assert.equal(cliCalls.length, 1);
 
-    // 5. Turning off the guardrail allows unattended CLI execution if explicitly opted in by the owner.
+    // 5. Turning off the guardrail allows other plans, explicitly opted in by the owner.
     assert.deepEqual(runtime.setSubscriptionCliGuardrail(false), {
       blockUnattended: false,
     });
-    const allowedCliRes = await engine.runScheduleNow(cliSched.scheduleId);
+    const planSched = repo.create({
+      ...createReq,
+      idempotencyKey: "h0_allowed_plan_brief",
+      modelRouteId: "antigravity-cli",
+      name: "Allowed plan brief",
+    });
+    const allowedCliRes = await engine.runScheduleNow(planSched.scheduleId);
     assert.equal(allowedCliRes.run.status, "completed");
     assert.equal(cliCalls.length, 2);
+
+    // 6. A Claude plan stays out of automations whatever the owner allows.
+    const claudeRes = await engine.runScheduleNow(cliSched.scheduleId);
+    assert.equal(claudeRes.run.status, "failed");
+    assert.equal(
+      claudeRes.log.errorMessage,
+      CLAUDE_PLAN_UNATTENDED_BLOCKED_ERROR,
+    );
+    assert.ok(!cliCalls.includes("claude-cli"));
 
     schedStore.close();
   } finally {

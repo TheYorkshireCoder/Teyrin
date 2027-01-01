@@ -419,8 +419,8 @@ export function SafetySettingsTab() {
       setBlockCliUnattended(updated.blockUnattended);
       setCliGuardrailStatus(
         updated.blockUnattended
-          ? "Protected: unattended scheduled tasks will only use API keys or local Ollama models."
-          : "Override enabled: scheduled tasks are allowed to invoke personal subscription CLI logins.",
+          ? "Automations will not use your own AI plans."
+          : "Automations may use your ChatGPT or Gemini plan. Claude plans are still never used.",
       );
     } catch (error) {
       setCliGuardrailStatus(
@@ -1159,7 +1159,7 @@ export function SafetySettingsTab() {
         {/* Subscription CLI guardrail */}
         <section className="state-card" aria-labelledby="cli-guardrail-heading">
           <SettingRow
-            detail="Automations use API keys or models on this computer, never your Claude, ChatGPT or Gemini subscription."
+            detail="Turn this off to let automations use your ChatGPT or Gemini plan. Claude plans are never used in automations."
             heading
             id="cli-guardrail-heading"
             title="Keep subscriptions out of automations"

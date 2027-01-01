@@ -823,7 +823,7 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
       const runtime = requireFounderRuntime();
       return {
         ...runtime.getSubscriptionCliGuardrail(),
-        automationsBlocked: await runtime.automationsWaitForPlan(),
+        automationsBlockedBy: await runtime.automationsBlockedBy(),
       };
     },
   );

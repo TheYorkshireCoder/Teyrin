@@ -49,6 +49,8 @@ export type BackgroundCompletion = (input: {
    * this themselves, or they allow plans in automations.
    */
   readonly ownPlan?: boolean;
+  /** Nobody asked for this just now, so a Claude plan is never used. */
+  readonly whileAway?: boolean;
   readonly purpose: "checkpoint" | "memory" | "vision";
   readonly signal?: AbortSignal;
   readonly system: string;

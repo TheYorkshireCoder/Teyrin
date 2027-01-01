@@ -1301,7 +1301,7 @@ test("Automations say before the first run that they wait for the owner's plan",
     ).teyrin.toolApprovals;
     approvals.subscriptionGuardrail = {
       get: async () => ({
-        automationsBlocked: blocked,
+        ...(blocked ? { automationsBlockedBy: "plan_not_allowed" } : {}),
         blockUnattended: blocked,
       }),
       set: async (next: boolean) => {
@@ -1321,6 +1321,33 @@ test("Automations say before the first run that they wait for the owner's plan",
   );
   await form.getByRole("button", { name: "Allow my plan" }).click();
   await expect(page.getByText(/^Automations cannot run yet/u)).toHaveCount(0);
+});
+
+test("Automations say a Claude plan is never used, with nothing to press", async ({
+  page,
+}) => {
+  await page.addInitScript(mockSettingsTeyrin);
+  await page.addInitScript(() => {
+    (
+      window as unknown as {
+        teyrin: { toolApprovals: Record<string, unknown> };
+      }
+    ).teyrin.toolApprovals.subscriptionGuardrail = {
+      get: async () => ({
+        automationsBlockedBy: "claude_only",
+        blockUnattended: true,
+      }),
+      set: async (next: boolean) => ({ blockUnattended: next }),
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Automations", exact: true }).click();
+  await expect(
+    page.getByText(/Claude plans are never used in automations/u),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Allow my plan" })).toHaveCount(
+    0,
+  );
 });
 
 /** The model picker's rows, read as a person would: open, look, close. */

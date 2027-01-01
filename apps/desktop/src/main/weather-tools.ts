@@ -1657,7 +1657,7 @@ export function buildWeatherTools(options?: {
     cancellation: "abort_signal",
     definition: {
       description:
-        "Fast (<200ms) live weather forecast lookup for any town, city, or postcode via Open-Meteo. Use this ONCE for any weather or day-out question (never open a browser for weather). Teyrin automatically displays the visual Weather Forecast Card from this tool result, so write a warm, practical plain-English summary without hand-typing raw JSON.",
+        "Live forecast for the next seven days. Use only when the person asks about weather or near-term conditions affect their decision. Never use for general recommendations, historical or seasonal weather, or dates outside that window. A forecast card is displayed automatically. Summarise the relevant advice without JSON.",
       inputSchema: {
         additionalProperties: false,
         properties: {

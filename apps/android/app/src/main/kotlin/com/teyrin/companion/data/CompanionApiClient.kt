@@ -10,6 +10,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -210,6 +213,13 @@ private data class ErrorBodyDto(
     val code: String? = null,
 )
 
+/** Omission means inherit on the host. Keep unrelated optional fields absent. */
+internal fun Json.encodeChatStart(request: ChatStartRequestDto): String {
+    val fields = encodeToJsonElement(ChatStartRequestDto.serializer(), request).jsonObject
+    if (request.codeWorkspaceId != null || request.privacyMode == "incognito") return fields.toString()
+    return JsonObject(fields + ("codeWorkspaceId" to JsonNull)).toString()
+}
+
 class OkHttpCompanionApi(
     private val http: Call.Factory,
 ) : CompanionApi {
@@ -366,7 +376,7 @@ class OkHttpCompanionApi(
     ): ChatStartResponseDto =
         executeJson(
             authBuilder(creds, "/api/v1/chat/start")
-                .post(json.encodeToString(request).toRequestBody(jsonMediaType))
+                .post(json.encodeChatStart(request).toRequestBody(jsonMediaType))
                 .build(),
         )
 

@@ -33,6 +33,7 @@ import type {
   HtmlPngRendererV1,
 } from "./html-pdf-renderer.js";
 import type { PdfFormFillerV1, PdfTextV1 } from "./file-page-view.js";
+import { CONTENT_CHECK_CUE } from "./document-content-check.js";
 import { drawOfficePreview } from "./office-preview.js";
 import {
   buildSafeLimaHostEnv,
@@ -1661,6 +1662,19 @@ export function normaliseQuoteComparisonSuppliers(
     });
 }
 
+function hasDrawing(
+  blocks: readonly DocumentBlockV1[],
+  missingImageOnly = false,
+): boolean {
+  return blocks.some((block) =>
+    block.type === "appendix"
+      ? hasDrawing(block.blocks, missingImageOnly)
+      : block.type === "diagram" &&
+        (block.diagramType === "schematic" || block.diagramType === "layers") &&
+        (!missingImageOnly || !block.renderedImageDataUrl),
+  );
+}
+
 export class DocumentAuthoring {
   readonly #renderHtmlToPdf: HtmlPdfRendererV1 | undefined;
   readonly #country: (() => string | undefined) | undefined;
@@ -1858,7 +1872,10 @@ export class DocumentAuthoring {
         }
       }
       if (!pdfBytes) {
-        const docxFile = await writer.buildOfficeFile(documentPlan);
+        const printable = hasDrawing(documentPlan.blocks)
+          ? await this.#attachDiagramImages(writer, documentPlan, signal)
+          : documentPlan;
+        const docxFile = await writer.buildOfficeFile(printable);
         const converted = await this.#convertDocxToPdf(docxFile.bytes, signal);
         if (isValidPdfBytes(converted)) {
           pdfBytes = converted;
@@ -1868,6 +1885,10 @@ export class DocumentAuthoring {
       let usedUnicodeFallbackFont = false;
       if (!pdfBytes) {
         if (signal?.aborted) throw new Error("PDF creation was cancelled.");
+        if (hasDrawing(documentPlan.blocks))
+          throw new DocumentRequestError(
+            "PDF printing failed. A text-only fallback would lose the drawings. Retry the illustrated export.",
+          );
         const fallback = buildPdf14FromDocumentPlanWithMeta(documentPlan);
         pdfBytes = fallback.bytes;
         usedUnicodeFallbackFont = fallback.usedUnicodeFallbackFont;
@@ -1895,7 +1916,7 @@ export class DocumentAuthoring {
     });
     const basePlan = repaired.valuesPreserved ? repaired.plan : parsedPlan;
     const plan =
-      basePlan.kind === "document" && this.#renderHtmlToPng
+      basePlan.kind === "document"
         ? await this.#attachDiagramImages(writer, basePlan, signal)
         : basePlan;
     const layoutChecks: string[] = [];
@@ -1944,7 +1965,13 @@ export class DocumentAuthoring {
     Extract<OfficeWriterModule.DocumentPlanV1, { readonly kind: "document" }>
   > {
     const render = this.#renderHtmlToPng;
-    if (!render) return plan;
+    const missingDrawing =
+      "Could not render the drawing for Word. Retry the export or create an illustrated PDF.";
+    if (!render) {
+      if (hasDrawing(plan.blocks, true))
+        throw new DocumentRequestError(missingDrawing);
+      return plan;
+    }
     const palette = writer.resolveDocumentPalette(
       plan.template,
       plan.palette,
@@ -1954,9 +1981,9 @@ export class DocumentAuthoring {
       block: DocumentBlockV1,
     ): Promise<DocumentBlockV1> => {
       if (block.type === "appendix") {
-        const inner = await Promise.all(
-          block.blocks.map((b) => rasteriseBlock(b)),
-        );
+        const inner: DocumentBlockV1[] = [];
+        for (const child of block.blocks)
+          inner.push(await rasteriseBlock(child));
         return { ...block, blocks: inner };
       }
       if (block.type !== "diagram" || block.renderedImageDataUrl) return block;
@@ -1989,9 +2016,14 @@ export class DocumentAuthoring {
       }
       return block;
     };
-    const nextBlocks = await Promise.all(
-      plan.blocks.map((b) => rasteriseBlock(b)),
-    );
+    // One hidden browser window at a time, even for a long manual.
+    const nextBlocks: DocumentBlockV1[] = [];
+    for (const block of plan.blocks) {
+      signal?.throwIfAborted();
+      nextBlocks.push(await rasteriseBlock(block));
+    }
+    if (hasDrawing(nextBlocks, true))
+      throw new DocumentRequestError(missingDrawing);
     return { ...plan, blocks: nextBlocks };
   }
 
@@ -2083,8 +2115,39 @@ export class DocumentAuthoring {
           : `There is no document ${request.artifactId ?? ""} to edit.`,
       );
     const writer = await import("@teyrin/office-writer");
+    const operations: unknown[] = [];
+    for (const operation of request.operations) {
+      const blocks = operation["blocks"];
+      if (
+        source.format === "docx" &&
+        (operation["op"] === "insert_after" ||
+          operation["op"] === "append_blocks") &&
+        Array.isArray(blocks) &&
+        blocks.some(
+          (block) =>
+            block &&
+            typeof block === "object" &&
+            !Array.isArray(block) &&
+            block["type"] === "diagram",
+        )
+      ) {
+        const plan = planned(writer, () =>
+          writer.parseDocumentPlan({ blocks, kind: "document", title: "Edit" }),
+        );
+        if (plan.kind === "document") {
+          const illustrated = await this.#attachDiagramImages(
+            writer,
+            plan,
+            signal,
+          );
+          operations.push({ ...operation, blocks: illustrated.blocks });
+          continue;
+        }
+      }
+      operations.push(operation);
+    }
     const edited = planned(writer, () =>
-      writer.editOfficeFile(source.bytes, source.format, request.operations, {
+      writer.editOfficeFile(source.bytes, source.format, operations, {
         reviewer: {
           author: request.author?.trim() || "Teyrin",
           date: new Date().toISOString(),
@@ -3081,7 +3144,7 @@ export class DocumentAuthoring {
       fileName,
       ...(images.length > 0 ? { images } : {}),
       kind: "pdf",
-      message: `Created "${input.title}" (PDF, ${fileName}, artifactId: ${artifactId}, kind: pdf). The PDF structure was checked and the file is attached.${images.length > 0 ? " The first page was rendered for inspection." : " A page image was unavailable."}${visualNote}\nPreview:\n${preview}`,
+      message: `Created "${input.title}" (PDF, ${fileName}, artifactId: ${artifactId}, kind: pdf). The PDF structure was checked and the file is attached.${images.length > 0 ? " The first page was rendered for inspection." : " A page image was unavailable."}${visualNote}\n\n${CONTENT_CHECK_CUE}\n\nPreview:\n${preview}`,
       mimeType: "application/pdf",
       preview,
     };
@@ -3189,7 +3252,7 @@ export class DocumentAuthoring {
             ? `Teyrin checked the file (${checks.join(", ")}) and drew the preview images from its extracted content (approximate preview, so they show what it contains rather than Office's exact page layout). It is attached to your answer.`
             : `Teyrin checked the file (${checks.join(", ")}) and attached it to your answer. Image previews are unavailable. The text preview is below.`
           : `It passed the structure and render checks (${checks.join(", ")}) and is attached to your answer.`
-      }${visualNote}\nPreview:\n${preview}`,
+      }${visualNote}${verb === "Created" ? `\n\n${CONTENT_CHECK_CUE}\n` : ""}\nPreview:\n${preview}`,
       mimeType: formatToMimeType(file.format),
       preview,
     };

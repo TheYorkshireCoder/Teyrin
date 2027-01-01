@@ -1053,8 +1053,8 @@ data class CompanionUiState(
     val activeProjectId: String = "workspace_root",
     val codeWorkspaces: List<CodeWorkspaceSummaryDto> = emptyList(),
     val activeCodeWorkspaceId: String? = null,
-    /** The open chat whose folder the person changed here, so the choice beats the chat's own. */
-    val folderChosenForConversationId: String? = null,
+    /** Local to the open composer. A null workspace inside a choice explicitly detaches it. */
+    val chatFolderChoice: ChatFolderChoice? = null,
     val pendingApprovals: List<ApprovalItemDto> = emptyList(),
     val submittingApprovalIds: Set<String> = emptySet(),
     val briefings: List<BriefingSummaryDto> = emptyList(),
@@ -1186,15 +1186,18 @@ fun CompanionUiState.projectIdForChat(conversationId: String?): String {
 val CompanionUiState.chatProjectId: String
     get() = projectIdForChat(activeConversationId)
 
-/** The coding folder the next message uses: the chat's own unless it was changed in this chat. */
+data class ChatFolderChoice(val conversationId: String?, val workspaceId: String?)
+
+/** A computer's last active folder is for Mission Control, never an implicit chat grant. */
 val CompanionUiState.chatCodeWorkspaceId: String?
     get() {
         val chat = activeConversationId?.let { id -> conversations.find { it.id == id } }
-        val own = chat?.codeWorkspaceId?.takeUnless { folderChosenForConversationId == chat.id }
-        val wanted = own ?: activeCodeWorkspaceId ?: return null
+        if (isIncognito) return null
+        val choice = chatFolderChoice?.takeIf { it.conversationId == activeConversationId }
+        val wanted = (if (choice != null) choice.workspaceId else chat?.codeWorkspaceId) ?: return null
         if (codeWorkspaces.isEmpty()) {
             // Without a list, a selection made for another project cannot be trusted here.
-            return wanted.takeIf { own != null || chatProjectId == activeProjectId }
+            return wanted.takeIf { choice == null || chatProjectId == activeProjectId }
         }
         return codeWorkspaces.find { it.id == wanted }
             ?.takeIf { it.projectId == null || it.projectId == chatProjectId }

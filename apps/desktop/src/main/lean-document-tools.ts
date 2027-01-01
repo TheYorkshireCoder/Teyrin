@@ -23,8 +23,12 @@ const EVERYDAY_BLOCK_TYPES: ReadonlySet<string> = new Set([
   "table",
   "key_value",
   "page_break",
+  "diagram",
 ]);
 const EVERYDAY_BLOCK_FIELDS: ReadonlySet<string> = new Set([
+  "caption",
+  "diagramType",
+  "steps",
   "columns",
   "fields",
   "items",
@@ -57,7 +61,7 @@ const EVERYDAY_CREATE_FIELDS: ReadonlySet<string> = new Set([
   "title",
 ]);
 const EVERYDAY_CREATE_DESCRIPTION =
-  "Create a Word document, PDF, PowerPoint deck, Excel workbook or text file (CSV, JSON, Markdown, HTML, XML and similar) when the person asks for one. Use blocks for documents and PDFs, slides for presentations, sheets for spreadsheets and content for text files. When revising a file the person already has, use documents.edit instead. Write in the person's language and give language when not English.";
+  "Create a Word document, PDF, PowerPoint deck, Excel workbook or text file (CSV, JSON, Markdown, HTML, XML and similar) when the person asks for one. Use diagram blocks for illustrations (schematic steps with shape, bounds and short label for layouts, layers for assemblies, process for sequences) instead of ASCII art. Use blocks for documents and PDFs, slides for presentations, sheets for spreadsheets and content for text files. When revising a file the person already has, use documents.edit instead. Write in the person's language and give language when not English.";
 
 function isObject(value: JsonValue | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);

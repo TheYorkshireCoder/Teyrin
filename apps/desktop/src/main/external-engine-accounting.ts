@@ -44,6 +44,21 @@ export function isSubscriptionBackedCliProvider(
 }
 
 /**
+ * Whether automations may use this provider while the owner is away.
+ *
+ * Claude plans never may, whatever the owner's setting: Anthropic's consumer
+ * terms allow automated use only where it says so, and it has not said so for
+ * another app doing the scheduling. Other plans need the owner's permission.
+ */
+export function mayRunWhileAway(
+  providerId: unknown,
+  plansAllowed: boolean,
+): boolean {
+  if (providerId === "claude-cli") return false;
+  return plansAllowed || !isSubscriptionBackedCliProvider(providerId);
+}
+
+/**
  * Paid for in advance, so a request adds nothing to what the owner spends: a
  * plan used through its own app, or the models in a Teyrin plan, whose limit
  * Teyrin's service enforces.
