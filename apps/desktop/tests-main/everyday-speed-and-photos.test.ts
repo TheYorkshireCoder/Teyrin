@@ -2238,6 +2238,8 @@ test("Smaller Points #1 & #2 + Broader Everyday & Weather Fast Route: hardened p
       },
     );
 
+    runtime.saveRegionalPreferences({ regionCountry: "GB" });
+
     // 1. Direct weather fast path: ZERO web searches, Open-Meteo lookup, ONE fast AI call with tools omitted, weather card attached, exact "Tomorrow is ..." date grounding injected!
     const weatherConv = runtime.reserveAttachmentConversation();
     let weatherReply = "";
@@ -3202,6 +3204,8 @@ test("Wave 6 Benchmark Note #2: combined Gibside weather + venue policy prefetch
       },
     );
 
+    runtime.saveRegionalPreferences({ regionCountry: "GB" });
+
     // Seed private household names in memory to prove ZERO personal names leak into external queries!
     runtime.remember({
       category: "fact",
@@ -3898,6 +3902,7 @@ test("Wave 7 Tasks 1, 2, 4 & 5: ZERO external fetch calls (inspecting URL params
       },
     );
     runtime.setAutomaticMemoryPreference("off");
+    runtime.saveRegionalPreferences({ regionCountry: "GB" });
 
     // A. ALL 9 mandatory personal/private/non-weather/historical prompts MUST produce ZERO outgoing fetch calls!
     const zeroFetchPrompts = [

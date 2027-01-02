@@ -28,6 +28,7 @@ import type {
   CompanionBuildStartRequestV1,
   CompanionBuildStartResponseV1,
   CompanionChatCancelRequestV1,
+  CompanionChatSteerRequestV1,
   CompanionChatStartRequestV1,
   CompanionChiefOfStaffResponseV1,
   CompanionCodeWorkspacesResponseV1,
@@ -303,6 +304,7 @@ export interface CompanionRuntimeBridgeV1 {
     request: CompanionChatCancelRequestV1,
     context: { readonly deviceId: string },
   ): Promise<boolean>;
+  steerChat?(request: CompanionChatSteerRequestV1): boolean;
   steerOrchestration?(
     request: CompanionOrchestrateSteerRequestV1,
     context: { readonly deviceId: string },
@@ -1415,6 +1417,25 @@ export class CompanionServerV1 {
           deviceId: device.deviceId,
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === "POST" && path === "/api/v1/chat/steer") {
+        if (!this.#bridge.steerChat) {
+          sendJson(res, 404, {
+            error: "Update Teyrin on your computer to steer a chat.",
+          });
+          return;
+        }
+        const body = this.#protocol.validateChatSteerRequest(
+          await readJsonBody(req, SMALL_BODY_BYTES),
+        );
+        if (!this.#bridge.steerChat(body)) {
+          throw new CompanionConflictError(
+            "This run cannot take guidance now. You can queue it as the next message.",
+          );
+        }
+        sendJson(res, 200, { accepted: true });
         return;
       }
 

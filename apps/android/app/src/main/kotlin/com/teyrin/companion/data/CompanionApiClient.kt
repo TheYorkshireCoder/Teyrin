@@ -10,6 +10,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -103,6 +105,9 @@ interface CompanionApi {
     ): CloudSyncHandoffResponseDto = throw UnsupportedOperationException("Cloud Sync handoff is unavailable.")
     suspend fun startChat(creds: CompanionCredentials, request: ChatStartRequestDto): ChatStartResponseDto
     suspend fun cancelChat(creds: CompanionCredentials, runId: String)
+    suspend fun steerChat(creds: CompanionCredentials, conversationId: String, runId: String, note: String) {
+        throw UnsupportedOperationException("Chat steering is unavailable.")
+    }
     suspend fun clearIncognito(creds: CompanionCredentials, conversationId: String)
     suspend fun uploadAttachment(creds: CompanionCredentials, request: AttachmentUploadRequestDto): AttachmentUploadResponseDto
     suspend fun uploadEphemeralIncognitoAttachment(
@@ -216,6 +221,7 @@ private data class ErrorBodyDto(
 /** Omission means inherit on the host. Keep unrelated optional fields absent. */
 internal fun Json.encodeChatStart(request: ChatStartRequestDto): String {
     val fields = encodeToJsonElement(ChatStartRequestDto.serializer(), request).jsonObject
+    if (request.inheritComputerFolder) return fields.toString()
     if (request.codeWorkspaceId != null || request.privacyMode == "incognito") return fields.toString()
     return JsonObject(fields + ("codeWorkspaceId" to JsonNull)).toString()
 }
@@ -386,6 +392,15 @@ class OkHttpCompanionApi(
                 .post(json.encodeToString(ChatCancelRequestDto(runId = runId)).toRequestBody(jsonMediaType))
                 .build(),
         )
+    }
+
+    override suspend fun steerChat(creds: CompanionCredentials, conversationId: String, runId: String, note: String) {
+        val request = buildJsonObject {
+            put("conversationId", conversationId)
+            put("runId", runId)
+            put("note", note)
+        }
+        executeVoid(authBuilder(creds, "/api/v1/chat/steer").post(request.toString().toRequestBody(jsonMediaType)).build())
     }
 
     override suspend fun clearIncognito(creds: CompanionCredentials, conversationId: String) {

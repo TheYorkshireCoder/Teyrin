@@ -2539,34 +2539,16 @@ export class FounderDesktopRuntime {
             title,
           };
         },
-        listProjectArtifacts: (projectId) => {
-          const scoped = scopeCtx(projectId);
-          const artifacts = scoped.state.documentRuntime.listArtifacts();
-          const unplaced = new Set(artifacts.map((art) => art.artifactId));
-          const projectArtifactIds = new Set<string>();
-          for (const conversationId of scoped.state.founderState.listConversationIds()) {
-            if (unplaced.size === 0) break;
-            for (const run of scoped.state.founderState.listChatRuns(
-              conversationId,
-            )) {
-              for (const attempt of run.attempts) {
-                for (const loc of attempt.artifactLocators) {
-                  projectArtifactIds.add(loc.artifactId);
-                  unplaced.delete(loc.artifactId);
-                }
-              }
-            }
-          }
-          return artifacts
-            .filter((art) => projectArtifactIds.has(art.artifactId))
-            .map((art) => ({
-              artifactId: art.artifactId,
-              createdAt: art.createdAt,
-              format: art.format,
-              projectId,
-              title: art.title,
-            }));
-        },
+        listProjectArtifacts: (projectId) =>
+          this.listProjectArtifacts(
+            projectId === "general" ? null : projectId,
+          ).map(({ artifactId, createdAt, format, title }) => ({
+            artifactId,
+            createdAt,
+            format,
+            projectId,
+            title,
+          })),
         listProjectFiles: (projectId) => {
           const scoped = scopeCtx(projectId);
           return scoped.state.workspaceFileRuntime.listFiles().map((file) => ({
@@ -2676,6 +2658,12 @@ export class FounderDesktopRuntime {
 
   public listArtifacts(): readonly DesktopArtifactViewV1[] {
     return integrationOps.listArtifacts(this.#ctx);
+  }
+
+  public listProjectArtifacts(
+    projectId: string | null,
+  ): readonly DesktopArtifactViewV1[] {
+    return integrationOps.listProjectArtifacts(this.#ctx, projectId);
   }
 
   public createProjectBrief(

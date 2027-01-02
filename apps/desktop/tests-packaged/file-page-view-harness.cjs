@@ -10,6 +10,10 @@ const { app, nativeImage, protocol, session } = require("electron");
 const main =
   process.env.TEYRIN_MAIN_DIR ?? join(__dirname, "..", "dist", "main");
 const viewer = require(join(main, "file-page-view.js"));
+const { DocumentAuthoring } = require(join(main, "document-authoring.js"));
+const { createElectronHtmlPdfRenderer } = require(
+  join(main, "html-pdf-renderer.js"),
+);
 
 app.setPath("userData", mkdtempSync(join(tmpdir(), "teyrin-view-")));
 viewer.registerFileViewScheme(protocol);
@@ -68,6 +72,35 @@ const run = async () => {
   const otherFile = await walled
     .fetch("teyrin-file-view://unknown/file")
     .then((reply) => reply.status);
+  const authoring = new DocumentAuthoring(
+    {},
+    {},
+    {
+      renderHtmlToPdf: createElectronHtmlPdfRenderer(),
+    },
+  );
+  const printed = await authoring.create(
+    {
+      kind: "pdf",
+      title: "Vector print",
+      content: `<html><head><style>
+        @page { margin: 0; size: A4; }
+        body { margin: 0; }
+        section { break-before: page; }
+      </style></head><body>
+        <p>First page</p>
+        <section><svg viewBox="0 0 800 600" width="100%" xmlns="http://www.w3.org/2000/svg">
+          <rect width="800" height="600" fill="black"/>
+        </svg></section>
+      </body></html>`,
+    },
+    "task_print",
+    "request_print",
+  );
+  const vectorPage = await draw(
+    { bytes: printed.bytes, mediaType: "application/pdf" },
+    { area: WHOLE, page: 2 },
+  );
   process.stdout.write(
     `RESULT ${JSON.stringify({
       brokenDrawn: Boolean(broken),
@@ -77,6 +110,7 @@ const run = async () => {
       otherFile,
       pictureSquare: dark(picture, 450 / 595, 142 / 842),
       reached,
+      printedVector: [vectorPage.pageCount, dark(vectorPage, 0.5, 0.2)],
       stopped: stopped === undefined,
       whole: [dark(whole, 450 / 595, 142 / 842), dark(whole, 0.2, 0.8)],
     })}\n`,

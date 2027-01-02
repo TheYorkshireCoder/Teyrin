@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
@@ -2895,35 +2896,37 @@ test("0.10.13 Issue 7: detectInstalledLocalClis never calls `agy models` twice w
 });
 
 test("0.10.14 Finding 2: a slow Antigravity probe that times out reports 'unknown', never 'unauthenticated'", async () => {
-  // 0.10.15 Finding 3: exercise the REAL runSimpleCommand timeout path using a
-  // genuine slow Node subprocess (not a mocked null exit code!).
-  const { chmodSync, mkdtempSync, rmSync, writeFileSync } =
-    await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const dir = mkdtempSync(join(tmpdir(), "teyrin-slow-agy-"));
-  const fakeAgy = join(dir, "agy");
-  writeFileSync(
-    fakeAgy,
-    `#!${process.execPath}\n` +
-      `if (process.argv[2] === "--version") { console.log("agy 1.2.3"); process.exit(0); }\n` +
-      `setTimeout(() => { console.log("gemini-4\\tGemini 4"); process.exit(0); }, 4500);\n`,
-    "utf8",
-  );
-  chmodSync(fakeAgy, 0o755);
-  try {
-    const detected = await detectInstalledLocalClis({
-      env: { PATH: dir },
-      fileExists: (p) => p === fakeAgy,
-      platform: "darwin",
-      timeoutMs: 900,
-    });
-    const agy = detected.find((d) => d.id === "antigravity-cli");
-    assert.ok(agy?.installed);
-    assert.equal(agy.authStatus, "unknown");
-  } finally {
-    rmSync(dir, { force: true, recursive: true });
-  }
+  const executable = "/usr/local/bin/agy";
+  const detected = await detectInstalledLocalClis({
+    env: { PATH: "/usr/local/bin" },
+    fileExists: (path) => path === executable,
+    platform: "darwin",
+    spawnImplementation: (command, args, options) => {
+      // A real subprocess exercises the timeout on hosts without Unix shebangs.
+      if (command === executable && args[0] === "models") {
+        return spawn(
+          process.execPath,
+          ["-e", "setTimeout(() => {}, 4500)"],
+          options,
+        );
+      }
+      const child = new MockChildProcess();
+      queueMicrotask(() => {
+        if (command === executable && args[0] === "--version") {
+          child.stdout.end("agy 1.2.3\n");
+          child.emit("close", 0, null);
+          return;
+        }
+        child.emit("close", 1, null);
+      });
+      return child;
+    },
+    timeoutMs: 900,
+  });
+  const agy = detected.find((entry) => entry.id === "antigravity-cli");
+  assert.ok(agy?.installed);
+  assert.equal(agy.version, "agy 1.2.3");
+  assert.equal(agy.authStatus, "unknown");
 });
 
 test("antigravity-cli and claude-cli forward --effort flags and antigravity-cli resumes conversation_id across tool rounds", async () => {

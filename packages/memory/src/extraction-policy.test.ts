@@ -22,6 +22,17 @@ import {
   resolveTemporalExpiryV1,
 } from "./index.js";
 
+test("automatic memory rejects instructions to carry out a chat plan", () => {
+  assert.equal(
+    classifyMemorySavePolicyV1(
+      "You plan to proceed with planning and implementing all findings.",
+      "OK please proceed with planning and implementing all findings",
+      { aiSensitive: false },
+    ).policy,
+    "never_save",
+  );
+});
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const fixturePath = resolve(
   __dirname,

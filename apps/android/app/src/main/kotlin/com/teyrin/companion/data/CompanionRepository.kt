@@ -10,6 +10,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +21,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -1593,7 +1597,13 @@ class CompanionRepository(
                         refreshModels()
                         refreshProactiveInbox()
                         if (_uiState.value.supportsMissionControl) refreshMissionControl()
-                        scope.launch { flushOutbox() }
+                        scope.launch {
+                            val state = _uiState.value
+                            if (transitionedToConnected && !state.isIncognito) {
+                                state.activeConversationId?.let { fetchConversation(it) }
+                            }
+                            flushOutbox()
+                        }
                     }
                 }
             },
@@ -1961,20 +1971,34 @@ class CompanionRepository(
 
     private suspend fun fetchConversation(conversationId: String) {
         val creds = credentialStore.loadCredentials() ?: return
+        val runWhenRequested = _uiState.value.activeRunId
         try {
             val detail = api.getConversation(creds, conversationId)
             if (credentialStore.loadCredentials() != creds) return
-            saveActiveConversation(detail)
             val runId = detail.activeRunId?.takeUnless { synchronized(finishedRunIds) { it in finishedRunIds } }
+            if (detail.activeRunId != null && runId == null) return
+            saveActiveConversation(detail)
             _uiState.update { state ->
-                if (state.activeConversationId != conversationId) {
+                if (state.activeConversationId != conversationId ||
+                    (state.activeRunId != null && state.activeRunId != runWhenRequested && state.activeRunId != runId)
+                ) {
                     state
                 } else {
                     val known = detail.messages.mapTo(mutableSetOf()) { it.id }
                     val queuedForThis = state.outbox
                         .filter { !it.rejected && it.conversationId == conversationId && it.id !in known }
                         .map { outboxToMessage(it) }
-                    val allMessages = detail.messages + queuedForThis
+                    val live = runId?.let { id ->
+                        state.activeMessages.find { it.id == "stream-$id" || it.id == "$conversationId-run-$id" }
+                    }
+                    val persisted = detail.messages.map { message ->
+                        if (live != null && message.id == "$conversationId-run-$runId" &&
+                            live.content.startsWith(message.content) && live.content.length > message.content.length
+                        ) {
+                            live.copy(id = message.id)
+                        } else message
+                    }
+                    val allMessages = persisted + queuedForThis
                     state.copy(
                         activeConversationTitle = detail.title,
                         activeMessages = allMessages,
@@ -2318,10 +2342,12 @@ class CompanionRepository(
             return
         }
 
+        val inheritComputerFolder = currentConvId != null &&
+            stateSnapshot.chatFolderChoice?.conversationId != currentConvId
         val item = OutboxItem(
             id = "out_${UUID.randomUUID()}",
             conversationId = currentConvId,
-            projectId = stateSnapshot.chatProjectId,
+            projectId = stateSnapshot.chatProjectId.takeUnless { inheritComputerFolder },
             codeWorkspaceId = stateSnapshot.chatCodeWorkspaceId,
             prompt = effectivePrompt,
             routeId = routeId,
@@ -2332,6 +2358,7 @@ class CompanionRepository(
             waitForRun = currentConvId != null && stateSnapshot.activeRunId != null,
             computerId = creds.deviceId,
             preserveDraftOnFailure = preserveDraftAttachments,
+            inheritComputerFolder = inheritComputerFolder,
         )
 
         recordRetryBinding(
@@ -2388,8 +2415,8 @@ class CompanionRepository(
     private fun isConversationRunning(conversationId: String?): Boolean {
         if (conversationId == null) return false
         val state = _uiState.value
-        return state.conversations.find { it.id == conversationId }?.hasActiveRun
-            ?: (state.activeConversationId == conversationId && state.activeRunId != null)
+        return (state.activeConversationId == conversationId && state.activeRunId != null) ||
+            state.conversations.any { it.id == conversationId && it.hasActiveRun }
     }
 
     /** Takes queued messages back out of the queue and returns their text to the composer. */
@@ -2757,7 +2784,7 @@ class CompanionRepository(
             ChatStartRequestDto(
                 conversationId = resolvedConvId,
                 projectId = item.projectId,
-                codeWorkspaceId = item.codeWorkspaceId,
+                codeWorkspaceId = item.codeWorkspaceId.takeUnless { item.inheritComputerFolder },
                 prompt = item.prompt,
                 routeId = safeRouteId,
                 modelId = safeModelId,
@@ -2766,6 +2793,7 @@ class CompanionRepository(
                 engineId = item.engineId,
                 attachmentIds = attachmentIds.takeIf { it.isNotEmpty() },
                 clientMessageId = item.id,
+                inheritComputerFolder = item.inheritComputerFolder,
             ),
         )
     }
@@ -2865,8 +2893,8 @@ class CompanionRepository(
                                 delay(BUSY_RETRY_DELAY_MS)
                                 if (!isConversationRunning(item.conversationId)) flushOutbox()
                             }
-                            continue
                         }
+                        continue
                     }
                     if (err.statusCode in 400..499 && !err.isRetryableSubmissionFailure()) {
                         busyRetries.remove(item.id)
@@ -2909,6 +2937,26 @@ class CompanionRepository(
                     return
                 }
             }
+        }
+    }
+
+    suspend fun steerActiveRun(note: String): Boolean {
+        val state = _uiState.value
+        val conversationId = state.activeConversationId ?: return false
+        val runId = state.activeRunId ?: return false
+        val creds = credentialStore.loadCredentials() ?: return false
+        if (state.isIncognito || state.connectionState != ConnectionState.CONNECTED) return false
+        return try {
+            api.steerChat(creds, conversationId, runId, note)
+            _uiState.update { it.copy(statusMessage = "Guidance sent to your computer.") }
+            true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            _uiState.update {
+                it.copy(errorMessage = error.message ?: "Could not steer this run. Your draft is still here.")
+            }
+            false
         }
     }
 
@@ -10301,6 +10349,34 @@ class CompanionRepository(
             }
         }
 
+        val allowGeneralCardPhotos = !isIncognito &&
+            !isLocalOnly &&
+            !conversationGoogleIsolated &&
+            !securityState.hasPrivateConnectorData &&
+            !securityState.hasUntrustedExternalContent &&
+            turnMemoriesUsed.isEmpty() &&
+            startedFrom.projectIdForChat(convId) == "workspace_root" &&
+            account.cloudWebSearchEnabled
+        val answerCardPhotoRequests = if (allowGeneralCardPhotos) {
+            AnswerCardPhotos.requests(rawFinalReply)
+        } else {
+            emptyList()
+        }
+        val answerCardPhotos = coroutineScope {
+            answerCardPhotoRequests.map { request ->
+                async {
+                    val gallery = withTimeoutOrNull(1_500) {
+                        runCatching { directAi.fetchWikimediaPlaceGallery(request.query) }.getOrNull()
+                    }
+                    request.key to gallery?.images?.firstOrNull()
+                }
+            }.awaitAll().toMap()
+        }
+        // Always rebuild model cards: supplied images, queries and version marks are not trusted.
+        val readProductPages = toolSteps.filter { it.name == "cloud_fetch" && it.status == "done" }
+            .mapNotNull { it.argsPreview }
+        val replyWithAnswerCardPhotos = AnswerCardPhotos.rebuild(rawFinalReply, answerCardPhotos, readProductPages)
+
         // Item 6: Safe Wikimedia place gallery cards for public attractions ("Alnwick castle",
         // "Beamish", "Gibside", etc.) in standalone Cloud Chat — strictly blocked in Google-isolated,
         // Incognito, Local-only, private-connector-tainted, and sensitive chats!
@@ -10331,7 +10407,7 @@ class CompanionRepository(
         }
 
         val allowedCiteIds = citations.map { it.id }.toSet()
-        val sanitizedRaw = MobileCloudResearch.sanitizeCitations(rawFinalReply, allowedCiteIds)
+        val sanitizedRaw = MobileCloudResearch.sanitizeCitations(replyWithAnswerCardPhotos, allowedCiteIds)
         val sanitizedReply = MobileCloudResearch.stripRichCardFencesForReply(sanitizedRaw)
         val missingCardBlocks = cardBlocks.filter { block ->
             when {
@@ -10360,7 +10436,8 @@ class CompanionRepository(
         val finalAssistantMsg = ChatMessageDto(
             id = "a_${UUID.randomUUID()}",
             role = "assistant",
-            content = finalReply,
+            content = AnswerCardPhotos.rebuild(finalReply, emptyMap()),
+            richContent = finalReply.takeIf { it.contains("\u0060\u0060\u0060teyrin-cards") },
             createdAt = doneIso,
             modelLabel = modelId,
             toolSteps = toolSteps.toList(),
@@ -12423,7 +12500,10 @@ class CompanionRepository(
                         }.getOrNull()
                     }
                     val artifacts = parseArtifacts(payload["artifacts"] as? JsonArray)
+                    val completedText = chatEvent["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                     existing.copy(
+                        content = completedText ?: existing.content,
+                        richContent = completedText ?: existing.richContent,
                         costUsd = cost ?: existing.costUsd,
                         modelLabel = model ?: existing.modelLabel,
                         routeReason = routeReason ?: existing.routeReason,
@@ -12584,7 +12664,7 @@ private fun CompanionHttpException.isRetryableSubmissionFailure(): Boolean =
 
 /** The Mac refuses a second message while a chat is still working on the first. */
 private fun CompanionHttpException.isConversationBusy(): Boolean =
-    statusCode == 400 && message.orEmpty().contains("already has an active run", ignoreCase = true)
+    statusCode in setOf(400, 409) && message.orEmpty().contains("already has an active run", ignoreCase = true)
 
 private const val MAX_BUSY_RETRIES = 5
 private const val BUSY_RETRY_DELAY_MS = 2_000L

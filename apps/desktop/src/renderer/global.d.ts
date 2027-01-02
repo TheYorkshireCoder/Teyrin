@@ -2959,6 +2959,9 @@ declare global {
         readonly list: () => Promise<readonly FounderActionView[]>;
       };
       readonly artifact: {
+        readonly listProject?: (
+          projectId: string,
+        ) => Promise<readonly DesktopArtifactView[]>;
         readonly createProjectBrief: (input: {
           readonly nextSteps: string;
           readonly overview: string;

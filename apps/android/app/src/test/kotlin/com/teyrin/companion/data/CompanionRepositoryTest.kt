@@ -920,11 +920,14 @@ class CompanionRepositoryTest {
         childScope.advanceUntilIdle()
         repo.openConversation("conv_1")
         childScope.advanceUntilIdle()
-        api.startError = CompanionHttpException(400, "This conversation already has an active run.")
+        api.startError = CompanionHttpException(409, "This conversation already has an active run.")
         repo.sendMessage("Do not lose me")
         childScope.advanceUntilIdle()
         assertEquals("Do not lose me", cache.listOutbox().single().prompt)
         assertTrue(repo.uiState.value.activeMessages.last().queuedForRun)
+        repo.flushOutbox()
+        childScope.advanceUntilIdle()
+        assertFalse(cache.listOutbox().single().rejected)
 
         api.startError = null
         socket.emit(runFinished(30))
@@ -1857,6 +1860,8 @@ class CompanionRepositoryTest {
         )
 
         // Fail-closed: workspace belonging to a different project is never forwarded on sendMessage.
+        socket.emit(runFinished(30))
+        childScope.advanceUntilIdle()
         repo.selectCodeWorkspace("ws_other")
         childScope.advanceUntilIdle()
         repo.sendMessage("Do not use mismatched folder")
@@ -1899,7 +1904,7 @@ class CompanionRepositoryTest {
         repo.pairManual("https://teyrin-host.example.ts.net", "pair_" + "p".repeat(18), "Pixel 11 Pro XL")
         childScope.advanceUntilIdle()
 
-        // Another project's chat: the label, the send and the queue all name that chat's project.
+        // The label uses the chat's project. The host resolves the existing chat's project and folder.
         repo.openConversation("conv_2")
         childScope.advanceUntilIdle()
         assertEquals("proj_1", repo.uiState.value.activeProjectId)
@@ -1908,8 +1913,12 @@ class CompanionRepositoryTest {
         repo.sendMessage("Carry on")
         childScope.advanceUntilIdle()
         assertEquals("conv_2", api.startRequests.last().conversationId)
-        assertEquals("proj_2", api.startRequests.last().projectId)
-        assertEquals("ws_2", api.startRequests.last().codeWorkspaceId)
+        assertNull(api.startRequests.last().projectId)
+        assertNull(api.startRequests.last().codeWorkspaceId)
+        assertTrue(api.startRequests.last().inheritComputerFolder)
+        val followUpCodec = Json { explicitNulls = false }
+        val followUpWire = followUpCodec.parseToJsonElement(followUpCodec.encodeChatStart(api.startRequests.last())).jsonObject
+        assertFalse("codeWorkspaceId" in followUpWire)
 
         // A chat with no project is not pulled into the selected one.
         repo.openConversation("conv_loose")
@@ -1919,11 +1928,11 @@ class CompanionRepositoryTest {
         socket.emitState(ConnectionState.OFFLINE)
         repo.sendMessage("And pudding")
         childScope.advanceUntilIdle()
-        assertEquals("workspace_root", cache.listOutbox().single().projectId)
+        assertNull(cache.listOutbox().single().projectId)
         assertNull(cache.listOutbox().single().codeWorkspaceId)
         socket.emitState(ConnectionState.CONNECTED)
         childScope.advanceUntilIdle()
-        assertEquals("workspace_root", api.startRequests.last().projectId)
+        assertNull(api.startRequests.last().projectId)
 
         // Same project, different folder: the chat's own, until it is changed in that chat.
         repo.openConversation("conv_1b")

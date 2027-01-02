@@ -115,7 +115,7 @@
                 "name": "What does Teyrin require?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "A computer running macOS on Apple silicon, 64-bit Windows, or a current Linux distribution, and access to a model: an API key, a supported plan or a model running locally."
+                  "text": "The desktop app runs on Apple silicon Macs and current Linux distributions. The 64-bit Windows private beta is available on request. Use an API key, a supported plan or a local model."
                 }
               },
               {
@@ -290,12 +290,12 @@
           id="examples"
           aria-label="Interactive product examples"
         >
-          <div class="demo wrap">
+          <div class="demo wrap" role="group" aria-label="Choose an example">
             <input class="pick" type="radio" name="job" id="job-code" checked />
             <input class="pick" type="radio" name="job" id="job-proposal" />
             <input class="pick" type="radio" name="job" id="job-schedule" />
             <input class="pick" type="radio" name="job" id="job-quotes" />
-            <div class="jobs" role="tablist" aria-label="Choose an example">
+            <div class="jobs">
               <label for="job-code">Coding team</label>
               <label for="job-proposal">Client proposal</label>
               <label for="job-schedule">Scheduled work</label>
@@ -515,7 +515,7 @@
               id="home-term-brew"
             />
             <div class="term-head">
-              <div class="term-tabs" role="tablist" aria-label="Install method">
+              <div class="term-tabs" role="group" aria-label="Install method">
                 <label class="term-tab-curl" for="home-term-curl"
                   >curl (macOS &amp; Linux)</label
                 >

@@ -318,7 +318,7 @@ export function matchPlacesInAnswerV1(
     .map(({ place }) => place);
 }
 
-/** A map is only worth showing with at least two places on it. */
+/** One confirmed place is enough for a useful map and directions. */
 export async function buildPlaceMapCardV1(
   answer: string,
   nearby: NearbyPlacesV1,
@@ -328,7 +328,7 @@ export async function buildPlaceMapCardV1(
   },
 ): Promise<ValidatedRichCardV1 | undefined> {
   const matched = matchPlacesInAnswerV1(answer, nearby);
-  if (matched.length < 2) return undefined;
+  if (matched.length === 0) return undefined;
   const details = new Map<
     string,
     { readonly description?: string; readonly imageUrl?: string }

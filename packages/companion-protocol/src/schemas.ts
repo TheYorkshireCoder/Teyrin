@@ -1127,6 +1127,26 @@ export function validateChatCancelRequest(
   };
 }
 
+export interface CompanionChatSteerRequestV1 {
+  readonly conversationId: string;
+  readonly runId: string;
+  readonly note: string;
+}
+
+export function validateChatSteerRequest(
+  value: unknown,
+): CompanionChatSteerRequestV1 {
+  const record = asPlainObject(value, "Chat steering request");
+  const request = validateChatCancelRequest(record);
+  if (!request.conversationId)
+    throw new TypeError("conversationId is required.");
+  return {
+    conversationId: request.conversationId,
+    runId: request.runId,
+    note: readRequiredString(record, "note", 2_000),
+  };
+}
+
 function readOptionalApprovalScope(
   value: unknown,
   label: string,

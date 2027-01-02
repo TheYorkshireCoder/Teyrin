@@ -441,6 +441,10 @@ test("CompanionServerV1 binds loopback, pairs, streams WS events, resolves appro
         cancelledByDevice = context.deviceId;
         return true;
       },
+      steerChat: ({ conversationId, runId, note }) =>
+        conversationId === "conv_1" &&
+        runId === "run_99" &&
+        note === "Focus on the first finding.",
       clearIncognito: async (conversationId) => {
         clearedIncognitoId = conversationId;
         return { cleared: true };
@@ -631,6 +635,31 @@ test("CompanionServerV1 binds loopback, pairs, streams WS events, resolves appro
     });
     assert.equal(cancelledRunId, "run_99");
     assert.equal(cancelledByDevice, paired.deviceId);
+
+    const guidance = {
+      conversationId: "conv_1",
+      runId: "run_99",
+      note: "Focus on the first finding.",
+    };
+    const steer = (body: object, authenticated = true) =>
+      fetch(`${baseUrl}/api/v1/chat/steer`, {
+        method: "POST",
+        headers: {
+          ...(authenticated ? headers : {}),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+    assert.equal((await steer(guidance, false)).status, 401);
+    assert.deepEqual(await (await steer(guidance)).json(), { accepted: true });
+    assert.equal(
+      (await steer({ ...guidance, conversationId: "conv_other" })).status,
+      409,
+    );
+    assert.equal(
+      (await steer({ ...guidance, note: " ".repeat(3) })).status,
+      400,
+    );
 
     const modeResponse = await fetch(`${baseUrl}/api/v1/chat/start`, {
       method: "POST",
@@ -1573,8 +1602,8 @@ test("companion bridge serves cross-project recent chats, real project counts, r
       }>;
     };
     assert.equal(bootstrap.capabilities.codeWorkspacesV1, true);
-    assert.equal(bootstrap.activeProjectId, "proj_a");
-    assert.equal(bootstrap.activeCodeWorkspaceId, "ws_aaaaaaaaaaaa");
+    assert.equal(bootstrap.activeProjectId, "workspace_root");
+    assert.equal(bootstrap.activeCodeWorkspaceId, null);
     assert.deepEqual(
       bootstrap.conversations.map((c) => c.id),
       ["conv_a_ok", "conv_a_corrupt", "conv_b_cross", "conv_root"],
@@ -1611,11 +1640,12 @@ test("companion bridge serves cross-project recent chats, real project counts, r
         conversationCount: 1,
       },
     ]);
-    assert.equal(bootstrap.codeWorkspaces.length, 2);
-    assert.equal(bootstrap.codeWorkspaces[0]?.id, "ws_aaaaaaaaaaaa");
-    assert.equal(bootstrap.codeWorkspaces[0]?.branch, "reboot/review-fixes");
-    assert.equal(bootstrap.codeWorkspaces[1]?.branch, "feat/companion");
-    assert.equal(bootstrap.codeWorkspaces[1]?.mode, "worktree");
+    assert.deepEqual(bootstrap.codeWorkspaces, []);
+    const selected = await fetch(`${baseUrl}/api/v1/projects/proj_a/select`, {
+      method: "POST",
+      headers,
+    });
+    assert.equal(selected.status, 200);
 
     // 2. GET /api/v1/projects and GET /api/v1/code-workspaces expose codeWorkspaces.
     const projectsRes = await fetch(`${baseUrl}/api/v1/projects`, { headers });
@@ -3610,6 +3640,7 @@ test("L4: companion project/workspace overrides are scoped per deviceId and scru
     getConversations: () => [],
     loadCompanionChatReceipt: () => undefined,
     codeState: (projectId?: string | null) => {
+      if (!projectId) return { workspaces: [] };
       const p = projectId === undefined ? "proj_a" : projectId;
       if (p === "proj_b") {
         return {
@@ -3735,7 +3766,7 @@ test("L4: companion project/workspace overrides are scoped per deviceId and scru
     const headersA = await pairDevice("Phone A");
     const headersB = await pairDevice("Phone B");
 
-    // Device A switches project to proj_b; Device B must still see proj_a.
+    // Device A selects Project B. Device B remains at No project.
     const selB = await fetch(`${baseUrl}/api/v1/projects/proj_b/select`, {
       method: "POST",
       headers: headersA,
@@ -3752,8 +3783,21 @@ test("L4: companion project/workspace overrides are scoped per deviceId and scru
       activeProjectId: string;
       activeCodeWorkspaceId: string | null;
     };
-    assert.equal(projAForB.activeProjectId, "proj_a");
-    assert.equal(projAForB.activeCodeWorkspaceId, "ws_aaaaaaaaaaaa");
+    assert.equal(projAForB.activeProjectId, "workspace_root");
+    assert.equal(projAForB.activeCodeWorkspaceId, null);
+    const generalStart = await fetch(`${baseUrl}/api/v1/chat/start`, {
+      method: "POST",
+      headers: headersB,
+      body: JSON.stringify({ prompt: "General chat" }),
+    });
+    assert.equal(generalStart.status, 202);
+    assert.deepEqual(startedProjects, ["workspace_root"]);
+
+    const selectedA = await fetch(`${baseUrl}/api/v1/projects/proj_a/select`, {
+      method: "POST",
+      headers: headersB,
+    });
+    assert.equal(selectedA.status, 200);
 
     // Device B selects ws_a2a2a2a2a2a2 in proj_a; Device A switches back to proj_a and still sees ws_aaaaaaaaaaaa.
     await fetch(`${baseUrl}/api/v1/code-workspaces/select`, {
@@ -3782,7 +3826,7 @@ test("L4: companion project/workspace overrides are scoped per deviceId and scru
       ).status,
       202,
     );
-    assert.deepEqual(startedProjects, ["proj_b", "proj_a"]);
+    assert.deepEqual(startedProjects, ["workspace_root", "proj_b", "proj_a"]);
 
     await fetch(`${baseUrl}/api/v1/projects/proj_a/select`, {
       method: "POST",

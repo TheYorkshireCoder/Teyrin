@@ -3,6 +3,7 @@ package com.teyrin.companion.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -25,7 +27,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,11 +39,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -46,12 +54,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.teyrin.companion.ui.theme.LocalTeyrinColors
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -80,6 +90,24 @@ data class ChartCardModel(
     val series: List<ChartSeriesModel>,
 )
 
+data class AnswerCardImageModel(
+    val url: String,
+    val alt: String,
+    val attribution: String?,
+    val sourceTitle: String?,
+    val sourceUrl: String?,
+    val query: String?,
+)
+
+data class AnswerCardCalculatorModel(
+    val base: Int,
+    val label: String,
+    val max: Int,
+    val min: Int,
+    val step: Int,
+    val value: Int,
+)
+
 data class ProductCardModel(
     val title: String,
     val badge: String?,
@@ -90,6 +118,10 @@ data class ProductCardModel(
     val points: List<String>,
     val chips: List<String>,
     val url: String?,
+    val details: List<String> = emptyList(),
+    val image: AnswerCardImageModel? = null,
+    val amount: Double? = null,
+    val unit: String? = null,
 )
 
 data class ProductCardsModel(
@@ -97,6 +129,8 @@ data class ProductCardsModel(
     val link: String?,
     val linkNote: String?,
     val items: List<ProductCardModel>,
+    val kind: String? = null,
+    val calculator: AnswerCardCalculatorModel? = null,
 )
 
 data class MapPlaceModel(
@@ -147,11 +181,54 @@ fun parseChartCard(raw: String): ChartCardModel? {
     )
 }
 
-fun parseProductCards(raw: String): ProductCardsModel? {
+private fun parseAnswerCardCalculator(obj: JsonObject?): AnswerCardCalculatorModel? {
+    if (obj == null) return null
+    fun integer(name: String) = (obj[name] as? JsonPrimitive)?.intOrNull
+    val base = integer("base") ?: return null
+    val min = integer("min") ?: return null
+    val max = integer("max") ?: return null
+    val step = integer("step") ?: return null
+    val requested = integer("value") ?: return null
+    if (base <= 0 || base > 1_000 || min < 1 || max <= min || max > 1_000 || step <= 0 || step > 100) {
+        return null
+    }
+    return AnswerCardCalculatorModel(
+        base = base,
+        label = obj.words("label", 40) ?: "Servings",
+        max = max,
+        min = min,
+        step = step,
+        value = requested.coerceIn(min, max),
+    )
+}
+
+fun scaleAnswerCardAmount(amount: Double, calculator: AnswerCardCalculatorModel, servings: Int): Double {
+    val selected = servings.coerceIn(calculator.min, calculator.max)
+    return (amount * selected * 100.0 / calculator.base).let { kotlin.math.round(it) / 100.0 }
+}
+
+fun formatAnswerCardAmount(value: Double): String =
+    NumberFormat.getNumberInstance(java.util.Locale.UK).apply { maximumFractionDigits = 2 }.format(value)
+
+private fun parseAnswerCardImage(obj: JsonObject?): AnswerCardImageModel? {
+    if (obj == null) return null
+    val url = obj.words("url", 2_048)?.takeIf(::isSafeHttpsImageUrl) ?: return null
+    return AnswerCardImageModel(
+        url = url,
+        alt = obj.words("alt", 160) ?: "Photo",
+        attribution = obj.words("attribution", 120),
+        sourceTitle = obj.words("sourceTitle", 120),
+        sourceUrl = obj.words("sourceUrl", 2_048)?.takeIf(::isSafeHttpsSourceUrl),
+        query = obj.words("query", 80),
+    )
+}
+
+fun parseProductCards(raw: String, trustedMedia: Boolean = false): ProductCardsModel? {
     val obj = parseObject(raw) ?: return null
     // Only the computer's own check adds the version, after it has dropped any
-    // link the answer did not really use.
-    val checked = (obj["schemaVersion"] as? JsonPrimitive)?.intOrNull == 1
+    // link the answer did not really use and resolved any general photo.
+    val checked = trustedMedia && (obj["schemaVersion"] as? JsonPrimitive)?.intOrNull == 1
+    val photosResolved = trustedMedia && (obj["photosResolved"] as? JsonPrimitive)?.booleanOrNull == true
     val items = (obj["items"] as? JsonArray).orEmpty().mapNotNull { entry ->
         val item = entry as? JsonObject ?: return@mapNotNull null
         ProductCardModel(
@@ -164,14 +241,21 @@ fun parseProductCards(raw: String): ProductCardsModel? {
             points = item.wordList("points", 5, 160),
             chips = item.wordList("chips", 5, 40),
             url = item.words("url", 2_048)?.takeIf { checked && isSafeHttpsSourceUrl(it) },
+            details = item.wordList("details", 6, 240),
+            image = if (checked || photosResolved) parseAnswerCardImage(item["image"] as? JsonObject) else null,
+            amount = (item["amount"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && kotlin.math.abs(it) <= 1_000_000_000 },
+            unit = item.words("unit", 16),
         )
     }.take(6)
     if (items.isEmpty()) return null
+    val kind = obj.words("kind", 20)?.takeIf { it == "collection" || it == "picks" }
     return ProductCardsModel(
         title = obj.words("title", 120),
         link = obj.words("link", 60),
         linkNote = obj.words("linkNote", 100),
         items = items,
+        kind = kind,
+        calculator = if (kind == "collection") parseAnswerCardCalculator(obj["calculator"] as? JsonObject) else null,
     )
 }
 
@@ -382,6 +466,8 @@ fun AnswerChartCard(card: ChartCardModel) {
 fun ProductCardsBlock(card: ProductCardsModel) {
     val scheme = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
+    val calculator = card.calculator
+    var servings by remember(calculator) { mutableStateOf(calculator?.value ?: 0) }
     if (card.link != null && card.items.size > 1) {
         // Parts that make one set-up share a card, with what joins them between.
         AnswerCardFrame(card.title) {
@@ -395,15 +481,18 @@ fun ProductCardsBlock(card: ProductCardsModel) {
                     )
                     HorizontalDivider(color = LocalTeyrinColors.current.border)
                 }
-                ProductFacts(item)
+                ProductFacts(item, calculator, servings)
             }
         }
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         card.title?.let { CardHeading(it) }
+        if (calculator != null) {
+            AnswerCardCalculatorControls(calculator, servings) { servings = it }
+        }
         for (item in card.items) {
-            AnswerCardFrame(title = null) { ProductFacts(item) }
+            AnswerCardFrame(title = null) { ProductFacts(item, calculator, servings) }
         }
         card.link?.let {
             Text(
@@ -415,31 +504,122 @@ fun ProductCardsBlock(card: ProductCardsModel) {
     }
 }
 
+@Composable
+private fun AnswerCardCalculatorControls(
+    calculator: AnswerCardCalculatorModel,
+    servings: Int,
+    onServingsChange: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedButton(
+            onClick = { onServingsChange((servings - calculator.step).coerceIn(calculator.min, calculator.max)) },
+            enabled = servings > calculator.min,
+            modifier = Modifier.heightIn(min = 44.dp).semantics {
+                contentDescription = "Decrease ${calculator.label}"
+            },
+        ) {
+            Text("−")
+        }
+        Text(
+            text = "$servings ${calculator.label}",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.weight(1f),
+        )
+        OutlinedButton(
+            onClick = { onServingsChange((servings + calculator.step).coerceIn(calculator.min, calculator.max)) },
+            enabled = servings < calculator.max,
+            modifier = Modifier.heightIn(min = 44.dp).semantics {
+                contentDescription = "Increase ${calculator.label}"
+            },
+        ) {
+            Text("+")
+        }
+    }
+}
+
+@Composable
+private fun AnswerCardStoryPhoto(image: AnswerCardImageModel) {
+    var bitmap by remember(image.url) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(image.url) {
+        bitmap = loadBoundedRemoteBitmap(image.url)
+    }
+    val loaded = bitmap ?: return
+    Column(
+        modifier = Modifier.width(104.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Image(
+            bitmap = loaded,
+            contentDescription = image.alt,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(88.dp)
+                .clip(RoundedCornerShape(12.dp)),
+        )
+        image.attribution?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ColumnScope.ProductFacts(item: ProductCardModel) {
+private fun ColumnScope.ProductFacts(
+    item: ProductCardModel,
+    calculator: AnswerCardCalculatorModel? = null,
+    servings: Int = 0,
+) {
     val sem = LocalTeyrinColors.current
     val scheme = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val uriHandler = LocalUriHandler.current
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        item.badge?.let {
-            val (ink, paper) = when (item.tone) {
-                "amber" -> sem.warning to sem.warningContainer
-                "red" -> scheme.error to scheme.errorContainer
-                "muted" -> scheme.onSurfaceVariant to scheme.surfaceVariant
-                else -> sem.success to sem.successContainer
+    var showDetails by remember(item.title) { mutableStateOf(false) }
+    val amount = item.amount?.let { base ->
+        if (calculator != null) scaleAnswerCardAmount(base, calculator, servings) else base
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            item.badge?.let {
+                val (ink, paper) = when (item.tone) {
+                    "amber" -> sem.warning to sem.warningContainer
+                    "red" -> scheme.error to scheme.errorContainer
+                    "muted" -> scheme.onSurfaceVariant to scheme.surfaceVariant
+                    else -> sem.success to sem.successContainer
+                }
+                Pill(it, ink, paper)
             }
-            Pill(it, ink, paper)
+            CardHeading(item.title)
+            item.subtitle?.let { Text(it, style = type.bodyMedium, color = scheme.onSurfaceVariant) }
+            amount?.let {
+                Text(
+                    text = formatAnswerCardAmount(it) + (item.unit?.let { unit -> " $unit" }.orEmpty()),
+                    style = type.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = scheme.onSurface,
+                )
+            }
+            item.price?.let {
+                Text(it, style = type.headlineSmall.copy(fontWeight = FontWeight.Bold), color = scheme.onSurface)
+            }
+            item.priceNote?.let {
+                Text(it, style = type.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = scheme.onSurface)
+            }
         }
-        CardHeading(item.title)
-        item.subtitle?.let { Text(it, style = type.bodyMedium, color = scheme.onSurfaceVariant) }
-        item.price?.let {
-            Text(it, style = type.headlineSmall.copy(fontWeight = FontWeight.Bold), color = scheme.onSurface)
-        }
-        item.priceNote?.let {
-            Text(it, style = type.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = scheme.onSurface)
-        }
+        item.image?.let { AnswerCardStoryPhoto(it) }
     }
     if (item.chips.isNotEmpty()) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -452,6 +632,24 @@ private fun ColumnScope.ProductFacts(item: ProductCardModel) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("•", style = type.bodyMedium, color = scheme.onSurfaceVariant)
                     Text(point, style = type.bodyMedium, color = scheme.onSurface)
+                }
+            }
+        }
+    }
+    if (item.details.isNotEmpty()) {
+        OutlinedButton(
+            onClick = { showDetails = !showDetails },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+        ) {
+            Text(if (showDetails) "Hide details" else "Details")
+        }
+        if (showDetails) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (detail in item.details) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("•", style = type.bodyMedium, color = scheme.onSurfaceVariant)
+                        Text(detail, style = type.bodyMedium, color = scheme.onSurface)
+                    }
                 }
             }
         }
@@ -487,7 +685,33 @@ fun AnswerPlacesCard(card: MapCardModel) {
     val scheme = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val context = LocalContext.current
+    val measure = androidx.compose.ui.text.rememberTextMeasurer()
     AnswerCardFrame(card.title) {
+        val west = card.places.minOf { it.lon }
+        val east = card.places.maxOf { it.lon }
+        val south = card.places.minOf { it.lat }
+        val north = card.places.maxOf { it.lat }
+        val longitudeSpan = (east - west).coerceAtLeast(0.001)
+        val latitudeSpan = (north - south).coerceAtLeast(0.001)
+        Canvas(Modifier.fillMaxWidth().height(136.dp).clip(RoundedCornerShape(12.dp))
+            .background(scheme.surfaceVariant)
+            .semantics { contentDescription = "Relative locations of the numbered places. Use the list for details and directions." }) {
+            for (index in 1..3) {
+                val x = size.width * index / 4
+                val y = size.height * index / 4
+                drawLine(scheme.outlineVariant, Offset(x, 0f), Offset(x, size.height))
+                drawLine(scheme.outlineVariant, Offset(0f, y), Offset(size.width, y))
+            }
+            val margin = 24.dp.toPx()
+            card.places.forEachIndexed { index, place ->
+                val x = 0.5 + (place.lon - (east + west) / 2) / longitudeSpan
+                val y = 0.5 - (place.lat - (north + south) / 2) / latitudeSpan
+                val center = Offset(margin + x.toFloat() * (size.width - 2 * margin), margin + y.toFloat() * (size.height - 2 * margin))
+                drawCircle(scheme.primary, radius = 12.dp.toPx(), center = center)
+                val label = measure.measure("${index + 1}", style = type.labelSmall.copy(color = scheme.onPrimary))
+                drawText(label, topLeft = center - Offset(label.size.width / 2f, label.size.height / 2f))
+            }
+        }
         card.places.forEachIndexed { index, place ->
             Row(
                 modifier = Modifier

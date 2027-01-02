@@ -438,6 +438,9 @@ export function useChatSessionController(input: UseChatSessionControllerInput) {
             )
           : undefined;
       await startChatTurn({
+        ...(currentPrivacy === "standard" && !targetConvId
+          ? { projectId: activeProjectId ?? null }
+          : {}),
         ...(turnsBack ? { turnsBack } : {}),
         ...(currentPrivacy !== "standard"
           ? { privacyMode: currentPrivacy }

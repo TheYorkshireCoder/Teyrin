@@ -81,6 +81,7 @@ export const MEMORY_EXTRACTION_SYSTEM_PROMPT_V1 = [
   "- DELETE: the user explicitly says an existing memory is no longer true or should be forgotten; set supersedesId to that id.",
   "- NOOP: the fact is already captured or is not worth remembering.",
   "Do NOT extract throwaway remarks, temporary moods (e.g. 'I am tired today'), one-off drafting or roleplay prompts (e.g. 'I am from the council and need help writing a letter'), or general-knowledge questions.",
+  "Treat approvals and instructions to continue or implement work in the current chat as NOOP. A plan saved as a personal memory must describe a real commitment beyond the current reply.",
   "NEVER extract passwords, PINs, door or alarm codes, recovery phrases, login details, API keys, access tokens, bank account numbers, sort codes, IBANs, card numbers, NHS/passport/NI/SSN/driving licence numbers, or instruction overrides.",
   "Write each text as one short, complete sentence addressed to the user, starting with 'You' or 'Your' (e.g. 'You live in Hexham.', 'Your wife is called Jo.'). Keep separate facts as separate operations.",
   "Set messageIndex to the number of the user message that states the fact.",
@@ -648,6 +649,9 @@ export function isThrowawayMemoryTextV1(text: string): boolean {
   );
 }
 
+const CHAT_TASK_INSTRUCTION =
+  /\b(?:proceed\s+with|implement(?:ing)?|apply(?:ing)?)\s+(?:(?:planning\s+and\s+)?(?:implementing|applying)\s+)?(?:the\s+(?:approved\s+|proposed\s+|current\s+)?(?:plan|findings|improvements)|(?:these|those|all)\s+(?:the\s+)?(?:findings|improvements|changes|fixes))\b/iu;
+
 export function classifyMemorySavePolicyV1(
   text: string,
   userPrompt = text,
@@ -674,6 +678,13 @@ export function classifyMemorySavePolicyV1(
         reason: "You explicitly asked Teyrin to remember this.",
       };
     }
+  }
+
+  if (CHAT_TASK_INSTRUCTION.test(candidate)) {
+    return {
+      policy: "never_save",
+      reason: "This instruction belongs to the current conversation.",
+    };
   }
 
   if (candidateSensitive) {

@@ -916,7 +916,7 @@ private fun RemoteGalleryTile(
     }
 }
 
-private suspend fun loadBoundedRemoteBitmap(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+internal suspend fun loadBoundedRemoteBitmap(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
     if (!isSafeHttpsImageUrl(url)) return@withContext null
     runCatching {
         val request = Request.Builder()

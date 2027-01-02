@@ -888,6 +888,7 @@ data class ChatStartRequestDto(
     val incognitoLocalOnly: Boolean? = null,
     /** Stable outbox id so the PC can ignore a retry of a message it already started. */
     val clientMessageId: String? = null,
+    @kotlinx.serialization.Transient val inheritComputerFolder: Boolean = false,
 )
 
 @Serializable
@@ -993,6 +994,7 @@ data class OutboxItem(
     val computerId: String? = null,
     /** Keeps draft attachments untouched on failure when this item originated from Retry. */
     val preserveDraftOnFailure: Boolean = false,
+    val inheritComputerFolder: Boolean = false,
 )
 
 enum class ConnectionState {

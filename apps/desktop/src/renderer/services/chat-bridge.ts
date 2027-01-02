@@ -817,6 +817,7 @@ export async function steerOrchestrationTeam(
 }
 
 export interface StartChatTurnOptions {
+  readonly projectId?: string | null;
   readonly codeWorkspaceId?: string | null;
   readonly useCodingFolder?: boolean;
   readonly folderless?: boolean;
@@ -1396,12 +1397,16 @@ export async function startChatTurn(
   };
 
   type ChatStartInput = Parameters<typeof chatApi.start>[0] & {
+    readonly projectId?: string | null;
     readonly runUntilComplete?: boolean;
   };
 
   try {
     const pace = currentChatPace();
     const startInput: ChatStartInput = {
+      ...(options.projectId !== undefined
+        ? { projectId: options.projectId }
+        : {}),
       ...(options.codeWorkspaceId !== undefined
         ? { codeWorkspaceId: options.codeWorkspaceId }
         : {}),

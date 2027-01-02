@@ -420,6 +420,32 @@ export function listArtifacts(
   return ctx.state.documentRuntime.listArtifacts();
 }
 
+export function listProjectArtifacts(
+  ctx: FounderRuntimeContext,
+  projectId: string | null,
+): readonly DesktopArtifactViewV1[] {
+  const { founderState, documentRuntime } = resolveProjectContext(
+    ctx,
+    projectId,
+  ).state;
+  const artifacts = documentRuntime.listArtifacts();
+  const unplaced = new Set(artifacts.map(({ artifactId }) => artifactId));
+  const projectArtifactIds = new Set<string>();
+  for (const conversationId of founderState.listConversationIds()) {
+    if (unplaced.size === 0) break;
+    for (const run of founderState.listChatRuns(conversationId)) {
+      for (const { artifactLocators } of run.attempts) {
+        for (const { artifactId } of artifactLocators) {
+          if (unplaced.delete(artifactId)) projectArtifactIds.add(artifactId);
+        }
+      }
+    }
+  }
+  return artifacts.filter(({ artifactId }) =>
+    projectArtifactIds.has(artifactId),
+  );
+}
+
 export function createProjectBrief(
   ctx: FounderRuntimeContext,
   input: unknown,

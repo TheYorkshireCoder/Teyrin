@@ -422,6 +422,100 @@ test("product cards show the photo, price and a way to the shop", async ({
   ]);
 });
 
+test("general collections show a safe photo and expandable details", async ({
+  page,
+}) => {
+  await page.route("https://upload.wikimedia.org/fruit.png", async (route) => {
+    await route.fulfill({
+      body: Buffer.from(PIXEL, "base64"),
+      contentType: "image/png",
+    });
+  });
+  await openSavedAnswer(
+    page,
+    cardsBlock({
+      kind: "collection",
+      schemaVersion: 1,
+      title: "Sweet snacks",
+      items: [
+        {
+          details: [
+            "Ingredients: apple and yoghurt",
+            "Method: slice and serve",
+          ],
+          image: {
+            alt: "Apple slices with yoghurt",
+            attribution: "Wikipedia · Wikimedia Commons",
+            query: "apple slices yoghurt",
+            url: "https://upload.wikimedia.org/fruit.png",
+          },
+          subtitle: "Fresh, crunchy and easy to prepare",
+          title: "Apple slices with yoghurt",
+        },
+      ],
+    }),
+    "",
+  );
+  const cards = page.getByRole("region", { name: "Sweet snacks" });
+  await expect(
+    cards.getByRole("img", { name: "Apple slices with yoghurt" }),
+  ).toBeVisible();
+  await expect(cards).toContainText("Fresh, crunchy and easy to prepare");
+  await expect(cards).not.toContainText("Ingredients:");
+  const details = cards.getByRole("button", {
+    name: /^(?:Details|Hide details) for /u,
+  });
+  await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+  await expect(cards).toContainText("Ingredients: apple and yoghurt");
+  await details.click();
+  await expect(cards).not.toContainText("Ingredients:");
+  await expect(page.getByText("imageQuery")).toHaveCount(0);
+});
+
+test("recipe quantities recalculate locally when servings change", async ({
+  page,
+}) => {
+  await openSavedAnswer(
+    page,
+    cardsBlock({
+      kind: "collection",
+      schemaVersion: 1,
+      title: "Pancakes",
+      calculator: {
+        base: 4,
+        label: "Servings",
+        min: 1,
+        max: 12,
+        step: 1,
+        value: 4,
+      },
+      items: [
+        { title: "Flour", amount: 200, unit: "g" },
+        { title: "Milk", amount: 0.3, unit: "l" },
+      ],
+    }),
+    "",
+  );
+  const cards = page.getByRole("region", { name: "Pancakes" });
+  await expect(cards).toContainText("200 g");
+  await expect(cards).toContainText("0.3 l");
+  const increase = cards.getByRole("button", { name: "Increase Servings" });
+  await increase.click();
+  await increase.click();
+  await expect(cards.getByRole("spinbutton", { name: "Servings" })).toHaveValue(
+    "6",
+  );
+  await expect(cards).toContainText("300 g");
+  await expect(cards).toContainText("0.45 l");
+  await cards.getByRole("spinbutton", { name: "Servings" }).fill("999");
+  await expect(cards.getByRole("spinbutton", { name: "Servings" })).toHaveValue(
+    "12",
+  );
+  await expect(increase).toBeDisabled();
+  await expect(cards).toContainText("600 g");
+});
+
 test("cards still being checked offer no link and ask for no photo", async ({
   page,
 }) => {

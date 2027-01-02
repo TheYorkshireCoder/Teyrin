@@ -1770,11 +1770,15 @@ export function getConversationSummaries(
     ? targetCtx.state.founderState.listSidebarConversations()
     : targetCtx.state.founderState.listConversations("all");
   return summaries.map((summary) => {
-    const codeWorkspaceId = targetCtx.state.founderState.loadConversationFolder(
-      summary.conversationId,
-    );
+    const conversationCtx = sidebar
+      ? resolveProjectContext(targetCtx, summary.projectId ?? null)
+      : targetCtx;
+    const codeWorkspaceId =
+      conversationCtx.state.founderState.loadConversationFolder(
+        summary.conversationId,
+      );
     const googleWorkspaceIsolated =
-      targetCtx.state.founderState.isConversationGoogleWorkspaceIsolated(
+      conversationCtx.state.founderState.isConversationGoogleWorkspaceIsolated(
         summary.conversationId,
       );
     return {

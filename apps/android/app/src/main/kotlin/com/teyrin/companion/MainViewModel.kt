@@ -56,6 +56,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreRejectedDraft(itemId: String) = repository.restoreRejectedDraft(itemId)
     fun dismissRejectedDraft(itemId: String) = repository.dismissRejectedDraft(itemId)
     fun stopActiveRun() = repository.stopActiveRun()
+    suspend fun steerActiveRun(note: String) = repository.steerActiveRun(note)
     fun decideApproval(id: String, decision: String, digest: String?) =
         repository.decideApproval(id, decision, digest)
     fun selectProject(projectId: String) = repository.selectProject(projectId)

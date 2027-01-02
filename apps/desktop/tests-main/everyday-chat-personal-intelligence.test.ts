@@ -1470,6 +1470,26 @@ test("filterCrossConversationRecallForTurnV1 blocks unrelated past Gibside chats
   );
 });
 
+test("quote ranking rejects conflicting duplicates and accepts repeated copies", () => {
+  for (const conflict of [
+    "Quote A is £110 inc VAT",
+    "Quote A is £100 plus VAT",
+    "Quote A is £100 inc VAT plus £20 delivery",
+  ]) {
+    assert.equal(
+      evaluateQuoteComparisonV1(
+        `Compare quotes. Quote A is £100 inc VAT. ${conflict}. Quote B is £120 inc VAT.`,
+      ),
+      null,
+    );
+  }
+  const copies = evaluateQuoteComparisonV1(
+    "Compare quotes. Quote A is £100 inc VAT. Quote A is £100 inc VAT. Quote B is £120 inc VAT.",
+  );
+  assert.equal(copies?.rankedItems.length, 2);
+  assert.equal(copies?.winner?.label, "A");
+});
+
 test("evaluateQuoteComparisonV1 computes exact pence ranking, VAT-on-delivery caveat, and flags incomplete quotes", () => {
   const prompt =
     "Three quotes. A is GBP 840 plus 20% VAT. B is GBP 950 including VAT plus GBP 45 delivery. C is GBP 1010 all in. Rank by total in a table and tell me the saving over second place. No web.";

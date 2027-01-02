@@ -144,7 +144,7 @@ function useShares(): readonly CollabShareGlobalView[] {
 }
 
 export function ProjectsView({
-  artifacts = [],
+  artifacts,
   conversations,
   customTitles = {},
   decisions,
@@ -179,6 +179,27 @@ export function ProjectsView({
   const openProject = projects.find(
     ({ id, status: state }) => id === openProjectId && state === "active",
   );
+  const projectId = openProject?.id;
+  const [madeHere, setMadeHere] = useState<{
+    projectId: string;
+    items: readonly DesktopArtifactView[];
+  }>();
+  useEffect(() => {
+    const list = window.teyrin?.artifact?.listProject;
+    if (!projectId || !list) return;
+    let current = true;
+    void list(projectId).then(
+      (items) => {
+        if (current) setMadeHere({ projectId, items });
+      },
+      () => {
+        if (current) setMadeHere({ projectId, items: [] });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [projectId, artifacts, conversations]);
 
   // A project's chats count towards the one it is inside as well.
   const activity = useMemo(() => {
@@ -422,13 +443,15 @@ export function ProjectsView({
     return (
       <>
         <ProjectPage
-          artifacts={artifacts}
+          artifacts={
+            madeHere?.projectId === openProject.id ? madeHere.items : []
+          }
           conversations={conversations.filter(
             ({ projectId }) => projectId === openProject.id,
           )}
           customTitles={customTitles}
           decisions={decisions}
-          files={files}
+          files={files.filter(({ projectId }) => projectId === openProject.id)}
           key={openProject.id}
           actions={actions(openProject)}
           notice={status}

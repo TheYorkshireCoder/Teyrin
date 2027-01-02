@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   isAmbiguousImprovementPrompt,
+  isCodingPlanRequest,
   resolveAutoChatMode,
   resolveUnifiedAutoIntentV1,
 } from "../src/main/chat-auto-mode.js";
@@ -13,6 +14,19 @@ import {
   resolveTaskRouteV1,
   type TaskRouteClassifierInputV1,
 } from "../src/main/task-router.js";
+
+test("planning and implementing uses the build path unless approval was requested", async () => {
+  const prompt = "Plan the fixes and then implement them in the repository.";
+  assert.equal(isCodingPlanRequest(prompt, true), false);
+  assert.equal(
+    (await resolveTaskRouteV1({ prompt, hasProjectFolder: true })).resolvedMode,
+    "build",
+  );
+  assert.equal(
+    isCodingPlanRequest(`${prompt} Wait for my approval before editing.`, true),
+    true,
+  );
+});
 
 test("Stage 0: honours explicit user_override except downgrades orchestrate in incognito/vault (S01)", async () => {
   const buildOverride = await resolveTaskRouteV1({

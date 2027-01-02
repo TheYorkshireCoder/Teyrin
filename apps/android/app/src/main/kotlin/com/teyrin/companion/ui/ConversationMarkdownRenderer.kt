@@ -389,6 +389,7 @@ internal fun resolveRichCardRenderDecision(
     code: String,
     closed: Boolean = true,
     isStreaming: Boolean = false,
+    trustedMedia: Boolean = false,
 ): RichCardRenderDecision {
     val kind = canonicalRichCardKind(language)
         ?: return RichCardRenderDecision.StandardCodeBlock(language, code)
@@ -428,7 +429,7 @@ internal fun resolveRichCardRenderDecision(
         "teyrin-chart", "teyrin-cards", "teyrin-map" ->
             when (kind) {
                 "teyrin-chart" -> parseChartCard(code)?.let(RichCardRenderDecision::Chart)
-                "teyrin-cards" -> parseProductCards(code)?.let(RichCardRenderDecision::Products)
+                "teyrin-cards" -> parseProductCards(code, trustedMedia)?.let(RichCardRenderDecision::Products)
                 else -> parseMapCard(code)?.let(RichCardRenderDecision::Places)
             } ?: if (isStreaming) {
                 RichCardRenderDecision.StreamingPlaceholder(kind)
@@ -446,6 +447,7 @@ fun MarkdownContent(
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
     onOpenSources: (() -> Unit)? = null,
+    trustedMedia: Boolean = false,
 ) {
     val sanitizedText = remember(text, citations, isStreaming) {
         sanitizeUnverifiedSourceTagsOutsideCode(
@@ -532,12 +534,13 @@ fun MarkdownContent(
                     }
                 }
                 is MarkdownBlock.CodeBlock -> {
-                    val decision = remember(block.language, block.code, block.closed, isStreaming) {
+                    val decision = remember(block.language, block.code, block.closed, isStreaming, trustedMedia) {
                         resolveRichCardRenderDecision(
                             language = block.language,
                             code = block.code,
                             closed = block.closed,
                             isStreaming = isStreaming,
+                            trustedMedia = trustedMedia,
                         )
                     }
                     when (decision) {

@@ -4,6 +4,15 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.38 (2 January 2027)
+
+- Project pages show documents made in that project. A phone without a project selection starts in Recent chats.
+- Android follows the Mac's coding plan, accepts guidance mid-reply, and keeps follow-ups queued until the Mac is ready. Build replies use the current mode.
+- Follow-ups can make styled PDFs directly from saved HTML and inspect the rendered drawings.
+- Rich answers support collection cards, attributed photos and serving calculations. Phone map cards show relative locations, with directions in the maps app.
+- General photo searches use a fixed list of public subjects. Phone card renderers only use images and product links from verified reply content.
+- Conflicting quote labels trigger a request to distinguish the quotes. Temporary chat instructions stay out of automatic memory.
+
 ## 0.10.37 (1 January 2027)
 
 - New Android chats start without the last coding folder. Ordinary replies now finish with an answer, including when research runs reach a limit.

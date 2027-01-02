@@ -6,6 +6,8 @@ export const PLAN_REQUEST =
   /^(?:(?:please|first|just|only)\s+)*(?:plan\b|make (?:me )?a plan\b|(?:draft|write|outline|propose|create|prepare|build|give me)\s+(?:an?\s+)?(?:[\w-]+\s+){0,3}plan\b)|\b(?:plan first|plan only|just plan\b|show me (?:a|the|your) plan before|wait for (?:my )?approval before (?:editing|changing|implementing))\b/iu;
 const PLAN_GATE_REQUEST =
   /\b(?:plan first|plan only|just plan\b|show me (?:a|the|your) plan before|wait for (?:my )?approval before)\b/iu;
+const PLAN_AND_IMPLEMENT =
+  /\bplan(?:ning)?\b[^.!?\n]{0,160}\b(?:and\s+(?:then\s+)?|then\s+)(?:implement(?:ing)?|apply(?:ing)?|(?:start|commence)(?:\s+making)?\s+(?:the\s+)?(?:changes|implementation))\b/iu;
 const SOFTWARE_WORK_CUE =
   /(?:\b(?:apis?|apps?|architecture|auth(?:entication)?|backend|branch|bugs?|build|ci|code(?:base)?|coding|commit|components?|database|deploy(?:ment)?|endpoints?|features?|files?|frontend|functions?|git(?:hub)?|implement(?:ation|ing)?|integration|librar(?:y|ies)|migrat(?:e|ion)|modules?|packages?|pipeline|plugin|pull request|readme|refactor(?:ing)?|release|repo(?:sitory)?|rewrite|schema|script|sdk|servers?|services?|software|sql|test suite|unit tests?|typescript|javascript|python|ui|website|worktree)\b|[\w-]+\/[\w./-]+\.\w+|\b[\w-]+\.(?:[cm]?[jt]sx?|py|rs|go|java|kt|swift|css|html|sql|json|ya?ml)\b)/iu;
 const EVERYDAY_PLAN_SUBJECT =
@@ -20,9 +22,9 @@ export function isCodingPlanRequest(
   hasProjectFolder: boolean,
 ): boolean {
   if (!PLAN_REQUEST.test(prompt)) return false;
-  if (PLAN_GATE_REQUEST.test(prompt) || SOFTWARE_WORK_CUE.test(prompt)) {
-    return true;
-  }
+  if (PLAN_GATE_REQUEST.test(prompt)) return true;
+  if (PLAN_AND_IMPLEMENT.test(prompt)) return false;
+  if (SOFTWARE_WORK_CUE.test(prompt)) return true;
   return hasProjectFolder && !EVERYDAY_PLAN_SUBJECT.test(prompt);
 }
 

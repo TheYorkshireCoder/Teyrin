@@ -82,6 +82,29 @@ import com.teyrin.companion.data.ToolStepDto
 import com.teyrin.companion.ui.theme.LocalTeyrinColors
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+internal fun livePlanFromSteps(steps: List<ToolStepDto>): List<Pair<String, String>> {
+    val preview = steps.lastOrNull { it.name == "plan.update" && it.status !in setOf("failed", "error") }
+        ?.argsPreview ?: return emptyList()
+    val plan = (runCatching { Json.parseToJsonElement(preview) }.getOrNull() as? JsonObject)
+        ?.get("steps") as? JsonArray ?: return emptyList()
+    return plan.take(10).mapNotNull { entry ->
+        val step = entry as? JsonObject ?: return@mapNotNull null
+        val title = (step["title"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return@mapNotNull null
+        val status = when ((step["status"] as? JsonPrimitive)?.contentOrNull) {
+            "done" -> "Done"
+            "in_progress" -> "In progress"
+            else -> "Pending"
+        }
+        title to status
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -242,6 +265,22 @@ internal fun AssistantMessageBlock(
             OrchestrationStatusCard(orchestration = message.orchestration, isStreaming = isStreaming)
         }
 
+        val plan = remember(message.toolSteps) { livePlanFromSteps(message.toolSteps) }
+        if (plan.isNotEmpty()) {
+            var showPlan by remember(message.id) { mutableStateOf(true) }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface)) {
+                TextButton(onClick = { showPlan = !showPlan }) {
+                    Text("Plan · ${plan.count { it.second == "Done" }} of ${plan.size} done")
+                }
+                if (showPlan) {
+                    plan.forEach { (title, status) ->
+                        Text("$status · $title", Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
         if (message.content.isNotBlank()) {
             val displayContent = rememberSmoothedStreamText(
                 messageId = message.id,
@@ -254,6 +293,7 @@ internal fun AssistantMessageBlock(
                         text = displayContent,
                         citations = message.citations,
                         isStreaming = isStreaming,
+                        trustedMedia = !isStreaming && message.richContent != null,
                         onOpenSources = if (uniqueCitations.isNotEmpty()) { { showSources = true } } else null,
                     )
                 }

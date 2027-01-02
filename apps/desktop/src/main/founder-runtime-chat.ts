@@ -121,6 +121,7 @@ import {
 import {
   extractPlaceGallerySubjectV1,
   fetchPublicPlaceGalleryV1,
+  isSafePublicPlacePhraseV1,
   type PlaceGalleryWebEvidenceV1,
 } from "./place-images.js";
 import {
@@ -131,7 +132,7 @@ import {
 } from "./place-map.js";
 import {
   answerCardPhotoPagesV1,
-  checkAnswerCardsV1,
+  checkAnswerCardsWithPhotosV1,
   wantsProductPicksV1,
 } from "./answer-cards.js";
 import { rememberCardPhotosV1 } from "./card-photos.js";
@@ -1650,6 +1651,30 @@ async function* streamTimedChat(
     if (card.kind !== "teyrin-map") showEarlyCard(card.blockText);
   };
   const lookupOptions = options?.signal ? { signal: options.signal } : {};
+  const answerCardPhotoCache = new Map<
+    string,
+    ReturnType<typeof fetchPublicPlaceGalleryV1>
+  >();
+  const lookupAnswerCardPhoto = (query: string) => {
+    const key = query.trim().toLowerCase();
+    const pending =
+      answerCardPhotoCache.get(key) ??
+      fetchPublicPlaceGalleryV1(query, {
+        ...lookupOptions,
+        signal: lookupOptions.signal
+          ? AbortSignal.any([lookupOptions.signal, AbortSignal.timeout(1_500)])
+          : AbortSignal.timeout(1_500),
+      }).catch(() => undefined);
+    answerCardPhotoCache.set(key, pending);
+    return pending.then((card) =>
+      card?.kind === "teyrin-gallery" ? card.payload.images : undefined,
+    );
+  };
+  const allowAnswerCardPhotos =
+    !isPrivate &&
+    !codingSessionActive &&
+    !activeCodeWorkspace &&
+    !turnState.googleWorkspaceIsolated;
   const startPlaceGalleryForSubject = (
     subject: string | Promise<string | undefined>,
     language = "en",
@@ -5120,7 +5145,9 @@ async function* streamTimedChat(
             });
           }
           const rawCompletedContent =
-            typeof event.content === "string" ? event.content : undefined;
+            typeof event.content === "string" && event.content.trim()
+              ? event.content
+              : undefined;
           const candidateStreamContent =
             rawCompletedContent ??
             (streamedResponseText.trim().length > 0
@@ -5157,7 +5184,8 @@ async function* streamTimedChat(
             rawCompletedContent !== undefined
               ? ctx.state.sanitizeCliAssistantText(rawCompletedContent) ||
                 rawCompletedContent
-              : (verificationStatus === "needs_verification" ||
+              : (typeof event.content === "string" ||
+                    verificationStatus === "needs_verification" ||
                     needsRichCardPass) &&
                   streamedResponseText.trim().length > 0
                 ? streamedResponseText
@@ -5174,17 +5202,39 @@ async function* streamTimedChat(
                   verificationNotice
                 ? verificationNotice
                 : undefined;
-          const finalizeCompletedReplyText = (rawText: string): string => {
+          const finalizeCompletedReplyText = async (
+            rawText: string,
+          ): Promise<string> => {
             let nextText =
               capturedRichCards.length > 0 ||
               /```(?:teyrin-weather|teyrin-gallery|teyrin-map)\b/u.test(rawText)
                 ? mergeValidatedRichCardsIntoReply(rawText, capturedRichCards)
                 : rawText;
-            nextText = checkAnswerCardsV1(nextText, [
-              ...capturedCitations.map(({ locator }) => locator),
-              ...searchedPages.keys(),
-              ...(chat.prompt.match(/https:\/\/[^\s<>"')\]]+/gu) ?? []),
-            ]);
+            nextText = await checkAnswerCardsWithPhotosV1(
+              nextText,
+              [
+                ...capturedCitations.map(({ locator }) => locator),
+                ...searchedPages.keys(),
+                ...(chat.prompt.match(/https:\/\/[^\s<>"')\]]+/gu) ?? []),
+              ],
+              allowAnswerCardPhotos &&
+                !turnState.googleWorkspaceIsolated &&
+                !turnState.hasSeenUntrustedToolOutput &&
+                turnState.resolvedProvider?.id !== "ollama" &&
+                chat.routeId !== "auto:local" &&
+                !activeCodeWorkspace &&
+                !ctx.state.projectId &&
+                !conversationFiles.length &&
+                !attachedImages.length &&
+                !capturedMemoryUsed.length &&
+                (turnState.observedClassification === "public" ||
+                  turnState.observedClassification === "internal")
+                ? {
+                    isSafePhotoQuery: isSafePublicPlacePhraseV1,
+                    lookupPhoto: lookupAnswerCardPhoto,
+                  }
+                : undefined,
+            );
             nextText = sanitizeAssistantSourceTagsV1(
               nextText,
               validCompletedCitationIds,
@@ -5211,7 +5261,7 @@ async function* streamTimedChat(
           };
           const cleanedCompletedContent =
             contentWithVerification !== undefined
-              ? finalizeCompletedReplyText(contentWithVerification)
+              ? await finalizeCompletedReplyText(contentWithVerification)
               : undefined;
           if (!isPrivate && cleanedCompletedContent !== undefined) {
             rememberCardPhotosV1(
@@ -5219,7 +5269,9 @@ async function* streamTimedChat(
             );
           }
           if (
-            needsRichCardPass &&
+            (needsRichCardPass ||
+              (typeof event.content === "string" &&
+                rawCompletedContent === undefined)) &&
             cleanedCompletedContent !== undefined &&
             runtime.lastAssistantEventId
           ) {
@@ -5232,9 +5284,7 @@ async function* streamTimedChat(
                   .project(ctx.state.session.scope, conversationId)
                   .find((entry) => entry.eventId === targetAssistantEventId);
                 if (projectedAssistant) {
-                  const mergedPersisted = finalizeCompletedReplyText(
-                    projectedAssistant.message.content,
-                  );
+                  const mergedPersisted = cleanedCompletedContent;
                   if (mergedPersisted !== projectedAssistant.message.content) {
                     persistedConversation.correctMessage(
                       ctx.state.session.scope,
@@ -5262,9 +5312,7 @@ async function* streamTimedChat(
                 .project(ctx.state.session.scope, conversationId)
                 .find((entry) => entry.eventId === targetAssistantEventId);
               if (projectedAssistant) {
-                const mergedPersisted = finalizeCompletedReplyText(
-                  projectedAssistant.message.content,
-                );
+                const mergedPersisted = cleanedCompletedContent;
                 if (mergedPersisted !== projectedAssistant.message.content) {
                   ephemeralPersistence.conversation.correctMessage(
                     ctx.state.session.scope,
@@ -5282,7 +5330,9 @@ async function* streamTimedChat(
           }
           keepOnlyMemoriesUsedInReply(
             capturedMemoryUsed,
-            cleanedCompletedContent ?? event.content ?? streamedResponseText,
+            cleanedCompletedContent ??
+              rawCompletedContent ??
+              streamedResponseText,
           );
           emitMemoryTelemetry({ memoryUsed: [...capturedMemoryUsed] });
           queue.push({

@@ -74,7 +74,7 @@ struct MessageView: View {
                 if !steps.isEmpty { ActivityView(steps: steps) }
                 ForEach(message.generatedImages) { MadePictureView(picture: $0) }
                 if !message.content.isEmpty {
-                    FlowingAnswer(text: message.richContent ?? message.content, citations: message.citations, isLive: isLive)
+                    FlowingAnswer(text: message.richContent ?? message.content, citations: message.citations, isLive: isLive, trustedMedia: message.richContent != nil && !isLive)
                 }
                 if !isLive, let detected = ArtifactDetector.detect(messageId: message.id, content: message.content) {
                     Button {
@@ -505,6 +505,7 @@ private struct FlowingAnswer: View {
     let text: String
     let citations: [Citation]
     let isLive: Bool
+    let trustedMedia: Bool
     @State private var pace = Pace()
 
     @Observable @MainActor final class Pace {
@@ -516,7 +517,7 @@ private struct FlowingAnswer: View {
 
     var body: some View {
         MarkdownView(
-            text: isFlowing ? SmoothText.start(of: text, pace.shown ?? text.utf8.count) : text, citations: citations, isLive: isLive
+            text: isFlowing ? SmoothText.start(of: text, pace.shown ?? text.utf8.count) : text, citations: citations, isLive: isLive, trustedMedia: trustedMedia
         )
         .onChange(of: text, initial: true) { old, new in
             // An answer begun again starts from its first word.
@@ -546,10 +547,13 @@ struct MarkdownView: View {
     /// Still being written, so a card may only be half here.
     let isLive: Bool
 
-    init(text: String, citations: [Citation] = [], isLive: Bool = false) {
+    let trustedMedia: Bool
+
+    init(text: String, citations: [Citation] = [], isLive: Bool = false, trustedMedia: Bool = false) {
         self.text = text
         self.citations = citations
         self.isLive = isLive
+        self.trustedMedia = trustedMedia
     }
 
     var body: some View {
@@ -607,7 +611,7 @@ struct MarkdownView: View {
                     RichCardLoadingView(label: "Drawing chart…")
                 }
             case "teyrin-cards":
-                if let cards = ProductCardsData.parse(code) {
+                if let cards = ProductCardsData.parse(code, trustedMedia: trustedMedia) {
                     ProductCardsView(card: cards)
                 } else if isLive {
                     RichCardLoadingView(label: "Setting out the picks…")

@@ -2534,6 +2534,93 @@ test("DeepSeek, OpenRouter, AllModels and a Teyrin plan are asked the same way a
   }
 });
 
+test("general collection cards receive Teyrin-resolved photos in the real chat path", async (t) => {
+  const card = JSON.stringify({
+    kind: "collection",
+    title: "Sweet snacks",
+    items: [
+      {
+        title: "Apple slices with yoghurt",
+        subtitle: "Fresh, crunchy and easy to prepare",
+        details: [
+          "Ingredients: apple and plain yoghurt",
+          "Method: slice and serve",
+        ],
+        imageQuery: "apple slices yoghurt",
+        image: {
+          alt: "Injected",
+          url: "https://upload.wikimedia.org/injected.png",
+        },
+      },
+    ],
+  });
+  const harness = await createRuntimeHarness({
+    respond: (call) =>
+      textReplyResponse(
+        call.body.model ?? "fixture",
+        `Here are some ideas.\n\n\`\`\`teyrin-cards\n${card}\n\`\`\``,
+      ),
+  });
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    const json = (value: unknown) =>
+      new Response(JSON.stringify(value), {
+        headers: { "content-type": "application/json" },
+      });
+    if (
+      url.hostname === "en.wikipedia.org" &&
+      url.searchParams.get("list") === "search"
+    ) {
+      return json({ query: { search: [{ title: "Apple" }] } });
+    }
+    if (
+      url.hostname === "en.wikipedia.org" &&
+      url.searchParams.get("prop")?.includes("pageimages")
+    ) {
+      return json({
+        query: {
+          pages: {
+            "1": {
+              title: "Apple",
+              description: "Fruit",
+              fullurl: "https://en.wikipedia.org/wiki/Apple",
+              thumbnail: { source: "https://upload.wikimedia.org/apple.png" },
+              images: [],
+            },
+          },
+        },
+      });
+    }
+    throw new Error(`Unexpected test fetch: ${url}`);
+  });
+  try {
+    await harness.runtime.configureProvider(
+      "deepseek",
+      "deepseek-fixture-key-01234567890",
+    );
+    const chat = await collectChat(harness.runtime, {
+      conversationId: "conversation_general_collection",
+      prompt: "Suggest some healthy snacks for kids",
+      routeId: "deepseek",
+    });
+    const completed = chat.events.findLast(
+      (event) => (event as { type?: string }).type === "chat.completed",
+    ) as { content?: string } | undefined;
+    assert.match(
+      completed?.content ?? "",
+      /https:\/\/upload\.wikimedia\.org\/apple\.png/u,
+    );
+    assert.match(
+      completed?.content ?? "",
+      /Ingredients: apple and plain yoghurt/u,
+    );
+    assert.doesNotMatch(completed?.content ?? "", /injected\.png|imageQuery/u);
+    assert.match(completed?.content ?? "", /"schemaVersion":1/u);
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test("a General chat can discover and read a connected GitHub roadmap without a local folder", async () => {
   const harness = await createRuntimeHarness({
     respond: (call, index) => {

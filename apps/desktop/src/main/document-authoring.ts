@@ -1662,16 +1662,27 @@ export function normaliseQuoteComparisonSuppliers(
     });
 }
 
-function hasDrawing(
+function hasUnrenderedDiagram(
   blocks: readonly DocumentBlockV1[],
-  missingImageOnly = false,
+  includeStepDiagrams = false,
 ): boolean {
   return blocks.some((block) =>
     block.type === "appendix"
-      ? hasDrawing(block.blocks, missingImageOnly)
+      ? hasUnrenderedDiagram(block.blocks, includeStepDiagrams)
       : block.type === "diagram" &&
-        (block.diagramType === "schematic" || block.diagramType === "layers") &&
-        (!missingImageOnly || !block.renderedImageDataUrl),
+        (includeStepDiagrams ||
+          block.diagramType === "schematic" ||
+          block.diagramType === "layers") &&
+        !block.renderedImageDataUrl,
+  );
+}
+
+function pdfHasVisuals(blocks: readonly DocumentBlockV1[]): boolean {
+  return blocks.some(
+    (block) =>
+      block.type === "diagram" ||
+      block.type === "image" ||
+      (block.type === "appendix" && pdfHasVisuals(block.blocks)),
   );
 }
 
@@ -1745,7 +1756,70 @@ export class DocumentAuthoring {
       parts.push(`${unit.label}\n${unit.text}`);
       used += unit.text.length;
     }
-    return `${artifact.title} (${artifact.format.toUpperCase()}, ${read.summary})\n\n${parts.join("\n\n")}`;
+    const visualNote = pdf
+      ? "Extracted text only. Use a rendered page to verify diagrams, images or layout.\n\n"
+      : "";
+    return `${artifact.title} (${artifact.format.toUpperCase()}, ${read.summary})\n\n${visualNote}${parts.join("\n\n")}`;
+  }
+
+  /** Prints the same self-contained HTML, using its existing CSS and drawings. */
+  async printHtml(
+    source: {
+      readonly bytes: Uint8Array;
+      readonly classification: DataClassification;
+    },
+    title: string,
+    taskId: string,
+    requestId: string,
+    signal?: AbortSignal,
+    runClassification: DataClassification = "confidential",
+  ): Promise<DocumentOutcomeV1> {
+    const html = Buffer.from(source.bytes).toString("utf8");
+    if (
+      !title.trim() ||
+      title.length > 300 ||
+      !/^\s*(?:<!doctype html\s*>\s*)?<html[\s>]/iu.test(html)
+    ) {
+      throw new DocumentRequestError(
+        "A PDF from HTML needs a title and a complete HTML document.",
+      );
+    }
+    const bytes = await this.#renderHtmlToPdf?.(
+      html,
+      { footerTemplate: "", headerTemplate: "" },
+      signal,
+    ).catch(() => undefined);
+    signal?.throwIfAborted();
+    if (!isValidPdfBytes(bytes)) {
+      throw new DocumentRequestError(
+        "The HTML could not be printed as a PDF. The source HTML is still available.",
+      );
+    }
+    const classification = higherClassification(
+      runClassification,
+      source.classification,
+    );
+    const fileName = safeArtifactFileName(title, "pdf");
+    const kept = await this.#keepPdf(
+      { bytes, fileName, title },
+      {
+        classification,
+        requestId,
+        signal,
+        sourceHashes: [sha256(source.bytes)],
+        taskId,
+      },
+    );
+    return {
+      ...kept,
+      bytes,
+      checks: ["chromium_pdf", "pdf_from_html", "structure_valid"],
+      classification,
+      fileName,
+      kind: "pdf",
+      message: `Created "${title}" (PDF, ${fileName}, artifactId: ${kept.artifactId}). Printed the original HTML with its print styles. Inspect the rendered PDF pages with documents.read and viewPage before confirming visual details.`,
+      mimeType: "application/pdf",
+    };
   }
 
   async create(
@@ -1758,6 +1832,20 @@ export class DocumentAuthoring {
     const here = given["country"] === undefined ? this.#country?.() : undefined;
     let raw: JsonObject = here ? { ...given, country: here } : given;
     const rawKind = typeof raw["kind"] === "string" ? raw["kind"] : "";
+    if (
+      rawKind === "pdf" &&
+      raw["blocks"] === undefined &&
+      typeof raw["content"] === "string"
+    ) {
+      return this.printHtml(
+        { bytes: Buffer.from(raw["content"], "utf8"), classification },
+        typeof raw["title"] === "string" ? raw["title"] : "",
+        taskId,
+        requestId,
+        signal,
+        classification,
+      );
+    }
     if (
       [
         "xml",
@@ -1872,8 +1960,8 @@ export class DocumentAuthoring {
         }
       }
       if (!pdfBytes) {
-        const printable = hasDrawing(documentPlan.blocks)
-          ? await this.#attachDiagramImages(writer, documentPlan, signal)
+        const printable = pdfHasVisuals(documentPlan.blocks)
+          ? await this.#attachDiagramImages(writer, documentPlan, signal, true)
           : documentPlan;
         const docxFile = await writer.buildOfficeFile(printable);
         const converted = await this.#convertDocxToPdf(docxFile.bytes, signal);
@@ -1885,7 +1973,7 @@ export class DocumentAuthoring {
       let usedUnicodeFallbackFont = false;
       if (!pdfBytes) {
         if (signal?.aborted) throw new Error("PDF creation was cancelled.");
-        if (hasDrawing(documentPlan.blocks))
+        if (pdfHasVisuals(documentPlan.blocks))
           throw new DocumentRequestError(
             "PDF printing failed. A text-only fallback would lose the drawings. Retry the illustrated export.",
           );
@@ -1961,14 +2049,16 @@ export class DocumentAuthoring {
       { readonly kind: "document" }
     >,
     signal?: AbortSignal,
+    preserveAllDiagrams = false,
   ): Promise<
     Extract<OfficeWriterModule.DocumentPlanV1, { readonly kind: "document" }>
   > {
     const render = this.#renderHtmlToPng;
-    const missingDrawing =
-      "Could not render the drawing for Word. Retry the export or create an illustrated PDF.";
+    const missingDrawing = preserveAllDiagrams
+      ? "Could not render the drawing during PDF conversion. This attempt produced no illustrated PDF."
+      : "Could not render the drawing for Word. Retry the export or create an illustrated PDF.";
     if (!render) {
-      if (hasDrawing(plan.blocks, true))
+      if (hasUnrenderedDiagram(plan.blocks, preserveAllDiagrams))
         throw new DocumentRequestError(missingDrawing);
       return plan;
     }
@@ -2022,7 +2112,7 @@ export class DocumentAuthoring {
       signal?.throwIfAborted();
       nextBlocks.push(await rasteriseBlock(block));
     }
-    if (hasDrawing(nextBlocks, true))
+    if (hasUnrenderedDiagram(nextBlocks, preserveAllDiagrams))
       throw new DocumentRequestError(missingDrawing);
     return { ...plan, blocks: nextBlocks };
   }
@@ -3130,7 +3220,6 @@ export class DocumentAuthoring {
       { classification, requestId, signal, sourceHashes, taskId },
     );
 
-    const visualNote = images.length > 0 ? `\n\n${VISUAL_INSPECTION_CUE}` : "";
     const checks =
       images.length > 0
         ? [...structureChecks, "page_rendered"]
@@ -3144,7 +3233,7 @@ export class DocumentAuthoring {
       fileName,
       ...(images.length > 0 ? { images } : {}),
       kind: "pdf",
-      message: `Created "${input.title}" (PDF, ${fileName}, artifactId: ${artifactId}, kind: pdf). The PDF structure was checked and the file is attached.${images.length > 0 ? " The first page was rendered for inspection." : " A page image was unavailable."}${visualNote}\n\n${CONTENT_CHECK_CUE}\n\nPreview:\n${preview}`,
+      message: `Created "${input.title}" (PDF, ${fileName}, artifactId: ${artifactId}, kind: pdf). The PDF structure was checked and the file is attached.${images.length > 0 ? " Page previews are attached." : ""} To verify a specific drawing, image or page, call documents.read with its artifactId and viewPage. Structure and extracted text do not establish what is visible.\n\n${CONTENT_CHECK_CUE}\n\nPreview:\n${preview}`,
       mimeType: "application/pdf",
       preview,
     };

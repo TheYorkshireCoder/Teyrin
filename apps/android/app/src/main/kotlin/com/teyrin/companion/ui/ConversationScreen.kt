@@ -136,6 +136,7 @@ fun ConversationScreen(
     onSend: (String) -> Unit,
     onTryAgain: (String) -> Unit = {},
     onStop: () -> Unit,
+    onSteer: suspend (String) -> Boolean = { false },
     onSelectModel: (String) -> Unit,
     onToggleFavouriteModel: (String) -> Unit = {},
     onToggleModelProvider: (String) -> Unit = {},
@@ -937,6 +938,26 @@ fun ConversationScreen(
                 }
             }
 
+            var steering by remember(state.activeRunId) { mutableStateOf(false) }
+            if (state.activeRunId != null && !state.isIncognito && !state.isDemoMode &&
+                state.connectionState == ConnectionState.CONNECTED && !state.preferCloudChat &&
+                draft.isNotBlank() && activeAttachments.isEmpty() && attachingCount == 0
+            ) {
+                TextButton(
+                    enabled = !steering && draft.trim().length <= 2_000,
+                    onClick = {
+                        val guidance = draft.trim()
+                        steering = true
+                        scope.launch {
+                            try {
+                                if (onSteer(guidance) && draft.trim() == guidance) draft = ""
+                            } finally {
+                                steering = false
+                            }
+                        }
+                    },
+                ) { Text("Steer this reply") }
+            }
             ConversationComposer(
                 draft = draft,
                 onDraftChange = { draft = it },

@@ -88,7 +88,11 @@ async function withRenderWindow<T>(
       return known === undefined
         ? new Response(null, { status: 404 })
         : new Response(known, {
-            headers: { "content-type": "text/html; charset=utf-8" },
+            headers: {
+              "content-type": "text/html; charset=utf-8",
+              "content-security-policy":
+                "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+            },
           });
     });
     renderSession.webRequest.onBeforeRequest((details, respond) => {
@@ -157,7 +161,9 @@ export function createElectronHtmlPdfRenderer(): HtmlPdfRendererV1 | undefined {
       async (window) =>
         new Uint8Array(
           await window.webContents.printToPDF({
-            displayHeaderFooter: true,
+            displayHeaderFooter: Boolean(
+              chrome.headerTemplate || chrome.footerTemplate,
+            ),
             footerTemplate: chrome.footerTemplate,
             headerTemplate: chrome.headerTemplate,
             pageSize: "A4",

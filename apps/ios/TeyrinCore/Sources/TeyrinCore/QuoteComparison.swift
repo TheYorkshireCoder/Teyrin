@@ -112,7 +112,11 @@ struct QuoteComparison: Equatable {
                 label: label, vatRate: vatRate, includesVat: includesVat || isAllIn, delivery: deliveryPence,
                 total: base + Self.share(vatRate ?? 0, of: base) + deliveryPence, isIncomplete: isIncomplete
             )
-            if let index = quotes.firstIndex(where: { $0.label == label }) { quotes[index] = quote } else { quotes.append(quote) }
+            if let previous = quotes.first(where: { $0.label == label }) {
+                guard previous == quote else { return nil }
+            } else {
+                quotes.append(quote)
+            }
         }
         guard quotes.count >= 2, let symbol else { return nil }
         self.symbol = symbol

@@ -23,12 +23,29 @@ document.addEventListener("click", async (event) => {
     area.style.opacity = "0";
     document.body.appendChild(area);
     area.select();
-    document.execCommand("copy");
-    area.remove();
+    try {
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    } finally {
+      area.remove();
+      button.focus();
+    }
   }
   const label = button.querySelector("[data-copy-label]");
-  button.dataset.copied = "true";
-  if (label) label.textContent = "Copied";
+  if (copied) button.dataset.copied = "true";
+  else delete button.dataset.copied;
+  if (label) label.textContent = copied ? "Copied" : "Copy manually";
+  if (!copied) {
+    const code = button.parentElement?.querySelector("code");
+    if (code) {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
+  }
   window.clearTimeout(Number(button.dataset.copyTimer || "0"));
   button.dataset.copyTimer = String(
     window.setTimeout(() => {

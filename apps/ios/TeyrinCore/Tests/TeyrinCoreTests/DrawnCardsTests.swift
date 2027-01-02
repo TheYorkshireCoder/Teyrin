@@ -38,7 +38,7 @@ import Testing
 
     @Test func aProductLinkNeedsTheComputersOwnCheck() throws {
         let item = #"{"title":"Drill","price":"£60","chips":["18V",""],"url":"https://www.shop.example.com/drill"}"#
-        let checked = try #require(ProductCardsData.parse(#"{"schemaVersion":1,"link":"Fits","items":[\#(item),{"price":"£1"}]}"#))
+        let checked = try #require(ProductCardsData.parse(#"{"schemaVersion":1,"link":"Fits","items":[\#(item),{"price":"£1"}]}"#, trustedMedia: true))
         #expect(checked.items.count == 1)
         #expect(checked.items[0].chips == ["18V"])
         #expect(checked.items[0].shop == "shop.example.com")

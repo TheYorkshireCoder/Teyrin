@@ -12,19 +12,49 @@ export interface CardPhotoPageV1 {
   readonly url: string;
 }
 
+export interface AnswerCardImageV1 {
+  readonly alt: string;
+  readonly attribution?: string;
+  /** The safe public subject Teyrin looked up, for idempotent finalisation. */
+  readonly query?: string;
+  readonly sourceTitle?: string;
+  readonly sourceUrl?: string;
+  readonly url: string;
+}
+
+export interface AnswerCardCalculatorV1 {
+  readonly base: number;
+  readonly label: string;
+  readonly max: number;
+  readonly min: number;
+  readonly step: number;
+  readonly value: number;
+}
+
 export interface AnswerCardItemV1 {
+  readonly amount?: number;
   readonly badge?: string;
   readonly chips?: readonly string[];
+  /** Extra facts revealed on demand rather than crowding the summary. */
+  readonly details?: readonly string[];
+  /** Added only by Teyrin's own public-photo lookup. */
+  readonly image?: AnswerCardImageV1;
+  /** A generic public subject requested by the model; never an image URL. */
+  readonly imageQuery?: string;
   readonly points?: readonly string[];
   readonly price?: string;
   readonly priceNote?: string;
   readonly subtitle?: string;
   readonly title: string;
   readonly tone?: AnswerCardToneV1;
+  readonly unit?: string;
   readonly url?: string;
 }
 
 export interface AnswerCardsPayloadV1 {
+  readonly calculator?: AnswerCardCalculatorV1;
+  /** General recommendations can receive photos; product picks keep page photos. */
+  readonly kind?: "collection" | "picks";
   readonly items: readonly AnswerCardItemV1[];
   /** What joins the items, such as "Tailscale": draws them as one set-up. */
   readonly link?: string;
@@ -80,6 +110,51 @@ function pageUrl(value: unknown): string | undefined {
   }
 }
 
+const ALLOWED_ANSWER_IMAGE_HOSTS = new Set([
+  "upload.wikimedia.org",
+  "thumb.wikimedia.org",
+]);
+
+/** General card photos come from Teyrin's Wikimedia lookup, never the model. */
+function answerCardImage(value: unknown): AnswerCardImageV1 | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const item = value as Record<string, unknown>;
+  const rawUrl = item["url"];
+  if (typeof rawUrl !== "string") return undefined;
+  try {
+    const url = new URL(rawUrl.trim());
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.search ||
+      !ALLOWED_ANSWER_IMAGE_HOSTS.has(url.hostname.toLowerCase())
+    ) {
+      return undefined;
+    }
+    url.hash = "";
+    const sourceUrl = pageUrl(item["sourceUrl"]);
+    const alt = words(item["alt"], 160) ?? "Photo";
+    const query = words(item["query"], 80);
+    return {
+      alt,
+      ...(words(item["attribution"], 120)
+        ? { attribution: words(item["attribution"], 120) }
+        : {}),
+      ...(query ? { query } : {}),
+      ...(words(item["sourceTitle"], 120)
+        ? { sourceTitle: words(item["sourceTitle"], 120) }
+        : {}),
+      ...(sourceUrl ? { sourceUrl } : {}),
+      url: url.href,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** The same page, whatever tracking or "www." a link carries. */
 /**
  * The address to link to, when the answer really used that page. Answers often
@@ -92,7 +167,7 @@ function usedPageFor(
 ): string | undefined {
   const key = samePageKey(url);
   if (!key) return undefined;
-  if (known.has(key)) return url;
+  if (known.has(key)) return known.get(key);
   const [path = "", query] = key.split("?");
   // A front page, or a page told apart only by its query, is not a match.
   if (!path.includes("/")) return undefined;
@@ -100,7 +175,9 @@ function usedPageFor(
   const variants = [...known.keys()].filter((page) =>
     page.startsWith(`${path}?`),
   );
-  return variants.length === 1 ? url : undefined;
+  // Keep the address actually read. A model-dropped query can be the product
+  // id, and a model-added query can carry tracking or private text.
+  return variants.length === 1 ? known.get(variants[0]!) : undefined;
 }
 
 function samePageKey(value: string): string | undefined {
@@ -135,6 +212,41 @@ function parseLoosely(raw: string): unknown {
   return undefined;
 }
 
+function answerCardCalculator(
+  value: unknown,
+): AnswerCardCalculatorV1 | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const item = value as Record<string, unknown>;
+  const numbers = ["base", "min", "max", "step", "value"].map(
+    (key) => item[key],
+  );
+  if (
+    numbers.some(
+      (number) =>
+        typeof number !== "number" ||
+        !Number.isInteger(number) ||
+        Math.abs(number) > 1_000,
+    )
+  ) {
+    return undefined;
+  }
+  const [base, min, max, step, requested] = numbers as number[];
+  const label = words(item["label"], 40) ?? "Servings";
+  if (base! <= 0 || min! < 1 || max! <= min! || step! <= 0) {
+    return undefined;
+  }
+  return {
+    base: base!,
+    label,
+    max: max!,
+    min: min!,
+    step: step!,
+    value: Math.min(max!, Math.max(min!, requested!)),
+  };
+}
+
 export function parseAnswerCardsV1(
   raw: string,
 ): AnswerCardsPayloadV1 | undefined {
@@ -149,12 +261,22 @@ export function parseAnswerCardsV1(
     const item = entry as Record<string, unknown>;
     const title = words(item["title"] ?? item["name"], 90);
     if (!title) continue;
+    const amount =
+      typeof item["amount"] === "number" &&
+      Number.isFinite(item["amount"]) &&
+      Math.abs(item["amount"]) <= 1_000_000_000
+        ? item["amount"]
+        : undefined;
     const badge = words(item["badge"], 48);
     const chips = list(item["chips"], 6, 36);
+    const details = list(item["details"], 6, 240);
+    const image = answerCardImage(item["image"]);
+    const imageQuery = words(item["imageQuery"], 80);
     const points = list(item["points"], 5, 180);
     const price = words(item["price"], 40);
     const priceNote = words(item["priceNote"], 120);
     const subtitle = words(item["subtitle"], 140);
+    const unit = words(item["unit"], 16);
     // Green says "good to go", which an unsure badge is not.
     const tone =
       badge && UNSURE_BADGE_RE.test(badge) && item["tone"] !== "red"
@@ -162,13 +284,18 @@ export function parseAnswerCardsV1(
         : item["tone"];
     const url = pageUrl(item["url"]);
     items.push({
+      ...(amount !== undefined ? { amount } : {}),
       ...(badge ? { badge } : {}),
       ...(chips ? { chips } : {}),
+      ...(details ? { details } : {}),
+      ...(image ? { image } : {}),
+      ...(imageQuery ? { imageQuery } : {}),
       ...(points ? { points } : {}),
       ...(price ? { price } : {}),
       ...(priceNote ? { priceNote } : {}),
       ...(subtitle ? { subtitle } : {}),
       title,
+      ...(unit ? { unit } : {}),
       ...(typeof tone === "string" && TONES.has(tone)
         ? { tone: tone as AnswerCardToneV1 }
         : {}),
@@ -179,13 +306,38 @@ export function parseAnswerCardsV1(
   const link = items.length > 1 ? words(record["link"], 60) : undefined;
   const linkNote = link ? words(record["linkNote"], 90) : undefined;
   const title = words(record["title"], 90);
+  const kind =
+    record["kind"] === "collection" || record["kind"] === "picks"
+      ? record["kind"]
+      : undefined;
+  const calculator =
+    kind === "collection"
+      ? answerCardCalculator(record["calculator"])
+      : undefined;
   return {
+    ...(calculator ? { calculator } : {}),
+    ...(kind ? { kind } : {}),
     items,
     ...(link ? { link } : {}),
     ...(linkNote ? { linkNote } : {}),
     ...(record["schemaVersion"] === 1 ? { schemaVersion: 1 as const } : {}),
     ...(title ? { title } : {}),
   };
+}
+
+export function scaleAnswerCardAmountV1(
+  amount: number,
+  calculator: AnswerCardCalculatorV1,
+  servings: number,
+): number {
+  const selected = Math.min(calculator.max, Math.max(calculator.min, servings));
+  return Math.round((amount * selected * 100) / calculator.base) / 100;
+}
+
+export function formatAnswerCardAmountV1(value: number): string {
+  return new Intl.NumberFormat("en-GB", {
+    maximumFractionDigits: 2,
+  }).format(value);
 }
 
 export function hasAnswerCardsV1(content: string): boolean {
@@ -197,15 +349,17 @@ export function hasAnswerCardsV1(content: string): boolean {
  * page this answer used or the person gave, so a card never sends anyone to
  * an address a model made up. Cards that cannot be read are left out.
  */
-export function checkAnswerCardsV1(
+function settleAnswerCardsV1(
   content: string,
   usedPages: readonly string[],
+  keepResolvedPhotos: boolean,
 ): string {
   if (!hasAnswerCardsV1(content)) return content;
   const known = new Map<string, string>();
   for (const page of usedPages) {
-    const key = samePageKey(page);
-    if (key && !known.has(key)) known.set(key, page);
+    const href = pageUrl(page);
+    const key = href ? samePageKey(href) : undefined;
+    if (href && key && !known.has(key)) known.set(key, href);
   }
   return content
     .replace(CARDS_BLOCK_RE, (_block, body: string) => {
@@ -213,16 +367,155 @@ export function checkAnswerCardsV1(
       if (!cards) return readableTitles(body);
       const checked: AnswerCardsPayloadV1 = {
         ...cards,
-        items: cards.items.map(({ url, ...item }) => {
-          const page = url ? usedPageFor(url, known) : undefined;
-          return page ? { ...item, url: page } : item;
-        }),
+        items: cards.items.map(
+          ({ url, image, imageQuery: _imageQuery, ...item }) => {
+            void _imageQuery;
+            const page = url ? usedPageFor(url, known) : undefined;
+            return {
+              ...item,
+              ...(keepResolvedPhotos && image ? { image } : {}),
+              ...(page ? { url: page } : {}),
+            };
+          },
+        ),
         schemaVersion: 1,
       };
       return `\`\`\`teyrin-cards\n${JSON.stringify(checked)}\n\`\`\``;
     })
     .replace(/\n{3,}/gu, "\n\n")
     .trim();
+}
+
+export function checkAnswerCardsV1(
+  content: string,
+  usedPages: readonly string[],
+): string {
+  // A model can request a photo subject, but can never supply the photo itself.
+  return settleAnswerCardsV1(content, usedPages, false);
+}
+
+const PUBLIC_CARD_PHOTO_SUBJECTS = new Set([
+  "apple",
+  "apple slices",
+  "apple slices yoghurt",
+  "avocado toast",
+  "banana",
+  "berries",
+  "blueberries",
+  "carrot sticks",
+  "cheese",
+  "cherry tomatoes",
+  "chickpeas",
+  "cucumber",
+  "eggs",
+  "fruit salad",
+  "granola",
+  "hummus",
+  "oats",
+  "oatcakes",
+  "pancakes",
+  "plain yoghurt",
+  "porridge",
+  "raspberries",
+  "smoothie",
+  "strawberries",
+  "toast",
+  "trail walking",
+  "woodland walk",
+  "family trail walks",
+  "camping tent",
+  "bicycle",
+  "board games",
+  "jigsaw puzzle",
+  "watercolour painting",
+  "gardening",
+  "tomato plant",
+  "garden shed",
+  "flour",
+]);
+
+export interface AnswerCardPhotoOptionsV1 {
+  /** Conservative public-subject check; private or sensitive queries return false. */
+  readonly isSafePhotoQuery: (query: string) => boolean;
+  /** Teyrin's own bounded, attributed public-photo lookup. */
+  readonly lookupPhoto: (
+    query: string,
+  ) => Promise<readonly AnswerCardImageV1[] | undefined>;
+}
+
+/**
+ * Resolves at most six generic public photo subjects concurrently. Every block
+ * is rebuilt so a model-supplied image is discarded even when lookup fails.
+ */
+export async function checkAnswerCardsWithPhotosV1(
+  content: string,
+  usedPages: readonly string[],
+  options?: AnswerCardPhotoOptionsV1,
+): Promise<string> {
+  if (!hasAnswerCardsV1(content) || !options) {
+    return settleAnswerCardsV1(content, usedPages, false);
+  }
+  const lookups = new Map<string, Promise<AnswerCardImageV1 | undefined>>();
+  const blocks = [...content.matchAll(CARDS_BLOCK_RE)].map((match) => ({
+    body: match[1] ?? "",
+    cards: parseAnswerCardsV1(match[1] ?? ""),
+  }));
+  for (const { cards } of blocks) {
+    if (cards?.kind !== "collection") continue;
+    for (const item of cards.items) {
+      const key = item.imageQuery?.trim().toLowerCase();
+      if (
+        !key ||
+        !PUBLIC_CARD_PHOTO_SUBJECTS.has(key) ||
+        lookups.size >= 6 ||
+        lookups.has(key) ||
+        !options.isSafePhotoQuery(key)
+      ) {
+        continue;
+      }
+      lookups.set(
+        key,
+        options
+          .lookupPhoto(key)
+          .then((images) => {
+            const image = images?.map(answerCardImage).find(Boolean);
+            return image ? { ...image, query: key } : undefined;
+          })
+          .catch(() => undefined),
+      );
+    }
+  }
+  const resolved = new Map(
+    await Promise.all(
+      [...lookups].map(async ([key, pending]) => [key, await pending] as const),
+    ),
+  );
+  const placed = new Set<string>();
+  let index = 0;
+  const withPhotos = content.replace(CARDS_BLOCK_RE, (block, body: string) => {
+    const cards = blocks[index++]?.cards ?? parseAnswerCardsV1(body);
+    if (!cards) return block;
+    const rebuilt: AnswerCardsPayloadV1 = {
+      ...cards,
+      items: cards.items.map(
+        ({ image: _modelImage, imageQuery: _modelQuery, ...item }) => {
+          void _modelImage;
+          const key =
+            cards.kind === "collection"
+              ? _modelQuery?.trim().toLowerCase()
+              : undefined;
+          const image = key && !placed.has(key) ? resolved.get(key) : undefined;
+          if (key && image) placed.add(key);
+          return {
+            ...item,
+            ...(image ? { image } : {}),
+          };
+        },
+      ),
+    };
+    return `\`\`\`teyrin-cards\n${JSON.stringify(rebuilt)}\n\`\`\``;
+  });
+  return settleAnswerCardsV1(withPhotos, usedPages, true);
 }
 
 /** What can still be told from a card that was cut short or badly written. */
@@ -277,7 +570,13 @@ export function answerCardsAsTextV1(content: string): string {
         item.url && cards.schemaVersion === 1
           ? `[${item.title}](${item.url})`
           : item.title;
-      const price = [item.price, item.priceNote].filter(Boolean).join(" · ");
+      const amount =
+        item.amount !== undefined
+          ? `${formatAnswerCardAmountV1(item.amount)}${item.unit ? ` ${item.unit}` : ""}`
+          : undefined;
+      const price = [amount, item.price, item.priceNote]
+        .filter(Boolean)
+        .join(" · ");
       return [
         `**${name}**${price ? ` – ${price}` : ""}${item.badge ? ` (${item.badge})` : ""}`,
         ...[item.subtitle, item.chips?.join(" · ")].flatMap((line) =>
@@ -285,6 +584,9 @@ export function answerCardsAsTextV1(content: string): string {
         ),
         ...(item.points
           ? ["", ...item.points.map((point) => `- ${point}`)]
+          : []),
+        ...(item.details
+          ? ["", ...item.details.map((detail) => `- ${detail}`)]
           : []),
       ].join("\n");
     });

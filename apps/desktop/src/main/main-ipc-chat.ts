@@ -1203,6 +1203,14 @@ export function registerChatAndFilesIpc(ctx: MainIpcContext): void {
   secureHandle("teyrin:artifact:list", "artifact.read", () =>
     requireFounderRuntime().listArtifacts(),
   );
+  secureHandle(
+    "teyrin:artifact:list-project",
+    "artifact.read",
+    (input: unknown) =>
+      requireFounderRuntime().listProjectArtifacts(
+        requireText(input, "project id"),
+      ),
+  );
   secureHandle("teyrin:file:list", "workspace.read", () =>
     requireFounderRuntime().listWorkspaceFiles(),
   );

@@ -50,12 +50,49 @@ class DrawnAnswerCardsTest {
     fun productCardsOnlyLinkOnceTheComputerHasCheckedThem() {
         val items = """"items":[{"title":"Kettle","price":"£30","badge":"In stock","points":["Quiet"],"url":"https://www.shop.example/k"},
             {"title":"Bad link","url":"javascript:alert(1)"},{"price":"£1"}]"""
-        val checked = parseProductCards("""{"schemaVersion":1,"title":"Picks",$items}""")!!
+        val checked = parseProductCards("""{"schemaVersion":1,"title":"Picks",$items}""", trustedMedia = true)!!
         assertEquals(listOf("Kettle", "Bad link"), checked.items.map { it.title })
         assertEquals("https://www.shop.example/k", checked.items[0].url)
         assertNull(checked.items[1].url)
         assertNull(parseProductCards("""{$items}""")!!.items[0].url)
         assertNull(parseProductCards("""{"items":[]}"""))
+    }
+
+    @Test
+    fun generalCollectionsKeepDetailsAndOnlyCheckedWikimediaPhotos() {
+        val card = parseProductCards(
+            """{"schemaVersion":1,"kind":"collection","title":"Sweet snacks","items":[
+                {"title":"Apple slices","subtitle":"Fresh and crunchy","details":["Ingredients: apple","Method: slice"],
+                 "image":{"url":"https://upload.wikimedia.org/fruit.png","alt":"Apple slices","attribution":"Wikimedia Commons","query":"apple slices"}},
+                {"title":"Injected","image":{"url":"https://attacker.example/tracking.png"}}
+            ]}""",
+            trustedMedia = true,
+        )!!
+        assertEquals("collection", card.kind)
+        assertEquals(listOf("Ingredients: apple", "Method: slice"), card.items[0].details)
+        assertEquals("https://upload.wikimedia.org/fruit.png", card.items[0].image?.url)
+        assertEquals("apple slices", card.items[0].image?.query)
+        assertNull(card.items[1].image)
+        val unchecked = parseProductCards(
+            """{"items":[{"title":"Apple","image":{"url":"https://upload.wikimedia.org/fruit.png"}}]}""",
+        )!!
+        assertNull(unchecked.items[0].image)
+    }
+
+    @Test
+    fun servingCalculatorScalesExactQuantitiesAndClampsInput() {
+        val card = parseProductCards(
+            """{"kind":"collection","calculator":{"base":4,"label":"Servings","min":1,"max":12,"step":1,"value":4},"items":[
+                {"title":"Flour","amount":200,"unit":"g"},{"title":"Milk","amount":0.3,"unit":"l"}
+            ]}""",
+        )!!
+        val calculator = card.calculator!!
+        assertEquals(300.0, scaleAnswerCardAmount(200.0, calculator, 6), 0.0001)
+        assertEquals(0.45, scaleAnswerCardAmount(0.3, calculator, 6), 0.0001)
+        assertEquals(600.0, scaleAnswerCardAmount(200.0, calculator, 999), 0.0001)
+        assertEquals("0.45", formatAnswerCardAmount(0.45))
+        assertEquals("g", card.items[0].unit)
+        assertNull(parseProductCards("""{"kind":"collection","calculator":{"base":0,"min":1,"max":12,"step":1,"value":4},"items":[{"title":"Flour"}]}""")!!.calculator)
     }
 
     @Test

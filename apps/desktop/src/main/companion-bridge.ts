@@ -102,6 +102,7 @@ export interface CompanionBridgeDependenciesV1 {
   readonly getScheduledTaskRuntime: () => DesktopScheduledTaskRuntime;
   readonly getWorkspaceRuntime: () => DesktopWorkspaceRuntime;
   readonly hasActiveChatRuns?: () => boolean;
+  readonly listActiveChatConversationIds?: () => ReadonlySet<string>;
   readonly now?: () => number;
   readonly startChat: (
     request: CompanionChatStartRequestV1,
@@ -112,6 +113,7 @@ export interface CompanionBridgeDependenciesV1 {
     receipt?: CompanionChatReceiptKeyV1,
   ) => Promise<FounderChatExecutionV1>;
   readonly cancelChat: (runId: string, deviceId: string) => boolean;
+  readonly steerChat?: NonNullable<CompanionRuntimeBridgeV1["steerChat"]>;
   readonly proactive?: CompanionProactiveBridgeV1;
   readonly selectProject?: (projectId: string) => Promise<void>;
   readonly onBypassPermissionsChanged?: (enabled: boolean) => void;
@@ -686,6 +688,7 @@ export function createCompanionRuntimeBridge(
     runtime: FounderDesktopRuntime,
     ws?: DesktopWorkspaceRuntime,
     deviceId?: string,
+    useDesktopDefault = true,
   ): string | undefined => {
     const projectOverride = companionProjectOverrideByDevice.get(
       overrideDeviceKey(deviceId),
@@ -693,6 +696,8 @@ export function createCompanionRuntimeBridge(
     if (projectOverride?.active) {
       return projectOverride.projectId;
     }
+    // A paired phone starts in No project until its owner selects one on that phone.
+    if (deviceId !== undefined && !useDesktopDefault) return undefined;
     if (typeof runtime.getActiveProjectId === "function") {
       return runtime.getActiveProjectId();
     }
@@ -935,7 +940,13 @@ export function createCompanionRuntimeBridge(
     if (pendingEnrichIds.size > 0) {
       scheduleBackgroundPreviewEnrichment();
     }
-    return results;
+    const activeChatIds = deps.listActiveChatConversationIds?.();
+    return activeChatIds
+      ? results.map((summary) => ({
+          ...summary,
+          hasActiveRun: activeChatIds.has(summary.id),
+        }))
+      : results;
   };
 
   return {
@@ -1194,7 +1205,12 @@ export function createCompanionRuntimeBridge(
           resolveCompanionChatProjectId(
             runtime,
             request.conversationId,
-            resolveBridgeProjectId(runtime, undefined, context?.deviceId),
+            resolveBridgeProjectId(
+              runtime,
+              undefined,
+              context?.deviceId,
+              false,
+            ),
           ),
         );
         assertKnownCompanionProject(targetProjectId, runtime);
@@ -1263,7 +1279,8 @@ export function createCompanionRuntimeBridge(
       }
       const scopedProjectField =
         request.privacyMode !== "incognito" &&
-        (targetProjectId !== undefined ||
+        (context?.deviceId !== undefined ||
+          targetProjectId !== undefined ||
           request.projectId !== undefined ||
           request.conversationId !== undefined ||
           companionProjectOverrideByDevice.get(
@@ -1542,6 +1559,7 @@ export function createCompanionRuntimeBridge(
     },
     cancelChat: async (request: CompanionChatCancelRequestV1, context) =>
       deps.cancelChat(request.runId, context.deviceId),
+    ...(deps.steerChat ? { steerChat: deps.steerChat } : {}),
     steerOrchestration: async (
       request: CompanionOrchestrateSteerRequestV1,
     ): Promise<CompanionOrchestrateSteerResponseV1> => {
@@ -1566,7 +1584,7 @@ export function createCompanionRuntimeBridge(
         resolveCompanionChatProjectId(
           runtime,
           request.conversationId,
-          resolveBridgeProjectId(runtime, undefined, context?.deviceId),
+          resolveBridgeProjectId(runtime, undefined, context?.deviceId, false),
         ),
       );
       assertKnownCompanionProject(targetProjectId, runtime);
@@ -2012,6 +2030,7 @@ export function createCompanionRuntimeBridge(
         runtime,
         ws,
         context?.deviceId,
+        false,
       );
       const activeProjectId = effectiveProjectId ?? "workspace_root";
       const countsByProject = new Map<string, number>();
@@ -2066,6 +2085,7 @@ export function createCompanionRuntimeBridge(
           ? deps.getWorkspaceRuntime()
           : undefined,
         context?.deviceId,
+        false,
       );
       return readCodeWorkspacesState(
         runtime,
@@ -2084,6 +2104,7 @@ export function createCompanionRuntimeBridge(
           ? deps.getWorkspaceRuntime()
           : undefined,
         context?.deviceId,
+        false,
       );
       const key = effectiveProjectId ?? "workspace_root";
       const deviceOverrides = getDeviceCodeWorkspaceOverrides(

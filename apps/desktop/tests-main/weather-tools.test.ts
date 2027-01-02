@@ -1813,7 +1813,10 @@ test("weather.forecast answers for a named day or the weekend, not just the next
       });
     };
   const ask = async (day: string, days = 7) => {
-    const [tool] = buildWeatherTools({ fetchImplementation: forecast(days) });
+    const [tool] = buildWeatherTools({
+      fetchImplementation: forecast(days),
+      regionalPreferences: { regionCountry: "GB", unitSystem: "uk" },
+    });
     return tool!.execute({ day, location: "York" }, undefined);
   };
   const weekend = await ask("weekend");

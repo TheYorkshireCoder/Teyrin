@@ -100,6 +100,7 @@ function looksLikeComparisonPrompt(prompt: string): boolean {
 
 export function evaluateQuoteComparisonV1(
   prompt: string,
+  reportConflictingLabel?: (label: string) => void,
 ): VerifiedQuoteComparisonV1 | null {
   const trimmed = prompt.trim();
   if (trimmed.length < 15 || !looksLikeComparisonPrompt(trimmed)) {
@@ -220,9 +221,16 @@ export function evaluateQuoteComparisonV1(
     });
   }
 
-  // Deduplicate by label (keep last occurrence if repeated in prompt).
+  // Repeated copies are harmless. A different price or terms need their own label.
   const byLabel = new Map<string, VerifiedQuoteItemV1>();
-  for (const item of parsed) byLabel.set(item.label, item);
+  for (const item of parsed) {
+    const previous = byLabel.get(item.label);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(item)) {
+      reportConflictingLabel?.(item.label);
+      return null;
+    }
+    byLabel.set(item.label, item);
+  }
   const items = [...byLabel.values()];
   if (items.length < 2 || !currency) return null;
 
@@ -294,8 +302,14 @@ export function evaluateQuoteComparisonV1(
 export function computeVerifiedQuoteComparisonGuidanceV1(
   prompt: string,
 ): string | undefined {
-  const result = evaluateQuoteComparisonV1(prompt);
-  if (!result) return undefined;
+  let conflictingLabel: string | undefined;
+  const result = evaluateQuoteComparisonV1(prompt, (label) => {
+    conflictingLabel = label;
+  });
+  if (!result)
+    return conflictingLabel
+      ? `The label ${JSON.stringify(conflictingLabel)} is repeated with different prices or terms. Ask the owner to give each quote a distinct label before ranking them.`
+      : undefined;
 
   const sym = result.currencySymbol;
   const fmt = (minor: number) => formatMinorCurrency(minor, sym);

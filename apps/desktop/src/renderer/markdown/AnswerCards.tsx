@@ -1,9 +1,13 @@
-import { Fragment, memo, useEffect, useMemo, useState } from "react";
+import { Fragment, memo, useEffect, useId, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 
 import {
   cardPhotoPagesV1,
+  formatAnswerCardAmountV1,
   parseAnswerCardsV1,
+  scaleAnswerCardAmountV1,
+  type AnswerCardCalculatorV1,
+  type AnswerCardImageV1,
   type AnswerCardItemV1,
 } from "../../main/answer-cards";
 import "./answer-cards.css";
@@ -66,26 +70,67 @@ function CardPhoto({ url }: { readonly url: string }) {
   );
 }
 
+function ResolvedCardPhoto({ image }: { readonly image: AnswerCardImageV1 }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <figure className="answer-card__photo answer-card__photo--story">
+      <img
+        alt={image.alt}
+        loading="lazy"
+        onError={() => setFailed(true)}
+        referrerPolicy="no-referrer"
+        src={image.url}
+      />
+      {image.attribution && <figcaption>{image.attribution}</figcaption>}
+    </figure>
+  );
+}
+
 function shopName(url: string): string {
   return new URL(url).hostname.replace(/^(?:www|m|shop)\./u, "");
 }
 
 function CardBody({
+  calculator,
   item,
   onOpenLink,
   photoUrl,
+  servings,
   showLink,
 }: {
+  readonly calculator?: AnswerCardCalculatorV1;
   readonly item: AnswerCardItemV1;
   readonly onOpenLink?: (url: string) => void;
   readonly photoUrl?: string;
+  readonly servings?: number;
   readonly showLink: boolean;
 }) {
-  const { badge, chips, points, price, priceNote, subtitle, title, url } = item;
+  const {
+    amount: baseAmount,
+    badge,
+    chips,
+    details,
+    points,
+    price,
+    priceNote,
+    subtitle,
+    title,
+    unit,
+    url,
+  } = item;
+  const amount =
+    baseAmount !== undefined && calculator && servings !== undefined
+      ? scaleAnswerCardAmountV1(baseAmount, calculator, servings)
+      : baseAmount;
+  const [showDetails, setShowDetails] = useState(false);
+  const detailsId = useId();
+  const image = showLink ? item.image : undefined;
   return (
     <>
       <div className="answer-card__main">
         {photoUrl && <CardPhoto url={photoUrl} />}
+        {image && <ResolvedCardPhoto image={image} />}
         <div className="answer-card__facts">
           {badge && (
             <span
@@ -96,6 +141,12 @@ function CardBody({
           )}
           <h4 className="answer-card__title">{title}</h4>
           {subtitle && <p className="answer-card__subtitle">{subtitle}</p>}
+          {amount !== undefined && (
+            <p className="answer-card__amount">
+              {formatAnswerCardAmountV1(amount)}
+              {unit ? ` ${unit}` : ""}
+            </p>
+          )}
           {price && <p className="answer-card__price">{price}</p>}
           {priceNote && <p className="answer-card__price-note">{priceNote}</p>}
           {chips && (
@@ -113,6 +164,27 @@ function CardBody({
             <li key={point}>{point}</li>
           ))}
         </ul>
+      )}
+      {details && details.length > 0 && (
+        <div className="answer-card__details">
+          <button
+            aria-controls={detailsId}
+            aria-expanded={showDetails}
+            aria-label={`${showDetails ? "Hide details" : "Details"} for ${item.title}`}
+            className="secondary-button answer-card__details-toggle"
+            onClick={() => setShowDetails((current) => !current)}
+            type="button"
+          >
+            {showDetails ? "Hide details" : "Details"}
+          </button>
+          {showDetails && (
+            <ul className="answer-card__points" id={detailsId}>
+              {details.map((detail, index) => (
+                <li key={`${index}-${detail}`}>{detail}</li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       {showLink && url && onOpenLink && (
         <button
@@ -144,6 +216,11 @@ export const AnswerCards = memo(function AnswerCards({
     () => (closed ? parseAnswerCardsV1(code) : undefined),
     [closed, code],
   );
+  const calculator = cards?.calculator;
+  const [servings, setServings] = useState(calculator?.value ?? 0);
+  useEffect(() => {
+    setServings(calculator?.value ?? 0);
+  }, [calculator]);
   if (!closed) {
     return (
       <div className="rich-card-loading" role="status">
@@ -157,6 +234,7 @@ export const AnswerCards = memo(function AnswerCards({
   const photoPages = new Set(checked ? cardPhotoPagesV1(cards) : []);
   const body = (item: AnswerCardItemV1) => (
     <CardBody
+      {...(calculator ? { calculator, servings } : {})}
       item={item}
       showLink={checked}
       {...(onOpenLink ? { onOpenLink } : {})}
@@ -169,6 +247,56 @@ export const AnswerCards = memo(function AnswerCards({
       className="answer-cards"
     >
       {cards.title && <h3 className="answer-cards__title">{cards.title}</h3>}
+      {calculator && (
+        <div className="answer-card__calculator">
+          <span>{calculator.label}</span>
+          <div className="answer-card__calculator-controls">
+            <button
+              aria-label={`Decrease ${calculator.label}`}
+              disabled={servings <= calculator.min}
+              onClick={() =>
+                setServings((current) =>
+                  Math.max(calculator.min, current - calculator.step),
+                )
+              }
+              type="button"
+            >
+              −
+            </button>
+            <input
+              aria-label={calculator.label}
+              max={calculator.max}
+              min={calculator.min}
+              onChange={(event) => {
+                const next = Number(event.currentTarget.value);
+                if (Number.isFinite(next)) {
+                  setServings(
+                    Math.min(
+                      calculator.max,
+                      Math.max(calculator.min, Math.round(next)),
+                    ),
+                  );
+                }
+              }}
+              step={calculator.step}
+              type="number"
+              value={servings}
+            />
+            <button
+              aria-label={`Increase ${calculator.label}`}
+              disabled={servings >= calculator.max}
+              onClick={() =>
+                setServings((current) =>
+                  Math.min(calculator.max, current + calculator.step),
+                )
+              }
+              type="button"
+            >
+              +
+            </button>
+          </div>
+        </div>
+      )}
       {cards.link ? (
         <div className="answer-card answer-card--setup">
           {cards.items.map((item, index) => (

@@ -304,6 +304,7 @@ fun TeyrinApp(
                         },
                         onTryAgain = viewModel::retryStoppedReply,
                         onStop = viewModel::stopActiveRun,
+                        onSteer = viewModel::steerActiveRun,
                         onSelectModel = viewModel::setSelectedModel,
                         onToggleFavouriteModel = viewModel::toggleFavouriteModel,
                         onToggleModelProvider = viewModel::toggleModelProvider,

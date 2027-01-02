@@ -30,7 +30,26 @@
   overflow: hidden;
   border-radius: var(--teyrin-radius-md);
   /* Shop photos are cut out on white, in dark mode too. */
+  margin: 0;
   background: var(--teyrin-paper);
+}
+.answer-card__photo--story {
+  position: relative;
+  background: var(--teyrin-surface-sunken);
+}
+.answer-card__photo--story img {
+  object-fit: cover;
+}
+.answer-card__photo figcaption {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 0.2rem 0.35rem;
+  background: color-mix(in srgb, var(--teyrin-paper) 88%, transparent);
+  color: var(--teyrin-muted);
+  font-size: var(--teyrin-text-xs);
+  line-height: 1.2;
 }
 .answer-card__photo[hidden] {
   display: none;
@@ -121,6 +140,57 @@
   background: var(--teyrin-surface-sunken);
   color: var(--teyrin-ink);
   font-size: var(--teyrin-text-sm);
+}
+.answer-card__amount {
+  color: var(--teyrin-ink);
+  font-size: var(--teyrin-text-lg);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.answer-card__calculator {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem;
+  border-radius: var(--teyrin-radius-md);
+  background: var(--teyrin-surface-sunken);
+  color: var(--teyrin-ink);
+  font-weight: 600;
+}
+.answer-card__calculator-controls {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+.answer-card__calculator-controls button {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  border: var(--teyrin-border-width) solid var(--teyrin-border);
+  border-radius: var(--teyrin-radius-sm);
+  background: var(--teyrin-surface-raised);
+  color: var(--teyrin-ink);
+  font-size: var(--teyrin-text-xl);
+}
+.answer-card__calculator-controls input {
+  width: 4.5rem;
+  min-height: 2.75rem;
+  padding: 0.35rem;
+  border: var(--teyrin-border-width) solid var(--teyrin-border);
+  border-radius: var(--teyrin-radius-sm);
+  background: var(--teyrin-surface-raised);
+  color: var(--teyrin-ink);
+  text-align: center;
+}
+.answer-card__details {
+  display: grid;
+  gap: 0.65rem;
+  justify-items: start;
+}
+.answer-card__details-toggle {
+  min-height: 2.75rem;
+  padding-inline: 0.85rem;
 }
 .answer-card__open {
   justify-content: center;

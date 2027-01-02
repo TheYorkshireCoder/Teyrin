@@ -138,6 +138,9 @@ enum MemoryRules {
             }
             if covered { return .init(policy: .autoSave, reason: "You explicitly asked Teyrin to remember this.") }
         }
+        if MemoryWords.chatTaskInstruction.isIn(fact) {
+            return .init(policy: .neverSave, reason: "This instruction belongs to the current conversation.")
+        }
         if let factReason { return .init(policy: .askFirst, reason: factReason) }
         if modelSaysSensitive == true {
             return .init(policy: .askFirst, reason: "This looks personal or sensitive, so Teyrin asks first.")

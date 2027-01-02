@@ -1153,6 +1153,19 @@ export function isAutoQuickGeneralChatV1(input: {
   );
 }
 
+function chatArtifactBatches(
+  ctx: FounderRuntimeContext,
+  conversationId: string,
+  taskId: string,
+) {
+  return [
+    ...ctx.state.founderState
+      .listChatRuns(conversationId)
+      .flatMap((run) => run.attempts.map((entry) => entry.artifactLocators)),
+    ctx.state.documentRuntime.artifactLocatorsForTask(taskId),
+  ].filter((batch) => batch.length > 0);
+}
+
 /** The files this chat made, or the latest ones when no id is given. */
 function documentsMadeInChat(
   ctx: FounderRuntimeContext,
@@ -1160,12 +1173,7 @@ function documentsMadeInChat(
   taskId: string,
   artifactId: string | undefined,
 ): readonly ChatRunArtifactLocatorV1[] {
-  const batches = [
-    ...ctx.state.founderState
-      .listChatRuns(conversationId)
-      .flatMap((run) => run.attempts.map((entry) => entry.artifactLocators)),
-    ctx.state.documentRuntime.artifactLocatorsForTask(taskId),
-  ].filter((batch) => batch.length > 0);
+  const batches = chatArtifactBatches(ctx, conversationId, taskId);
   if (artifactId === undefined) return batches.at(-1) ?? [];
   const found = batches.flat().find((entry) => entry.artifactId === artifactId);
   return found ? [found] : [];
@@ -1285,6 +1293,9 @@ export async function assembleChatTurnToolsAndContext(
     );
   };
   // Offered only when there is something in the chat to look at.
+  const drawPdfArtifact = isPrivate
+    ? undefined
+    : createElectronFilePageViewer();
   const drawPage = ctx.state.workspaceFileRuntime
     .accessibleFiles(conversationId)
     .some(
@@ -2071,6 +2082,39 @@ export async function assembleChatTurnToolsAndContext(
                   ctx.state.documentRuntime.pdfArtifact(artifactId)
                     ?.classification,
                 create: async (plan, toolSignal) => {
+                  if (typeof plan["sourceHtmlArtifactId"] === "string") {
+                    const id = plan["sourceHtmlArtifactId"];
+                    if (
+                      plan["kind"] !== "pdf" ||
+                      plan["blocks"] !== undefined ||
+                      plan["content"] !== undefined
+                    ) {
+                      throw new DocumentRequestError(
+                        "To print an existing HTML file, give kind=pdf, title and sourceHtmlArtifactId without blocks or content.",
+                      );
+                    }
+                    const source =
+                      !excludedFileIdSet.has(id) &&
+                      documentsMadeInChat(ctx, conversationId, taskId, id)
+                        .length > 0
+                        ? ctx.state.documentRuntime.readStructuredArtifact(id)
+                        : undefined;
+                    if (source?.format !== "html") {
+                      throw new DocumentRequestError(
+                        "That HTML artifact is unavailable in this chat. Call documents.read without an ID to list the files you can print.",
+                      );
+                    }
+                    return ctx.state.documentAuthoring.printHtml(
+                      source,
+                      typeof plan["title"] === "string"
+                        ? plan["title"]
+                        : source.title,
+                      taskId,
+                      requestId,
+                      toolSignal,
+                      turnState.observedClassification,
+                    );
+                  }
                   const placed = placePictures(plan, findPicture);
                   return ctx.state.documentAuthoring.create(
                     placed.request,
@@ -2142,6 +2186,67 @@ export async function assembleChatTurnToolsAndContext(
                   : {}),
                 read: (artifactId, fromPart) =>
                   ctx.state.documentAuthoring.read(artifactId, fromPart),
+                listPrintableDocuments: () => {
+                  const ids = new Set(
+                    chatArtifactBatches(ctx, conversationId, taskId)
+                      .flat()
+                      .reverse()
+                      .map(({ artifactId }) => artifactId)
+                      .filter((id) => !excludedFileIdSet.has(id)),
+                  );
+                  return [...ids].slice(0, 24).flatMap((artifactId) => {
+                    const pdf =
+                      ctx.state.documentRuntime.pdfArtifact(artifactId);
+                    const html = pdf
+                      ? undefined
+                      : ctx.state.documentRuntime.readStructuredArtifact(
+                          artifactId,
+                        );
+                    const source =
+                      pdf ?? (html?.format === "html" ? html : undefined);
+                    return source
+                      ? [
+                          {
+                            artifactId,
+                            classification: source.classification,
+                            title: `${source.title} (${pdf ? "PDF" : "HTML"})`,
+                          },
+                        ]
+                      : [];
+                  });
+                },
+                ...(drawPdfArtifact
+                  ? {
+                      viewPdfPage: async (artifactId, pageOptions, signal) => {
+                        if (
+                          excludedFileIdSet.has(artifactId) ||
+                          documentsMadeInChat(
+                            ctx,
+                            conversationId,
+                            taskId,
+                            artifactId,
+                          ).length === 0
+                        )
+                          return undefined;
+                        const pdf =
+                          ctx.state.documentRuntime.pdfArtifact(artifactId);
+                        return pdf
+                          ? {
+                              classification: pdf.classification,
+                              displayName: pdf.title,
+                              view: await drawPdfArtifact(
+                                {
+                                  bytes: pdf.bytes,
+                                  mediaType: "application/pdf",
+                                },
+                                pageOptions,
+                                signal,
+                              ),
+                            }
+                          : undefined;
+                      },
+                    }
+                  : {}),
                 edit: async (request, toolSignal) => {
                   await refuseInvented(
                     formDetails(request.operations),
@@ -3095,7 +3200,7 @@ export async function assembleChatTurnToolsAndContext(
       purpose: "vision",
       signal,
       system: [
-        ...(toolName === "files.view"
+        ...(toolName === "files.view" || toolName === "documents.read"
           ? [
               "You describe a page of the person's file, often a drawing, for an assistant that cannot see it.",
               "Say what kind of drawing or picture it is, then describe it precisely: title block, scale, revision, grid lines, rooms and spaces, walls, openings, levels, materials and hatching, symbols, callouts and notes, and how the parts relate. Transcribe every dimension you can read and what it measures. Mark anything uncertain.",
@@ -3805,6 +3910,10 @@ export async function assembleChatTurnToolsAndContext(
     [
       openFolderPriorityNote,
       chatModeSystemPromptBase,
+      activeCodeWorkspace &&
+        !reviewOnly &&
+        effectiveChatMode === "build" &&
+        "This turn is in Build mode. The current mode and available tools take precedence over previous messages that say Plan mode. When the owner asks you to implement or approves the pending work in this conversation, start with the first actionable step. A local implementation request does not authorize publishing.",
       chat.pace && PACE_NOTES[chat.pace],
     ]
       .filter(Boolean)

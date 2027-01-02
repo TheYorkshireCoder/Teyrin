@@ -13,6 +13,8 @@ import {
   fileTools,
   PROGRAMME_LABEL_LIST,
 } from "../src/main/chat-tools.js";
+import { withLeanDocumentTools } from "../src/main/lean-document-tools.js";
+import { placePictures } from "../src/main/picture-sources.js";
 import {
   readFileView,
   type FilePageViewerV1,
@@ -496,4 +498,125 @@ test("a failed illustration render cannot silently turn a drawing into text", as
       renderHtmlToPng: async () => undefined,
     },
   );
+});
+
+test("a compact follow-up can reuse pictures, convert HTML and inspect the resulting PDF", async () => {
+  await withRuntime(async ({ authoring, documents, printed }) => {
+    const args = {
+      kind: "html",
+      title: "Assembly notes",
+      content:
+        '<html><body><svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg></body></html>',
+    };
+    const html = await authoring.create(
+      args,
+      "task_plan",
+      "request_html",
+      SIGNAL,
+      "confidential",
+    );
+    assert.ok(html.artifactId);
+    const source = documents.readStructuredArtifact(html.artifactId)!;
+    const pdf = await authoring.printHtml(
+      source,
+      "Assembly notes",
+      "task_plan",
+      "request_pdf",
+      SIGNAL,
+      "internal",
+    );
+    assert.ok(pdf.artifactId);
+    assert.equal(pdf.kind, "pdf");
+    assert.equal(pdf.classification, "confidential");
+    assert.equal(printed[0], args.content);
+
+    const tools = withLeanDocumentTools(
+      documentTools(
+        {
+          create: async (plan, signal) =>
+            authoring.create(
+              placePictures(plan, (id) =>
+                id === "picture_1"
+                  ? {
+                      bytes: PNG,
+                      classification: "internal",
+                      mediaType: "image/png",
+                      name: "Assembly",
+                    }
+                  : undefined,
+              ).request,
+              "task_plan",
+              "request_new",
+              signal,
+            ),
+          edit: async () => {
+            throw new Error("no edit needed");
+          },
+          read: (id, part) => authoring.read(id, part),
+          listPrintableDocuments: () => [
+            {
+              artifactId: pdf.artifactId!,
+              classification: pdf.classification!,
+              title: "Assembly notes (PDF)",
+            },
+          ],
+          viewPdfPage: async (id, { page }) => {
+            if (id !== pdf.artifactId) return undefined;
+            const file = documents.pdfArtifact(id)!;
+            return {
+              classification: file.classification,
+              displayName: file.title,
+              view: {
+                bytes: page === 1 ? PNG : new Uint8Array(),
+                mediaType: "image/png",
+                pageCount: 1,
+              },
+            };
+          },
+        },
+        12_000,
+      ),
+    );
+    const read = pick(tools, "documents.read");
+    const list = await read.execute({}, SIGNAL);
+    assert.match(list.content, /Assembly notes \(PDF\)/u);
+    assert.equal(list.classification, "confidential");
+    const text = await read.execute({ artifactId: pdf.artifactId }, SIGNAL);
+    assert.match(text.content, /Extracted text only/u);
+    assert.equal(text.images, undefined);
+    const page = await read.execute(
+      { artifactId: pdf.artifactId, viewPage: 1 },
+      SIGNAL,
+    );
+    assert.equal(page.status, "success");
+    assert.equal(page.classification, "confidential");
+    assert.equal(page.images?.length, 1);
+    for (const denied of [
+      { artifactId: "artifact_other_chat", viewPage: 1 },
+      { artifactId: pdf.artifactId, viewPage: 2 },
+    ]) {
+      const result = await read.execute(denied, SIGNAL);
+      assert.equal(result.status, "error");
+      assert.equal(result.images, undefined);
+    }
+
+    const create = pick(tools, "documents.create");
+    const schema = JSON.stringify(create.definition.inputSchema);
+    assert.match(schema, /"imageId"/u);
+    assert.match(schema, /"sourceHtmlArtifactId"/u);
+    assert.match(schema, /"image"/u);
+    const made = await create.execute(
+      {
+        kind: "pdf",
+        blocks: [{ type: "image", imageId: "picture_1", altText: "Assembly" }],
+        title: "With a picture",
+      },
+      SIGNAL,
+    );
+    assert.equal(made.status, "success", made.content);
+    assert.match(printed[1]!, /<img[^>]+data:image\/png/u);
+    const styled = await create.execute({ ...args, kind: "pdf" }, SIGNAL);
+    assert.equal(styled.status, "success", styled.content);
+    assert.equal(printed[2], args.content);
+  });
 });

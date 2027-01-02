@@ -197,6 +197,8 @@ contextBridge.exposeInMainWorld("teyrin", {
       readonly title: string;
     }) => ipcRenderer.invoke("teyrin:artifact:create-project-brief", input),
     list: () => ipcRenderer.invoke("teyrin:artifact:list"),
+    listProject: (projectId: string) =>
+      ipcRenderer.invoke("teyrin:artifact:list-project", projectId),
     listPreviewPages: (artifactIdOrPath: string) =>
       ipcRenderer.invoke("teyrin:artifacts:preview-pages", artifactIdOrPath),
     open: (input: {

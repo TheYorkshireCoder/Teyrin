@@ -8,7 +8,6 @@ import {
   assertCompanionCodeWorkspace,
   companionMayCancelRun,
   createCompanionRuntimeBridge,
-  resolveCompanionChatMode,
 } from "./companion-bridge.js";
 import {
   CompanionServerV1,
@@ -811,6 +810,12 @@ export function createCompanionLifecycleController(deps: {
       getScheduledTaskRuntime: deps.requireScheduledTaskRuntime,
       getWorkspaceRuntime: deps.requireWorkspaceRuntime,
       hasActiveChatRuns: () => deps.activeChatOperations.size > 0,
+      listActiveChatConversationIds: () =>
+        new Set(
+          [...deps.activeChatOperations.values()]
+            .filter((operation) => !operation.isPrivate)
+            .map(({ execution }) => execution.conversationId),
+        ),
       connectionRemoved: dropCloudCopy,
       listConnections: async () => {
         await catchUpConnectionSharing();
@@ -889,15 +894,10 @@ export function createCompanionLifecycleController(deps: {
             fRuntime.codeState(scopedProjectValue).workspaces,
           );
         }
-        const chatMode = await resolveCompanionChatMode(
-          request,
-          (!request.chatMode || request.chatMode === "auto") &&
-            request.privacyMode !== "incognito" &&
-            request.codeWorkspaceId === undefined &&
-            request.conversationId
-            ? fRuntime.getConversationSummaries(false, scopedProjectValue)
-            : undefined,
-        );
+        // The chat runtime has the current project and conversation history.
+        // Resolving Auto against the phone's latest message alone loses both.
+        const chatMode =
+          request.chatMode === "auto" ? undefined : request.chatMode;
         if (request.privacyMode === "incognito") {
           if (request.conversationId) {
             fRuntime.assertConversationContinuation(request.conversationId);
@@ -996,6 +996,18 @@ export function createCompanionLifecycleController(deps: {
           execution,
         );
         return execution;
+      },
+      steerChat: ({ conversationId, runId, note }) => {
+        const operation = [...deps.activeChatOperations.values()].find(
+          ({ execution }) =>
+            execution.runId === runId &&
+            execution.conversationId === conversationId,
+        );
+        return Boolean(
+          operation &&
+          !operation.isPrivate &&
+          deps.requireFounderRuntime().steerChatRun(runId, note),
+        );
       },
       cancelChat: (runId, deviceId) => {
         for (const operation of deps.activeChatOperations.values()) {

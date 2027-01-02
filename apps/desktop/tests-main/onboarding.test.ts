@@ -9,8 +9,12 @@ import {
   CONTROL_PLANE_SESSION_CONTRACT_VERSION,
   type AuthenticatedControlPlaneSessionV2,
 } from "@teyrin/contracts";
-import type { LocalCliDetectionV1 } from "@teyrin/model-fabric";
+import type {
+  DiscoveredLocalModelV1,
+  LocalCliDetectionV1,
+} from "@teyrin/model-fabric";
 
+import * as providerOps from "../src/main/founder-runtime-providers.js";
 import {
   FounderDesktopRuntime,
   type FounderRuntimeEncryption,
@@ -339,11 +343,10 @@ test("an AI the owner left out of setup shows as off, and its switch turns it on
   );
 });
 
-test("local models left out of setup are off until switched on, and none installed is no refusal", async () => {
-  const off = async (runtime: FounderDesktopRuntime) =>
-    (await runtime.getProviderState()).profiles.find(
-      ({ id }) => id === "ollama",
-    )?.disabled === true;
+test("local models left out of setup are off until switched on, and none installed is no refusal", async (t) => {
+  const disabled = async (runtime: FounderDesktopRuntime) =>
+    (await runtime.getProviderState()).disabledProviders?.includes("ollama") ??
+    false;
   const installed = [
     {
       digest: "sha256:local",
@@ -357,13 +360,31 @@ test("local models left out of setup are off until switched on, and none install
     confidentialCloudProviders: [],
     dismiss: false,
   });
+  let discoveredModels: readonly DiscoveredLocalModelV1[] = installed.map(
+    (model) => ({
+      id: model.name,
+      label: model.name,
+      running: true,
+      serverDisplayName: "Ollama",
+      serverId: "ollama",
+      sizeBytes: model.sizeBytes,
+      source: "server",
+      tier: "fast",
+    }),
+  );
+  t.mock.method(providerOps, "discoverLocalModels", async () => ({
+    diskModels: [],
+    models: discoveredModels,
+    scannedAt: "2026-12-01T00:00:00.000Z",
+    servers: [],
+  }));
   await withRuntime(
     () => [CLAUDE_READY],
     async (runtime) => {
       await runtime.completeOnboarding(setup(["claude-cli"]));
-      assert.equal(await off(runtime), true);
+      assert.equal(await disabled(runtime), true);
       await runtime.setProviderDisabled("ollama", false);
-      assert.equal(await off(runtime), false);
+      assert.equal(await disabled(runtime), false);
     },
     installed,
   );
@@ -371,16 +392,24 @@ test("local models left out of setup are off until switched on, and none install
     () => [CLAUDE_READY],
     async (runtime) => {
       await runtime.completeOnboarding(setup(["claude-cli", "ollama"]));
-      assert.equal(await off(runtime), false);
+      assert.equal(await disabled(runtime), false);
     },
     installed,
   );
+  discoveredModels = [];
+  const installedAfterSetup: typeof installed = [];
   await withRuntime(
     () => [CLAUDE_READY],
     async (runtime) => {
       await runtime.completeOnboarding(setup(["claude-cli"]));
-      assert.equal(await off(runtime), false);
+      installedAfterSetup.push(...installed);
+      const localProfile = (await runtime.getProviderState()).profiles.find(
+        ({ id }) => id === "ollama",
+      );
+      assert.ok(localProfile);
+      assert.notEqual(localProfile.disabled, true);
     },
+    installedAfterSetup,
   );
 });
 

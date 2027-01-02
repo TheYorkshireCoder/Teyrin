@@ -127,7 +127,7 @@ object QuoteComparisonCalculator {
     private fun formatPct(rate: Double): String =
         if (rate == rate.roundToLong().toDouble()) rate.roundToLong().toString() else rate.toString()
 
-    fun evaluate(prompt: String): VerifiedQuoteComparison? {
+    fun evaluate(prompt: String, onConflictingLabel: (String) -> Unit = {}): VerifiedQuoteComparison? {
         val trimmed = prompt.trim()
         if (trimmed.length < 15 || !COMPARISON_HINT_REGEX.containsMatchIn(trimmed)) return null
         if (
@@ -209,7 +209,14 @@ object QuoteComparisonCalculator {
         }
 
         val byLabel = linkedMapOf<String, VerifiedQuoteItem>()
-        for (item in parsed) byLabel[item.label] = item
+        for (item in parsed) {
+            val previous = byLabel[item.label]
+            if (previous != null && previous != item) {
+                onConflictingLabel(item.label)
+                return null
+            }
+            byLabel[item.label] = item
+        }
         val items = byLabel.values.toList()
         if (items.size < 2 || currency == null) return null
 
@@ -258,7 +265,10 @@ object QuoteComparisonCalculator {
     }
 
     fun computeVerifiedGuidance(prompt: String): String? {
-        val result = evaluate(prompt) ?: return null
+        var conflictingLabel: String? = null
+        val result = evaluate(prompt) { conflictingLabel = it } ?: return conflictingLabel?.let {
+            "Quote $it is repeated with different prices or terms. Ask the owner to distinguish them before ranking."
+        }
         val sym = result.currencySymbol
         fun fmt(minor: Long) = formatMinorCurrency(minor, sym)
 

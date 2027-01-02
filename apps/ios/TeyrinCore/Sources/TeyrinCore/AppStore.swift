@@ -4689,14 +4689,17 @@ public final class AppStore {
                 )
             }
             systemLines.append("\(Today.instruction()) \(self.region.instruction)\n\(Today.everydayCare)")
+            var addedPersonalContext = false
             if !isIncognitoTurn, !isLocalOnlyTurn, !convGoogleIsolated {
                 let activeProject = self.project(for: convId)
                     ?? self.userProject(self.joinedProjects.shownId(self.cloudProjectId(forChat: convId, startedIn: startedProjectId)))
                 if let projectBlock = ProjectPromptFormatter.buildPromptBlock(activeProject) {
                     systemLines.append(projectBlock)
+                    addedPersonalContext = true
                 }
                 if let memoryBlock = PersonalMemoryFormatter.buildPromptSummary(self.personalMemories) {
                     systemLines.append(memoryBlock)
+                    addedPersonalContext = true
                 }
             }
             if let approx {
@@ -4746,7 +4749,8 @@ public final class AppStore {
                 currentNs: currentNs,
                 initialChatSnapshot: initialChatSnapshot,
                 approx: approx,
-                placePhotoTask: placePhotoTask
+                placePhotoTask: placePhotoTask,
+                addedPersonalContext: addedPersonalContext || !attachedNames.isEmpty
             )
         }
         directTask = task
@@ -4779,7 +4783,8 @@ public final class AppStore {
         currentNs: String?,
         initialChatSnapshot: [ChatMessage],
         approx: ApproximateLocation?,
-        placePhotoTask: Task<(String, [CloudSearchImageItem])?, Never>?
+        placePhotoTask: Task<(String, [CloudSearchImageItem])?, Never>?,
+        addedPersonalContext: Bool = true
     ) async {
         func isLiveOpenChat() -> Bool {
             guard cloudAccountGeneration == startedGen else { return false }
@@ -5551,12 +5556,32 @@ public final class AppStore {
                 activePlacePhotoTask?.cancel()
             }
 
+            var cardPhotos: [String: CloudSearchImageItem] = [:]
+            if !addedPersonalContext && !isIncognitoTurn && !isLocalOnlyTurn &&
+                !self.isGoogleWorkspaceIsolated(convId) &&
+                !self.securityState(for: convId).hasPrivateConnectorData &&
+                account.cloudWebSearchEnabled {
+                let subjects = AnswerCardMedia.requests(in: finalRawReply)
+                cardPhotos = await withTaskGroup(of: (String, CloudSearchImageItem?).self) { group in
+                    for subject in subjects {
+                        group.addTask { (subject, await self.directAi.fetchWikimediaPlacePhotos(subject: subject).first) }
+                    }
+                    var resolved: [String: CloudSearchImageItem] = [:]
+                    for await (subject, photo) in group { resolved[subject] = photo }
+                    return resolved
+                }
+            }
             let allowedCiteIds = Set(citations.map(\.id))
             let sanitizedReply = allowedCiteIds.isEmpty
                 ? Self.stripCitationMarkers(finalRawReply)
                 : MobileCloudResearch.sanitizeCitations(finalRawReply, allowedIds: allowedCiteIds)
             let cleanReply = AnswerFinish.finish(
-                sanitizedReply, cards: cardBlocks, after: initialChatSnapshot.filter { $0.id != assistantId }
+                AnswerCardMedia.rebuild(sanitizedReply), cards: cardBlocks,
+                after: initialChatSnapshot.filter { $0.id != assistantId }
+            )
+            let richReply = cardPhotos.isEmpty ? nil : AnswerFinish.finish(
+                AnswerCardMedia.rebuild(sanitizedReply, photos: cardPhotos), cards: cardBlocks,
+                after: initialChatSnapshot.filter { $0.id != assistantId }
             )
 
             guard self.cloudAccountGeneration == startedGen,
@@ -5567,6 +5592,7 @@ public final class AppStore {
             if isLiveOpenChat() {
                 if let idx = self.chat.messages.firstIndex(where: { $0.id == assistantId }) {
                     self.chat.messages[idx].content = cleanReply
+                    self.chat.messages[idx].richContent = richReply
                     self.chat.messages[idx].toolSteps = toolSteps
                     self.chat.messages[idx].citations = citations
                     self.chat.messages[idx].generatedImages = generatedImages
@@ -5579,7 +5605,7 @@ public final class AppStore {
                             modelLabel: route.modelId,
                             toolSteps: toolSteps,
                             citations: citations,
-                            generatedImages: generatedImages
+                            generatedImages: generatedImages, richContent: richReply
                         ),
                         origin: .cloud(accountId: startedDeviceId, vaultNamespaceId: currentNs)
                     )
@@ -5592,6 +5618,7 @@ public final class AppStore {
                 var updated = self.localCloudMessages[convId] ?? initialChatSnapshot
                 if let idx = updated.firstIndex(where: { $0.id == assistantId }) {
                     updated[idx].content = cleanReply
+                    updated[idx].richContent = richReply
                     updated[idx].toolSteps = toolSteps
                     updated[idx].citations = citations
                     updated[idx].generatedImages = generatedImages
@@ -5603,7 +5630,7 @@ public final class AppStore {
                         modelLabel: route.modelId,
                         toolSteps: toolSteps,
                         citations: citations,
-                        generatedImages: generatedImages
+                        generatedImages: generatedImages, richContent: richReply
                     ))
                 }
                 self.directTask = nil

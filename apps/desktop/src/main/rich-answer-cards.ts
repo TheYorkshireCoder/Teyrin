@@ -311,7 +311,7 @@ export function validateMapCardPayload(raw: unknown): MapCardPayloadV1 | null {
       ...(isSafeHttpsUrl(item["url"]) ? { url: item["url"].trim() } : {}),
     });
   }
-  if (places.length < 2) return null;
+  if (places.length === 0) return null;
   return {
     places,
     schemaVersion: 1,

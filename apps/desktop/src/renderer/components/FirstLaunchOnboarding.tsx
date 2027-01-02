@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Icon } from "../components";
 import { ComputerControlSettingsCard } from "./settings/ComputerControlSettingsCard";
@@ -86,8 +86,24 @@ export function FirstLaunchOnboarding({
   const [signingIn, setSigningIn] = useState(false);
   const [browserPlace, setBrowserPlace] = useState<BrowserPlace>("pane");
   const [browserSaving, setBrowserSaving] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
   /** The account being signed in to, or fetched, in another window. */
   const [waitingFor, setWaitingFor] = useState<string | null>(null);
+
+  useEffect(() => {
+    const panel = dialog.current;
+    if (!panel) return;
+    const previous = document.activeElement;
+    panel.focus();
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    dialog.current?.focus();
+  }, [step]);
 
   useEffect(() => {
     setState(initialState);
@@ -468,7 +484,31 @@ export function FirstLaunchOnboarding({
       aria-labelledby="first-launch-onboarding-title"
       aria-modal="true"
       className="onboarding-backdrop"
+      ref={dialog}
       role="dialog"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !submitting) {
+          event.preventDefault();
+          void handleSkip();
+        }
+        if (event.key !== "Tab") return;
+        const focusable = [
+          ...event.currentTarget.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]',
+          ),
+        ].filter((element) => element.getClientRects().length > 0);
+        const first = focusable[0];
+        const last = focusable.at(-1);
+        const active = document.activeElement;
+        if (
+          !focusable.includes(active as HTMLElement) ||
+          (event.shiftKey ? active === first : active === last)
+        ) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      }}
     >
       <div className="onboarding-card">
         <div className="onboarding-card__header">

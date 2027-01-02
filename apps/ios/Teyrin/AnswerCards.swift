@@ -126,33 +126,74 @@ struct AnswerChartView: View {
 
 struct ProductCardsView: View {
     let card: ProductCardsData
+    @State private var servings: Int
+
+    init(card: ProductCardsData) {
+        self.card = card
+        _servings = State(initialValue: card.calculator?.value ?? 0)
+    }
 
     var body: some View {
-        if let link = card.link, card.items.count > 1 {
-            // Parts that make one set-up share a card, with what joins them between.
-            CardFrame(title: card.title) {
-                ForEach(card.items.indices, id: \.self) { index in
-                    if index > 0 {
-                        Divider()
-                        Label([link, card.linkNote].compactMap(\.self).joined(separator: " · "), systemImage: "arrow.up.arrow.down")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Color.success)
-                        Divider()
+        Group {
+            if let link = card.link, card.items.count > 1 {
+                // Parts that make one set-up share a card, with what joins them between.
+                CardFrame(title: card.title) {
+                    ForEach(card.items.indices, id: \.self) { index in
+                        if index > 0 {
+                            Divider()
+                            Label([link, card.linkNote].compactMap(\.self).joined(separator: " · "), systemImage: "arrow.up.arrow.down")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.success)
+                            Divider()
+                        }
+                        ProductFacts(item: card.items[index])
                     }
-                    ProductFacts(item: card.items[index])
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let title = card.title { Text(title).font(.headline).accessibilityAddTraits(.isHeader) }
+                    if let calculator = card.calculator {
+                        Stepper(value: $servings, in: calculator.min...calculator.max, step: calculator.step) {
+                            Text("\(servings) \(calculator.label)").font(.subheadline.weight(.semibold))
+                        }
+                        .padding(10)
+                        .background(Color.sunken, in: .rect(cornerRadius: 12))
+                    }
+                    ForEach(card.items.indices, id: \.self) { index in
+                        CardFrame {
+                            ProductFacts(item: card.items[index], calculator: card.calculator, servings: servings)
+                        }
+                    }
+                    if let link = card.link {
+                        Text([link, card.linkNote].compactMap(\.self).joined(separator: " · "))
+                            .font(.footnote)
+                            .foregroundStyle(Color.muted)
+                    }
                 }
             }
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                if let title = card.title { Text(title).font(.headline).accessibilityAddTraits(.isHeader) }
-                ForEach(card.items.indices, id: \.self) { index in
-                    CardFrame { ProductFacts(item: card.items[index]) }
+        }
+        .onAppear { servings = card.calculator?.value ?? 0 }
+    }
+}
+
+private struct AnswerCardImageView: View {
+    let image: AnswerCardImageData
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            AsyncImage(url: image.url) { phase in
+                switch phase {
+                case .success(let picture): picture.resizable().scaledToFill()
+                case .empty: ProgressView()
+                case .failure: Color.sunken
+                @unknown default: Color.sunken
                 }
-                if let link = card.link {
-                    Text([link, card.linkNote].compactMap(\.self).joined(separator: " · "))
-                        .font(.footnote)
-                        .foregroundStyle(Color.muted)
-                }
+            }
+            .frame(width: 104, height: 88)
+            .clipped()
+            .clipShape(.rect(cornerRadius: 12))
+            if let attribution = image.attribution {
+                Text(attribution).font(.caption2).foregroundStyle(Color.muted).lineLimit(2).frame(width: 104)
             }
         }
     }
@@ -160,14 +201,26 @@ struct ProductCardsView: View {
 
 private struct ProductFacts: View {
     let item: ProductCardsData.Item
+    var calculator: AnswerCardCalculatorData? = nil
+    var servings: Int = 0
+    @State private var showDetails = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let badge = item.badge { pill(badge, ink: tone.ink, paper: tone.paper) }
-            Text(item.title).font(.headline)
-            if let subtitle = item.subtitle { Text(subtitle).font(.subheadline).foregroundStyle(Color.muted) }
-            if let price = item.price { Text(price).font(.title2.bold()) }
-            if let note = item.priceNote { Text(note).font(.footnote.weight(.semibold)) }
+        let amount = item.amount.map { calculator?.scaled($0, servings: servings) ?? $0 }
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                if let badge = item.badge { pill(badge, ink: tone.ink, paper: tone.paper) }
+                Text(item.title).font(.headline)
+                if let subtitle = item.subtitle { Text(subtitle).font(.subheadline).foregroundStyle(Color.muted) }
+                if let amount {
+                    Text((calculator?.formatted(amount) ?? String(amount)) + (item.unit.map { " \($0)" } ?? ""))
+                        .font(.subheadline.weight(.semibold))
+                }
+                if let price = item.price { Text(price).font(.title2.bold()) }
+                if let note = item.priceNote { Text(note).font(.footnote.weight(.semibold)) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let image = item.image { AnswerCardImageView(image: image) }
         }
         if !item.chips.isEmpty {
             FlowLayout(spacing: 6, lineSpacing: 6) {
@@ -182,6 +235,23 @@ private struct ProductFacts: View {
                         Text(item.points[index])
                     }
                     .font(.subheadline)
+                }
+            }
+        }
+        if !item.details.isEmpty {
+            Button(showDetails ? "Hide details" : "Details") { showDetails.toggle() }
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.line) }
+            if showDetails {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(item.details.indices, id: \.self) { index in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("•").foregroundStyle(Color.muted).accessibilityHidden(true)
+                            Text(item.details[index])
+                        }
+                        .font(.subheadline)
+                    }
                 }
             }
         }
@@ -221,6 +291,32 @@ struct PlacesCardView: View {
 
     var body: some View {
         CardFrame(title: card.title) {
+            Canvas { context, size in
+                let east = card.places.map(\.longitude).max() ?? 0
+                let west = card.places.map(\.longitude).min() ?? 0
+                let north = card.places.map(\.latitude).max() ?? 0
+                let south = card.places.map(\.latitude).min() ?? 0
+                for index in 1...3 {
+                    let x = size.width * CGFloat(index) / 4
+                    let y = size.height * CGFloat(index) / 4
+                    var line = Path()
+                    line.move(to: CGPoint(x: x, y: 0))
+                    line.addLine(to: CGPoint(x: x, y: size.height))
+                    line.move(to: CGPoint(x: 0, y: y))
+                    line.addLine(to: CGPoint(x: size.width, y: y))
+                    context.stroke(line, with: .color(.line))
+                }
+                for (index, place) in card.places.enumerated() {
+                    let x = 0.5 + (place.longitude - (east + west) / 2) / max(east - west, 0.001)
+                    let y = 0.5 - (place.latitude - (north + south) / 2) / max(north - south, 0.001)
+                    let center = CGPoint(x: 24 + x * (size.width - 48), y: 24 + y * (size.height - 48))
+                    context.fill(Path(ellipseIn: CGRect(x: center.x - 12, y: center.y - 12, width: 24, height: 24)), with: .color(.accentColor))
+                    context.draw(Text("\(index + 1)").font(.caption.bold()).foregroundStyle(Color.onAccent), at: center)
+                }
+            }
+            .frame(height: 136)
+            .background(Color.sunken, in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityLabel("Relative locations of the numbered places. Use the list for details and directions.")
             ForEach(card.places.indices, id: \.self) { index in
                 let place = card.places[index]
                 Button {

@@ -38,6 +38,7 @@ test("a PDF page is drawn as it looks, in a window that reaches nothing else", a
     mm: { height: 297, width: 210 },
     otherFile: 404,
     pictureSquare: true,
+    printedVector: [2, true],
     reached: false,
     stopped: true,
     whole: [true, false],

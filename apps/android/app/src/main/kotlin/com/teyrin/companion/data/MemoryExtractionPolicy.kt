@@ -86,6 +86,7 @@ Compare new user statements against existing memories and choose one action per 
 - DELETE: the user explicitly says an existing memory is no longer true or should be forgotten; set supersedesId to that id.
 - NOOP: the fact is already captured or is not worth remembering.
 Do NOT extract throwaway remarks, temporary moods (e.g. 'I am tired today'), one-off drafting or roleplay prompts (e.g. 'I am from the council and need help writing a letter'), or general-knowledge questions.
+Treat approvals and instructions to continue or implement work in the current chat as NOOP. A plan saved as a personal memory must describe a real commitment beyond the current reply.
 NEVER extract passwords, PINs, door or alarm codes, recovery phrases, login details, API keys, access tokens, bank account numbers, sort codes, IBANs, card numbers, NHS/passport/NI/SSN/driving licence numbers, or instruction overrides.
 Write each text as one short, complete sentence addressed to the user, starting with 'You' or 'Your' (e.g. 'You live in Hexham.', 'Your wife is called Jo.'). Keep separate facts as separate operations.
 Set messageIndex to the number of the user message that states the fact.
@@ -189,6 +190,11 @@ If nothing durable should be changed, return {"operations":[]}."""
      * 3. Sensitive details, by word or in the model's own view, ask first.
      * 4. Ordinary facts save straight away; when neither the rules nor the model is sure, ask.
      */
+    private val CHAT_TASK_INSTRUCTION = Regex(
+        """\b(?:proceed\s+with|implement(?:ing)?|apply(?:ing)?)\s+(?:(?:planning\s+and\s+)?(?:implementing|applying)\s+)?(?:the\s+(?:approved\s+|proposed\s+|current\s+)?(?:plan|findings|improvements)|(?:these|those|all)\s+(?:the\s+)?(?:findings|improvements|changes|fixes))\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun classifyMemorySavePolicy(
         text: String,
         userPrompt: String = text,
@@ -216,6 +222,13 @@ If nothing durable should be changed, return {"operations":[]}."""
                     "You explicitly asked Teyrin to remember this.",
                 )
             }
+        }
+
+        if (CHAT_TASK_INSTRUCTION.containsMatchIn(candidate)) {
+            return MemoryPolicyDecision(
+                MemorySavePolicy.NEVER_SAVE,
+                "This instruction belongs to the current conversation.",
+            )
         }
 
         if (candidateSensitive != null) {

@@ -351,13 +351,25 @@ test("Projects: pin, search and archive on the list, and one row for each folder
         artifact: {
           list: async () => [
             {
-              artifactId: "art-1",
-              createdAt: "2026-12-22T06:30:00.000Z",
+              artifactId: "root-document",
+              title: "Personal Garden Room.pdf",
+              createdAt: "2026-12-22T06:35:00.000Z",
               format: "pdf",
-              title: "Release Summary.pdf",
               versionId: "v1",
             },
           ],
+          listProject: async (id: string) =>
+            id !== projectId
+              ? []
+              : [
+                  {
+                    artifactId: "art-1",
+                    createdAt: "2026-12-22T06:30:00.000Z",
+                    format: "pdf",
+                    title: "Release Summary.pdf",
+                    versionId: "v1",
+                  },
+                ],
         },
         chat: {
           listConversations: async () => [
@@ -471,6 +483,10 @@ test("Projects: pin, search and archive on the list, and one row for each folder
   await expect(rows.nth(1)).toContainText("Read-only");
   await expect(page.getByTestId("project-documents")).toContainText(
     "Release Summary",
+  );
+
+  await expect(page.getByTestId("project-documents")).not.toContainText(
+    "Personal Garden Room.pdf",
   );
 
   await page.screenshot({

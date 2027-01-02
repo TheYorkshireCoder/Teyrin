@@ -49,7 +49,7 @@ public struct ChartCardData: Equatable, Sendable {
         let (shown, suffix): (Double, String) = switch size {
         case 1_000_000_000... where shorten: (size / 1_000_000_000, "B")
         case 1_000_000... where shorten: (size / 1_000_000, "M")
-        case _ where shorten: (size / 1_000, "K")
+        case 1_000... where shorten: (size / 1_000, "K")
         default: (size, "")
         }
         let most = shorten ? 1 : size >= 1_000 ? 0 : 2
@@ -72,6 +72,53 @@ public struct ChartCardData: Equatable, Sendable {
     }
 }
 
+public struct AnswerCardImageData: Equatable, Sendable {
+    public let url: URL
+    public let alt: String
+    public let attribution: String?
+    public let sourceTitle: String?
+    public let sourceURL: URL?
+    public let query: String?
+}
+
+public struct AnswerCardCalculatorData: Equatable, Sendable {
+    public let base: Int
+    public let label: String
+    public let max: Int
+    public let min: Int
+    public let step: Int
+    public let value: Int
+
+    public func scaled(_ amount: Double, servings: Int) -> Double {
+        let selected = Swift.min(max, Swift.max(min, servings))
+        return (amount * Double(selected) * 100 / Double(base)).rounded() / 100
+    }
+
+    public func formatted(_ value: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_GB")
+        formatter.maximumFractionDigits = 2
+        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+    }
+
+    fileprivate static func parse(_ value: JSONValue?) -> AnswerCardCalculatorData? {
+        func integer(_ key: String) -> Int? {
+            guard let number = value?[key]?.finiteNumber,
+                  number.rounded() == number, abs(number) <= 1_000
+            else { return nil }
+            return Int(number)
+        }
+        guard let base = integer("base"), let min = integer("min"), let max = integer("max"),
+              let step = integer("step"), let requested = integer("value"),
+              base > 0, min >= 1, max > min, step > 0, step <= 100
+        else { return nil }
+        return AnswerCardCalculatorData(
+            base: base, label: value?["label"]?.words(40) ?? "Servings",
+            max: max, min: min, step: step, value: Swift.min(max, Swift.max(min, requested))
+        )
+    }
+}
+
 public struct ProductCardsData: Equatable, Sendable {
     public struct Item: Equatable, Sendable {
         public let title: String
@@ -83,6 +130,10 @@ public struct ProductCardsData: Equatable, Sendable {
         public let points: [String]
         public let chips: [String]
         public let url: URL?
+        public let details: [String]
+        public let image: AnswerCardImageData?
+        public let amount: Double?
+        public let unit: String?
 
         /// The shop's address, as the button names it.
         public var shop: String? {
@@ -95,29 +146,54 @@ public struct ProductCardsData: Equatable, Sendable {
     public let link: String?
     public let linkNote: String?
     public let items: [Item]
+    public let kind: String?
+    public let calculator: AnswerCardCalculatorData?
 
-    public static func parse(_ raw: String) -> ProductCardsData? {
+    private static func image(_ value: JSONValue?) -> AnswerCardImageData? {
+        guard let raw = value?["url"]?.words(2_048),
+              MobileCloudResearch.isSafePublicHttpsUrl(raw),
+              let url = URL(string: raw),
+              ["upload.wikimedia.org", "thumb.wikimedia.org"].contains(url.host?.lowercased() ?? "")
+        else { return nil }
+        let source = value?["sourceUrl"]?.words(2_048).flatMap {
+            MobileCloudResearch.isSafePublicHttpsUrl($0) ? URL(string: $0) : nil
+        }
+        return AnswerCardImageData(
+            url: url, alt: value?["alt"]?.words(160) ?? "Photo",
+            attribution: value?["attribution"]?.words(120),
+            sourceTitle: value?["sourceTitle"]?.words(120), sourceURL: source,
+            query: value?["query"]?.words(80)
+        )
+    }
+
+    public static func parse(_ raw: String, trustedMedia: Bool = false) -> ProductCardsData? {
         guard let card = JSONValue(card: raw) else { return nil }
-        // Only the computer's own check adds the version, after it has dropped any
-        // link the answer did not really use.
-        let checked = card["schemaVersion"]?.finiteNumber == 1
+        // Only Teyrin's own check adds the version or phone photo marker.
+        let checked = trustedMedia && card["schemaVersion"]?.finiteNumber == 1
+        let photosResolved = trustedMedia && card["photosResolved"]?.bool == true
         let items = (card["items"]?.array ?? []).compactMap { entry -> Item? in
             guard let title = entry["title"]?.words(120) else { return nil }
             let link = entry["url"]?.words(2_048).flatMap {
                 checked && MobileCloudResearch.isSafePublicHttpsUrl($0) ? URL(string: $0) : nil
             }
+            let amount = entry["amount"]?.finiteNumber.flatMap { abs($0) <= 1_000_000_000 ? $0 : nil }
             return Item(
                 title: title, badge: entry["badge"]?.words(60), tone: entry["tone"]?.words(10),
                 subtitle: entry["subtitle"]?.words(140), price: entry["price"]?.words(60),
                 priceNote: entry["priceNote"]?.words(120),
                 points: Array((entry["points"]?.array ?? []).compactMap { $0.words(160) }.prefix(5)),
-                chips: Array((entry["chips"]?.array ?? []).compactMap { $0.words(40) }.prefix(5)), url: link
+                chips: Array((entry["chips"]?.array ?? []).compactMap { $0.words(40) }.prefix(5)), url: link,
+                details: Array((entry["details"]?.array ?? []).compactMap { $0.words(240) }.prefix(6)),
+                image: checked || photosResolved ? image(entry["image"]) : nil,
+                amount: amount, unit: entry["unit"]?.words(16)
             )
         }.prefix(6)
         guard !items.isEmpty else { return nil }
+        let kind = card["kind"]?.words(20).flatMap { ["collection", "picks"].contains($0) ? $0 : nil }
         return ProductCardsData(
             title: card["title"]?.words(120), link: card["link"]?.words(60), linkNote: card["linkNote"]?.words(100),
-            items: Array(items)
+            items: Array(items), kind: kind,
+            calculator: kind == "collection" ? AnswerCardCalculatorData.parse(card["calculator"]) : nil
         )
     }
 }
