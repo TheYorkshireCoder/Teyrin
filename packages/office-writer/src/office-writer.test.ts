@@ -2438,3 +2438,208 @@ test("spatial diagrams preserve labels, dimensions and geometry without embeddin
   assert.throws(() => drawing("line", [10, 0, 10, 0]), DocumentPlanError);
   assert.throws(() => drawing("script", [0, 0, 1, 2]), DocumentPlanError);
 });
+
+test("publication-grade executive plan renders dark hero cover, card grids, allocation bars, checklists, table badges and chart goal lines", async () => {
+  const plan = parseDocumentPlan({
+    blocks: [
+      { level: 1, text: "Executive Strategy", type: "heading" },
+      {
+        cards: [
+          {
+            badge: "Q1",
+            body: "Fix conversion leaks and establish repeatable outreach.",
+            bullets: ["Audit checkout funnel", "Launch weekly scorecard"],
+            subtitle: "Foundation",
+            title: "Quarter 1",
+            tone: "primary",
+          },
+          {
+            badge: "Q2",
+            body: "Double down on the highest-converting channel.",
+            bullets: ["Publish 12 guides", "Collect 15 reviews"],
+            subtitle: "Scale",
+            title: "Quarter 2",
+            tone: "success",
+          },
+        ],
+        columns: 2,
+        title: "Quarterly Roadmap",
+        type: "card_grid",
+      },
+      {
+        items: [
+          {
+            detail: "Payment & cloud",
+            displayValue: "15%",
+            label: "Fees",
+            tone: "muted",
+            value: 15,
+          },
+          {
+            detail: "Ring-fenced pot",
+            displayValue: "20%",
+            label: "Tax",
+            tone: "danger",
+            value: 20,
+          },
+          {
+            detail: "Proven channels",
+            displayValue: "25%",
+            label: "Growth",
+            tone: "warning",
+            value: 25,
+          },
+          {
+            detail: "Reserve & drawings",
+            displayValue: "40%",
+            label: "Reserve",
+            tone: "success",
+            value: 40,
+          },
+        ],
+        subtitle: "Illustrative monthly split",
+        title: "Income Allocation",
+        type: "allocation_bar",
+        variant: "segmented",
+      },
+      {
+        items: [
+          {
+            detail: "Guides & SEO",
+            displayValue: "2.5 hrs",
+            label: "Inbound",
+            tone: "success",
+            value: 2.5,
+          },
+          {
+            detail: "Follow-ups",
+            displayValue: "1.5 hrs",
+            label: "Outreach",
+            tone: "warning",
+            value: 1.5,
+          },
+        ],
+        title: "Weekly Rhythm",
+        type: "allocation_bar",
+        variant: "horizontal",
+      },
+      {
+        badgeColumns: [2],
+        columns: ["Initiative", "Impact", "Priority"],
+        rows: [
+          ["Fix broken signup link", "High conversion lift", "URGENT"],
+          ["Publish customer stories", "Builds trust", "QUICK WIN"],
+        ],
+        type: "table",
+      },
+      {
+        chart: {
+          categories: ["Q1", "Q2", "Q3", "Q4"],
+          currency: "GBP",
+          goalLine: { label: "£3,500 Goal Floor", value: 3500 },
+          series: [
+            { name: "Core", values: [400, 1000, 1800, 2800] },
+            { name: "Add-ons", values: [150, 500, 900, 1700] },
+          ],
+          type: "stacked_bar",
+        },
+        title: "Projected Revenue Climb",
+        type: "figure",
+      },
+      {
+        items: [
+          {
+            checked: true,
+            detail: "Completed baseline",
+            tag: "WEEK 1",
+            text: "Record starting numbers",
+          },
+          {
+            detail: "Review every Friday",
+            tag: "WEEKLY",
+            text: "Update five-number scorecard",
+          },
+        ],
+        subtitle: "Desk companion checklist",
+        title: "Action Checklist",
+        type: "checklist",
+      },
+      {
+        code: "POST /v1/runs -> { run_id, status }\nscore = wq * quality - wc * cost",
+        language: "contract",
+        theme: "dark",
+        title: "Execution Contract",
+        type: "code_block",
+      },
+      {
+        steps: [
+          { detail: "Authenticate and persist request", label: "Accept" },
+          {
+            detail: "Validate outputs with independent reviewer",
+            label: "Verify",
+          },
+        ],
+        title: "Request Lifecycle",
+        type: "numbered_steps",
+      },
+      {
+        caption: "Layered control plane diagram",
+        layers: [
+          {
+            nodes: [{ subtitle: "Desktop, Android, iPhone", title: "Clients" }],
+            tone: "accent",
+          },
+          {
+            nodes: [
+              { subtitle: "Routing & budgets", title: "Model Gateway" },
+              { subtitle: "Policies & approvals", title: "Tool Broker" },
+            ],
+          },
+          {
+            nodes: [{ title: "Audit logs | Traces | Secrets" }],
+            tone: "primary",
+          },
+        ],
+        title: "System Architecture",
+        type: "architecture_layers",
+      },
+    ],
+    coverPage: {
+      badge: "2027 STRATEGIC PLAN",
+      date: "1 January 2027",
+      eyebrow: "EXECUTIVE ROADMAP · WORKING DOCUMENT",
+      highlights: ["Core Operations", "Compliance & Reporting"],
+      metrics: [
+        { label: "Target Monthly Run-Rate", value: "£4,500" },
+        { label: "Weekly Cap", value: "< 10 hrs" },
+      ],
+      organization: "Northstar Operations Ltd",
+      style: "executive_dark",
+    },
+    kind: "document",
+    palette: "teal",
+    subtitle: "A calm, repeatable operating plan for sustainable growth.",
+    title: "2027 Growth & Operating Plan",
+  });
+  assert.equal(plan.kind, "document");
+  const html = buildDocumentHtml(plan);
+  assert.match(html, /doc-cover--dark/u);
+  assert.match(html, /#0E2A33/u);
+  assert.match(html, /doc-cover__kpi-val">£4,500/u);
+  assert.match(html, /doc-card-grid--2/u);
+  assert.match(html, /doc-seg-bar/u);
+  assert.match(html, /doc-hbar-list/u);
+  assert.match(html, /doc-badge--danger">URGENT/u);
+  assert.match(html, /doc-badge--success">QUICK WIN/u);
+  assert.match(html, /stroke-dasharray="5 4"/u);
+  assert.match(html, /£3,500 Goal Floor/u);
+  assert.match(html, /doc-checklist/u);
+  assert.match(html, /doc-code--dark/u);
+  assert.match(html, /doc-steps__num">01/u);
+  assert.match(html, /doc-arch__arrow/u);
+  assert.match(html, /☑/u);
+  assert.match(html, /☐/u);
+
+  const built = await buildOfficeFile(plan);
+  assert.ok(built.bytes.byteLength > 2000);
+});

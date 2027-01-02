@@ -17,6 +17,7 @@ import {
   usePlacesServiceV1,
 } from "./places-service.js";
 import type { ProactiveHeartbeatConfigPatchV1 } from "./proactive-heartbeat.js";
+import { verifyDeliverableIndependentlyV1 } from "./independent-verifier.js";
 import {
   BUILT_IN_FOUNDER_PROVIDERS,
   CREDENTIALLED_PROVIDER_IDS,
@@ -500,6 +501,71 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
   );
   secureHandle("teyrin:memory:export-markdown", "memory.read", () =>
     requireFounderRuntime().exportMemoryMarkdown(),
+  );
+  secureHandle(
+    "teyrin:memory:export-portable-bundle",
+    "memory.read",
+    async () => {
+      const SECRET_EXPORT_RE =
+        /(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{25,}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|Bearer\s+[A-Za-z0-9._-]{20,}|xox[baprs]-[A-Za-z0-9-]{16,})/gu;
+      let redactedCount = 0;
+      const redactText = (value: string): string =>
+        value.replace(SECRET_EXPORT_RE, () => {
+          redactedCount += 1;
+          return "[REDACTED_SECRET]";
+        });
+      const runtime = requireFounderRuntime();
+      const rawMemories = runtime.exportMemoryMarkdown();
+      const memories = {
+        count: rawMemories.count,
+        markdown: redactText(rawMemories.markdown),
+      };
+      const allSkills = await requireSkillsStudio().list();
+      const playbooks = allSkills
+        .filter((s) => s.source === "custom" || s.customized === true)
+        .map((s) => ({
+          body: redactText(s.body),
+          category: s.category,
+          description: redactText(s.description),
+          mode: s.mode,
+          name: s.name,
+          slashCommand: s.slashCommand,
+          source: s.source,
+          title: redactText(s.title),
+        }));
+      const followUps = runtime
+        .getFollowUpLedgerService()
+        .list()
+        .map((entry) => ({
+          ...entry,
+          capturedPhrases: entry.capturedPhrases.map(redactText),
+          contactName: redactText(entry.contactName),
+          ...(entry.notes ? { notes: redactText(entry.notes) } : {}),
+          ...(entry.organisation
+            ? { organisation: redactText(entry.organisation) }
+            : {}),
+          topic: redactText(entry.topic),
+        }));
+      const standingOrders = (
+        requireProactiveHeartbeat().getState().config.monitors.standingOrders ??
+        []
+      ).map((order) => ({
+        ...order,
+        instruction: redactText(order.instruction),
+        title: redactText(order.title),
+      }));
+      return {
+        exportedAt: new Date().toISOString(),
+        followUps,
+        memories,
+        playbooks,
+        privacyNotice:
+          "Plaintext export containing your memories, playbooks, follow-ups, and standing rules. Review before sharing; any detected credential patterns were automatically redacted.",
+        redactedCount,
+        schemaVersion: "teyrin.portable-bundle.v1" as const,
+        standingOrders,
+      };
+    },
   );
   secureHandle(
     "teyrin:memory:import-markdown",
@@ -1345,6 +1411,166 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
     },
   );
 
+  secureHandle(
+    "teyrin:skills:list-proposals",
+    "workspace.read",
+    (status: unknown) => {
+      const cleanStatus =
+        status === "pending" || status === "approved" || status === "dismissed"
+          ? status
+          : undefined;
+      return requireFounderRuntime()
+        .getSkillLearningService()
+        .listProposals(cleanStatus ? { status: cleanStatus } : undefined);
+    },
+  );
+  secureHandle(
+    "teyrin:skills:approve-proposal",
+    "preferences.write",
+    (input: unknown) => {
+      const record = requireRecord(input);
+      const id = typeof record["id"] === "string" ? record["id"] : "";
+      const editedContent =
+        typeof record["editedContent"] === "string"
+          ? record["editedContent"]
+          : undefined;
+      return requireFounderRuntime()
+        .getSkillLearningService()
+        .approveProposal(id, {
+          actor: "desktop",
+          ...(editedContent ? { editedContent } : {}),
+        });
+    },
+  );
+  secureHandle(
+    "teyrin:skills:dismiss-proposal",
+    "preferences.write",
+    (id: unknown) => {
+      if (typeof id !== "string" || !id.trim()) {
+        throw new TypeError("Proposal id is required.");
+      }
+      return requireFounderRuntime()
+        .getSkillLearningService()
+        .dismissProposal(id, "desktop");
+    },
+  );
+  secureHandle("teyrin:skills:telemetry", "workspace.read", () =>
+    requireFounderRuntime().getSkillLearningService().listTelemetry(),
+  );
+  secureHandle("teyrin:followups:list", "workspace.read", (input: unknown) => {
+    const record =
+      input && typeof input === "object" && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : {};
+    const status =
+      record["status"] === "open" ||
+      record["status"] === "replied" ||
+      record["status"] === "snoozed" ||
+      record["status"] === "closed"
+        ? record["status"]
+        : undefined;
+    return requireFounderRuntime()
+      .getFollowUpLedgerService()
+      .list({
+        ...(record["dueOnly"] === true ? { dueOnly: true } : {}),
+        ...(typeof record["projectId"] === "string"
+          ? { projectId: record["projectId"] }
+          : {}),
+        ...(status ? { status } : {}),
+      });
+  });
+  secureHandle(
+    "teyrin:followups:log",
+    "preferences.write",
+    (input: unknown) => {
+      const record = requireRecord(input);
+      return requireFounderRuntime()
+        .getFollowUpLedgerService()
+        .log(
+          record as unknown as Parameters<
+            ReturnType<
+              ReturnType<
+                typeof requireFounderRuntime
+              >["getFollowUpLedgerService"]
+            >["log"]
+          >[0],
+        );
+    },
+  );
+  secureHandle(
+    "teyrin:followups:update",
+    "preferences.write",
+    (input: unknown) => {
+      const record = requireRecord(input);
+      const id = typeof record["id"] === "string" ? record["id"] : "";
+      return requireFounderRuntime()
+        .getFollowUpLedgerService()
+        .update(
+          id,
+          record as unknown as Parameters<
+            ReturnType<
+              ReturnType<
+                typeof requireFounderRuntime
+              >["getFollowUpLedgerService"]
+            >["update"]
+          >[1],
+        );
+    },
+  );
+  secureHandle("teyrin:followups:insights", "workspace.read", () =>
+    requireFounderRuntime()
+      .getFollowUpLedgerService()
+      .getCustomerLanguageInsights(),
+  );
+  secureHandle(
+    "teyrin:verify:review",
+    "workspace.read",
+    async (input: unknown) => {
+      const record = requireRecord(input);
+      const requirement = requireText(
+        record["requirement"],
+        "requirement",
+      ).slice(0, 4_000);
+      const deliverableText = requireText(
+        record["deliverableText"],
+        "deliverableText",
+      ).slice(0, 40_000);
+      const classification =
+        record["classification"] === "public" ||
+        record["classification"] === "internal" ||
+        record["classification"] === "confidential" ||
+        record["classification"] === "restricted"
+          ? record["classification"]
+          : "internal";
+      const verdict = await verifyDeliverableIndependentlyV1({
+        ...(typeof record["authorModel"] === "string"
+          ? { authorModel: record["authorModel"] }
+          : {}),
+        ...(typeof record["authorProvider"] === "string"
+          ? { authorProvider: record["authorProvider"] }
+          : {}),
+        classification,
+        ...(typeof record["deliverableTitle"] === "string"
+          ? { deliverableTitle: record["deliverableTitle"] }
+          : {}),
+        deliverableText,
+        ...(typeof record["evidenceSummary"] === "string"
+          ? { evidenceSummary: record["evidenceSummary"] }
+          : {}),
+        ...(typeof record["requireEvidence"] === "boolean"
+          ? { requireEvidence: record["requireEvidence"] }
+          : {}),
+        requirement,
+      });
+      return {
+        ...verdict,
+        mode: verdict.reviewerModel
+          ? ("independent_critic" as const)
+          : ("deterministic_only" as const),
+      };
+    },
+  );
+
   // Wave C: Global Quick-Capture Hotkey & Overlay IPC
   secureHandleQuickCapture(
     "teyrin:quick-capture:get-status",
@@ -1437,6 +1663,72 @@ export function registerSettingsAndMemoryIpc(ctx: MainIpcContext): void {
         throw new TypeError("Watched URL id is required.");
       }
       return requireProactiveHeartbeat().removeWatchedUrl(id);
+    },
+  );
+  secureHandle(
+    "teyrin:proactive:add-standing-order",
+    "preferences.write",
+    (input: unknown) => {
+      const record = requireRecord(input);
+      const title = typeof record["title"] === "string" ? record["title"] : "";
+      const instruction =
+        typeof record["instruction"] === "string" ? record["instruction"] : "";
+      const category =
+        record["category"] === "revenue" ||
+        record["category"] === "operations" ||
+        record["category"] === "marketing" ||
+        record["category"] === "follow_ups" ||
+        record["category"] === "web_watch" ||
+        record["category"] === "custom"
+          ? record["category"]
+          : undefined;
+      return requireProactiveHeartbeat().addStandingOrder({
+        ...(category ? { category } : {}),
+        instruction,
+        title,
+      });
+    },
+  );
+  secureHandle(
+    "teyrin:proactive:update-standing-order",
+    "preferences.write",
+    (input: unknown) => {
+      const record = requireRecord(input);
+      const id = typeof record["id"] === "string" ? record["id"] : "";
+      if (!id.trim()) {
+        throw new TypeError("Standing order id is required.");
+      }
+      const category =
+        record["category"] === "revenue" ||
+        record["category"] === "operations" ||
+        record["category"] === "marketing" ||
+        record["category"] === "follow_ups" ||
+        record["category"] === "web_watch" ||
+        record["category"] === "custom"
+          ? record["category"]
+          : undefined;
+      return requireProactiveHeartbeat().updateStandingOrder(id, {
+        ...(category ? { category } : {}),
+        ...(typeof record["enabled"] === "boolean"
+          ? { enabled: record["enabled"] }
+          : {}),
+        ...(typeof record["instruction"] === "string"
+          ? { instruction: record["instruction"] }
+          : {}),
+        ...(typeof record["title"] === "string"
+          ? { title: record["title"] }
+          : {}),
+      });
+    },
+  );
+  secureHandle(
+    "teyrin:proactive:remove-standing-order",
+    "preferences.write",
+    (id: unknown) => {
+      if (typeof id !== "string" || !id.trim()) {
+        throw new TypeError("Standing order id is required.");
+      }
+      return requireProactiveHeartbeat().removeStandingOrder(id);
     },
   );
   secureHandle(

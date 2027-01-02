@@ -4689,23 +4689,22 @@ public final class AppStore {
                 )
             }
             systemLines.append("\(Today.instruction()) \(self.region.instruction)\n\(Today.everydayCare)")
-            var addedPersonalContext = false
+            var activeProjectName: String?
             if !isIncognitoTurn, !isLocalOnlyTurn, !convGoogleIsolated {
                 let activeProject = self.project(for: convId)
                     ?? self.userProject(self.joinedProjects.shownId(self.cloudProjectId(forChat: convId, startedIn: startedProjectId)))
+                activeProjectName = activeProject?.name
                 if let projectBlock = ProjectPromptFormatter.buildPromptBlock(activeProject) {
                     systemLines.append(projectBlock)
-                    addedPersonalContext = true
                 }
                 if let memoryBlock = PersonalMemoryFormatter.buildPromptSummary(self.personalMemories) {
                     systemLines.append(memoryBlock)
-                    addedPersonalContext = true
                 }
             }
             if let approx {
                 systemLines.append(approx.promptContextLine)
             }
-            if let quotes = QuoteComparison(prompt) { systemLines.append(quotes.guidance) }
+            if let quoteGuidance = QuoteComparison.guidance(for: prompt) { systemLines.append(quoteGuidance) }
             let systemPrompt = systemLines.joined(separator: "\n\n")
 
             // Safe standalone Wikimedia place photo lookup in parallel for public attractions ONLY
@@ -4750,7 +4749,8 @@ public final class AppStore {
                 initialChatSnapshot: initialChatSnapshot,
                 approx: approx,
                 placePhotoTask: placePhotoTask,
-                addedPersonalContext: addedPersonalContext || !attachedNames.isEmpty
+                hasAttachedFiles: !attachedNames.isEmpty,
+                activeProjectName: activeProjectName
             )
         }
         directTask = task
@@ -4784,7 +4784,8 @@ public final class AppStore {
         initialChatSnapshot: [ChatMessage],
         approx: ApproximateLocation?,
         placePhotoTask: Task<(String, [CloudSearchImageItem])?, Never>?,
-        addedPersonalContext: Bool = true
+        hasAttachedFiles: Bool = false,
+        activeProjectName: String? = nil
     ) async {
         func isLiveOpenChat() -> Bool {
             guard cloudAccountGeneration == startedGen else { return false }
@@ -5556,33 +5557,58 @@ public final class AppStore {
                 activePlacePhotoTask?.cancel()
             }
 
+            let blockedPersonalTokens = AnswerCardMedia.extractPersonalBlockedTokens(
+                memoryTexts: self.personalMemories.map(\.text),
+                projectNames: activeProjectName.map { [$0] } ?? []
+            )
             var cardPhotos: [String: CloudSearchImageItem] = [:]
-            if !addedPersonalContext && !isIncognitoTurn && !isLocalOnlyTurn &&
+            if !hasAttachedFiles && !isIncognitoTurn && !isLocalOnlyTurn &&
                 !self.isGoogleWorkspaceIsolated(convId) &&
                 !self.securityState(for: convId).hasPrivateConnectorData &&
                 account.cloudWebSearchEnabled {
-                let subjects = AnswerCardMedia.requests(in: finalRawReply)
-                cardPhotos = await withTaskGroup(of: (String, CloudSearchImageItem?).self) { group in
-                    for subject in subjects {
-                        group.addTask { (subject, await self.directAi.fetchWikimediaPlacePhotos(subject: subject).first) }
+                let subjects = AnswerCardMedia.requests(in: finalRawReply, blockedPersonalTokens: blockedPersonalTokens)
+                if !subjects.isEmpty {
+                    let directAi = self.directAi
+                    cardPhotos = await withTaskGroup(of: [String: CloudSearchImageItem]?.self) { group in
+                        group.addTask {
+                            await withTaskGroup(of: (String, CloudSearchImageItem?).self) { inner in
+                                for subject in subjects {
+                                    inner.addTask { (subject, await directAi.fetchWikimediaGeneralPhoto(subject: subject)) }
+                                }
+                                var resolved: [String: CloudSearchImageItem] = [:]
+                                for await (subject, photo) in inner { resolved[subject] = photo }
+                                return resolved
+                            }
+                        }
+                        group.addTask {
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            return nil
+                        }
+                        let first = await group.next() ?? nil
+                        group.cancelAll()
+                        return first ?? [:]
                     }
-                    var resolved: [String: CloudSearchImageItem] = [:]
-                    for await (subject, photo) in group { resolved[subject] = photo }
-                    return resolved
                 }
             }
+            let readProductPages = toolSteps
+                .filter { $0.name == "cloud_fetch" && $0.status == "done" }
+                .compactMap(\.argsPreview)
             let allowedCiteIds = Set(citations.map(\.id))
             let sanitizedReply = allowedCiteIds.isEmpty
                 ? Self.stripCitationMarkers(finalRawReply)
                 : MobileCloudResearch.sanitizeCitations(finalRawReply, allowedIds: allowedCiteIds)
-            let cleanReply = AnswerFinish.finish(
-                AnswerCardMedia.rebuild(sanitizedReply), cards: cardBlocks,
+            let rebuiltReply = AnswerCardMedia.rebuild(
+                sanitizedReply,
+                photos: cardPhotos,
+                readPages: readProductPages,
+                blockedPersonalTokens: blockedPersonalTokens
+            )
+            let finishedRich = AnswerFinish.finish(
+                rebuiltReply, cards: cardBlocks,
                 after: initialChatSnapshot.filter { $0.id != assistantId }
             )
-            let richReply = cardPhotos.isEmpty ? nil : AnswerFinish.finish(
-                AnswerCardMedia.rebuild(sanitizedReply, photos: cardPhotos), cards: cardBlocks,
-                after: initialChatSnapshot.filter { $0.id != assistantId }
-            )
+            let cleanReply = AnswerCardMedia.asReadableText(finishedRich)
+            let richReply: String? = (finishedRich != cleanReply && finishedRich.count <= 40_000) ? finishedRich : nil
 
             guard self.cloudAccountGeneration == startedGen,
                   self.vault.loadCloudAccount().deviceId == startedDeviceId

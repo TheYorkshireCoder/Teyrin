@@ -225,6 +225,8 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     public var costUsd: Double?
     /// "stopped", "interrupted" or "failed" when the answer ended early.
     public var outcome: String?
+    /// Deferred response-reset marker: keeps streamed text visible until replacement deltas arrive.
+    public var pendingReset: Bool?
     /// Saved facts that fit the question. Kept on this phone only.
     @Lenient public var memoriesUsed: [MemoryUsed]
     @Lenient public var toolSteps: [ToolStep]

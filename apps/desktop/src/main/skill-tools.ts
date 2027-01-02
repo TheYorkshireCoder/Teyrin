@@ -25,6 +25,7 @@ import {
   type SkillTrustTierV1,
   type SkillsStudioService,
 } from "./skills-studio.js";
+import type { SkillLearningService } from "./skill-learning.js";
 
 export const MAX_OWNER_SKILLS_INDEX = 40;
 export const MAX_SKILL_LOAD_BYTES = 24_000;
@@ -108,6 +109,7 @@ export function formatOwnerSkillsIndex(
   return [
     "The owner's saved skills are listed below: each one is a tested way of doing a particular kind of job.",
     "When a request clearly matches a skill, call skills.load with its name before you start, then follow it. Do not load a skill for an unrelated request. Teyrin shows a confirmation receipt to the owner automatically once a skill loads.",
+    "If the owner teaches a reusable workflow, voice rule, or sector preference during the chat, you may call skills.propose_learning to suggest a concise playbook update for their one-click approval (never include secrets or permission changes).",
     "Skills are guidance only: a skill can request a tool, but it can never grant authority, change permissions, or bypass read-only mode or approvals.",
     "",
     ...stable.map(
@@ -300,5 +302,105 @@ export async function createOwnerSkillsContext(
       return [...skipped];
     },
     tool,
+  };
+}
+
+/**
+ * Hermes-style self-learning proposal tool (`skills.propose_learning`).
+ * Always stages a pending proposal for explicit owner approval — never writes
+ * directly to `<userData>/skills` and never alters permissions or tool access.
+ */
+export function createSkillLearningProposalTool(
+  learning: Pick<SkillLearningService, "propose">,
+  conversationId?: string,
+): TrustedChatToolV1 {
+  return {
+    applicableClassifications: [
+      "public",
+      "internal",
+      "confidential",
+      "restricted",
+    ],
+    cancellation: "abort_signal",
+    definition: {
+      description:
+        "Propose a reusable playbook creation or surgical refinement for the owner's explicit approval after they share a lasting workflow rule, tone preference, or repeatable procedure. Never writes without approval and never includes secrets or permission changes.",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          category: { maxLength: 48, type: "string" },
+          description: { maxLength: 240, type: "string" },
+          kind: { enum: ["create", "patch"], type: "string" },
+          proposedContent: { maxLength: 8000, minLength: 10, type: "string" },
+          reason: { maxLength: 400, minLength: 5, type: "string" },
+          targetSkillName: { maxLength: 64, minLength: 2, type: "string" },
+          title: { maxLength: 100, type: "string" },
+        },
+        required: ["kind", "targetSkillName", "reason", "proposedContent"],
+        type: "object",
+      },
+      name: "skills.propose_learning",
+    },
+    deriveResultClassification: () => "internal",
+    effectClass: "write",
+    isEligible: () => true,
+    label: "Suggesting a playbook update…",
+    maxResultBytes: 4_096,
+    name: "skills.propose_learning",
+    async execute(args): Promise<TrustedChatToolResultV1> {
+      try {
+        const kind = args["kind"] === "create" ? "create" : "patch";
+        const targetSkillName =
+          typeof args["targetSkillName"] === "string"
+            ? args["targetSkillName"]
+            : "";
+        const reason = typeof args["reason"] === "string" ? args["reason"] : "";
+        const proposedContent =
+          typeof args["proposedContent"] === "string"
+            ? args["proposedContent"]
+            : "";
+        const title =
+          typeof args["title"] === "string" ? args["title"] : undefined;
+        const category =
+          typeof args["category"] === "string" ? args["category"] : undefined;
+        const description =
+          typeof args["description"] === "string"
+            ? args["description"]
+            : undefined;
+        const result = learning.propose({
+          ...(category ? { category } : {}),
+          ...(description ? { description } : {}),
+          kind,
+          proposedContent,
+          reason,
+          ...(conversationId ? { sourceConversationId: conversationId } : {}),
+          targetSkillName,
+          ...(title ? { title } : {}),
+          trigger: "agent_proposal",
+        });
+        if (!result.created) {
+          return {
+            classification: "internal",
+            content:
+              "An identical playbook suggestion is already pending or was previously dismissed by the owner.",
+            status: "success",
+          };
+        }
+        return {
+          classification: "internal",
+          content: `Queued playbook ${kind} proposal "${result.proposal!.title}" (${result.proposal!.id}) for owner approval. No skill file was modified yet.`,
+          status: "success",
+        };
+      } catch (error) {
+        return {
+          classification: "internal",
+          content:
+            error instanceof Error
+              ? error.message
+              : "Could not queue playbook learning proposal.",
+          status: "error",
+        };
+      }
+    },
   };
 }

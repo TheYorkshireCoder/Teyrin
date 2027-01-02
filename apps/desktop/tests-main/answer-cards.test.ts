@@ -9,7 +9,9 @@ import {
   answerCardsAsTextV1,
   checkAnswerCardsV1,
   checkAnswerCardsWithPhotosV1,
+  extractPersonalBlockedTokensV1,
   formatAnswerCardAmountV1,
+  isSafeGeneralCardPhotoQueryV1,
   parseAnswerCardsV1,
   scaleAnswerCardAmountV1,
   wantsProductPicksV1,
@@ -432,4 +434,121 @@ test("other devices get readable words and, beside them, the drawn answer", () =
   // The drawn version is only believed when it says the same as the words.
   assert.equal(drawnAnswerV1("Costs fell.", chartAnswer), "Costs fell.");
   assert.equal(drawnAnswerV1("Costs fell.", { a: 1 }), "Costs fell.");
+});
+
+test("shared photo contract allows any generic public subject and blocks personal/private queries", async () => {
+  const fixturePath = join(
+    process.cwd(),
+    "..",
+    "..",
+    "packages",
+    "contracts",
+    "fixtures",
+    "answer-card-photos.json",
+  );
+  const fixture = JSON.parse(await readFile(fixturePath, "utf8")) as {
+    readonly personalMemoriesSample: readonly string[];
+    readonly projectNamesSample: readonly string[];
+    readonly safeQueries: readonly string[];
+    readonly unsafeQueries: readonly string[];
+  };
+  const blocked = extractPersonalBlockedTokensV1(
+    fixture.personalMemoriesSample,
+    fixture.projectNamesSample,
+  );
+  assert.equal(blocked.has("maeve"), true);
+  assert.equal(blocked.has("etta"), true);
+  assert.equal(blocked.has("jo"), true);
+
+  for (const safe of fixture.safeQueries) {
+    assert.equal(
+      isSafeGeneralCardPhotoQueryV1(safe, blocked),
+      true,
+      `expected safe query to be allowed: ${safe}`,
+    );
+  }
+  for (const unsafe of fixture.unsafeQueries) {
+    assert.equal(
+      isSafeGeneralCardPhotoQueryV1(unsafe, blocked),
+      false,
+      `expected unsafe query to be blocked: ${unsafe}`,
+    );
+  }
+
+  const requested: string[] = [];
+  const reply = block({
+    items: [
+      {
+        imageQuery: "banana oat muffins",
+        subtitle: "Mashed banana, oats and eggs",
+        title: "Banana and oat muffins",
+      },
+      {
+        imageQuery: "Maeve's yoghurt bites",
+        subtitle: "Should never trigger lookup",
+        title: "Maeve's yoghurt bites",
+      },
+      {
+        imageQuery: "etta pasta",
+        subtitle: "Blocked via saved personal memory name",
+        title: "Etta's pasta",
+      },
+      {
+        imageQuery: "sweet potato wedges",
+        subtitle: "Air-fried with olive oil",
+        title: "Sweet potato wedges",
+      },
+    ],
+    kind: "collection",
+    title: "Snacks",
+  });
+  const checked = await checkAnswerCardsWithPhotosV1(reply, [], {
+    blockedPersonalTokens: blocked,
+    isSafePhotoQuery: () => true,
+    lookupPhoto: async (query) => {
+      requested.push(query);
+      return [
+        {
+          alt: query,
+          attribution: "Wikimedia Commons",
+          url: `https://upload.wikimedia.org/${encodeURIComponent(query)}.jpg`,
+        },
+      ];
+    },
+  });
+  assert.deepEqual(requested, ["banana oat muffins", "sweet potato wedges"]);
+  const parsed = parseAnswerCardsV1(
+    /```teyrin-cards\n([\s\S]*?)```/u.exec(checked)?.[1] ?? "",
+  );
+  assert.equal(parsed?.items[0]?.image?.query, "banana oat muffins");
+  assert.equal(parsed?.items[1]?.image, undefined);
+  assert.equal(parsed?.items[2]?.image, undefined);
+  assert.equal(parsed?.items[3]?.image?.query, "sweet potato wedges");
+});
+
+test("extractPersonalBlockedTokensV1 blocks sentence-start names and multi-word project phrases inside longer queries", async () => {
+  const blocked = extractPersonalBlockedTokensV1(
+    ["Rosalind likes gardening."],
+    ["Juniper Vale"],
+  );
+  const attempted: string[] = [];
+  const reply = block({
+    items: [
+      { imageQuery: "juniper vale garden", title: "Juniper Vale garden" },
+      { imageQuery: "rosalind garden", title: "Rosalind garden" },
+      { imageQuery: "Juniper Vale", title: "Juniper Vale" },
+      { imageQuery: "banana bread", title: "Banana bread" },
+    ],
+    kind: "collection",
+    title: "Ideas",
+  });
+  await checkAnswerCardsWithPhotosV1(reply, [], {
+    blockedPersonalTokens: blocked,
+    isSafePhotoQuery: () => true,
+    lookupPhoto: async (q) => {
+      attempted.push(q);
+      return undefined;
+    },
+  });
+  assert.deepEqual(attempted, ["banana bread"]);
 });

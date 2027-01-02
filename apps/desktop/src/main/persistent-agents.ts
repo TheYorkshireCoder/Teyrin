@@ -242,6 +242,95 @@ export const PERSISTENT_AGENT_TEMPLATES_V1: readonly PersistentAgentTemplateView
       defaultApprovedTools: ["repo.read", "tests.run", "verification.read"],
     },
     {
+      roleTemplate: "marketing_manager",
+      label: "Marketing & Content Lead",
+      purpose:
+        "Researches audience pain points, monitors competitors, drafts practical social posts and search guides, and repurposes work into marketing packs.",
+      defaultInstructions:
+        "Write in calm, authentic, jargon-free language tailored to the owner's industry and learned voice. Ground every claim in verified facts or real customer wording. Draft only — never publish or run paid ads without owner approval.",
+      defaultResponsibilities: [
+        "Prepare weekly content calendars, social posts, and evergreen search guides",
+        "Repurpose finished work, case studies, or updates into multi-channel drafts",
+        "Monitor public industry discussions and competitor changes",
+      ],
+      defaultNonGoals: [
+        "Publishing posts, sending bulk campaigns, or spending ad budget autonomously",
+      ],
+      defaultMemoryScope: "project",
+      defaultBudget: {
+        maxCostUsdCentsPerRun: 45,
+        maxCostUsdCentsPerDay: 180,
+        maxRunsPerDay: 15,
+      },
+      defaultMaxDelegationDepth: 0,
+      defaultApprovedTools: [
+        "web.search",
+        "web.fetch",
+        "documents.read",
+        "followups.list",
+        "memory.read",
+      ],
+    },
+    {
+      roleTemplate: "sales_outreach",
+      label: "Client Outreach & Pipeline Lead",
+      purpose:
+        "Researches prospects, prepares personalised low-pressure outreach and follow-up drafts, and keeps the follow-up ledger and pipeline organised.",
+      defaultInstructions:
+        "Prepare respectful, concise, non-pushy messages tailored to each recipient. Respect single-nudge follow-up limits, capture real customer language from replies, and never send emails or messages without explicit owner approval.",
+      defaultResponsibilities: [
+        "Draft personalised prospect and peer-feedback notes for owner review",
+        "Track sent quotes, trials, and polite follow-up dates in the follow-up ledger",
+        "Capture recurring buyer questions and objections to improve messaging",
+      ],
+      defaultNonGoals: [
+        "Sending automated outreach bots or messaging contacts without approval",
+      ],
+      defaultMemoryScope: "project",
+      defaultBudget: {
+        maxCostUsdCentsPerRun: 40,
+        maxCostUsdCentsPerDay: 160,
+        maxRunsPerDay: 15,
+      },
+      defaultMaxDelegationDepth: 0,
+      defaultApprovedTools: [
+        "web.search",
+        "followups.list",
+        "followups.log",
+        "followups.update",
+        "memory.read",
+      ],
+    },
+    {
+      roleTemplate: "operations_admin",
+      label: "Operations & Finance Admin",
+      purpose:
+        "Tracks recurring revenue, invoices, expenses, SOPs, and weekly KPI scorecards so routine business admin runs smoothly in the background.",
+      defaultInstructions:
+        "Keep figures exact and traceable to connected records. Report honestly when a data source is unavailable. Draft SOPs, weekly scorecards, and supplier or client admin for owner approval — never pay, refund, or delete records autonomously.",
+      defaultResponsibilities: [
+        "Compile weekly KPI scorecards and revenue/expense summaries",
+        "Flag failed payments, overdue invoices, and operational bottlenecks",
+        "Draft standard operating procedures (SOPs) and routine admin replies",
+      ],
+      defaultNonGoals: [
+        "Issuing payments, refunds, tax filings, or binding commitments autonomously",
+      ],
+      defaultMemoryScope: "project",
+      defaultBudget: {
+        maxCostUsdCentsPerRun: 40,
+        maxCostUsdCentsPerDay: 160,
+        maxRunsPerDay: 15,
+      },
+      defaultMaxDelegationDepth: 0,
+      defaultApprovedTools: [
+        "documents.read",
+        "spreadsheet.read",
+        "followups.list",
+        "memory.read",
+      ],
+    },
+    {
       roleTemplate: "custom",
       label: "Custom Specialist",
       purpose:
@@ -544,6 +633,21 @@ function matchSpecialistForInboxSource(
     return (
       specialists.find((s) => s.roleTemplate === "personal_assistant") ??
       specialists.find((s) => hasApprovedTool(s, ["calendar.read"]))
+    );
+  }
+  if (source === "follow_ups") {
+    return (
+      specialists.find((s) => s.roleTemplate === "sales_outreach") ??
+      specialists.find((s) => s.roleTemplate === "operations_admin") ??
+      specialists.find((s) => s.roleTemplate === "personal_assistant")
+    );
+  }
+  if (source === "business") {
+    return (
+      specialists.find((s) => s.roleTemplate === "operations_admin") ??
+      specialists.find((s) => s.roleTemplate === "marketing_manager") ??
+      specialists.find((s) => s.roleTemplate === "business_analyst") ??
+      specialists.find((s) => s.roleTemplate === "personal_assistant")
     );
   }
   return (

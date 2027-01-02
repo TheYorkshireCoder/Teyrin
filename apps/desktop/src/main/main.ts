@@ -1608,8 +1608,10 @@ if (ownsDesktopInstance) {
       proactiveHeartbeat = await ProactiveHeartbeatService.create({
         collectors: buildProactiveCollectors({
           getDeveloperRuntime: () => developerRuntime,
+          getFollowUpLedger: () => founderRuntime?.getFollowUpLedgerService(),
           getGoogleRuntime: () => googleRuntime,
           getMicrosoftRuntime: () => microsoftRuntime,
+          getSkillLearning: () => founderRuntime?.getSkillLearningService(),
           getCommitmentScan: () =>
             founderRuntime?.scanCommitmentsDetailed() ?? {
               open: [],

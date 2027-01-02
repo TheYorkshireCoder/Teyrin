@@ -326,6 +326,10 @@ export function renderChartSvg(
       minVal = Math.min(0, ...nums);
       maxVal = Math.max(0, ...nums);
     }
+    if (chart.goalLine && Number.isFinite(chart.goalLine.value)) {
+      minVal = Math.min(minVal, chart.goalLine.value);
+      maxVal = Math.max(maxVal, chart.goalLine.value);
+    }
     if (maxVal === minVal) maxVal = minVal + 1;
     const ticks = niceTicks(minVal, maxVal);
     minVal = ticks[0]!;
@@ -492,6 +496,22 @@ export function renderChartSvg(
         `<text x="${xCenter(cIdx).toFixed(1)}" y="${topPad + plotH + 15}" text-anchor="middle" font-size="11.5" fill="${mutedColor}">${escapeXml(trimmedLabel)}</text>`,
       );
     });
+
+    if (chart.goalLine && Number.isFinite(chart.goalLine.value)) {
+      const goalY = yPos(chart.goalLine.value);
+      const rawGoalColor = chart.goalLine.color;
+      const goalColor = grayscale
+        ? "#111827"
+        : rawGoalColor && /^#?[0-9A-Fa-f]{6}$/u.test(rawGoalColor)
+          ? rawGoalColor.startsWith("#")
+            ? rawGoalColor
+            : `#${rawGoalColor}`
+          : "#DC2626";
+      elements.push(
+        `<line x1="${leftPad}" y1="${goalY.toFixed(1)}" x2="${leftPad + plotW}" y2="${goalY.toFixed(1)}" stroke="${goalColor}" stroke-width="1.6" stroke-dasharray="5 4"/>`,
+        `<text x="${(leftPad + plotW - 4).toFixed(1)}" y="${(goalY - 5).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="700" fill="${goalColor}">${escapeXml(chart.goalLine.label)}</text>`,
+      );
+    }
   }
 
   if (chart.xAxisLabel) {

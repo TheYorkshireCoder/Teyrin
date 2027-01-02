@@ -46,6 +46,8 @@ import type { MicrosoftDesktopRuntime } from "./microsoft-runtime.js";
 import { loadPhoneLinkIdentity } from "./phone-link-identity.js";
 import { PhoneLinkV1, readPhoneLinkUrl } from "./phone-link.js";
 import { isStoreCopy } from "./windows-store.js";
+import type { FollowUpLedgerService } from "./follow-up-ledger.js";
+import type { SkillLearningService } from "./skill-learning.js";
 import type {
   ProactiveCandidateItemV1,
   ProactiveCollectorsV1,
@@ -62,8 +64,10 @@ import type {
 
 export function buildProactiveCollectors(deps: {
   readonly getDeveloperRuntime: () => DeveloperDesktopRuntime | undefined;
+  readonly getFollowUpLedger?: () => FollowUpLedgerService | undefined;
   readonly getGoogleRuntime: () => GoogleDesktopRuntime | undefined;
   readonly getMicrosoftRuntime: () => MicrosoftDesktopRuntime | undefined;
+  readonly getSkillLearning?: () => SkillLearningService | undefined;
   readonly getOpenCommitments?: () => readonly {
     readonly id: string;
     readonly title: string;
@@ -397,6 +401,101 @@ export function buildProactiveCollectors(deps: {
           ],
         };
       }
+    },
+    checkFollowUps: async () => {
+      try {
+        const ledger = deps.getFollowUpLedger?.();
+        if (!ledger) {
+          return {
+            items: [],
+            outcomes: [{ itemCount: 0, source: "follow_ups", status: "fresh" }],
+          };
+        }
+        return ledger.collectProactiveItems();
+      } catch (error) {
+        return {
+          items: [],
+          outcomes: [
+            {
+              detail: safeDetail(error),
+              itemCount: 0,
+              source: "follow_ups",
+              status: "failed",
+            },
+          ],
+        };
+      }
+    },
+    checkLearningProposals: async () => {
+      try {
+        const learning = deps.getSkillLearning?.();
+        if (!learning) {
+          return {
+            items: [],
+            outcomes: [{ itemCount: 0, source: "learning", status: "fresh" }],
+          };
+        }
+        const all = learning.listProposals();
+        const pending = all.filter((p) => p.status === "pending").slice(0, 6);
+        const resolvedFingerprints = all
+          .filter((p) => p.status !== "pending")
+          .map((p) => `skill-learning:${p.id}`);
+        const items: ProactiveCandidateItemV1[] = pending.map((proposal) => ({
+          detail: proposal.diffPreview,
+          draftedAction: {
+            kind: "open_chat",
+            label: "Review playbook update",
+            prompt: `Review the pending playbook ${proposal.kind} suggestion (${proposal.id}) for "${proposal.title}":\n\n${proposal.diffPreview}\n\nLet me know if you want to approve, tweak, or dismiss it.`,
+            requiresApproval: true,
+          },
+          fingerprint: `skill-learning:${proposal.id}`,
+          severity: "info",
+          source: "learning",
+          summary: `${proposal.reason} (${proposal.targetSkillName})`,
+          title: `Playbook suggestion: ${proposal.title}`,
+        }));
+        return {
+          items,
+          outcomes: [
+            {
+              itemCount: items.length,
+              source: "learning",
+              status: "fresh",
+            },
+          ],
+          resolvedFingerprints,
+        };
+      } catch (error) {
+        return {
+          items: [],
+          outcomes: [
+            {
+              detail: safeDetail(error),
+              itemCount: 0,
+              source: "learning",
+              status: "failed",
+            },
+          ],
+        };
+      }
+    },
+    checkBusinessPulse: async (_signal, standingOrders) => {
+      // Honest reporting: do not claim standing orders were evaluated until a
+      // live connected business source actually runs against them.
+      return {
+        items: [],
+        outcomes: [
+          {
+            detail:
+              standingOrders.length > 0
+                ? `${standingOrders.length} standing order(s) saved — not checked yet (no connected business source evaluated).`
+                : "Not checked — no standing orders configured.",
+            itemCount: 0,
+            source: "business",
+            status: "not_checked",
+          },
+        ],
+      };
     },
   };
 }

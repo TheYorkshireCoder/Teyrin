@@ -445,6 +445,8 @@ export interface LoopRunContext {
   omitHistoricalTranscripts?: boolean;
   monotonicStartedAt: number;
   partialText: string;
+  /** Last non-empty streamed output kept across a reset until replacement text arrives. */
+  preservedPartialText?: string;
   /** Per-signature read tracking with optional file path for targeted invalidation & dedup. */
   recentReadCalls?: Map<string, RecentReadCallEntry>;
   /** Anti-loop state: consecutive failed test/command rounds without a pass. */

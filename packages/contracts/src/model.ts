@@ -501,7 +501,7 @@ function assertToolInputSchema(
   budget: { nodes: number; properties: number },
   requireObject: boolean,
 ): asserts value is ModelToolInputSchema {
-  if (!isRecord(value) || typeof value.type !== "string") {
+  if (!isRecord(value)) {
     fail("Tool input schema");
   }
   budget.nodes += 1;
@@ -509,6 +509,24 @@ function assertToolInputSchema(
     budget.nodes > MODEL_TOOL_PROTOCOL_LIMITS.maxSchemaNodes ||
     depth > MODEL_TOOL_PROTOCOL_LIMITS.maxArgumentDepth
   ) {
+    fail("Tool input schema");
+  }
+  if (
+    !requireObject &&
+    Array.isArray(value.anyOf) &&
+    value.type === undefined
+  ) {
+    assertExactKeys(value, ["anyOf", "description"], "Union tool input schema");
+    assertSchemaDescription(value.description, "Tool input schema description");
+    if (value.anyOf.length === 0 || value.anyOf.length > 4) {
+      fail("Union tool input schema");
+    }
+    for (const branch of value.anyOf) {
+      assertToolInputSchema(branch, depth + 1, budget, false);
+    }
+    return;
+  }
+  if (typeof value.type !== "string") {
     fail("Tool input schema");
   }
   switch (value.type) {
@@ -653,6 +671,17 @@ function assertValueAgainstSchema(
   depth: number,
 ): void {
   if (depth > MODEL_TOOL_PROTOCOL_LIMITS.maxArgumentDepth) {
+    fail("Tool call arguments");
+  }
+  if (Array.isArray(schema.anyOf)) {
+    for (const branch of schema.anyOf) {
+      try {
+        assertValueAgainstSchema(value, branch as JsonObject, depth + 1);
+        return;
+      } catch {
+        // Try next union branch.
+      }
+    }
     fail("Tool call arguments");
   }
   const type = schema.type;

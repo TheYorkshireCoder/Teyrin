@@ -754,6 +754,15 @@ const CHART: JsonObject = {
   additionalProperties: false,
   properties: {
     categories: LIST(TEXT(300), 200),
+    goalLine: {
+      additionalProperties: false,
+      properties: {
+        label: TEXT(120),
+        value: { type: "number" },
+      },
+      required: ["value"],
+      type: "object",
+    },
     series: LIST(
       {
         additionalProperties: false,
@@ -767,7 +776,24 @@ const CHART: JsonObject = {
       8,
     ),
     title: TEXT(300),
-    type: { enum: ["bar", "line", "pie"], type: "string" },
+    type: {
+      enum: [
+        "bar",
+        "line",
+        "pie",
+        "horizontal_bar",
+        "stacked_bar",
+        "area",
+        "donut",
+        "scatter",
+        "combo",
+        "waterfall",
+        "radar",
+        "funnel",
+        "gauge",
+      ],
+      type: "string",
+    },
   },
   required: ["type", "categories", "series"],
   type: "object",
@@ -829,6 +855,7 @@ const DIAGRAM_STEP: JsonObject = {
       type: "string",
     },
     branchLabel: TEXT(60),
+    badge: TEXT(80),
     date: TEXT(80),
     detail: TEXT(600),
     id: TEXT(64),
@@ -836,18 +863,79 @@ const DIAGRAM_STEP: JsonObject = {
     parentId: TEXT(64),
     status: TEXT(80),
     tone: {
-      enum: ["primary", "accent", "warning", "danger"],
+      enum: ["primary", "accent", "warning", "danger", "success", "muted"],
       type: "string",
     },
   },
   required: ["label"],
   type: "object",
 };
-const INNER_BLOCK = (withChart: boolean): JsonObject => ({
+const EDITORIAL_CARD: JsonObject = {
+  additionalProperties: false,
+  properties: {
+    badge: TEXT(80),
+    body: TEXT(2_000),
+    bullets: LIST(TEXT(400), 12),
+    subtitle: TEXT(200),
+    title: TEXT(200),
+    tone: {
+      enum: ["primary", "accent", "success", "warning", "danger", "muted"],
+      type: "string",
+    },
+  },
+  required: ["title"],
+  type: "object",
+};
+const EDITORIAL_ITEM: JsonObject = {
+  additionalProperties: false,
+  properties: {
+    checked: { type: "boolean" },
+    detail: TEXT(600),
+    displayValue: TEXT(80),
+    label: TEXT(160),
+    tag: TEXT(60),
+    text: TEXT(600),
+    tone: {
+      enum: ["primary", "accent", "success", "warning", "danger", "muted"],
+      type: "string",
+    },
+    value: { type: "number" },
+  },
+  type: "object",
+};
+const ARCHITECTURE_LAYER: JsonObject = {
+  additionalProperties: false,
+  properties: {
+    label: TEXT(120),
+    nodes: LIST(
+      {
+        additionalProperties: false,
+        properties: {
+          subtitle: TEXT(240),
+          title: TEXT(160),
+        },
+        required: ["title"],
+        type: "object",
+      },
+      8,
+    ),
+    tone: {
+      enum: ["primary", "accent", "muted"],
+      type: "string",
+    },
+  },
+  required: ["nodes"],
+  type: "object",
+};
+const INNER_BLOCK = (
+  withChart: boolean,
+  withEditorial = withChart,
+): JsonObject => ({
   additionalProperties: false,
   properties: {
     align: { enum: ["left", "center", "right"], type: "string" },
     altText: TEXT(1_000),
+    badgeColumns: LIST({ maximum: 49, minimum: 0, type: "integer" }, 10),
     banner: { type: "boolean" },
     bold: { type: "boolean" },
     bordered: { type: "boolean" },
@@ -856,9 +944,20 @@ const INNER_BLOCK = (withChart: boolean): JsonObject => ({
       type: "string",
     },
     caption: TEXT(1_000),
+    ...(withEditorial ? { cards: LIST(EDITORIAL_CARD, 18) } : {}),
     ...(withChart ? { chart: CHART } : {}),
+    ...(withEditorial
+      ? { code: { maxLength: 16_000, minLength: 1, type: "string" } }
+      : {}),
     columnWidthsPct: LIST({ maximum: 100, minimum: 1, type: "number" }, 50),
-    columns: LIST(TEXT(300), 50),
+    columns: withEditorial
+      ? {
+          anyOf: [
+            LIST(TEXT(300), 50),
+            { maximum: 3, minimum: 2, type: "integer" },
+          ],
+        }
+      : LIST(TEXT(300), 50),
     diagramType: {
       enum: [
         "flowchart",
@@ -874,8 +973,21 @@ const INNER_BLOCK = (withChart: boolean): JsonObject => ({
     highlight: HIGHLIGHT_COLOR_ENUM,
     highlightRows: LIST({ maximum: 5_000, minimum: 1, type: "integer" }, 200),
     imageId: IMAGE_ID,
-    items: LIST(TEXT(8_000), 100),
+    items: withEditorial
+      ? {
+          anyOf: [LIST(TEXT(8_000), 100), LIST(EDITORIAL_ITEM, 40)],
+        }
+      : LIST(TEXT(8_000), 100),
     label: TEXT(160),
+    ...(withEditorial
+      ? {
+          language: TEXT(40),
+          layers: LIST(ARCHITECTURE_LAYER, 10),
+          subtitle: TEXT(400),
+          theme: { enum: ["dark", "light"], type: "string" },
+          variant: { enum: ["segmented", "horizontal"], type: "string" },
+        }
+      : {}),
     level: { maximum: 3, minimum: 1, type: "integer" },
     metrics: LIST(METRIC_CARD, 12),
     rows: LIST(LIST({ maxLength: 4_000, type: "string" }, 50), 1_000),
@@ -887,7 +999,16 @@ const INNER_BLOCK = (withChart: boolean): JsonObject => ({
     textColor: TEXT(7),
     title: TEXT(300),
     tone: {
-      enum: ["info", "warning", "danger", "success", "key_finding"],
+      enum: [
+        "info",
+        "warning",
+        "danger",
+        "success",
+        "key_finding",
+        "primary",
+        "accent",
+        "muted",
+      ],
       type: "string",
     },
     type: {
@@ -907,6 +1028,16 @@ const INNER_BLOCK = (withChart: boolean): JsonObject => ({
         "sources",
         "callout",
         "diagram",
+        ...(withEditorial
+          ? [
+              "card_grid",
+              "allocation_bar",
+              "checklist",
+              "code_block",
+              "numbered_steps",
+              "architecture_layers",
+            ]
+          : []),
       ],
       type: "string",
     },
@@ -1725,8 +1856,15 @@ export function documentTools(
                 controlTable: LIST(KEY_VALUE_ITEM, 60),
                 date: TEXT(80),
                 documentNumber: TEXT(120),
+                eyebrow: TEXT(160),
+                highlights: LIST(TEXT(120), 8),
+                metrics: LIST(METRIC_CARD, 6),
                 organization: TEXT(200),
                 preparedBy: TEXT(200),
+                style: {
+                  enum: ["standard", "executive_dark"],
+                  type: "string",
+                },
                 version: TEXT(80),
               },
               type: "object",
@@ -1760,7 +1898,7 @@ export function documentTools(
               type: "string",
             },
             palette: {
-              enum: ["navy", "slate", "forest", "warm", "charcoal"],
+              enum: ["navy", "slate", "forest", "warm", "charcoal", "teal"],
               type: "string",
             },
             schemaName: TEXT(120),

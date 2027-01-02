@@ -14,12 +14,23 @@ enum ChatStream {
         switch type {
         case "chat.delta":
             let delta = event["content"]?.string ?? ""
-            message.content += delta
-            message.richContent? += delta
+            if message.pendingReset == true && !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                message.content = delta
+                message.richContent = nil
+                message.pendingReset = nil
+            } else {
+                message.content += delta
+                message.richContent? += delta
+            }
         case "chat.thinking_delta": message.thinking = (message.thinking ?? "") + (event["content"]?.string ?? "")
         case "chat.response_reset":
-            message.content = ""
-            message.richContent = nil
+            if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                message.pendingReset = true
+                message.richContent = nil
+            } else {
+                message.content = ""
+                message.richContent = nil
+            }
         case "chat.tool_progress": applyStep(event["toolProgress"], to: &message)
         case "chat.citation":
             let citation = event["citation"]?["citation"]
@@ -33,6 +44,12 @@ enum ChatStream {
             message.modelLabel = route?["displayName"]?.string ?? route?["model"]?.string ?? message.modelLabel
             message.routeReason = route?["reason"]?.string ?? message.routeReason
         case "chat.completed":
+            message.pendingReset = nil
+            let completedText = event["content"]?.string.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            if let completedText {
+                message.content = completedText
+                message.richContent = completedText
+            }
             let usage = event["usage"] ?? payload["usage"]
             message.costUsd = usage?["costUsd"]?.double ?? message.costUsd
             message.modelLabel = usage?["model"]?.string ?? message.modelLabel
@@ -59,14 +76,63 @@ enum ChatStream {
     }
 }
 
+/// One step in a live multi-step plan emitted by `plan.update`.
+public struct LivePlanStep: Identifiable, Hashable, Sendable {
+    public enum Status: String, Hashable, Sendable {
+        case done
+        case inProgress = "in_progress"
+        case pending
+        case skipped
+        case failed
+    }
+
+    public let id: String
+    public let title: String
+    public let status: Status
+
+    public init(id: String, title: String, status: Status) {
+        self.id = id
+        self.title = title
+        self.status = status
+    }
+}
+
 /// Plain sentences for what a reply did. The wording matches the Android app.
 public enum ActivityText {
+    public static let planStepName = "plan.update"
+
+    /// Extracts the latest live plan checklist from `plan.update` tool steps.
+    public static func livePlan(from steps: [ToolStep]) -> [LivePlanStep] {
+        guard let latest = steps.last(where: {
+            $0.name == planStepName && !["failed", "error"].contains($0.status.lowercased())
+        }), let preview = latest.argsPreview,
+              let decoded = try? JSONDecoder().decode(JSONValue.self, from: Data(preview.utf8)),
+              let rawSteps = decoded["steps"]?.array
+        else { return [] }
+        return rawSteps.prefix(12).enumerated().compactMap { index, entry in
+            guard let title = entry["title"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty
+            else { return nil }
+            let statusRaw = entry["status"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "pending"
+            let status: LivePlanStep.Status = switch statusRaw {
+            case "done", "completed": .done
+            case "in_progress", "active", "running": .inProgress
+            case "failed", "error": .failed
+            case "skipped": .skipped
+            default: .pending
+            }
+            return LivePlanStep(id: "\(index)-\(title)", title: title, status: status)
+        }
+    }
+
     /// "Read 2 files, ran 3 commands (1 failed)". Failures are always counted:
     /// the line must never read as if everything worked when it did not.
     public static func summary(_ steps: [ToolStep]) -> String {
+        let visibleSteps = steps.filter { $0.name != planStepName }
+        guard !visibleSteps.isEmpty else { return "" }
         var kinds: [Kind] = []
         var groups: [Kind: [ToolStep]] = [:]
-        for step in steps {
+        for step in visibleSteps {
             let kind = Kind(step.name)
             if groups[kind] == nil { kinds.append(kind) }
             groups[kind, default: []].append(step)

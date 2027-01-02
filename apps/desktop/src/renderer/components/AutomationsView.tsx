@@ -21,6 +21,7 @@ import { ScheduleRow } from "./automations/ScheduleRow";
 import { MissionControlView } from "./MissionControlView";
 import { PersistentAgentsPanel } from "./PersistentAgentsPanel";
 import {
+  FollowUpsPanel,
   NeedsYou,
   useProactiveInbox,
   WatchSettings,
@@ -736,6 +737,7 @@ export function AutomationsView({
               </details>
             )}
           <WatchSettings inbox={inbox} />
+          <FollowUpsPanel />
           <details className="more-options" data-testid="specialists">
             <summary>Specialists</summary>
             <PersistentAgentsPanel

@@ -120,6 +120,7 @@ import {
 } from "./founder-runtime-executions.js";
 import {
   extractPlaceGallerySubjectV1,
+  fetchPublicGeneralCardPhotoV1,
   fetchPublicPlaceGalleryV1,
   isSafePublicPlacePhraseV1,
   type PlaceGalleryWebEvidenceV1,
@@ -132,7 +133,9 @@ import {
 } from "./place-map.js";
 import {
   answerCardPhotoPagesV1,
+  checkAnswerCardsV1,
   checkAnswerCardsWithPhotosV1,
+  extractPersonalBlockedTokensV1,
   wantsProductPicksV1,
 } from "./answer-cards.js";
 import { rememberCardPhotosV1 } from "./card-photos.js";
@@ -165,8 +168,13 @@ import {
 } from "./founder-runtime-helpers.js";
 import {
   getAlwaysAllowedTools,
+  listProjectArtifacts,
   rtProjectSettingsStore,
 } from "./founder-runtime-integrations.js";
+import {
+  buildProjectContinuityContextV1,
+  prioritiseProjectRecallHitsV1,
+} from "./project-continuity.js";
 import { rtCodeWorkspaces } from "./founder-runtime-workspaces.js";
 import {
   keepOnlyMemoriesUsedInReply,
@@ -1132,6 +1140,98 @@ async function* streamTimedChat(
   const projectDecisionsContext = isPrivate
     ? undefined
     : rtActiveProjectDecisionsContext(ctx);
+  const projectContinuityContext =
+    !isPrivate && ctx.state.projectId
+      ? (() => {
+          try {
+            const sidebarChats =
+              ctx.state.founderState.listSidebarConversations();
+            const projectChats = sidebarChats
+              .filter(
+                (entry) =>
+                  !entry.archived &&
+                  entry.projectId === ctx.state.projectId &&
+                  entry.conversationId !== resolvedConversationId,
+              )
+              .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+              .slice(0, 12);
+            const authoritativeChats = [];
+            const chatClassificationById = new Map<
+              string,
+              DataClassification
+            >();
+            for (const entry of projectChats) {
+              try {
+                const projected = ctx.state.founderState
+                  .loadConversation(entry.conversationId)
+                  .project(ctx.state.session.scope, entry.conversationId);
+                const sensitivities = projected
+                  .map((m) => m.message.sensitivity)
+                  .filter((s): s is DataClassification => Boolean(s));
+                if (sensitivities.length === 0) continue;
+                const authClass = highestDataClassification(sensitivities);
+                chatClassificationById.set(entry.conversationId, authClass);
+                authoritativeChats.push({
+                  ...entry,
+                  classification: authClass,
+                });
+              } catch {
+                // Fail closed: skip any chat whose sensitivity cannot be verified.
+              }
+            }
+            const artifactClassificationById = new Map<
+              string,
+              DataClassification
+            >();
+            for (const [cid, cls] of chatClassificationById) {
+              for (const run of ctx.state.founderState.listChatRuns(cid)) {
+                for (const attempt of run.attempts) {
+                  for (const locator of attempt.artifactLocators) {
+                    const prev = artifactClassificationById.get(
+                      locator.artifactId,
+                    );
+                    artifactClassificationById.set(
+                      locator.artifactId,
+                      prev ? highestDataClassification([prev, cls]) : cls,
+                    );
+                  }
+                }
+              }
+            }
+            const artifacts = listProjectArtifacts(ctx, ctx.state.projectId);
+            const authoritativeArtifacts = artifacts.flatMap((art) => {
+              const cls = artifactClassificationById.get(art.artifactId);
+              if (!cls) return [];
+              return [
+                {
+                  artifactId: art.artifactId,
+                  classification: cls,
+                  kind: art.format,
+                  title: art.title,
+                  updatedAt: art.createdAt,
+                },
+              ];
+            });
+            return buildProjectContinuityContextV1({
+              currentConversationId: resolvedConversationId,
+              maxClassification: "internal",
+              projectId: ctx.state.projectId,
+              prompt: chat.prompt,
+              ...(ctx.state.resolveProjectName?.(ctx.state.projectId)
+                ? {
+                    projectName: ctx.state.resolveProjectName(
+                      ctx.state.projectId,
+                    ),
+                  }
+                : {}),
+              recentArtifacts: authoritativeArtifacts,
+              recentChats: authoritativeChats,
+            });
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
   const runClassification = highestDataClassification([
     inputClassification.classification,
     ...(slashExpansion
@@ -1653,22 +1753,20 @@ async function* streamTimedChat(
   const lookupOptions = options?.signal ? { signal: options.signal } : {};
   const answerCardPhotoCache = new Map<
     string,
-    ReturnType<typeof fetchPublicPlaceGalleryV1>
+    ReturnType<typeof fetchPublicGeneralCardPhotoV1>
   >();
   const lookupAnswerCardPhoto = (query: string) => {
     const key = query.trim().toLowerCase();
     const pending =
       answerCardPhotoCache.get(key) ??
-      fetchPublicPlaceGalleryV1(query, {
+      fetchPublicGeneralCardPhotoV1(query, {
         ...lookupOptions,
         signal: lookupOptions.signal
           ? AbortSignal.any([lookupOptions.signal, AbortSignal.timeout(1_500)])
           : AbortSignal.timeout(1_500),
       }).catch(() => undefined);
     answerCardPhotoCache.set(key, pending);
-    return pending.then((card) =>
-      card?.kind === "teyrin-gallery" ? card.payload.images : undefined,
-    );
+    return pending;
   };
   const allowAnswerCardPhotos =
     !isPrivate &&
@@ -2421,6 +2519,7 @@ async function* streamTimedChat(
     options,
     priorTurnUsedStrongerModel,
     privacyMode,
+    projectContinuityContext,
     projectDecisionsContext,
     projectInstructions,
     readProviderCredential,
@@ -3082,8 +3181,8 @@ async function* streamTimedChat(
               },
             >(
               hits: readonly T[],
-            ): readonly T[] =>
-              filterCrossConversationRecallForTurnV1(hits, {
+            ): readonly T[] => {
+              const filtered = filterCrossConversationRecallForTurnV1(hits, {
                 activeCodeWorkspace: Boolean(activeCodeWorkspace),
                 codingSessionActive,
                 conversationId,
@@ -3091,6 +3190,21 @@ async function* streamTimedChat(
                 prompt: query,
                 recentMessages: recentTurnMessages,
               });
+              if (!ctx.state.projectId || filtered.length <= 1) return filtered;
+              try {
+                const projectMap = new Map<string, string | undefined>();
+                for (const entry of ctx.state.founderState.listSidebarConversations()) {
+                  projectMap.set(entry.conversationId, entry.projectId);
+                }
+                return prioritiseProjectRecallHitsV1(filtered, {
+                  activeProjectId: ctx.state.projectId,
+                  conversationProjectById: projectMap,
+                  currentConversationId: conversationId,
+                });
+              } catch {
+                return filtered;
+              }
+            };
             if (prequeriedSemanticRecall && query === chat.prompt) {
               const filtered = filterRecallForTurn(
                 prequeriedSemanticRecall.filter(
@@ -4661,6 +4775,7 @@ async function* streamTimedChat(
   };
   for (const blockText of pendingEarlyCards.splice(0)) showEarlyCard(blockText);
   let streamedResponseText = "";
+  let preservedBeforeResetText = "";
   let completedNormally = false;
   const producer = (async () => {
     try {
@@ -4670,6 +4785,9 @@ async function* streamTimedChat(
         const event = next.value;
         observedLoopRequestId ??= event.requestId;
         if (event.type === "chat.response_reset") {
+          if (streamedResponseText.trim().length > 0) {
+            preservedBeforeResetText = streamedResponseText;
+          }
           streamedResponseText = "";
           timing.resetStep?.("first_useful_text");
         } else if (
@@ -4677,6 +4795,7 @@ async function* streamTimedChat(
           typeof event.content === "string"
         ) {
           if (streamedResponseText.length === 0 && event.content.trim()) {
+            preservedBeforeResetText = "";
             timing.mark("first_token");
           }
           streamedResponseText += event.content;
@@ -5210,6 +5329,32 @@ async function* streamTimedChat(
               /```(?:teyrin-weather|teyrin-gallery|teyrin-map)\b/u.test(rawText)
                 ? mergeValidatedRichCardsIntoReply(rawText, capturedRichCards)
                 : rawText;
+            const blockedPersonalTokens = (() => {
+              const memoryTexts = [
+                ...capturedMemoryUsed.map((entry) => entry.text),
+              ];
+              try {
+                for (const record of ctx.state.founderState
+                  .loadMemory()
+                  .indexableRecords(ctx.state.session.scope.tenantId)) {
+                  if (record.naturalLanguage) {
+                    memoryTexts.push(record.naturalLanguage);
+                  }
+                  if (record.subject?.label) {
+                    memoryTexts.push(`called ${record.subject.label}`);
+                  }
+                }
+              } catch {
+                // Keep capturedMemoryUsed tokens if memory store is unavailable.
+              }
+              const projectNames = ctx.state.projectId
+                ? [
+                    ctx.state.resolveProjectName?.(ctx.state.projectId) ??
+                      ctx.state.projectId,
+                  ]
+                : [];
+              return extractPersonalBlockedTokensV1(memoryTexts, projectNames);
+            })();
             nextText = await checkAnswerCardsWithPhotosV1(
               nextText,
               [
@@ -5219,17 +5364,15 @@ async function* streamTimedChat(
               ],
               allowAnswerCardPhotos &&
                 !turnState.googleWorkspaceIsolated &&
-                !turnState.hasSeenUntrustedToolOutput &&
                 turnState.resolvedProvider?.id !== "ollama" &&
                 chat.routeId !== "auto:local" &&
                 !activeCodeWorkspace &&
-                !ctx.state.projectId &&
                 !conversationFiles.length &&
                 !attachedImages.length &&
-                !capturedMemoryUsed.length &&
                 (turnState.observedClassification === "public" ||
                   turnState.observedClassification === "internal")
                 ? {
+                    blockedPersonalTokens,
                     isSafePhotoQuery: isSafePublicPlacePhraseV1,
                     lookupPhoto: lookupAnswerCardPhoto,
                   }
@@ -5454,8 +5597,42 @@ async function* streamTimedChat(
       try {
         const assistantMessageId = runtime.lastAssistantEventId;
         const userMessageId = options?.execution?.userEventId;
+        if (!completedNormally && assistantMessageId && !isPrivate) {
+          try {
+            const persistedConversation =
+              ctx.state.founderState.loadConversation(conversationId);
+            const projectedAssistant = persistedConversation
+              .project(ctx.state.session.scope, conversationId)
+              .find((entry) => entry.eventId === assistantMessageId);
+            if (projectedAssistant) {
+              const sanitizedInterrupted = checkAnswerCardsV1(
+                projectedAssistant.message.content,
+                [],
+              );
+              if (sanitizedInterrupted !== projectedAssistant.message.content) {
+                persistedConversation.correctMessage(
+                  ctx.state.session.scope,
+                  conversationId,
+                  projectedAssistant.eventId,
+                  {
+                    ...projectedAssistant.message,
+                    content: sanitizedInterrupted,
+                  },
+                  "Strip unverified answer cards on interrupted reply",
+                );
+                ctx.state.founderState.saveConversation(
+                  persistedConversation,
+                  conversationId,
+                );
+              }
+            }
+          } catch {
+            // Best-effort card sanitisation on interrupted replies.
+          }
+        }
         const finalAssistantTextForClaims =
           streamedResponseText ||
+          preservedBeforeResetText ||
           (assistantMessageId && !isPrivate
             ? (ctx.state.founderState
                 .loadConversation(conversationId)

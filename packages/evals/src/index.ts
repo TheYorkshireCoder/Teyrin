@@ -22,3 +22,4 @@ export * from "./runner.js";
 export * from "./schema.js";
 export * from "./scoring.js";
 export * from "./trace.js";
+export * from "./quality-benchmark-lab.js";

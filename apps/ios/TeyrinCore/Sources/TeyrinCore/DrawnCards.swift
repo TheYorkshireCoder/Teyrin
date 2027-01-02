@@ -153,6 +153,7 @@ public struct ProductCardsData: Equatable, Sendable {
         guard let raw = value?["url"]?.words(2_048),
               MobileCloudResearch.isSafePublicHttpsUrl(raw),
               let url = URL(string: raw),
+              url.user == nil, url.password == nil, url.query == nil,
               ["upload.wikimedia.org", "thumb.wikimedia.org"].contains(url.host?.lowercased() ?? "")
         else { return nil }
         let source = value?["sourceUrl"]?.words(2_048).flatMap {

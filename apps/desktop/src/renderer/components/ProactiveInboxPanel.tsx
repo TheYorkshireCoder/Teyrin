@@ -29,6 +29,8 @@ export interface ProactiveHeartbeatConfigView {
     readonly calendar: boolean;
     readonly github: boolean;
     readonly commitments?: boolean;
+    readonly followUps?: boolean;
+    readonly standingOrders?: readonly StandingOrderGlobalView[];
     readonly watchedUrls: readonly WatchedUrlMonitorView[];
   };
 }
@@ -45,6 +47,7 @@ export interface ProactiveHeartbeatConfigPatchView {
     readonly calendar?: boolean;
     readonly github?: boolean;
     readonly commitments?: boolean;
+    readonly followUps?: boolean;
   };
 }
 
@@ -58,7 +61,8 @@ export interface ProactiveDraftedActionView {
 export interface ProactiveInboxItemView {
   readonly id: string;
   readonly fingerprint: string;
-  readonly source: "email" | "calendar" | "github" | "web" | "system";
+  readonly source:
+    "calendar" | "email" | "follow_ups" | "github" | "system" | "web";
   readonly severity: "urgent" | "important" | "info";
   readonly title: string;
   readonly summary: string;
@@ -105,6 +109,24 @@ interface ProactivePreloadBridge {
   updateConfig(
     patch: ProactiveHeartbeatConfigPatchView,
   ): Promise<ProactiveHeartbeatConfigView>;
+  addStandingOrder?(input: {
+    readonly category?:
+      | "custom"
+      | "follow_ups"
+      | "marketing"
+      | "operations"
+      | "revenue"
+      | "web_watch";
+    readonly instruction: string;
+    readonly title: string;
+  }): Promise<StandingOrderGlobalView>;
+  updateStandingOrder?(input: {
+    readonly enabled?: boolean;
+    readonly id: string;
+    readonly instruction?: string;
+    readonly title?: string;
+  }): Promise<StandingOrderGlobalView>;
+  removeStandingOrder?(id: string): Promise<boolean | void>;
   addWatchedUrl(input: {
     readonly label: string;
     readonly url: string;
@@ -171,6 +193,8 @@ function sourceLabel(source: ProactiveInboxItemView["source"]): string {
       return "Email";
     case "calendar":
       return "Calendar";
+    case "follow_ups":
+      return "Follow-ups";
     case "github":
       return "GitHub";
     case "web":
@@ -215,6 +239,8 @@ export function useProactiveInbox({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [watchLabel, setWatchLabel] = useState("");
   const [watchUrl, setWatchUrl] = useState("");
+  const [orderTitle, setOrderTitle] = useState("");
+  const [orderInstruction, setOrderInstruction] = useState("");
   const [connectedSources, setConnectedSources] =
     useState<ConnectedSourceStatus>({
       email: null,
@@ -411,6 +437,65 @@ export function useProactiveInbox({
     }
   }
 
+  async function handleAddStandingOrder(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const api = getProactiveApi();
+    if (
+      !api?.addStandingOrder ||
+      !orderTitle.trim() ||
+      !orderInstruction.trim()
+    ) {
+      return;
+    }
+    setBusy(true);
+    setStatusMessage(null);
+    try {
+      await api.addStandingOrder({
+        category: "custom",
+        instruction: orderInstruction.trim(),
+        title: orderTitle.trim(),
+      });
+      setOrderTitle("");
+      setOrderInstruction("");
+      setStatusMessage("Added standing order.");
+      await refresh();
+    } catch (error) {
+      setStatusMessage(errorMessage(error, "Could not save standing order."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleStandingOrder(id: string, enabled: boolean) {
+    const api = getProactiveApi();
+    if (!api?.updateStandingOrder) return;
+    setBusy(true);
+    setStatusMessage(null);
+    try {
+      await api.updateStandingOrder({ enabled, id });
+      await refresh();
+    } catch (error) {
+      setStatusMessage(errorMessage(error, "Could not update standing order."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveStandingOrder(id: string) {
+    const api = getProactiveApi();
+    if (!api?.removeStandingOrder) return;
+    setBusy(true);
+    setStatusMessage(null);
+    try {
+      await api.removeStandingOrder(id);
+      await refresh();
+    } catch (error) {
+      setStatusMessage(errorMessage(error, "Could not remove standing order."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleApprove(item: ProactiveInboxItemView) {
     const api = getProactiveApi();
     if (!api) return;
@@ -525,16 +610,23 @@ export function useProactiveInbox({
     busy,
     config,
     connected: effectiveConnected,
+    handleAddStandingOrder,
     handleAddWatchedUrl,
     handleApprove,
     handleCheckNow,
     handleDismiss,
     handleDismissAll,
     handlePatchConfig,
+    handleRemoveStandingOrder,
     handleRemoveWatchedUrl,
     handleSnooze,
+    handleToggleStandingOrder,
     isActive,
     lastRun: lastSuccessfulRun ?? state?.lastRun ?? null,
+    orderInstruction,
+    orderTitle,
+    setOrderInstruction,
+    setOrderTitle,
     setWatchLabel,
     setWatchUrl,
     statusMessage,
@@ -550,6 +642,7 @@ const SOURCE_ICONS: Readonly<
 > = {
   calendar: "clock",
   email: "message",
+  follow_ups: "clock",
   github: "code",
   system: "spark",
   web: "eye",
@@ -746,6 +839,23 @@ export function WatchSettings({ inbox }: { readonly inbox: ProactiveInbox }) {
         </div>
         <div className="settings-list__row">
           <span className="row__main">
+            <strong>Track follow-ups</strong>
+            <small>
+              Nudges you gently when a client, lead, or supplier follow-up falls
+              due. Never sends anything without your approval.
+            </small>
+          </span>
+          <Switch
+            checked={config.monitors.followUps !== false}
+            disabled={busy}
+            label="Track follow-ups"
+            onChange={(on) =>
+              void inbox.handlePatchConfig({ monitors: { followUps: on } })
+            }
+          />
+        </div>
+        <div className="settings-list__row">
+          <span className="row__main">
             <strong>How often</strong>
           </span>
           <select
@@ -858,6 +968,211 @@ export function WatchSettings({ inbox }: { readonly inbox: ProactiveInbox }) {
             type="submit"
           >
             Watch page
+          </button>
+        </form>
+        {(config.monitors.standingOrders ?? []).map((order) => (
+          <div
+            className="settings-list__row"
+            data-testid="standing-order-row"
+            key={order.id}
+          >
+            <span className="row__main">
+              <strong>{order.title}</strong>
+              <small>{order.instruction}</small>
+            </span>
+            <Switch
+              checked={order.enabled}
+              disabled={busy}
+              label={order.title}
+              onChange={(on) =>
+                void inbox.handleToggleStandingOrder(order.id, on)
+              }
+            />
+            <button
+              aria-label={`Remove standing order ${order.title}`}
+              className="icon-button icon-button--sm"
+              disabled={busy}
+              onClick={() => void inbox.handleRemoveStandingOrder(order.id)}
+              title="Remove standing order"
+              type="button"
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        ))}
+        <form
+          className="settings-list__row settings-list__form"
+          data-testid="standing-order-form"
+          onSubmit={(event) => void inbox.handleAddStandingOrder(event)}
+        >
+          <input
+            aria-label="Standing order name"
+            disabled={busy}
+            maxLength={80}
+            onChange={(event) => inbox.setOrderTitle(event.target.value)}
+            placeholder="Standing rule name"
+            value={inbox.orderTitle}
+          />
+          <input
+            aria-label="Standing order instruction"
+            disabled={busy}
+            maxLength={400}
+            onChange={(event) => inbox.setOrderInstruction(event.target.value)}
+            placeholder="Alert me only when…"
+            value={inbox.orderInstruction}
+          />
+          <button
+            className="secondary-button"
+            disabled={
+              busy || !inbox.orderTitle.trim() || !inbox.orderInstruction.trim()
+            }
+            type="submit"
+          >
+            Add rule
+          </button>
+        </form>
+      </div>
+    </details>
+  );
+}
+
+/** Compact, collapsed-by-default follow-up ledger tucked into Automations. */
+export function FollowUpsPanel() {
+  const [entries, setEntries] = useState<readonly FollowUpEntryGlobalView[]>(
+    [],
+  );
+  const [busy, setBusy] = useState(false);
+  const [contactName, setContactName] = useState("");
+  const [topic, setTopic] = useState("");
+
+  async function refresh() {
+    const api = window.teyrin?.followups;
+    if (!api?.list) return;
+    try {
+      const list = await api.list({ status: "open" });
+      setEntries(Array.isArray(list) ? list : []);
+    } catch {
+      // Never clutter or break Automations if followups bridge is absent.
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  if (!window.teyrin?.followups?.list) return null;
+
+  async function handleLog(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const api = window.teyrin?.followups;
+    if (!api?.log || !contactName.trim() || !topic.trim()) return;
+    setBusy(true);
+    try {
+      await api.log({
+        contactName: contactName.trim(),
+        followUpInDays: 3,
+        topic: topic.trim(),
+      });
+      setContactName("");
+      setTopic("");
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResolve(id: string, status: "replied" | "closed") {
+    const api = window.teyrin?.followups;
+    if (!api?.update) return;
+    setBusy(true);
+    try {
+      await api.update({ id, status });
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="more-options" data-testid="follow-ups-panel">
+      <summary>
+        Follow-ups
+        {entries.length > 0 && <small>{entries.length} open</small>}
+      </summary>
+      <div className="settings-list">
+        {entries.length === 0 ? (
+          <div className="settings-list__row">
+            <span className="row__main">
+              <small>
+                No open follow-ups yet. Add one below or ask Teyrin in any chat
+                to track a quote, enquiry, or reply.
+              </small>
+            </span>
+          </div>
+        ) : (
+          entries.map((entry) => (
+            <div
+              className="settings-list__row"
+              data-testid="follow-up-row"
+              key={entry.id}
+            >
+              <span className="row__main">
+                <strong>
+                  {entry.contactName}
+                  {entry.organisation ? ` · ${entry.organisation}` : ""}
+                </strong>
+                <small>
+                  {entry.topic} · Due {relativeTimeInline(entry.nextDueAt)}
+                </small>
+              </span>
+              <button
+                className="secondary-button"
+                disabled={busy}
+                onClick={() => void handleResolve(entry.id, "replied")}
+                type="button"
+              >
+                Replied
+              </button>
+              <button
+                aria-label={`Close follow-up for ${entry.contactName}`}
+                className="icon-button icon-button--sm"
+                disabled={busy}
+                onClick={() => void handleResolve(entry.id, "closed")}
+                title="Close"
+                type="button"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          ))
+        )}
+        <form
+          className="settings-list__row settings-list__form"
+          data-testid="follow-up-form"
+          onSubmit={(event) => void handleLog(event)}
+        >
+          <input
+            aria-label="Contact name"
+            disabled={busy}
+            maxLength={80}
+            onChange={(event) => setContactName(event.target.value)}
+            placeholder="Contact name"
+            value={contactName}
+          />
+          <input
+            aria-label="Follow-up topic"
+            disabled={busy}
+            maxLength={180}
+            onChange={(event) => setTopic(event.target.value)}
+            placeholder="Quote, enquiry, or topic"
+            value={topic}
+          />
+          <button
+            className="secondary-button"
+            disabled={busy || !contactName.trim() || !topic.trim()}
+            type="submit"
+          >
+            Track
           </button>
         </form>
       </div>

@@ -1650,6 +1650,7 @@ function renderListItem(
                 blockIndex={subIdx}
                 callbacks={cb}
                 isActiveStreaming={false}
+                isStreaming={false}
               />
             ))}
           </div>
@@ -1680,6 +1681,7 @@ interface BlockViewProps {
   readonly blockIndex: number;
   readonly callbacks: RenderCallbacks;
   readonly isActiveStreaming: boolean;
+  readonly isStreaming: boolean;
 }
 
 const MarkdownBlockView = memo(
@@ -1688,6 +1690,7 @@ const MarkdownBlockView = memo(
     blockIndex,
     callbacks,
     isActiveStreaming,
+    isStreaming,
   }: BlockViewProps) {
     const cursor = isActiveStreaming ? (
       <span className="md-stream-cursor" aria-hidden="true" />
@@ -1791,6 +1794,7 @@ const MarkdownBlockView = memo(
               closed={block.closed}
               code={block.code}
               fallback={codeBlock}
+              streaming={isStreaming}
               {...(callbacks.onOpenLink
                 ? { onOpenLink: callbacks.onOpenLink }
                 : {})}
@@ -1855,6 +1859,7 @@ const MarkdownBlockView = memo(
                   isActiveStreaming={
                     isActiveStreaming && idx === callout.blocks.length - 1
                   }
+                  isStreaming={isStreaming}
                 />
               ))}
             </div>
@@ -1871,6 +1876,7 @@ const MarkdownBlockView = memo(
                 isActiveStreaming={
                   isActiveStreaming && idx === block.blocks.length - 1
                 }
+                isStreaming={isStreaming}
               />
             ))}
           </blockquote>
@@ -1899,6 +1905,7 @@ const MarkdownBlockView = memo(
     prev.block.raw === next.block.raw &&
     prev.blockIndex === next.blockIndex &&
     prev.isActiveStreaming === next.isActiveStreaming &&
+    prev.isStreaming === next.isStreaming &&
     prev.callbacks.citationLabels === next.callbacks.citationLabels &&
     prev.callbacks.citationLocators === next.callbacks.citationLocators &&
     prev.callbacks.citationTitles === next.callbacks.citationTitles &&
@@ -1992,6 +1999,7 @@ export const MarkdownContent = memo(function MarkdownContent({
           blockIndex={index}
           callbacks={callbacks}
           isActiveStreaming={streaming && index === blocks.length - 1}
+          isStreaming={streaming}
         />
       ))}
     </div>

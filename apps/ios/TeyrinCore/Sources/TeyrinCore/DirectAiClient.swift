@@ -352,6 +352,7 @@ public protocol DirectAiGateway: Sendable {
         locationQuery: String?, approxLat: Double?, approxLon: Double?, tomorrow: Bool, homeCountry: String?
     ) async -> MobileWeatherForecast?
     func fetchWikimediaPlacePhotos(subject: String) async -> [CloudSearchImageItem]
+    func fetchWikimediaGeneralPhoto(subject: String) async -> CloudSearchImageItem?
     func issueDesktopActivationCode(billingUrl: String, licence: String) async throws -> IssuedActivationCode
     func issueStoreDeviceTransferCode(billingUrl: String, licence: String) async throws -> IssuedStoreTransferCode
     func verifyApplePurchase(
@@ -492,6 +493,10 @@ public extension DirectAiGateway {
 
     func fetchWikimediaPlacePhotos(subject: String) async -> [CloudSearchImageItem] {
         []
+    }
+
+    func fetchWikimediaGeneralPhoto(subject: String) async -> CloudSearchImageItem? {
+        await fetchWikimediaPlacePhotos(subject: subject).first
     }
 
     func issueDesktopActivationCode(billingUrl: String, licence: String) async throws -> IssuedActivationCode {
@@ -1168,6 +1173,87 @@ public final class URLSessionDirectAiClient: DirectAiGateway, Sendable {
         }
 
         return items
+    }
+
+    /// Resolves a real, attributed public photograph for any generic everyday subject
+    /// (Wikipedia first, then Wikimedia Commons file search), bounded within 1.5s.
+    public func fetchWikimediaGeneralPhoto(subject: String) async -> CloudSearchImageItem? {
+        let cleanSubject = String(subject.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        guard cleanSubject.count >= 2 else { return nil }
+        if let first = await fetchWikimediaPlacePhotos(subject: cleanSubject).first {
+            return first
+        }
+        guard var comps = URLComponents(string: "https://commons.wikimedia.org/w/api.php") else { return nil }
+        comps.queryItems = [
+            URLQueryItem(name: "action", value: "query"),
+            URLQueryItem(name: "generator", value: "search"),
+            URLQueryItem(name: "gsrnamespace", value: "6"),
+            URLQueryItem(name: "gsrsearch", value: cleanSubject),
+            URLQueryItem(name: "gsrlimit", value: "6"),
+            URLQueryItem(name: "prop", value: "imageinfo"),
+            URLQueryItem(name: "iiprop", value: "url|size|mime"),
+            URLQueryItem(name: "iiurlwidth", value: "500"),
+            URLQueryItem(name: "format", value: "json"),
+        ]
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 1.5
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("TeyrinIOS/1.0 (https://teyrin.app)", forHTTPHeaderField: "User-Agent")
+        guard let (data, res) = try? await session.data(for: req),
+              let http = res as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let pages = (obj["query"] as? [String: Any])?["pages"] as? [String: [String: Any]]
+        else { return nil }
+        let blockedExtPattern = #"\.(?:svg|ogg|ogv|webm|pdf|tif|tiff)$"#
+        let nonPhotoPattern = #"\b(?:map|locator|flag|coat[_ ]of[_ ]arms|logo|icon|emblem|crest|seal|diagram|chart|plan|route|blank|stub|commons-logo|wiki|portrait|signature|badge|symbol|os[_ ]map|geograph[_ ]grid)\b"#
+        for filePage in pages.values {
+            guard let title = (filePage["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  title.hasPrefix("File:"),
+                  title.range(of: blockedExtPattern, options: [.regularExpression, .caseInsensitive]) == nil,
+                  title.range(of: nonPhotoPattern, options: [.regularExpression, .caseInsensitive]) == nil,
+                  let info = (filePage["imageinfo"] as? [[String: Any]])?.first
+            else { continue }
+            let mime = (info["mime"] as? String ?? "").lowercased()
+            guard mime == "image/jpeg" || mime == "image/png" || mime == "image/webp" else { continue }
+            if let w = (info["width"] as? NSNumber)?.intValue,
+               let h = (info["height"] as? NSNumber)?.intValue,
+               (w < 240 || h < 160) {
+                continue
+            }
+            guard let rawUrl = ((info["thumburl"] as? String) ?? (info["url"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  var imgComps = URLComponents(string: rawUrl),
+                  imgComps.scheme?.lowercased() == "https",
+                  let host = imgComps.host?.lowercased(),
+                  host == "upload.wikimedia.org" || host == "thumb.wikimedia.org"
+            else { continue }
+            imgComps.query = nil
+            imgComps.fragment = nil
+            guard let cleanUrl = imgComps.string else { continue }
+            let cleanAlt = title
+                .replacingOccurrences(of: #"^File:"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: #"\.[a-z0-9]+$"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: #"[_-]+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackSlug = title.replacingOccurrences(of: " ", with: "_")
+                .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? title
+            let sourceUrl: String = {
+                if let descUrl = info["descriptionurl"] as? String, descUrl.hasPrefix("https://") {
+                    return descUrl
+                }
+                return "https://commons.wikimedia.org/wiki/\(fallbackSlug)"
+            }()
+            return CloudSearchImageItem(
+                url: cleanUrl,
+                alt: String((cleanAlt.isEmpty ? cleanSubject : cleanAlt).prefix(160)),
+                sourceTitle: String((cleanAlt.isEmpty ? cleanSubject : cleanAlt).prefix(120)),
+                sourceUrl: sourceUrl,
+                attribution: "Wikimedia Commons"
+            )
+        }
+        return nil
     }
 
     public func issueDesktopActivationCode(billingUrl: String, licence: String) async throws -> IssuedActivationCode {

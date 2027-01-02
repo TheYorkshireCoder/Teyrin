@@ -59,6 +59,8 @@ export interface AnswerCardsPayloadV1 {
   /** What joins the items, such as "Tailscale": draws them as one set-up. */
   readonly link?: string;
   readonly linkNote?: string;
+  /** Added by phone standalone photo resolution for synced collection cards. */
+  readonly photosResolved?: boolean;
   /** Only Teyrin writes this, once the links have been checked. */
   readonly schemaVersion?: 1;
   readonly title?: string;
@@ -320,6 +322,7 @@ export function parseAnswerCardsV1(
     items,
     ...(link ? { link } : {}),
     ...(linkNote ? { linkNote } : {}),
+    ...(record["photosResolved"] === true ? { photosResolved: true } : {}),
     ...(record["schemaVersion"] === 1 ? { schemaVersion: 1 as const } : {}),
     ...(title ? { title } : {}),
   };
@@ -365,8 +368,10 @@ function settleAnswerCardsV1(
     .replace(CARDS_BLOCK_RE, (_block, body: string) => {
       const cards = parseAnswerCardsV1(body);
       if (!cards) return readableTitles(body);
+      const { photosResolved: _ignoredPhotosResolved, ...restCards } = cards;
+      void _ignoredPhotosResolved;
       const checked: AnswerCardsPayloadV1 = {
-        ...cards,
+        ...restCards,
         items: cards.items.map(
           ({ url, image, imageQuery: _imageQuery, ...item }) => {
             void _imageQuery;
@@ -394,47 +399,275 @@ export function checkAnswerCardsV1(
   return settleAnswerCardsV1(content, usedPages, false);
 }
 
-const PUBLIC_CARD_PHOTO_SUBJECTS = new Set([
-  "apple",
-  "apple slices",
-  "apple slices yoghurt",
-  "avocado toast",
-  "banana",
-  "berries",
-  "blueberries",
-  "carrot sticks",
-  "cheese",
-  "cherry tomatoes",
-  "chickpeas",
-  "cucumber",
-  "eggs",
-  "fruit salad",
-  "granola",
-  "hummus",
-  "oats",
-  "oatcakes",
-  "pancakes",
-  "plain yoghurt",
-  "porridge",
-  "raspberries",
-  "smoothie",
-  "strawberries",
-  "toast",
-  "trail walking",
-  "woodland walk",
-  "family trail walks",
-  "camping tent",
-  "bicycle",
-  "board games",
-  "jigsaw puzzle",
-  "watercolour painting",
-  "gardening",
-  "tomato plant",
-  "garden shed",
-  "flour",
+const GENERAL_PHOTO_ALLOWED_CHARS_RE = /^[\p{L}\p{N}\s&-]+$/u;
+const GENERAL_PHOTO_POSSESSIVE_RE = /(?:'s|’s|s'|s’)(?:\b|$)/iu;
+const GENERAL_PHOTO_PERSONAL_RELATION_RE =
+  /\b(?:my|our|your|his|her|their|mine|ours|wife|husband|partner|daughter|son|mum|mom|dad|mother|father|sister|brother|friend|boss|colleague|client|doctor|dentist|solicitor|accountant|neighbour|neighbor|family\s+photo)\b/iu;
+const GENERAL_PHOTO_SENSITIVE_RE =
+  /\b(?:medical|diagnosis|prescription|prescribed|medication|symptom|therapy|therapist|salary|payslip|payroll|tax|hmrc|bank|banking|mortgage|loan|invoice|receipt|passport|password|passcode|pin|secret|token|api\s*key|confidential|private|divorce|legal|lawsuit|court|police|complaint|account\s+number|sort\s+code|iban|cvv|ssn|nhs)\b/iu;
+const GENERAL_PHOTO_UK_POSTCODE_RE = /\b[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}\b/iu;
+const GENERAL_PHOTO_ADDRESS_RE =
+  /\b\d+\s+[\p{L}]+(?:\s+[\p{L}]+){0,2}\s+(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|close|court|ct|crescent|way|place|pl|terrace|gardens|grove|park)\b/iu;
+const GENERAL_PHOTO_LONG_DIGITS_RE = /\d{4,}/u;
+const GENERAL_PHOTO_COMMON_NON_NAMES = new Set([
+  "you",
+  "your",
+  "live",
+  "lives",
+  "living",
+  "work",
+  "works",
+  "working",
+  "have",
+  "has",
+  "prefer",
+  "prefers",
+  "like",
+  "likes",
+  "love",
+  "loves",
+  "use",
+  "uses",
+  "want",
+  "wants",
+  "need",
+  "needs",
+  "plan",
+  "plans",
+  "based",
+  "from",
+  "near",
+  "with",
+  "called",
+  "named",
+  "born",
+  "aged",
+  "old",
+  "year",
+  "years",
+  "month",
+  "months",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+  "sunday",
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
+  "uk",
+  "gb",
+  "us",
+  "usa",
+  "england",
+  "scotland",
+  "wales",
+  "ireland",
+  "london",
+  "manchester",
+  "newcastle",
+  "hexham",
+  "york",
+  "leeds",
+  "edinburgh",
+  "glasgow",
+  "bristol",
+  "oxford",
+  "cambridge",
+  "british",
+  "english",
+  "metric",
+  "imperial",
+  "daughter",
+  "daughters",
+  "son",
+  "sons",
+  "wife",
+  "husband",
+  "partner",
+  "child",
+  "children",
+  "kids",
+  "toddler",
+  "baby",
+  "dog",
+  "cat",
+  "pet",
+  "home",
+  "house",
+  "garden",
+  "room",
+  "build",
+  "project",
+  "work",
+  "food",
+  "snack",
+  "snacks",
+  "the",
+  "this",
+  "that",
+  "these",
+  "those",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "why",
+  "how",
+  "please",
+  "always",
+  "never",
+  "keep",
+  "use",
+  "prefer",
+  "prefers",
+  "like",
+  "likes",
+  "love",
+  "loves",
+  "my",
+  "our",
+  "your",
+  "his",
+  "her",
+  "their",
+  "here",
+  "there",
+  "they",
+  "we",
+  "you",
+  "she",
+  "he",
+  "it",
+  "for",
+  "with",
+  "from",
+  "about",
+  "after",
+  "before",
+  "some",
+  "all",
+  "any",
+  "each",
+  "every",
+  "only",
+  "make",
+  "remember",
+  "note",
+  "owner",
+  "user",
 ]);
 
+/**
+ * Extracts personal names from saved memory sentences and active project names
+ * so a generic photo search can never echo a family member's name or private
+ * project title to Wikimedia.
+ */
+export function extractPersonalBlockedTokensV1(
+  memoryTexts: readonly string[],
+  projectNames: readonly string[] = [],
+): ReadonlySet<string> {
+  const blocked = new Set<string>();
+  const addNameToken = (raw: string) => {
+    const clean = raw.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "").toLowerCase();
+    if (clean.length >= 2 && !GENERAL_PHOTO_COMMON_NON_NAMES.has(clean)) {
+      blocked.add(clean);
+    }
+  };
+  for (const memory of memoryTexts) {
+    const namedPatterns = [
+      /\b(?:called|named)\s+([A-Z][\p{L}-]{1,30}(?:\s+(?:and|&)\s+[A-Z][\p{L}-]{1,30})*)/gu,
+      /\b(?:wife|husband|partner|daughter|daughters|son|sons|child|children|mum|mom|dad|sister|brother|dog|cat)\s+(?:is|are)\s+([A-Z][\p{L}-]{1,30}(?:\s+(?:and|&)\s+[A-Z][\p{L}-]{1,30})*)/gu,
+    ];
+    for (const pattern of namedPatterns) {
+      for (const match of memory.matchAll(pattern)) {
+        const segment = match[1] ?? "";
+        for (const token of segment.split(/\s+(?:and|&)\s+|\s+/iu)) {
+          if (/^[A-Z]/u.test(token)) addNameToken(token);
+        }
+      }
+    }
+    // Capture capitalised proper nouns anywhere in the sentence (including sentence
+    // start, filtered through GENERAL_PHOTO_COMMON_NON_NAMES so ordinary words
+    // like "The", "My", "Always" are skipped while "Rosalind likes gardening." is caught).
+    const sentences = memory.split(/[.!?\n]+/u);
+    for (const sentence of sentences) {
+      const wordsInSentence = sentence.trim().split(/\s+/u);
+      for (const token of wordsInSentence) {
+        if (/^[A-Z][\p{L}-]{1,30}$/u.test(token)) {
+          addNameToken(token);
+        }
+      }
+    }
+  }
+  for (const project of projectNames) {
+    const trimmed = project.replace(/\s+/gu, " ").trim().toLowerCase();
+    if (trimmed.length >= 3) blocked.add(trimmed);
+    const projectWords = trimmed.split(/\s+/u).filter(Boolean);
+    for (const word of projectWords) {
+      if (word.length >= 3) {
+        addNameToken(word);
+      }
+    }
+  }
+  return blocked;
+}
+
+/**
+ * Checks whether an explicit `imageQuery` is a safe, generic public subject
+ * suitable for an external Wikimedia lookup across any topic (food, travel,
+ * DIY, gardening, hobbies, science, etc.) while failing closed on personal
+ * names, possessives, addresses, URLs, credentials and sensitive topics.
+ */
+export function isSafeGeneralCardPhotoQueryV1(
+  query: string,
+  blockedPersonalTokens?: ReadonlySet<string>,
+): boolean {
+  const trimmed = query.replace(/\s+/gu, " ").trim();
+  if (trimmed.length < 2 || trimmed.length > 60) return false;
+  if (GENERAL_PHOTO_POSSESSIVE_RE.test(trimmed)) return false;
+  if (!GENERAL_PHOTO_ALLOWED_CHARS_RE.test(trimmed)) return false;
+  const tokens = trimmed.toLowerCase().split(/\s+/u).filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 6) return false;
+  if (GENERAL_PHOTO_PERSONAL_RELATION_RE.test(trimmed)) return false;
+  if (GENERAL_PHOTO_SENSITIVE_RE.test(trimmed)) return false;
+  if (GENERAL_PHOTO_UK_POSTCODE_RE.test(trimmed)) return false;
+  if (GENERAL_PHOTO_ADDRESS_RE.test(trimmed)) return false;
+  if (GENERAL_PHOTO_LONG_DIGITS_RE.test(trimmed)) return false;
+  if (blockedPersonalTokens && blockedPersonalTokens.size > 0) {
+    const lowered = trimmed.toLowerCase();
+    const padded = ` ${lowered} `;
+    if (blockedPersonalTokens.has(lowered)) return false;
+    for (const token of tokens) {
+      if (blockedPersonalTokens.has(token)) return false;
+    }
+    for (const blockedPhrase of blockedPersonalTokens) {
+      if (
+        blockedPhrase.includes(" ") &&
+        padded.includes(` ${blockedPhrase} `)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export interface AnswerCardPhotoOptionsV1 {
+  /** Personal names / active project titles that must never appear in a photo query. */
+  readonly blockedPersonalTokens?: ReadonlySet<string>;
   /** Conservative public-subject check; private or sensitive queries return false. */
   readonly isSafePhotoQuery: (query: string) => boolean;
   /** Teyrin's own bounded, attributed public-photo lookup. */
@@ -463,13 +696,18 @@ export async function checkAnswerCardsWithPhotosV1(
   for (const { cards } of blocks) {
     if (cards?.kind !== "collection") continue;
     for (const item of cards.items) {
-      const key = item.imageQuery?.trim().toLowerCase();
+      const rawQuery = item.imageQuery?.replace(/\s+/gu, " ").trim();
+      const key = rawQuery?.toLowerCase();
       if (
+        !rawQuery ||
         !key ||
-        !PUBLIC_CARD_PHOTO_SUBJECTS.has(key) ||
+        !isSafeGeneralCardPhotoQueryV1(
+          rawQuery,
+          options.blockedPersonalTokens,
+        ) ||
         lookups.size >= 6 ||
         lookups.has(key) ||
-        !options.isSafePhotoQuery(key)
+        !options.isSafePhotoQuery(rawQuery)
       ) {
         continue;
       }

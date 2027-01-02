@@ -112,6 +112,7 @@ class CompanionRepository(
     private val tokenRenewInFlight = AtomicBoolean(false)
     private val demoMessages = mutableMapOf<String, MutableList<ChatMessageDto>>()
     private val finishedRunIds = LinkedHashSet<String>()
+    private val pendingResponseResetRunIds = LinkedHashSet<String>()
     @Volatile
     private var activeDirectCall: Call? = null
     @Volatile
@@ -10349,33 +10350,44 @@ class CompanionRepository(
             }
         }
 
+        val activeProjectId = startedFrom.projectIdForChat(convId).takeUnless { it == "workspace_root" }
+        val activeProjectName = activeProjectId?.let { pid ->
+            _uiState.value.projects.firstOrNull { it.id == pid }?.name
+        }
+        val blockedPersonalTokens = AnswerCardPhotos.extractPersonalBlockedTokens(
+            memoryTexts = (account.personalMemories.filter { it.isActive }.map { it.text } +
+                turnMemoriesUsed.map { it.text }).distinct(),
+            projectNames = listOfNotNull(activeProjectName),
+        )
         val allowGeneralCardPhotos = !isIncognito &&
             !isLocalOnly &&
             !conversationGoogleIsolated &&
             !securityState.hasPrivateConnectorData &&
-            !securityState.hasUntrustedExternalContent &&
-            turnMemoriesUsed.isEmpty() &&
-            startedFrom.projectIdForChat(convId) == "workspace_root" &&
             account.cloudWebSearchEnabled
         val answerCardPhotoRequests = if (allowGeneralCardPhotos) {
-            AnswerCardPhotos.requests(rawFinalReply)
+            AnswerCardPhotos.requests(rawFinalReply, blockedPersonalTokens)
         } else {
             emptyList()
         }
         val answerCardPhotos = coroutineScope {
             answerCardPhotoRequests.map { request ->
                 async {
-                    val gallery = withTimeoutOrNull(1_500) {
-                        runCatching { directAi.fetchWikimediaPlaceGallery(request.query) }.getOrNull()
+                    val photo = withTimeoutOrNull(1_500) {
+                        runCatching { directAi.fetchWikimediaGeneralPhoto(request.query) }.getOrNull()
                     }
-                    request.key to gallery?.images?.firstOrNull()
+                    request.key to photo
                 }
             }.awaitAll().toMap()
         }
         // Always rebuild model cards: supplied images, queries and version marks are not trusted.
         val readProductPages = toolSteps.filter { it.name == "cloud_fetch" && it.status == "done" }
             .mapNotNull { it.argsPreview }
-        val replyWithAnswerCardPhotos = AnswerCardPhotos.rebuild(rawFinalReply, answerCardPhotos, readProductPages)
+        val replyWithAnswerCardPhotos = AnswerCardPhotos.rebuild(
+            reply = rawFinalReply,
+            photos = answerCardPhotos,
+            readPages = readProductPages,
+            blockedPersonalTokens = blockedPersonalTokens,
+        )
 
         // Item 6: Safe Wikimedia place gallery cards for public attractions ("Alnwick castle",
         // "Beamish", "Gibside", etc.) in standalone Cloud Chat — strictly blocked in Google-isolated,
@@ -10433,11 +10445,12 @@ class CompanionRepository(
             if (!cite.claim.isNullOrBlank()) cite
             else cite.copy(claim = extractCitationClaim(finalReply, cite.id, idx))
         }
+        val readableReply = AnswerCardPhotos.asReadableText(finalReply)
         val finalAssistantMsg = ChatMessageDto(
             id = "a_${UUID.randomUUID()}",
             role = "assistant",
-            content = AnswerCardPhotos.rebuild(finalReply, emptyMap()),
-            richContent = finalReply.takeIf { it.contains("\u0060\u0060\u0060teyrin-cards") },
+            content = readableReply,
+            richContent = finalReply.takeIf { it != readableReply && it.length <= 40_000 },
             createdAt = doneIso,
             modelLabel = modelId,
             toolSteps = toolSteps.toList(),
@@ -12418,16 +12431,37 @@ class CompanionRepository(
             val updated = when (eventType) {
                 "chat.delta" -> {
                     val delta = chatEvent["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    existing.copy(
-                        content = existing.content + delta,
-                        richContent = existing.richContent?.plus(delta),
-                    )
+                    val shouldReset = delta.isNotBlank() && synchronized(pendingResponseResetRunIds) {
+                        pendingResponseResetRunIds.remove(runId)
+                    }
+                    if (shouldReset) {
+                        existing.copy(content = delta, richContent = null)
+                    } else {
+                        existing.copy(
+                            content = existing.content + delta,
+                            richContent = existing.richContent?.plus(delta),
+                        )
+                    }
                 }
                 "chat.thinking_delta" -> {
                     val delta = chatEvent["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     existing.copy(thinking = (existing.thinking.orEmpty()) + delta)
                 }
-                "chat.response_reset" -> existing.copy(content = "", richContent = null)
+                "chat.response_reset" -> {
+                    // Defer wiping visible text until replacement deltas arrive so
+                    // coding continuations never blank the screen or lose output on error.
+                    if (existing.content.isNotBlank()) {
+                        synchronized(pendingResponseResetRunIds) {
+                            pendingResponseResetRunIds.add(runId)
+                            if (pendingResponseResetRunIds.size > 64) {
+                                pendingResponseResetRunIds.remove(pendingResponseResetRunIds.first())
+                            }
+                        }
+                        existing.copy(richContent = null)
+                    } else {
+                        existing.copy(content = "", richContent = null)
+                    }
+                }
                 "chat.tool_progress" -> {
                     val tp = chatEvent["toolProgress"] as? JsonObject
                     val label = tp?.get("label")?.jsonPrimitive?.contentOrNull
@@ -12489,6 +12523,7 @@ class CompanionRepository(
                     if (parsed != null) existing.copy(orchestration = parsed) else existing
                 }
                 "chat.completed" -> {
+                    synchronized(pendingResponseResetRunIds) { pendingResponseResetRunIds.remove(runId) }
                     val usage = (chatEvent["usage"] as? JsonObject) ?: (payload["usage"] as? JsonObject)
                     val cost = usage?.get("costUsd")?.jsonPrimitive?.doubleOrNull
                     val model = usage?.get("model")?.jsonPrimitive?.contentOrNull

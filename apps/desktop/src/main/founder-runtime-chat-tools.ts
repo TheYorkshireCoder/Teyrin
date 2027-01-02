@@ -56,13 +56,25 @@ import type { CodingVerificationTracker } from "./coding-verification.js";
 import type { CommandOutputBufferStoreV1 } from "./command-output-evidence.js";
 import { planUpdateTool } from "./plan-tool.js";
 import { selectRelevantMcpTools } from "./mcp-hub.js";
-import { createOwnerSkillsContext } from "./skill-tools.js";
+import {
+  createOwnerSkillsContext,
+  createSkillLearningProposalTool,
+} from "./skill-tools.js";
+import {
+  detectSkillLearningCandidateV1,
+  SkillLearningService,
+} from "./skill-learning.js";
+import {
+  createFollowUpLedgerTools,
+  FollowUpLedgerService,
+} from "./follow-up-ledger.js";
 
 /**
  * Remembers the 40 indexed skill names chosen on Turn 1 of each conversation
  * so >40-skill libraries keep a byte-identical skills prefix across turns.
  */
 const pinnedOwnerSkillsByConversation = new Map<string, readonly string[]>();
+const loadedOwnerSkillsByConversation = new Map<string, readonly string[]>();
 import {
   asksToBuildSomethingNew,
   checkOpenableFolder,
@@ -260,6 +272,8 @@ export interface AssembleChatTurnToolsInput {
   readonly options: FounderStreamChatOptions | undefined;
   readonly priorTurnUsedStrongerModel?: boolean;
   readonly privacyMode: FounderChatPrivacyModeV1;
+  readonly projectContinuityContext?:
+    ChatRuntimeModule.BoundedChatLoopContextMessageV1 | undefined;
   readonly projectDecisionsContext:
     ChatRuntimeModule.BoundedChatLoopContextMessageV1 | undefined;
   readonly projectInstructions: ProjectInstructionsBundleV1 | undefined;
@@ -1211,6 +1225,7 @@ export async function assembleChatTurnToolsAndContext(
     options,
     priorTurnUsedStrongerModel,
     privacyMode,
+    projectContinuityContext,
     projectDecisionsContext,
     projectInstructions,
     readProviderCredential,
@@ -3664,17 +3679,82 @@ export async function assembleChatTurnToolsAndContext(
   const pinnedSkillNames = chat.conversationId
     ? pinnedOwnerSkillsByConversation.get(chat.conversationId)
     : undefined;
+  const getSkillLearning = (): SkillLearningService => {
+    if (!ctx.state.skillLearningInstance) {
+      ctx.state.skillLearningInstance = new SkillLearningService({
+        scope: ctx.state.session.scope,
+        skillsStudio: new SkillsStudioService({
+          userDataDir: ctx.state.userDataDirectory,
+        }),
+        store: ctx.state.localState,
+      });
+    }
+    return ctx.state.skillLearningInstance;
+  };
+  const getFollowUpLedger = (): FollowUpLedgerService => {
+    if (!ctx.state.followUpLedgerInstance) {
+      ctx.state.followUpLedgerInstance = new FollowUpLedgerService({
+        scope: ctx.state.session.scope,
+        store: ctx.state.localState,
+      });
+    }
+    return ctx.state.followUpLedgerInstance;
+  };
+  const skillLearning = !isPrivate ? getSkillLearning() : undefined;
+  const followUpLedger = !isPrivate ? getFollowUpLedger() : undefined;
   const ownerSkills =
     toolsAvailable && !websiteOnly
       ? await createOwnerSkillsContext(
           new SkillsStudioService({ userDataDir: ctx.state.userDataDirectory }),
           {
+            ...(skillLearning
+              ? {
+                  onSkillLoaded: (receipt) => {
+                    try {
+                      if (chat.conversationId) {
+                        const existing =
+                          loadedOwnerSkillsByConversation.get(
+                            chat.conversationId,
+                          ) ?? [];
+                        if (!existing.includes(receipt.name)) {
+                          loadedOwnerSkillsByConversation.set(
+                            chat.conversationId,
+                            [...existing, receipt.name],
+                          );
+                        }
+                      }
+                      skillLearning.recordSkillUse(receipt.name, false);
+                    } catch {
+                      // Never fail a turn on telemetry write.
+                    }
+                  },
+                }
+              : {}),
             ...(pinnedSkillNames ? { pinnedSkillNames } : {}),
             readOnlyMode: reviewOnly,
             task: chat.prompt,
           },
         ).catch(() => undefined)
       : undefined;
+  if (skillLearning && !websiteOnly) {
+    try {
+      const actuallyLoadedSkills = chat.conversationId
+        ? loadedOwnerSkillsByConversation.get(chat.conversationId)
+        : undefined;
+      const candidate = detectSkillLearningCandidateV1({
+        ...(actuallyLoadedSkills && actuallyLoadedSkills.length > 0
+          ? { activeSkillNames: actuallyLoadedSkills }
+          : {}),
+        ...(chat.conversationId ? { conversationId: chat.conversationId } : {}),
+        userText: chat.prompt,
+      });
+      if (candidate) {
+        skillLearning.propose(candidate);
+      }
+    } catch {
+      // Never block chat on optional skill-learning detection.
+    }
+  }
   if (
     ownerSkills &&
     chat.conversationId &&
@@ -3737,6 +3817,24 @@ export async function assembleChatTurnToolsAndContext(
     ? [
         ...modeFilteredBaseTools,
         ...(ownerSkills ? [ownerSkills.tool] : []),
+        ...(ownerSkills && skillLearning && !reviewOnly && !codingSessionActive
+          ? [
+              createSkillLearningProposalTool(
+                skillLearning,
+                chat.conversationId,
+              ),
+            ]
+          : []),
+        ...(followUpLedger &&
+        !websiteOnly &&
+        !reviewOnly &&
+        !codingSessionActive
+          ? createFollowUpLedgerTools(followUpLedger, {
+              ...(ctx.state.projectId
+                ? { activeProjectId: ctx.state.projectId }
+                : {}),
+            })
+          : []),
         ...(codingSessionActive || effectiveChatMode === "build"
           ? [planUpdateTool()]
           : []),
@@ -4323,6 +4421,7 @@ export async function assembleChatTurnToolsAndContext(
           ]
         : []),
       ...(projectDecisionsContext ? [projectDecisionsContext] : []),
+      ...(projectContinuityContext ? [projectContinuityContext] : []),
     ];
   const initialContext = [
     ...projectContextMessages,

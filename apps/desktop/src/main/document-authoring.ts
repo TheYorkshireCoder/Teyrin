@@ -512,6 +512,55 @@ function collectNonWinAnsiTokens(plan: {
           if (step.detail) scan(step.detail);
         });
         break;
+      case "card_grid":
+        if (block.title) scan(block.title);
+        block.cards.forEach((card) => {
+          scan(card.title);
+          if (card.badge) scan(card.badge);
+          if (card.subtitle) scan(card.subtitle);
+          if (card.body) scan(card.body);
+          (card.bullets ?? []).forEach(scan);
+        });
+        break;
+      case "allocation_bar":
+        if (block.title) scan(block.title);
+        if (block.subtitle) scan(block.subtitle);
+        block.items.forEach((item) => {
+          scan(item.label);
+          if (item.displayValue) scan(item.displayValue);
+          if (item.detail) scan(item.detail);
+        });
+        break;
+      case "checklist":
+        if (block.title) scan(block.title);
+        if (block.subtitle) scan(block.subtitle);
+        block.items.forEach((item) => {
+          scan(item.text);
+          if (item.detail) scan(item.detail);
+          if (item.tag) scan(item.tag);
+        });
+        break;
+      case "code_block":
+        if (block.title) scan(block.title);
+        scan(block.code);
+        break;
+      case "numbered_steps":
+        if (block.title) scan(block.title);
+        block.steps.forEach((step) => {
+          scan(step.label);
+          if (step.detail) scan(step.detail);
+        });
+        break;
+      case "architecture_layers":
+        if (block.title) scan(block.title);
+        if (block.caption) scan(block.caption);
+        block.layers.forEach((layer) => {
+          layer.nodes.forEach((n) => {
+            scan(n.title);
+            if (n.subtitle) scan(n.subtitle);
+          });
+        });
+        break;
       case "appendix":
         scan(block.title);
         break;
@@ -1076,6 +1125,162 @@ export function buildPdf14FromDocumentPlanWithMeta(plan: {
       case "page_break": {
         pages.push([]);
         y = pageHeight - marginTop;
+        break;
+      }
+      case "card_grid": {
+        if (block.title) {
+          drawWrapped(block.title, {
+            font: "F2",
+            lineHeight: 16,
+            size: 11.5,
+            spaceAfter: 4,
+          });
+        }
+        for (const card of block.cards) {
+          drawWrapped(
+            card.badge ? `${card.title} [${card.badge}]` : card.title,
+            { font: "F2", lineHeight: 14, size: 10.2, spaceAfter: 2 },
+          );
+          if (card.body) {
+            drawWrapped(card.body, {
+              font: "F1",
+              lineHeight: 13,
+              size: 9.2,
+              spaceAfter: 3,
+            });
+          }
+          for (const bullet of card.bullets ?? []) {
+            drawWrapped(bullet, {
+              font: "F1",
+              indent: 12,
+              lineHeight: 13,
+              prefix: "• ",
+              size: 9.2,
+              spaceAfter: 2,
+            });
+          }
+        }
+        y -= 4;
+        break;
+      }
+      case "allocation_bar": {
+        if (block.title) {
+          drawWrapped(block.title, {
+            font: "F2",
+            lineHeight: 16,
+            size: 11.5,
+            spaceAfter: 4,
+          });
+        }
+        for (const item of block.items) {
+          drawWrapped(
+            [item.label, item.displayValue ?? String(item.value), item.detail]
+              .filter(Boolean)
+              .join(" — "),
+            {
+              font: "F1",
+              indent: 10,
+              lineHeight: 13,
+              prefix: "• ",
+              size: 9.2,
+              spaceAfter: 2,
+            },
+          );
+        }
+        y -= 4;
+        break;
+      }
+      case "checklist": {
+        if (block.title) {
+          drawWrapped(block.title, {
+            font: "F2",
+            lineHeight: 16,
+            size: 11.5,
+            spaceAfter: 4,
+          });
+        }
+        for (const item of block.items) {
+          drawWrapped(`${item.text}${item.detail ? ` — ${item.detail}` : ""}`, {
+            font: "F1",
+            indent: 12,
+            lineHeight: 13,
+            prefix: item.checked ? "[x] " : "[ ] ",
+            size: 9.2,
+            spaceAfter: 2,
+          });
+        }
+        y -= 4;
+        break;
+      }
+      case "code_block": {
+        if (block.title) {
+          drawWrapped(block.title, {
+            font: "F2",
+            lineHeight: 15,
+            size: 10.5,
+            spaceAfter: 3,
+          });
+        }
+        for (const line of block.code.split(/\r?\n/u)) {
+          drawWrapped(line, {
+            font: "F1",
+            indent: 10,
+            lineHeight: 12,
+            size: 8.6,
+            spaceAfter: 1,
+          });
+        }
+        y -= 4;
+        break;
+      }
+      case "numbered_steps": {
+        if (block.title) {
+          drawWrapped(block.title, {
+            font: "F2",
+            lineHeight: 16,
+            size: 11.5,
+            spaceAfter: 4,
+          });
+        }
+        block.steps.forEach((step, idx) => {
+          drawWrapped(
+            `${step.label}${step.detail ? ` — ${step.detail}` : ""}`,
+            {
+              font: "F1",
+              indent: 12,
+              lineHeight: 13,
+              prefix: `${step.badge ?? String(idx + 1).padStart(2, "0")}. `,
+              size: 9.2,
+              spaceAfter: 3,
+            },
+          );
+        });
+        y -= 4;
+        break;
+      }
+      case "architecture_layers": {
+        if (block.title) {
+          drawWrapped(block.title, {
+            font: "F2",
+            lineHeight: 16,
+            size: 11.5,
+            spaceAfter: 4,
+          });
+        }
+        block.layers.forEach((layer, idx) => {
+          const textLine = layer.nodes
+            .map((n) => (n.subtitle ? `${n.title}: ${n.subtitle}` : n.title))
+            .join(" | ");
+          drawWrapped(textLine, {
+            font: "F1",
+            indent: 10,
+            lineHeight: 13,
+            prefix: `L${idx + 1}: `,
+            size: 9.2,
+            spaceAfter: 3,
+          });
+        });
+        y -= 4;
         break;
       }
       case "appendix": {

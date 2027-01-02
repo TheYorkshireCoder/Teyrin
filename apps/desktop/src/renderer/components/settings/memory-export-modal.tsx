@@ -19,6 +19,7 @@ export function MemoryExportModal({
   onDownloaded,
 }: MemoryExportModalProps) {
   const [copiedExport, setCopiedExport] = useState(false);
+  const [downloadingBundle, setDownloadingBundle] = useState(false);
 
   function handleDownloadMarkdown() {
     const blob = new Blob([exportDialog.markdown], {
@@ -33,6 +34,31 @@ export function MemoryExportModal({
     link.remove();
     URL.revokeObjectURL(url);
     onDownloaded("Downloaded MEMORY.md.");
+  }
+
+  async function handleDownloadPortableBundle() {
+    const api = window.teyrin?.memory?.exportPortableBundle;
+    if (!api) return;
+    setDownloadingBundle(true);
+    try {
+      const bundle = await api();
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: "application/json;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "teyrin-portable-backup.json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      onDownloaded(
+        "Downloaded full portable backup (memories, playbooks, follow-ups, and standing rules).",
+      );
+    } finally {
+      setDownloadingBundle(false);
+    }
   }
 
   function handleCopyExport() {
@@ -83,6 +109,16 @@ export function MemoryExportModal({
         >
           Download MEMORY.md
         </button>
+        {window.teyrin?.memory?.exportPortableBundle && (
+          <button
+            className="secondary-button"
+            disabled={downloadingBundle}
+            onClick={() => void handleDownloadPortableBundle()}
+            type="button"
+          >
+            {downloadingBundle ? "Preparing…" : "Full backup (.json)"}
+          </button>
+        )}
         <button
           className="secondary-button"
           onClick={handleCopyExport}

@@ -83,6 +83,11 @@ import {
   CODING_EDIT_TOOL_NAMES_V1,
   reduceCodingVerificationLedgerEventsV1,
 } from "./verification-reducer.js";
+import {
+  extractStructuredStateLedgerV1,
+  formatStructuredStateLedgerV1,
+  parseStructuredStateLedgerFromTextV1,
+} from "./state-ledger.js";
 
 const READ_ONLY_INSPECTION_DEDUP_TOOLS_V1 = new Set<string>([
   "code.definition",
@@ -1210,9 +1215,21 @@ async function summariseRounds(
   if (typeof summary !== "string" || summary.trim().length === 0) {
     return undefined;
   }
+  const trimmedSummary = redactToolContent(summary.trim()).replace(
+    /\n*## Structured State Ledger \(Pinned Across Compaction\)[\s\S]*$/u,
+    "",
+  );
+  const earlierLedger = parseStructuredStateLedgerFromTextV1(earlier?.summary);
+  const ledger = extractStructuredStateLedgerV1(toFold, earlierLedger);
+  const ledgerBlock = redactToolContent(
+    formatStructuredStateLedgerV1(ledger),
+  ).slice(0, 4_000);
+  const combined = ledgerBlock
+    ? `${trimmedSummary.slice(0, Math.max(0, 16_000 - ledgerBlock.length - 2))}\n\n${ledgerBlock}`
+    : trimmedSummary.slice(0, 16_000);
   return {
     classification,
-    summary: redactToolContent(summary.trim()).slice(0, 16_000),
+    summary: combined,
     throughRound: lastFolded.round,
   };
 }

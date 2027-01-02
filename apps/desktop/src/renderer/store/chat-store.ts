@@ -512,21 +512,26 @@ export function createChatStore(
     };
 
     switch (event.type) {
-      case "text_delta":
+      case "text_delta": {
+        const shouldReset =
+          existing.pendingReset === true && event.delta.trim().length > 0;
         nextStream = {
           ...nextStream,
           status: "streaming",
-          content:
-            (existing.pendingRoundBreak === true &&
-            existing.content.length > 0 &&
-            !/\s$/u.test(existing.content) &&
-            !/^\s/u.test(event.delta)
-              ? existing.content + "\n\n"
-              : existing.content) + event.delta,
+          content: shouldReset
+            ? event.delta
+            : (existing.pendingRoundBreak === true &&
+              existing.content.length > 0 &&
+              !/\s$/u.test(existing.content) &&
+              !/^\s/u.test(event.delta)
+                ? existing.content + "\n\n"
+                : existing.content) + event.delta,
           draft: undefined,
+          pendingReset: shouldReset ? false : existing.pendingReset,
           pendingRoundBreak: false,
         };
         break;
+      }
       case "thinking_delta":
         nextStream = {
           ...nextStream,
@@ -871,7 +876,12 @@ export function createChatStore(
       if (!existing) return;
       const nextStream: ActiveConversationStream = {
         ...existing,
-        content: "",
+        // Defer clearing visible content until replacement deltas arrive so
+        // coding continuations never wipe the user's output on screen or lose
+        // it if the next round hits a rate limit or timeout.
+        ...(existing.content.trim().length > 0
+          ? { pendingReset: true }
+          : { content: "" }),
         thinking: "",
         updatedAt: new Date().toISOString(),
       };

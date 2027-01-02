@@ -1,3 +1,4 @@
+import { BUSINESS_PLAYBOOKS_V1 } from "./business-playbooks.js";
 import { TRADE_SKILLS_V1 } from "./trade-skills.js";
 import {
   lstat,
@@ -147,22 +148,35 @@ const STOP_WORDS: ReadonlySet<string> = new Set([
   "as",
   "at",
   "be",
+  "build",
   "by",
+  "create",
+  "down",
+  "draft",
   "for",
   "from",
+  "help",
   "in",
   "is",
   "it",
+  "make",
   "me",
   "my",
   "of",
+  "off",
   "on",
   "or",
   "our",
+  "out",
+  "over",
+  "prepare",
+  "produce",
   "the",
   "this",
   "to",
+  "up",
   "with",
+  "write",
 ]);
 
 export const BUILT_IN_SKILLS_V1: readonly SkillRecordV1[] = [
@@ -437,6 +451,7 @@ export const BUILT_IN_SKILLS_V1: readonly SkillRecordV1[] = [
     trust: "built_in",
   },
   ...TRADE_SKILLS_V1,
+  ...BUSINESS_PLAYBOOKS_V1,
 ];
 
 const BUILT_IN_BY_SLUG = new Map<string, SkillRecordV1>(

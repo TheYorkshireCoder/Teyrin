@@ -98,6 +98,7 @@ function CardBody({
   photoUrl,
   servings,
   showLink,
+  showPhoto,
 }: {
   readonly calculator?: AnswerCardCalculatorV1;
   readonly item: AnswerCardItemV1;
@@ -105,6 +106,7 @@ function CardBody({
   readonly photoUrl?: string;
   readonly servings?: number;
   readonly showLink: boolean;
+  readonly showPhoto: boolean;
 }) {
   const {
     amount: baseAmount,
@@ -125,7 +127,7 @@ function CardBody({
       : baseAmount;
   const [showDetails, setShowDetails] = useState(false);
   const detailsId = useId();
-  const image = showLink ? item.image : undefined;
+  const image = showPhoto ? item.image : undefined;
   return (
     <>
       <div className="answer-card__main">
@@ -206,11 +208,13 @@ export const AnswerCards = memo(function AnswerCards({
   code,
   fallback,
   onOpenLink,
+  streaming = false,
 }: {
   readonly closed: boolean;
   readonly code: string;
   readonly fallback: ReactNode;
   readonly onOpenLink?: (url: string) => void;
+  readonly streaming?: boolean;
 }) {
   const cards = useMemo(
     () => (closed ? parseAnswerCardsV1(code) : undefined),
@@ -229,14 +233,17 @@ export const AnswerCards = memo(function AnswerCards({
     );
   }
   if (!cards) return <>{fallback}</>;
-  // Links and photos appear once Teyrin has checked where they go.
-  const checked = cards.schemaVersion === 1;
+  // Links and photos appear once Teyrin has finished and checked where they go.
+  // Synced phone collection cards carry `photosResolved: true` (photos only, never links).
+  const checked = !streaming && cards.schemaVersion === 1;
+  const showPhoto = checked || (!streaming && cards.photosResolved === true);
   const photoPages = new Set(checked ? cardPhotoPagesV1(cards) : []);
   const body = (item: AnswerCardItemV1) => (
     <CardBody
       {...(calculator ? { calculator, servings } : {})}
       item={item}
       showLink={checked}
+      showPhoto={showPhoto}
       {...(onOpenLink ? { onOpenLink } : {})}
       {...(item.url && photoPages.has(item.url) ? { photoUrl: item.url } : {})}
     />

@@ -125,7 +125,7 @@ test("provides all 7 starter templates, creates editable specialists, and surviv
   const harness = createTestHarness();
   try {
     const templates = harness.service.templates();
-    assert.equal(templates.length, 7);
+    assert.equal(templates.length, 10);
     assert.deepEqual(
       templates.map((t) => t.roleTemplate),
       [
@@ -135,6 +135,9 @@ test("provides all 7 starter templates, creates editable specialists, and surviv
         "research_scientist",
         "business_analyst",
         "qa_director",
+        "marketing_manager",
+        "sales_outreach",
+        "operations_admin",
         "custom",
       ],
     );
@@ -824,7 +827,10 @@ test("main-ipc-agents registers all 16 channels with secureHandle, enforces capa
 
     // Invoke key IPC handlers end-to-end
     const templates = await handlers.get("teyrin:agents:templates")!.handler();
-    assert.equal((templates as typeof PERSISTENT_AGENT_TEMPLATES_V1).length, 7);
+    assert.equal(
+      (templates as typeof PERSISTENT_AGENT_TEMPLATES_V1).length,
+      10,
+    );
 
     const chief = (await handlers.get("teyrin:agents:create")!.handler({
       name: "IPC Chief",

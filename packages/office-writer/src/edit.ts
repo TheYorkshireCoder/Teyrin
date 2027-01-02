@@ -3180,6 +3180,78 @@ function wordBlockXml(
         ) + (caption ? paragraph(marked(caption, false, true)) : "")
       );
     }
+    case "card_grid":
+      return [
+        ...(block.title ? [paragraph(marked(block.title, true))] : []),
+        ...block.cards.flatMap((card) => [
+          paragraph(
+            marked(
+              card.badge ? `${card.title} (${card.badge})` : card.title,
+              true,
+            ),
+          ),
+          ...(card.subtitle
+            ? [paragraph(marked(card.subtitle, false, true))]
+            : []),
+          ...(card.body ? [paragraph(marked(card.body))] : []),
+          ...(card.bullets ?? []).map((b) => paragraph(marked(`• ${b}`))),
+        ]),
+      ].join("");
+    case "allocation_bar":
+      return [
+        ...(block.title ? [paragraph(marked(block.title, true))] : []),
+        ...block.items.map((item) =>
+          paragraph(
+            marked(
+              [item.label, item.displayValue ?? String(item.value), item.detail]
+                .filter(Boolean)
+                .join(" — "),
+            ),
+          ),
+        ),
+      ].join("");
+    case "checklist":
+      return [
+        ...(block.title ? [paragraph(marked(block.title, true))] : []),
+        ...block.items.map((item) =>
+          paragraph(
+            marked(
+              `${item.checked ? "☑" : "☐"} ${item.text}${item.detail ? ` — ${item.detail}` : ""}`,
+            ),
+          ),
+        ),
+      ].join("");
+    case "code_block":
+      return [
+        ...(block.title ? [paragraph(marked(block.title, true))] : []),
+        ...block.code.split(/\r?\n/u).map((line) => paragraph(marked(line))),
+      ].join("");
+    case "numbered_steps":
+      return [
+        ...(block.title ? [paragraph(marked(block.title, true))] : []),
+        ...block.steps.map((step, idx) =>
+          paragraph(
+            marked(
+              `${step.badge ?? String(idx + 1).padStart(2, "0")}. ${step.label}${step.detail ? ` — ${step.detail}` : ""}`,
+            ),
+          ),
+        ),
+      ].join("");
+    case "architecture_layers":
+      return [
+        ...(block.title ? [paragraph(marked(block.title, true))] : []),
+        ...block.layers.map((layer) =>
+          paragraph(
+            marked(
+              layer.nodes
+                .map((n) =>
+                  n.subtitle ? `${n.title}: ${n.subtitle}` : n.title,
+                )
+                .join(" | "),
+            ),
+          ),
+        ),
+      ].join("");
     case "appendix":
       return [
         paragraph(marked(block.title, true)),

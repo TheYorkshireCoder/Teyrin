@@ -233,6 +233,9 @@ const PERSISTENT_AGENT_HARD_MAX_DELEGATION_DEPTH = 2;
 export type PersistentAgentRoleTemplateId =
   | "chief_of_staff"
   | "personal_assistant"
+  | "marketing_manager"
+  | "sales_outreach"
+  | "operations_admin"
   | "engineering_lead"
   | "research_scientist"
   | "business_analyst"
@@ -248,7 +251,9 @@ export type PersistentAgentTriggerKind =
   | "heartbeat_email"
   | "heartbeat_calendar"
   | "heartbeat_github"
-  | "heartbeat_web";
+  | "heartbeat_web"
+  | "heartbeat_follow_ups"
+  | "heartbeat_business";
 
 export interface PersistentAgentTriggerView {
   readonly id: string;
@@ -5855,6 +5860,9 @@ function normalisePersistedToolStep(
 const VALID_PERSISTENT_AGENT_ROLE_TEMPLATES = new Set<string>([
   "chief_of_staff",
   "personal_assistant",
+  "marketing_manager",
+  "sales_outreach",
+  "operations_admin",
   "engineering_lead",
   "research_scientist",
   "business_analyst",
@@ -5875,6 +5883,8 @@ const VALID_PERSISTENT_AGENT_TRIGGER_KINDS = new Set<string>([
   "heartbeat_calendar",
   "heartbeat_github",
   "heartbeat_web",
+  "heartbeat_follow_ups",
+  "heartbeat_business",
 ]);
 
 const VALID_PERSISTENT_AGENT_CLASSIFICATIONS = new Set<string>([

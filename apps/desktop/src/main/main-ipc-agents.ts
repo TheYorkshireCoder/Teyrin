@@ -17,6 +17,9 @@ import type {
 const VALID_ROLE_TEMPLATES = new Set<string>([
   "chief_of_staff",
   "personal_assistant",
+  "marketing_manager",
+  "sales_outreach",
+  "operations_admin",
   "engineering_lead",
   "research_scientist",
   "business_analyst",
@@ -37,6 +40,8 @@ const VALID_TRIGGER_KINDS = new Set<string>([
   "heartbeat_calendar",
   "heartbeat_github",
   "heartbeat_web",
+  "heartbeat_follow_ups",
+  "heartbeat_business",
 ]);
 
 function optionalAgentId(value: unknown): string | undefined {

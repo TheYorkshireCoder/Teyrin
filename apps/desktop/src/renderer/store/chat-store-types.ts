@@ -306,6 +306,12 @@ export interface ActiveConversationStream {
   readonly elapsedMs?: number;
   /** True after a tool step, so the next text starts a new paragraph. */
   readonly pendingRoundBreak?: boolean;
+  /**
+   * True after `chat.response_reset`: keeps the previous output visible until
+   * replacement text arrives, so a continuation never blanks the screen or
+   * loses output on rate-limit/timeout errors.
+   */
+  readonly pendingReset?: boolean;
   readonly updatedAt: string;
   readonly lastSeq: number;
   readonly content: string;

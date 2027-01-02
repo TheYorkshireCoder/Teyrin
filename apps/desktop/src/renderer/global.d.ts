@@ -3971,6 +3971,26 @@ declare global {
           readonly count: number;
           readonly markdown: string;
         }>;
+        readonly exportPortableBundle?: () => Promise<{
+          readonly exportedAt: string;
+          readonly followUps: readonly FollowUpEntryGlobalView[];
+          readonly memories: {
+            readonly count: number;
+            readonly markdown: string;
+          };
+          readonly playbooks: readonly {
+            readonly body: string;
+            readonly category: string;
+            readonly description: string;
+            readonly mode?: "ask" | "build" | "plan";
+            readonly name: string;
+            readonly slashCommand: string;
+            readonly source: string;
+            readonly title: string;
+          }[];
+          readonly schemaVersion: "teyrin.portable-bundle.v1";
+          readonly standingOrders: readonly StandingOrderGlobalView[];
+        }>;
         readonly forget: (recordId: string) => Promise<FounderMemoryStateView>;
         readonly getGlobalInstructions?: () => Promise<string>;
         readonly getState: () => Promise<FounderMemoryStateView>;
@@ -4254,10 +4274,23 @@ declare global {
         }) => Promise<FounderProviderStateView>;
       };
       readonly skills?: {
+        readonly approveProposal?: (input: {
+          readonly editedContent?: string;
+          readonly id: string;
+        }) => Promise<{
+          readonly proposal: SkillProposalGlobalView;
+          readonly skill: SkillStudioRecordView;
+        }>;
         readonly delete: (
           slug: string,
         ) => Promise<{ readonly deleted: boolean; readonly slug: string }>;
+        readonly dismissProposal?: (
+          id: string,
+        ) => Promise<SkillProposalGlobalView>;
         readonly list: () => Promise<readonly SkillStudioRecordView[]>;
+        readonly listProposals?: (
+          status?: "approved" | "dismissed" | "pending",
+        ) => Promise<readonly SkillProposalGlobalView[]>;
         readonly renderPrompt: (
           slug: string,
           inputValues?: Readonly<Record<string, string>>,
@@ -4280,6 +4313,74 @@ declare global {
           readonly slashCommand?: string;
           readonly title: string;
         }) => Promise<SkillStudioRecordView>;
+        readonly telemetry?: () => Promise<readonly SkillTelemetryGlobalView[]>;
+      };
+      readonly followups?: {
+        readonly insights: () => Promise<
+          readonly {
+            readonly contactName: string;
+            readonly organisation?: string;
+            readonly phrase: string;
+            readonly topic: string;
+          }[]
+        >;
+        readonly list: (input?: {
+          readonly dueOnly?: boolean;
+          readonly projectId?: string;
+          readonly status?: "closed" | "open" | "replied" | "snoozed";
+        }) => Promise<readonly FollowUpEntryGlobalView[]>;
+        readonly log: (input: {
+          readonly capturedPhrases?: readonly string[];
+          readonly channel?:
+            "email" | "in_person" | "linkedin" | "message" | "other" | "phone";
+          readonly contactName: string;
+          readonly followUpInDays?: number;
+          readonly maxFollowUps?: number;
+          readonly notes?: string;
+          readonly organisation?: string;
+          readonly projectId?: string;
+          readonly topic: string;
+        }) => Promise<FollowUpEntryGlobalView>;
+        readonly update: (input: {
+          readonly addCapturedPhrases?: readonly string[];
+          readonly id: string;
+          readonly incrementFollowUpCount?: boolean;
+          readonly notes?: string;
+          readonly snoozeDays?: number;
+          readonly status?: "closed" | "open" | "replied" | "snoozed";
+        }) => Promise<FollowUpEntryGlobalView>;
+      };
+      readonly verify?: {
+        readonly review: (input: {
+          readonly authorModel?: string;
+          readonly authorProvider?: string;
+          readonly classification?:
+            "confidential" | "internal" | "public" | "restricted";
+          readonly deliverableText: string;
+          readonly deliverableTitle?: string;
+          readonly evidenceSummary?: string;
+          readonly requireEvidence?: boolean;
+          readonly requirement: string;
+        }) => Promise<{
+          readonly checkedAt: string;
+          readonly criticFindings: readonly {
+            readonly category: string;
+            readonly evidence?: string;
+            readonly severity: "blocker" | "info" | "warning";
+            readonly summary: string;
+          }[];
+          readonly deterministicFindings: readonly {
+            readonly category: string;
+            readonly evidence?: string;
+            readonly severity: "blocker" | "info" | "warning";
+            readonly summary: string;
+          }[];
+          readonly independentModelFamily: boolean;
+          readonly proofSummary: string;
+          readonly reviewerModel?: string;
+          readonly reviewerProvider?: string;
+          readonly status: "blocked" | "needs_attention" | "passed";
+        }>;
       };
       readonly privateVault?: {
         readonly changePin: (
@@ -4386,6 +4487,17 @@ declare global {
         }) => Promise<QuickCaptureStatusView>;
       };
       readonly proactive?: {
+        readonly addStandingOrder?: (input: {
+          readonly category?:
+            | "custom"
+            | "follow_ups"
+            | "marketing"
+            | "operations"
+            | "revenue"
+            | "web_watch";
+          readonly instruction: string;
+          readonly title: string;
+        }) => Promise<StandingOrderGlobalView>;
         readonly addWatchedUrl: (input: {
           readonly label: string;
           readonly url: string;
@@ -4400,6 +4512,7 @@ declare global {
         readonly onChanged: (
           listener: (state: ProactiveStateGlobalView) => void,
         ) => () => void;
+        readonly removeStandingOrder?: (id: string) => Promise<boolean>;
         readonly removeWatchedUrl: (id: string) => Promise<boolean>;
         readonly runNow: (options?: {
           readonly force?: boolean;
@@ -4412,12 +4525,27 @@ declare global {
           id: string,
           minutes: number,
         ) => Promise<ProactiveInboxItemGlobalView>;
+        readonly updateStandingOrder?: (input: {
+          readonly category?:
+            | "custom"
+            | "follow_ups"
+            | "marketing"
+            | "operations"
+            | "revenue"
+            | "web_watch";
+          readonly enabled?: boolean;
+          readonly id: string;
+          readonly instruction?: string;
+          readonly title?: string;
+        }) => Promise<StandingOrderGlobalView>;
         readonly updateConfig: (patch: {
           readonly enabled?: boolean;
           readonly intervalMinutes?: number;
           readonly monitors?: {
             readonly calendar?: boolean;
+            readonly commitments?: boolean;
             readonly email?: boolean;
+            readonly followUps?: boolean;
             readonly github?: boolean;
           };
           readonly paused?: boolean;
@@ -4734,14 +4862,79 @@ declare global {
     readonly url: string;
   }
 
+  interface SkillProposalGlobalView {
+    readonly category?: string;
+    readonly createdAt: string;
+    readonly description?: string;
+    readonly diffPreview: string;
+    readonly id: string;
+    readonly kind: "create" | "patch";
+    readonly mode?: "ask" | "build" | "plan";
+    readonly proposedContent: string;
+    readonly reason: string;
+    readonly reviewedAt?: string;
+    readonly sourceConversationId?: string;
+    readonly status: "approved" | "dismissed" | "pending";
+    readonly targetSkillName: string;
+    readonly targetSkillTitle: string;
+  }
+
+  interface SkillTelemetryGlobalView {
+    readonly editCount: number;
+    readonly lastUsedAt: string;
+    readonly runCount: number;
+    readonly skillName: string;
+  }
+
+  interface FollowUpEntryGlobalView {
+    readonly capturedPhrases: readonly string[];
+    readonly channel:
+      "email" | "in_person" | "linkedin" | "message" | "other" | "phone";
+    readonly contactName: string;
+    readonly createdAt: string;
+    readonly followUpCount: number;
+    readonly id: string;
+    readonly lastTouchAt: string;
+    readonly maxFollowUps: number;
+    readonly nextDueAt: string;
+    readonly notes?: string;
+    readonly organisation?: string;
+    readonly projectId?: string;
+    readonly status: "closed" | "open" | "replied" | "snoozed";
+    readonly topic: string;
+    readonly updatedAt: string;
+  }
+
+  interface StandingOrderGlobalView {
+    readonly category:
+      | "custom"
+      | "follow_ups"
+      | "marketing"
+      | "operations"
+      | "revenue"
+      | "web_watch";
+    readonly createdAt: string;
+    readonly enabled: boolean;
+    readonly id: string;
+    readonly instruction: string;
+    readonly lastEvaluatedAt?: string;
+    readonly quietWhenNothingNew: true;
+    readonly title: string;
+    readonly updatedAt: string;
+  }
+
   interface ProactiveHeartbeatConfigGlobalView {
     readonly enabled: boolean;
     readonly intervalMinutes: number;
     readonly monitors: {
+      readonly businessPulse?: boolean;
       readonly calendar: boolean;
       readonly commitments?: boolean;
       readonly email: boolean;
+      readonly followUps?: boolean;
       readonly github: boolean;
+      readonly learning?: boolean;
+      readonly standingOrders?: readonly StandingOrderGlobalView[];
       readonly watchedUrls: readonly WatchedUrlMonitorGlobalView[];
     };
     readonly paused: boolean;
@@ -4765,7 +4958,8 @@ declare global {
     readonly id: string;
     readonly severity: "important" | "info" | "urgent";
     readonly snoozedUntil?: string;
-    readonly source: "calendar" | "email" | "github" | "system" | "web";
+    readonly source:
+      "calendar" | "email" | "follow_ups" | "github" | "system" | "web";
     readonly status: "approved" | "dismissed" | "snoozed" | "unread";
     readonly summary: string;
     readonly title: string;
@@ -4890,16 +5084,21 @@ declare global {
     | "chief_of_staff"
     | "custom"
     | "engineering_lead"
+    | "marketing_manager"
+    | "operations_admin"
     | "personal_assistant"
     | "qa_director"
-    | "research_scientist";
+    | "research_scientist"
+    | "sales_outreach";
 
   type PersistentAgentMemoryScope =
     "agent_private" | "project" | "user_private";
 
   type PersistentAgentTriggerKind =
+    | "heartbeat_business"
     | "heartbeat_calendar"
     | "heartbeat_email"
+    | "heartbeat_follow_ups"
     | "heartbeat_github"
     | "heartbeat_web"
     | "manual"

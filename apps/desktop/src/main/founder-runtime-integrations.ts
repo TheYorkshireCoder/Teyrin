@@ -420,17 +420,87 @@ export function listArtifacts(
   return ctx.state.documentRuntime.listArtifacts();
 }
 
+function readProjectRecordedArtifactIds(
+  userDataDirectory: string,
+  projectId: string | null,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const key = (projectId ?? "general").replace(/[^a-zA-Z0-9._-]/gu, "_");
+  // Include Work Studio deliverables persisted for this project.
+  try {
+    const wsPath = join(userDataDirectory, "work-studio", `${key}.json`);
+    if (existsSync(wsPath)) {
+      const parsed = JSON.parse(readFileSync(wsPath, "utf8")) as {
+        readonly deliverables?: readonly { readonly artifactId?: unknown }[];
+      };
+      for (const entry of parsed.deliverables ?? []) {
+        if (typeof entry?.artifactId === "string" && entry.artifactId.trim()) {
+          ids.add(entry.artifactId.trim());
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed Work Studio state when listing project artifacts.
+  }
+  // Include non-chat project artifacts (e.g. generated project briefs).
+  try {
+    const briefPath = join(
+      userDataDirectory,
+      "work-studio",
+      `${key}.briefs.json`,
+    );
+    if (existsSync(briefPath)) {
+      const parsed = JSON.parse(readFileSync(briefPath, "utf8")) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const id of parsed) {
+          if (typeof id === "string" && id.trim()) ids.add(id.trim());
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed brief index.
+  }
+  return ids;
+}
+
+function recordProjectBriefArtifactIds(
+  userDataDirectory: string,
+  projectId: string | null,
+  artifactIds: readonly string[],
+): void {
+  if (artifactIds.length === 0) return;
+  try {
+    const dir = join(userDataDirectory, "work-studio");
+    mkdirSync(dir, { recursive: true });
+    const key = (projectId ?? "general").replace(/[^a-zA-Z0-9._-]/gu, "_");
+    const briefPath = join(dir, `${key}.briefs.json`);
+    const existing = new Set(
+      readProjectRecordedArtifactIds(userDataDirectory, projectId),
+    );
+    for (const id of artifactIds) {
+      if (id.trim()) existing.add(id.trim());
+    }
+    writeFileSync(briefPath, JSON.stringify([...existing]), "utf8");
+  } catch {
+    // Best-effort project brief index persistence.
+  }
+}
+
 export function listProjectArtifacts(
   ctx: FounderRuntimeContext,
   projectId: string | null,
 ): readonly DesktopArtifactViewV1[] {
-  const { founderState, documentRuntime } = resolveProjectContext(
-    ctx,
-    projectId,
-  ).state;
+  const { founderState, documentRuntime, userDataDirectory } =
+    resolveProjectContext(ctx, projectId).state;
   const artifacts = documentRuntime.listArtifacts();
   const unplaced = new Set(artifacts.map(({ artifactId }) => artifactId));
   const projectArtifactIds = new Set<string>();
+  for (const id of readProjectRecordedArtifactIds(
+    userDataDirectory,
+    projectId,
+  )) {
+    if (unplaced.delete(id)) projectArtifactIds.add(id);
+  }
   for (const conversationId of founderState.listConversationIds()) {
     if (unplaced.size === 0) break;
     for (const run of founderState.listChatRuns(conversationId)) {
@@ -446,11 +516,17 @@ export function listProjectArtifacts(
   );
 }
 
-export function createProjectBrief(
+export async function createProjectBrief(
   ctx: FounderRuntimeContext,
   input: unknown,
 ): Promise<readonly DesktopArtifactViewV1[]> {
-  return ctx.state.documentRuntime.createProjectBrief(input);
+  const created = await ctx.state.documentRuntime.createProjectBrief(input);
+  recordProjectBriefArtifactIds(
+    ctx.state.userDataDirectory,
+    ctx.state.projectId ?? null,
+    created.map(({ artifactId }) => artifactId),
+  );
+  return created;
 }
 
 export function openArtifact(

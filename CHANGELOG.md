@@ -4,6 +4,20 @@ All notable changes are recorded here using the Keep a Changelog structure.
 
 ## Unreleased
 
+## 0.10.39 (2 January 2027)
+
+### Added
+
+- **Publication-grade executive PDFs & Word documents (`packages/office-writer`, `apps/desktop`):** Added dark hero executive covers (`coverPage.style: "executive_dark"` with eyebrow, highlights and KPI metrics), the deep teal editorial palette, multi-column card grids, segmented and horizontal allocation bars, printable checklists, layered architecture diagrams, numbered process steps, dark/light code panels, status-pill tables and chart target lines — wired end-to-end through the chat document tools.
+- **Self-learning procedural playbooks (`apps/desktop`):** Reusable preferences and workflow corrections stage approval-gated plain-text `SKILL.md` updates with full diff previews inside Settings → Skills (hidden completely when nothing is pending), rejecting secrets, permission escalations and silent overwrites while preserving disabled status and project scope.
+- **Proactive business operations (`apps/desktop`):** Added Marketing Manager, Sales & Outreach, and Operations & Admin specialist templates, a quiet client & quote follow-up ledger with buyer-phrasing insights and strict project/classification isolation, plain-English standing rules folded cleanly inside Automations, and two newly documented connections (Mailchimp and Xero — 50 curated integrations in total).
+- **Project continuity, portable backups & coding reliability (`apps/desktop`, `packages/chat-runtime`, `packages/evals`):** Fresh chats inside a project now recognise recent verified-safe project chats and saved documents when you refer to earlier work, Settings → Memory exports a redacted full portable JSON backup alongside `MEMORY.md`, long coding sessions pin a lossless Structured State Ledger across compaction, and added parallel verified candidate selection, a four-pillar quality benchmark lab and an always-on headless background runner CLI.
+- **Mobile parity (`apps/android`, `apps/ios`):** Added live Plan checklists matching Desktop on Android and iPhone, expanded general everyday photo lookups to work across public topics with Wikimedia Commons fallback even when the Mac is off, aligned phone-to-Desktop rich-card sync formatting, and tightened Android's Wikimedia HTTP timeout to 1.4 seconds.
+
+### Fixed
+
+- **Privacy & cross-device reliability:** Extracted sentence-start personal names and multi-word project titles across Desktop, Android and iPhone so personal names never reach external photo searches, prevented coding-session streamed output from disappearing during retries or rate limits, persisted standing orders and follow-up monitor toggles across restarts, and tightened `site/robots.txt` to protect sign-in and shared-invite paths and opt out of bulk AI training scrapers.
+
 ## 0.10.38 (2 January 2027)
 
 - Project pages show documents made in that project. A phone without a project selection starts in Recent chats.

@@ -88,21 +88,29 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-internal fun livePlanFromSteps(steps: List<ToolStepDto>): List<Pair<String, String>> {
+internal data class LivePlanStep(
+    val title: String,
+    val status: String,
+)
+
+internal fun livePlanFromSteps(steps: List<ToolStepDto>): List<LivePlanStep> {
     val preview = steps.lastOrNull { it.name == "plan.update" && it.status !in setOf("failed", "error") }
         ?.argsPreview ?: return emptyList()
     val plan = (runCatching { Json.parseToJsonElement(preview) }.getOrNull() as? JsonObject)
         ?.get("steps") as? JsonArray ?: return emptyList()
-    return plan.take(10).mapNotNull { entry ->
+    return plan.take(12).mapNotNull { entry ->
         val step = entry as? JsonObject ?: return@mapNotNull null
         val title = (step["title"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             ?: return@mapNotNull null
-        val status = when ((step["status"] as? JsonPrimitive)?.contentOrNull) {
-            "done" -> "Done"
-            "in_progress" -> "In progress"
-            else -> "Pending"
+        val rawStatus = (step["status"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+        val status = when (rawStatus) {
+            "done", "completed" -> "done"
+            "in_progress", "active", "running" -> "in_progress"
+            "failed", "error" -> "failed"
+            "skipped" -> "skipped"
+            else -> "pending"
         }
-        title to status
+        LivePlanStep(title = title, status = status)
     }
 }
 
@@ -253,7 +261,10 @@ internal fun AssistantMessageBlock(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val finishedSteps = message.toolSteps.filterNot { isStreaming && it.status.equals("running", ignoreCase = true) }
+        val workSteps = remember(message.toolSteps) {
+            message.toolSteps.filterNot { it.name == "plan.update" }
+        }
+        val finishedSteps = workSteps.filterNot { isStreaming && it.status.equals("running", ignoreCase = true) }
         if (finishedSteps.isNotEmpty() || (!isStreaming && !message.thinking.isNullOrBlank())) {
             ActivityLine(
                 text = summarizeActivity(finishedSteps).ifEmpty { "Thought it through" },
@@ -267,18 +278,7 @@ internal fun AssistantMessageBlock(
 
         val plan = remember(message.toolSteps) { livePlanFromSteps(message.toolSteps) }
         if (plan.isNotEmpty()) {
-            var showPlan by remember(message.id) { mutableStateOf(true) }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface)) {
-                TextButton(onClick = { showPlan = !showPlan }) {
-                    Text("Plan · ${plan.count { it.second == "Done" }} of ${plan.size} done")
-                }
-                if (showPlan) {
-                    plan.forEach { (title, status) ->
-                        Text("$status · $title", Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
+            LivePlanCard(plan = plan, messageId = message.id)
         }
 
         if (message.content.isNotBlank()) {
@@ -1146,6 +1146,119 @@ private fun OrchestrationStepRow(step: OrchestrationStepDto) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+internal fun LivePlanCard(
+    plan: List<LivePlanStep>,
+    messageId: String,
+) {
+    val sem = LocalTeyrinColors.current
+    var expanded by remember(messageId) { mutableStateOf(true) }
+    val doneCount = plan.count { it.status == "done" }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, sem.border, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button) { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Plan",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "$doneCount of ${plan.size} done",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = if (expanded) "Hide plan" else "Show plan",
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                for (step in plan) {
+                    val isActive = step.status == "in_progress"
+                    val isDone = step.status == "done"
+                    val isFailed = step.status == "failed"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        when {
+                            isDone -> Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = "Done",
+                                modifier = Modifier.size(17.dp),
+                                tint = sem.success,
+                            )
+                            isFailed -> Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = "Failed",
+                                modifier = Modifier.size(17.dp),
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                            isActive -> Box(
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .clip(CircleShape)
+                                    .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                            }
+                            else -> Box(
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .clip(CircleShape)
+                                    .border(1.5.dp, sem.border, CircleShape),
+                            )
+                        }
+                        Text(
+                            text = step.title,
+                            style = if (isActive) {
+                                MaterialTheme.typography.bodyMedium
+                            } else {
+                                MaterialTheme.typography.bodySmall
+                            },
+                            color = when {
+                                isActive -> MaterialTheme.colorScheme.onSurface
+                                isFailed -> MaterialTheme.colorScheme.error
+                                isDone -> MaterialTheme.colorScheme.onSurfaceVariant
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
         }
     }
 }

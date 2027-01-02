@@ -24,6 +24,7 @@ export const PROACTIVE_MIN_INTERVAL_MINUTES = 5;
 export const PROACTIVE_MAX_INTERVAL_MINUTES = 240;
 export const PROACTIVE_DEFAULT_INTERVAL_MINUTES = 30;
 export const PROACTIVE_MAX_WATCHED_URLS = 25;
+export const PROACTIVE_MAX_STANDING_ORDERS = 25;
 export const PROACTIVE_MAX_INBOX_ITEMS = 200;
 export const PROACTIVE_MAX_RECENT_RUNS = 50;
 export const PROACTIVE_MAX_AUDIT_ENTRIES = 200;
@@ -42,6 +43,26 @@ export interface WatchedUrlMonitorV1 {
   readonly lastChangedAt?: string;
 }
 
+export type StandingOrderCategoryV1 =
+  | "revenue"
+  | "operations"
+  | "marketing"
+  | "follow_ups"
+  | "web_watch"
+  | "custom";
+
+export interface StandingOrderV1 {
+  readonly id: string;
+  readonly title: string;
+  readonly instruction: string;
+  readonly category: StandingOrderCategoryV1;
+  readonly enabled: boolean;
+  readonly quietWhenNothingNew: true;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly lastEvaluatedAt?: string;
+}
+
 export interface ProactiveHeartbeatConfigV1 {
   readonly enabled: boolean;
   readonly paused: boolean;
@@ -54,7 +75,11 @@ export interface ProactiveHeartbeatConfigV1 {
     readonly calendar: boolean;
     readonly github: boolean;
     readonly commitments?: boolean;
+    readonly followUps?: boolean;
+    readonly businessPulse?: boolean;
+    readonly learning?: boolean;
     readonly watchedUrls: readonly WatchedUrlMonitorV1[];
+    readonly standingOrders?: readonly StandingOrderV1[];
   };
 }
 
@@ -70,11 +95,21 @@ export interface ProactiveHeartbeatConfigPatchV1 {
     readonly calendar?: boolean;
     readonly github?: boolean;
     readonly commitments?: boolean;
+    readonly followUps?: boolean;
+    readonly businessPulse?: boolean;
+    readonly learning?: boolean;
   };
 }
 
 export type ProactiveInboxSourceV1 =
-  "email" | "calendar" | "github" | "web" | "system";
+  | "email"
+  | "calendar"
+  | "github"
+  | "web"
+  | "business"
+  | "follow_ups"
+  | "learning"
+  | "system";
 
 export type ProactiveInboxSeverityV1 = "urgent" | "important" | "info";
 
@@ -112,14 +147,22 @@ export type ProactiveHeartbeatOutcomeV1 =
   "no_reply" | "surfaced" | "skipped_quiet_hours" | "skipped_paused" | "error";
 
 export interface ProactiveSourceCheckOutcomeV1 {
-  readonly source: "email" | "calendar" | "github" | "commitments" | "web";
+  readonly source:
+    | "email"
+    | "calendar"
+    | "github"
+    | "commitments"
+    | "follow_ups"
+    | "business"
+    | "learning"
+    | "web";
   readonly account?: string;
   readonly runId: string;
   readonly windowFrom?: string;
   readonly windowTo?: string;
   readonly completedAt: string;
   readonly itemCount: number;
-  readonly status: "fresh" | "partial" | "failed";
+  readonly status: "fresh" | "partial" | "failed" | "not_checked";
   readonly detail?: string;
 }
 
@@ -205,6 +248,22 @@ export interface ProactiveCollectorsV1 {
   ) => Promise<
     readonly ProactiveCandidateItemV1[] | ProactiveCollectorResultV1
   >;
+  readonly checkFollowUps?: (
+    signal: AbortSignal,
+  ) => Promise<
+    readonly ProactiveCandidateItemV1[] | ProactiveCollectorResultV1
+  >;
+  readonly checkBusinessPulse?: (
+    signal: AbortSignal,
+    standingOrders: readonly StandingOrderV1[],
+  ) => Promise<
+    readonly ProactiveCandidateItemV1[] | ProactiveCollectorResultV1
+  >;
+  readonly checkLearningProposals?: (
+    signal: AbortSignal,
+  ) => Promise<
+    readonly ProactiveCandidateItemV1[] | ProactiveCollectorResultV1
+  >;
   readonly fetchWatchedUrl?: (
     url: string,
     signal: AbortSignal,
@@ -270,7 +329,11 @@ export const DEFAULT_PROACTIVE_HEARTBEAT_CONFIG: ProactiveHeartbeatConfigV1 = {
     calendar: true,
     github: true,
     commitments: false,
+    followUps: true,
+    businessPulse: true,
+    learning: true,
     watchedUrls: [],
+    standingOrders: [],
   },
 };
 
@@ -285,7 +348,19 @@ const VALID_SOURCES = new Set<ProactiveInboxSourceV1>([
   "calendar",
   "github",
   "web",
+  "business",
+  "follow_ups",
+  "learning",
   "system",
+]);
+
+const VALID_STANDING_ORDER_CATEGORIES = new Set<StandingOrderCategoryV1>([
+  "revenue",
+  "operations",
+  "marketing",
+  "follow_ups",
+  "web_watch",
+  "custom",
 ]);
 
 const VALID_SEVERITIES = new Set<ProactiveInboxSeverityV1>([
@@ -552,7 +627,20 @@ export class ProactiveHeartbeatService {
           typeof patch.monitors?.commitments === "boolean"
             ? patch.monitors.commitments
             : current.monitors.commitments === true,
+        followUps:
+          typeof patch.monitors?.followUps === "boolean"
+            ? patch.monitors.followUps
+            : current.monitors.followUps !== false,
+        businessPulse:
+          typeof patch.monitors?.businessPulse === "boolean"
+            ? patch.monitors.businessPulse
+            : current.monitors.businessPulse !== false,
+        learning:
+          typeof patch.monitors?.learning === "boolean"
+            ? patch.monitors.learning
+            : current.monitors.learning !== false,
         watchedUrls: current.monitors.watchedUrls,
+        standingOrders: current.monitors.standingOrders ?? [],
       },
     };
 
@@ -633,6 +721,124 @@ export class ProactiveHeartbeatService {
         monitors: {
           ...this.#state.config.monitors,
           watchedUrls: filtered,
+        },
+      },
+    };
+    this.#persist();
+    this.#emitInboxChanged();
+    return true;
+  }
+
+  public addStandingOrder(input: {
+    readonly title: string;
+    readonly instruction: string;
+    readonly category?: StandingOrderCategoryV1;
+  }): StandingOrderV1 {
+    const title = sanitizeText(input.title, 100);
+    if (!title) {
+      throw new TypeError("Standing order title is required.");
+    }
+    const instruction = sanitizeText(input.instruction, 1_000);
+    if (!instruction) {
+      throw new TypeError("Standing order instruction is required.");
+    }
+    const category: StandingOrderCategoryV1 =
+      input.category && VALID_STANDING_ORDER_CATEGORIES.has(input.category)
+        ? input.category
+        : "custom";
+    const existing = this.#state.config.monitors.standingOrders ?? [];
+    if (existing.length >= PROACTIVE_MAX_STANDING_ORDERS) {
+      throw new TypeError(
+        `You can save at most ${PROACTIVE_MAX_STANDING_ORDERS} standing orders.`,
+      );
+    }
+    const nowIso = this.#now().toISOString();
+    const created: StandingOrderV1 = {
+      category,
+      createdAt: nowIso,
+      enabled: true,
+      id: `order_${randomUUID().replace(/-/gu, "").slice(0, 12)}`,
+      instruction,
+      quietWhenNothingNew: true,
+      title,
+      updatedAt: nowIso,
+    };
+    this.#state = {
+      ...this.#state,
+      config: {
+        ...this.#state.config,
+        monitors: {
+          ...this.#state.config.monitors,
+          standingOrders: [...existing, created],
+        },
+      },
+    };
+    this.#persist();
+    this.#emitInboxChanged();
+    return created;
+  }
+
+  public updateStandingOrder(
+    id: string,
+    patch: {
+      readonly title?: string;
+      readonly instruction?: string;
+      readonly category?: StandingOrderCategoryV1;
+      readonly enabled?: boolean;
+    },
+  ): StandingOrderV1 {
+    const existing = this.#state.config.monitors.standingOrders ?? [];
+    const idx = existing.findIndex((order) => order.id === id);
+    if (idx === -1) {
+      throw new TypeError(`Standing order '${id}' was not found.`);
+    }
+    const current = existing[idx]!;
+    const updated: StandingOrderV1 = {
+      ...current,
+      category:
+        patch.category && VALID_STANDING_ORDER_CATEGORIES.has(patch.category)
+          ? patch.category
+          : current.category,
+      enabled:
+        typeof patch.enabled === "boolean" ? patch.enabled : current.enabled,
+      instruction:
+        patch.instruction !== undefined
+          ? sanitizeText(patch.instruction, 1_000) || current.instruction
+          : current.instruction,
+      title:
+        patch.title !== undefined
+          ? sanitizeText(patch.title, 100) || current.title
+          : current.title,
+      updatedAt: this.#now().toISOString(),
+    };
+    const nextOrders = [...existing];
+    nextOrders[idx] = updated;
+    this.#state = {
+      ...this.#state,
+      config: {
+        ...this.#state.config,
+        monitors: {
+          ...this.#state.config.monitors,
+          standingOrders: nextOrders,
+        },
+      },
+    };
+    this.#persist();
+    this.#emitInboxChanged();
+    return updated;
+  }
+
+  public removeStandingOrder(id: string): boolean {
+    const existing = this.#state.config.monitors.standingOrders ?? [];
+    const filtered = existing.filter((order) => order.id !== id);
+    if (filtered.length === existing.length) return false;
+    this.#state = {
+      ...this.#state,
+      config: {
+        ...this.#state.config,
+        monitors: {
+          ...this.#state.config.monitors,
+          standingOrders: filtered,
         },
       },
     };
@@ -888,7 +1094,14 @@ export class ProactiveHeartbeatService {
       Array.isArray(raw) ? { items: raw } : (raw as ProactiveCollectorResultV1);
 
     const runSourceCollector = async (
-      source: "email" | "calendar" | "github" | "commitments",
+      source:
+        | "email"
+        | "calendar"
+        | "github"
+        | "commitments"
+        | "follow_ups"
+        | "business"
+        | "learning",
       fn: (
         signal: AbortSignal,
       ) => Promise<
@@ -960,6 +1173,35 @@ export class ProactiveHeartbeatService {
       await runSourceCollector(
         "commitments",
         this.#collectors.checkCommitments,
+      );
+    }
+
+    if (
+      config.monitors.followUps !== false &&
+      this.#collectors.checkFollowUps
+    ) {
+      await runSourceCollector("follow_ups", this.#collectors.checkFollowUps);
+    }
+
+    if (
+      config.monitors.businessPulse !== false &&
+      this.#collectors.checkBusinessPulse
+    ) {
+      const enabledOrders = (config.monitors.standingOrders ?? []).filter(
+        (order) => order.enabled,
+      );
+      await runSourceCollector("business", (signal) =>
+        this.#collectors.checkBusinessPulse!(signal, enabledOrders),
+      );
+    }
+
+    if (
+      config.monitors.learning !== false &&
+      this.#collectors.checkLearningProposals
+    ) {
+      await runSourceCollector(
+        "learning",
+        this.#collectors.checkLearningProposals,
       );
     }
 
@@ -1553,8 +1795,23 @@ function normalizePersistedState(
           typeof cfg.monitors?.commitments === "boolean"
             ? cfg.monitors.commitments
             : false,
+        followUps:
+          typeof cfg.monitors?.followUps === "boolean"
+            ? cfg.monitors.followUps
+            : true,
+        businessPulse:
+          typeof cfg.monitors?.businessPulse === "boolean"
+            ? cfg.monitors.businessPulse
+            : true,
+        learning:
+          typeof cfg.monitors?.learning === "boolean"
+            ? cfg.monitors.learning
+            : true,
         watchedUrls: Array.isArray(cfg.monitors?.watchedUrls)
           ? cfg.monitors.watchedUrls
+          : [],
+        standingOrders: Array.isArray(cfg.monitors?.standingOrders)
+          ? cfg.monitors.standingOrders
           : [],
       },
     },

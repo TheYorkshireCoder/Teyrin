@@ -550,7 +550,7 @@ test("SkillsStudioService ships 6 built-in skills, supports SKILL.md CRUD, custo
 
         // 1. All 12 built-in starter skills are available idempotently
         const initial = await service.list();
-        assert.equal(initial.length, 12);
+        assert.equal(initial.length, 17);
         assert.deepEqual(
           initial.map((s) => s.name),
           BUILT_IN_SKILLS_V1.map((s) => s.name),

@@ -110,6 +110,9 @@ import type {
   BuildProgressEventV1,
 } from "./build-release-runtime.js";
 import { DocumentAuthoring } from "./document-authoring.js";
+import { FollowUpLedgerService } from "./follow-up-ledger.js";
+import { SkillLearningService } from "./skill-learning.js";
+import { SkillsStudioService } from "./skills-studio.js";
 import { createElectronPdfFormFiller } from "./file-page-view.js";
 import {
   createElectronHtmlPdfRenderer,
@@ -3999,6 +4002,29 @@ export class FounderDesktopRuntime {
     input: unknown,
   ): Promise<FounderChatPreflightResultV1> {
     return routingOps.preflightChat(this.#ctx, input);
+  }
+
+  public getSkillLearningService(): SkillLearningService {
+    if (!this.#ctx.state.skillLearningInstance) {
+      this.#ctx.state.skillLearningInstance = new SkillLearningService({
+        scope: this.#ctx.state.session.scope,
+        skillsStudio: new SkillsStudioService({
+          userDataDir: this.#ctx.state.userDataDirectory,
+        }),
+        store: this.#ctx.state.localState,
+      });
+    }
+    return this.#ctx.state.skillLearningInstance;
+  }
+
+  public getFollowUpLedgerService(): FollowUpLedgerService {
+    if (!this.#ctx.state.followUpLedgerInstance) {
+      this.#ctx.state.followUpLedgerInstance = new FollowUpLedgerService({
+        scope: this.#ctx.state.session.scope,
+        store: this.#ctx.state.localState,
+      });
+    }
+    return this.#ctx.state.followUpLedgerInstance;
   }
 
   public startCatalogueRefresh(): void {

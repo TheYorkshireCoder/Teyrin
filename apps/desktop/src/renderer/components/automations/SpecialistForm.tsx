@@ -114,6 +114,77 @@ export const FALLBACK_TEMPLATES: readonly PersistentAgentTemplateView[] = [
     roleTemplate: "qa_director",
   },
   {
+    defaultApprovedTools: ["web.search", "documents.read", "followups.list"],
+    defaultBudget: {
+      maxCostUsdCentsPerDay: 180,
+      maxCostUsdCentsPerRun: 45,
+      maxRunsPerDay: 15,
+    },
+    defaultInstructions:
+      "Research audience pain points, draft calm jargon-free social posts and search guides, and prepare weekly marketing packs for owner review.",
+    defaultMaxDelegationDepth: 0,
+    defaultMemoryScope: "project",
+    defaultNonGoals: ["Publishing posts or spending ad budget autonomously"],
+    defaultResponsibilities: [
+      "Weekly marketing packs, content calendars, and SEO guides",
+    ],
+    label: "Marketing & Content Lead",
+    purpose:
+      "Prepare weekly outreach content, social posts, and search guides in your voice.",
+    roleTemplate: "marketing_manager",
+  },
+  {
+    defaultApprovedTools: [
+      "web.search",
+      "followups.list",
+      "followups.log",
+      "followups.update",
+    ],
+    defaultBudget: {
+      maxCostUsdCentsPerDay: 160,
+      maxCostUsdCentsPerRun: 40,
+      maxRunsPerDay: 15,
+    },
+    defaultInstructions:
+      "Prepare personalised, low-pressure outreach and polite follow-up drafts, log replies, and capture real customer wording for approval.",
+    defaultMaxDelegationDepth: 0,
+    defaultMemoryScope: "project",
+    defaultNonGoals: [
+      "Sending messages or automated outreach without approval",
+    ],
+    defaultResponsibilities: [
+      "Personalised outreach drafts and polite follow-up tracking",
+    ],
+    label: "Client Outreach & Pipeline Lead",
+    purpose:
+      "Keep leads, quotes, and calm follow-ups organised so nothing slips.",
+    roleTemplate: "sales_outreach",
+  },
+  {
+    defaultApprovedTools: [
+      "documents.read",
+      "spreadsheet.read",
+      "followups.list",
+    ],
+    defaultBudget: {
+      maxCostUsdCentsPerDay: 160,
+      maxCostUsdCentsPerRun: 40,
+      maxRunsPerDay: 15,
+    },
+    defaultInstructions:
+      "Compile weekly KPI scorecards, track revenue and operational issues, and draft SOPs or admin replies for owner approval.",
+    defaultMaxDelegationDepth: 0,
+    defaultMemoryScope: "project",
+    defaultNonGoals: ["Issuing payments, refunds, or filings autonomously"],
+    defaultResponsibilities: [
+      "Weekly scorecards, admin prep, and operational monitoring",
+    ],
+    label: "Operations & Finance Admin",
+    purpose:
+      "Handle recurring admin, KPI scorecards, and operational checks cleanly.",
+    roleTemplate: "operations_admin",
+  },
+  {
     defaultApprovedTools: [],
     defaultBudget: {
       maxCostUsdCentsPerDay: 100,

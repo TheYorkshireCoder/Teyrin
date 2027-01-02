@@ -40,6 +40,15 @@ steps 1 and 2 above aren't needed. On Windows, with Developer Mode on:
 
 - `corepack pnpm --filter @teyrin/desktop pack:store` makes the package to upload. Add
   `--trial` before the name is reserved.
+- For the paid plans and cloud features listed on the Store, set
+  `TEYRIN_BILLING_URL=https://billing.teyrin.app`,
+  `TEYRIN_LICENCE_PUBLIC_KEY_FILE` to the production licence verification public
+  key, and `TEYRIN_SYNC_URL=https://sync.teyrin.app` before packing. Check that the
+  installed Store build shows the plans under **Settings → Plans & Usage** and
+  opens the live checkout before submitting it.
+- Use the same `TEYRIN_GOOGLE_CLIENT_SECRET_FILE` as the other production
+  desktop releases for Google Workspace sign-in. Keep the source file outside
+  the checkout.
 - `node apps/desktop/scripts/windows-store.mjs try` installs it on that PC and checks
   that it opens and where its files went. `remove` takes it off.
 

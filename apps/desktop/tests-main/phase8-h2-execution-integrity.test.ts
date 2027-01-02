@@ -1884,7 +1884,9 @@ test("switching computer control off in Settings removes the computer tools from
 });
 
 test("a folderless chat finds a named project on this computer, opens it after approval and reads it in the same turn", async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "teyrin-h2-home-")));
+  const home = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "teyrin-h2-home-")),
+  );
   const project = join(home, "Developer", "AlphaLab");
   mkdirSync(project, { recursive: true });
   writeFileSync(
@@ -1976,7 +1978,9 @@ test("a folderless chat finds a named project on this computer, opens it after a
 });
 
 test("asked to start working on a named codebase, a chat opens it, moves into a new worktree after approval and edits there", async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "teyrin-h2-home-")));
+  const home = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "teyrin-h2-home-")),
+  );
   const project = join(home, "Developer", "AlphaLab");
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, "README.md"), "# AlphaLab\n");
@@ -2162,7 +2166,9 @@ test("a chat keeps working after a reply Teyrin wrote itself", async () => {
 });
 
 test("asked to build something new with no folder, a chat creates a project folder after approval and builds there", async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "teyrin-h2-home-")));
+  const home = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "teyrin-h2-home-")),
+  );
   const approvals: string[] = [];
   const harness = await createH2Harness({
     localFolderHome: home,

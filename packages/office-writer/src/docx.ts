@@ -1340,6 +1340,208 @@ function blockContent(
       } else out.push(spacer());
       return out;
     }
+    case "card_grid": {
+      const out: (Paragraph | Table)[] = [];
+      if (block.title) {
+        out.push(
+          new Paragraph({
+            children: runs(block.title, { bold: true, color: palette.navy }),
+            spacing: { after: 80, before: 140 },
+          }),
+        );
+      }
+      for (const card of block.cards) {
+        const heading = [card.title, card.badge ? `[${card.badge}]` : undefined]
+          .filter(Boolean)
+          .join(" ");
+        out.push(
+          new Paragraph({
+            children: runs(heading, { bold: true, color: palette.accent }),
+            spacing: { after: 40, before: 100 },
+          }),
+        );
+        if (card.subtitle) {
+          out.push(
+            new Paragraph({
+              children: runs(card.subtitle, {
+                color: palette.muted,
+                italics: true,
+              }),
+              spacing: { after: 40 },
+            }),
+          );
+        }
+        if (card.body) {
+          out.push(
+            new Paragraph({
+              children: runs(card.body),
+              spacing: { after: 60 },
+            }),
+          );
+        }
+        for (const item of card.bullets ?? []) {
+          out.push(
+            new Paragraph({
+              children: runs(`• ${item}`),
+              indent: { left: 260 },
+              spacing: { after: 40 },
+            }),
+          );
+        }
+      }
+      return out;
+    }
+    case "allocation_bar": {
+      const out: (Paragraph | Table)[] = [];
+      if (block.title) {
+        out.push(
+          new Paragraph({
+            children: runs(block.title, { bold: true, color: palette.navy }),
+            spacing: { after: 60, before: 120 },
+          }),
+        );
+      }
+      if (block.subtitle) {
+        out.push(
+          new Paragraph({
+            children: runs(block.subtitle, { color: palette.muted }),
+            spacing: { after: 60 },
+          }),
+        );
+      }
+      for (const item of block.items) {
+        const textLine = [
+          `**${item.label}**`,
+          item.displayValue ?? `${item.value}`,
+          item.detail,
+        ]
+          .filter(Boolean)
+          .join(" — ");
+        out.push(
+          new Paragraph({
+            children: runs(textLine),
+            indent: { left: 200 },
+            spacing: { after: 40 },
+          }),
+        );
+      }
+      return out;
+    }
+    case "checklist": {
+      const out: (Paragraph | Table)[] = [];
+      if (block.title) {
+        out.push(
+          new Paragraph({
+            children: runs(block.title, { bold: true, color: palette.navy }),
+            spacing: { after: 60, before: 120 },
+          }),
+        );
+      }
+      if (block.subtitle) {
+        out.push(
+          new Paragraph({
+            children: runs(block.subtitle, { color: palette.muted }),
+            spacing: { after: 60 },
+          }),
+        );
+      }
+      for (const item of block.items) {
+        const box = item.checked ? "☑" : "☐";
+        const suffix = [item.tag ? `[${item.tag}]` : undefined, item.detail]
+          .filter(Boolean)
+          .join(" — ");
+        out.push(
+          new Paragraph({
+            children: runs(
+              `${box} ${item.text}${suffix ? ` (${suffix})` : ""}`,
+            ),
+            indent: { left: 200 },
+            spacing: { after: 50 },
+          }),
+        );
+      }
+      return out;
+    }
+    case "code_block": {
+      const out: (Paragraph | Table)[] = [];
+      if (block.title) {
+        out.push(
+          new Paragraph({
+            children: runs(block.title, { bold: true, color: palette.navy }),
+            spacing: { after: 40, before: 120 },
+          }),
+        );
+      }
+      for (const line of block.code.split(/\r?\n/u)) {
+        out.push(
+          new Paragraph({
+            children: runs(line || " ", { color: palette.body }),
+            indent: { left: 220 },
+            spacing: { after: 20 },
+          }),
+        );
+      }
+      return out;
+    }
+    case "numbered_steps": {
+      const out: (Paragraph | Table)[] = [];
+      if (block.title) {
+        out.push(
+          new Paragraph({
+            children: runs(block.title, { bold: true, color: palette.navy }),
+            spacing: { after: 60, before: 120 },
+          }),
+        );
+      }
+      block.steps.forEach((step, idx) => {
+        const num = step.badge ?? String(idx + 1).padStart(2, "0");
+        out.push(
+          new Paragraph({
+            children: runs(
+              `${num}. **${step.label}**${step.detail ? ` — ${step.detail}` : ""}`,
+            ),
+            indent: { left: 200 },
+            spacing: { after: 50 },
+          }),
+        );
+      });
+      return out;
+    }
+    case "architecture_layers": {
+      const out: (Paragraph | Table)[] = [];
+      if (block.title) {
+        out.push(
+          new Paragraph({
+            children: runs(block.title, { bold: true, color: palette.navy }),
+            spacing: { after: 60, before: 120 },
+          }),
+        );
+      }
+      block.layers.forEach((layer, idx) => {
+        const summary = layer.nodes
+          .map((n) => (n.subtitle ? `${n.title} (${n.subtitle})` : n.title))
+          .join(" | ");
+        out.push(
+          new Paragraph({
+            children: runs(`Layer ${idx + 1}: ${summary}`),
+            indent: { left: 200 },
+            spacing: { after: 50 },
+          }),
+        );
+      });
+      if (block.caption) {
+        out.push(
+          new Paragraph({
+            children: runs(block.caption, {
+              color: palette.muted,
+              italics: true,
+            }),
+            spacing: { after: 80 },
+          }),
+        );
+      }
+      return out;
+    }
     case "appendix": {
       const out: (Paragraph | Table)[] = [
         new Paragraph({

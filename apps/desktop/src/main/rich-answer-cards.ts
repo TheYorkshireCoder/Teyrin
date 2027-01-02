@@ -413,7 +413,8 @@ export function answerForOtherDevicesV1(content: string): {
 export function drawnAnswerV1(content: string, richContent: unknown): string {
   return typeof richContent === "string" &&
     richContent.length <= MAX_RICH_CONTENT_CHARS &&
-    phoneReadableAnswerV1(richContent) === content
+    (phoneReadableAnswerV1(richContent) === content ||
+      answerCardsAsTextV1(richContent) === content)
     ? richContent
     : content;
 }

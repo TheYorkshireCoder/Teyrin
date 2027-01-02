@@ -1382,3 +1382,134 @@ export async function fetchPublicPlaceGalleryV1(
     return undefined;
   }
 }
+
+/**
+ * Resolves a real, attributed public photograph for any generic everyday
+ * subject (food, recipes, crafts, hobbies, home & garden, travel, objects, etc.).
+ * Tries Wikipedia first for clean encyclopaedic subjects, then falls back to
+ * Wikimedia Commons file search so multi-word everyday dishes and items also
+ * find crisp photographs within the same bounded timeout.
+ */
+export async function fetchPublicGeneralCardPhotoV1(
+  subject: string,
+  options?: {
+    readonly fetchImplementation?: typeof fetch;
+    readonly signal?: AbortSignal;
+  },
+): Promise<readonly GalleryImageItemV1[] | undefined> {
+  const cleanSubject = subject.replace(/\s+/gu, " ").trim().slice(0, 60);
+  if (!isSafeCandidatePhrase(cleanSubject)) return undefined;
+  if (isWikipediaPausedV1()) return undefined;
+
+  const combinedSignal = options?.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(1_500)])
+    : AbortSignal.timeout(1_500);
+
+  const wikiCard = await fetchPublicPlaceGalleryV1(cleanSubject, {
+    ...(options?.fetchImplementation
+      ? { fetchImplementation: options.fetchImplementation }
+      : {}),
+    retryDelayMs: 0,
+    signal: combinedSignal,
+  }).catch(() => undefined);
+  if (
+    wikiCard?.kind === "teyrin-gallery" &&
+    wikiCard.payload.images.length > 0
+  ) {
+    return wikiCard.payload.images;
+  }
+  if (combinedSignal.aborted) return undefined;
+
+  const fetchImpl = withPlacesServiceV1(options?.fetchImplementation ?? fetch);
+  try {
+    const commonsUrl = new URL("https://commons.wikimedia.org/w/api.php");
+    commonsUrl.searchParams.set("action", "query");
+    commonsUrl.searchParams.set("generator", "search");
+    commonsUrl.searchParams.set("gsrnamespace", "6");
+    commonsUrl.searchParams.set("gsrsearch", cleanSubject);
+    commonsUrl.searchParams.set("gsrlimit", "6");
+    commonsUrl.searchParams.set("prop", "imageinfo");
+    commonsUrl.searchParams.set("iiprop", "url|size|mime");
+    commonsUrl.searchParams.set("iiurlwidth", "500");
+    commonsUrl.searchParams.set("format", "json");
+    const response = await fetchImpl(commonsUrl.toString(), {
+      headers: {
+        accept: "application/json",
+        "user-agent": "TeyrinDesktop/1.0 (https://teyrin.app)",
+      },
+      method: "GET",
+      signal: combinedSignal,
+    });
+    if (!response.ok) return undefined;
+    const json = (await response.json()) as {
+      readonly query?: {
+        readonly pages?: Record<
+          string,
+          {
+            readonly imageinfo?: readonly {
+              readonly descriptionurl?: string;
+              readonly height?: number;
+              readonly mime?: string;
+              readonly thumburl?: string;
+              readonly url?: string;
+              readonly width?: number;
+            }[];
+            readonly title?: string;
+          }
+        >;
+      };
+    };
+    const items: GalleryImageItemV1[] = [];
+    for (const page of Object.values(json.query?.pages ?? {})) {
+      const title = page.title?.trim() ?? "";
+      if (
+        !title.startsWith("File:") ||
+        BLOCKED_IMAGE_FILENAME_RE.test(title) ||
+        NON_PHOTO_TITLE_RE.test(title)
+      ) {
+        continue;
+      }
+      const info = page.imageinfo?.[0];
+      if (!info) continue;
+      const mime = (info.mime ?? "").toLowerCase();
+      if (
+        mime !== "image/jpeg" &&
+        mime !== "image/png" &&
+        mime !== "image/webp"
+      ) {
+        continue;
+      }
+      if (
+        typeof info.width === "number" &&
+        typeof info.height === "number" &&
+        (info.width < 240 || info.height < 160)
+      ) {
+        continue;
+      }
+      const url = normalizeWikimediaImageUrl(info.thumburl ?? info.url);
+      if (!url) continue;
+      const cleanAlt =
+        title
+          .replace(/^File:/iu, "")
+          .replace(/\.[a-z0-9]+$/iu, "")
+          .replace(/[_-]+/gu, " ")
+          .trim() || cleanSubject;
+      const sourceUrl =
+        typeof info.descriptionurl === "string" &&
+        info.descriptionurl.startsWith("https://")
+          ? info.descriptionurl
+          : `https://commons.wikimedia.org/wiki/${encodeURIComponent(title.replace(/\s+/gu, "_"))}`;
+      items.push({
+        alt: cleanAlt.slice(0, 160),
+        attribution: "Wikimedia Commons",
+        sourceTitle: cleanAlt.slice(0, 120),
+        sourceUrl,
+        url,
+      });
+      if (items.length >= 2) break;
+    }
+    return items.length > 0 ? items : undefined;
+  } catch {
+    return undefined;
+  }
+}

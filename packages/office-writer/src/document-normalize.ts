@@ -82,6 +82,18 @@ export const DOCUMENT_PALETTES: Record<
     tableHeader: "111827",
     tableStripe: "F3F4F6",
   },
+  teal: {
+    accent: "0F766E",
+    accentSoft: "E6F4F0",
+    body: "182825",
+    bodyFont: "Calibri",
+    headingFont: "Calibri",
+    muted: "4E6963",
+    navy: "0E2A33",
+    rule: "CFE0DA",
+    tableHeader: "0E2A33",
+    tableStripe: "F2F8F6",
+  },
 };
 
 const TEMPLATE_DEFAULT_PALETTES: Record<

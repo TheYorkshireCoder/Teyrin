@@ -5553,3 +5553,66 @@ test("a model that says what it will do and stops is told once to do it", async 
     assert.equal(onlySaysWhatItWillDo(text), expected, text);
   }
 });
+
+test("a failed continuation after chat.response_reset preserves the earlier streamed partial text", async () => {
+  const streamedBeforeReset =
+    "I'll now open the file and finish writing the changes.";
+  const fixture = await createParentChatFixture("preserve_after_reset");
+  let calls = 0;
+  const providerFabric: ChatProviderFabric = {
+    async *stream(request) {
+      calls += 1;
+      yield started(request);
+      if (calls === 1) {
+        yield completed(
+          request,
+          [
+            {
+              argumentsJson: '{"query":"open_page"}',
+              id: "call_preserve_1",
+              name: "fixture.lookup",
+              type: "tool_call",
+            },
+          ],
+          "tool_call",
+        );
+        return;
+      }
+      if (calls === 2) {
+        yield {
+          delta: { text: streamedBeforeReset, type: "text" as const },
+          index: 0,
+          requestId: request.id,
+          type: "response.delta" as const,
+        };
+        yield completed(
+          request,
+          [{ text: streamedBeforeReset, type: "text" }],
+          "stop",
+        );
+        return;
+      }
+      throw Object.assign(new Error("HTTP 402 quota exhausted"), {
+        status: 402,
+      });
+    },
+  };
+  const { runtime } = createLoopRuntime(
+    providerFabric,
+    {},
+    undefined,
+    fixture.state,
+    undefined,
+    { parentExecution: fixture.parentExecution },
+  );
+  await assert.rejects(async () => {
+    for await (const _event of runtime.stream(fixture.input)) {
+      void _event;
+    }
+  }, /model route failed/i);
+  const run = fixture.repository.loadChatRun(fixture.parentExecution.runId);
+  assert.equal(run?.status, "retryable");
+  assert.equal(run?.attempts.at(-1)?.status, "failed");
+  assert.equal(run?.attempts.at(-1)?.partialText, streamedBeforeReset);
+  fixture.state.close();
+});

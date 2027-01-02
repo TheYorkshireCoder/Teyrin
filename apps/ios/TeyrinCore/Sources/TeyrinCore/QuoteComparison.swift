@@ -69,7 +69,7 @@ struct QuoteComparison: Equatable {
         Int(((Double(number.replacingOccurrences(of: ",", with: "")) ?? 0) * 100).rounded())
     }
 
-    init?(_ question: String) {
+    init?(_ question: String, onConflictingLabel: ((String) -> Void)? = nil) {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (15...4_000).contains(text.count), Self.has(Self.isComparison, text), !Self.isTooUnusual.contains(where: { Self.has($0, text) })
         else { return nil }
@@ -113,7 +113,10 @@ struct QuoteComparison: Equatable {
                 total: base + Self.share(vatRate ?? 0, of: base) + deliveryPence, isIncomplete: isIncomplete
             )
             if let previous = quotes.first(where: { $0.label == label }) {
-                guard previous == quote else { return nil }
+                guard previous == quote else {
+                    onConflictingLabel?(label)
+                    return nil
+                }
             } else {
                 quotes.append(quote)
             }
@@ -165,5 +168,15 @@ struct QuoteComparison: Equatable {
                 + "Put the winner and exact saving in the very first sentence."
         )
         return (lines + ["</verified_calculations>"]).joined(separator: "\n")
+    }
+
+    static func guidance(for prompt: String) -> String? {
+        var conflictingLabel: String?
+        if let parsed = QuoteComparison(prompt, onConflictingLabel: { conflictingLabel = $0 }) {
+            return parsed.guidance
+        }
+        return conflictingLabel.map {
+            "Quote \($0) is repeated with different prices or terms. Ask the owner to distinguish them before ranking."
+        }
     }
 }

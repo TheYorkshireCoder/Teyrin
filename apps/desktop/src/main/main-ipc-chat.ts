@@ -137,14 +137,27 @@ export function createChatOperations(
       !Array.isArray(chatEvent)
     ) {
       const record = chatEvent as Record<string, unknown>;
-      if (record["type"] === "chat.response_reset") operation.partialText = "";
+      if (record["type"] === "chat.response_reset") {
+        // Defer clearing partialText until replacement deltas arrive so a
+        // reconnecting phone does not see an empty message mid-continuation.
+        if (operation.partialText.trim().length > 0) {
+          operation.pendingReset = true;
+        } else {
+          operation.partialText = "";
+        }
+      }
       if (
         record["type"] === "chat.delta" &&
         typeof record["content"] === "string"
       ) {
-        operation.partialText = boundedChatProjectionText(
-          operation.partialText + record["content"],
-        );
+        if (operation.pendingReset && record["content"].trim().length > 0) {
+          operation.partialText = boundedChatProjectionText(record["content"]);
+          operation.pendingReset = false;
+        } else {
+          operation.partialText = boundedChatProjectionText(
+            operation.partialText + record["content"],
+          );
+        }
       }
       const citationEnvelope = record["citation"];
       if (

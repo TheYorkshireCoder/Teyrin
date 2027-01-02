@@ -65,7 +65,7 @@ const EVERYDAY_CREATE_FIELDS: ReadonlySet<string> = new Set([
   "title",
 ]);
 const EVERYDAY_CREATE_DESCRIPTION =
-  "Create a Word document, PDF, PowerPoint deck, Excel workbook or text file. Use blocks for Word and PDF, slides for presentations, sheets for spreadsheets and content for text files. For layouts and sections use schematic diagram steps with shape, bounds and short label. Use layers for assemblies, process for sequences, and image blocks with imageId for existing pictures. For a PDF using HTML styles and inline drawings, use kind=pdf with complete HTML in content or an existing sourceHtmlArtifactId. When asked for PDF, return a PDF. Use documents.edit for supported Office edits. Write in the person's language.";
+  "Create a Word document, PDF, PowerPoint deck, Excel workbook or text file. Use blocks for Word and PDF, slides for presentations, sheets for spreadsheets and content for text files. For layouts and sections use schematic diagram steps with shape, bounds and short label. For a PDF using bespoke HTML styles and inline drawings, use kind=pdf with complete HTML in content or an existing sourceHtmlArtifactId. When asked for PDF, return a PDF. Use documents.edit for supported Office edits. Write in the person's language.";
 
 function isObject(value: JsonValue | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);

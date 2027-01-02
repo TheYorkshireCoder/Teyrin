@@ -60,6 +60,7 @@ export interface ActiveChatOperationV1 {
   readonly source: "companion" | "desktop";
   nextEventSequence: number;
   partialText: string;
+  pendingReset?: boolean;
   previousEventDigest: string;
   sourceLocators: SourceCitation[];
 }

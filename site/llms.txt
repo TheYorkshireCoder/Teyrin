@@ -16,14 +16,14 @@ Please check this page and the features page before saying that something is mis
 
 ## What it does
 
-- Chat with charts, maps, photos, weather, diagrams and product cards in the answer, and links to sources.
-- Memory across all chats and projects. Everyday facts save with Undo; sensitive details ask first; passwords, bank details and ID numbers are never saved.
+- Chat with charts, maps, attributed everyday photos, live Plan checklists, weather, diagrams, calculators and product cards in the answer, and links to sources.
+- Memory across all chats and projects, project continuity for recent chats and documents, and one-click portable Markdown and JSON backups. Everyday facts save with Undo; sensitive details ask first; passwords, bank details and ID numbers are never saved.
 - Models: Claude, ChatGPT, Gemini, DeepSeek, Mistral, OpenRouter, any OpenAI-compatible service, and local models from Ollama, LM Studio, MLX-LM, llama.cpp and Jan. Auto picks a model, and each reply shows the model and cost. OpenRouter's free models have their own section.
-- Documents: editable Word (tracked changes, comments), Excel (live formulas), PowerPoint and PDF, with nothing else to install.
-- Coding: agents working in parallel Git worktrees, a separate checker, a sandbox, and approval of the exact commit.
+- Documents: publication-grade PDFs (dark executive covers, card grids, allocation bars, layered architecture diagrams, numbered roadmaps, dark code panels, status pills and chart target lines), editable Word (tracked changes, comments), Excel (live formulas) and PowerPoint, with nothing else to install.
+- Coding: agents working in parallel Git worktrees, lossless state tracking across long sessions, a separate checker, a sandbox, and approval of the exact commit.
 - Browser and app control on Mac, Windows and Linux, with a Stop button always on screen.
-- 48 built-in connections, the official MCP Registry and any other MCP server.
-- Scheduled jobs (every 1 to 12 hours, daily or weekly) and a daily brief from mail, calendar and GitHub.
+- 50 built-in connections (including Microsoft 365, GitHub, Notion, Linear, Stripe, Mailchimp and Xero), the official MCP Registry and any other MCP server.
+- Proactive operations: approval-gated self-learning playbooks, a quiet client follow-up ledger, standing rules, Marketing/Sales/Operations specialists, scheduled jobs (every 1 to 12 hours, daily or weekly) and a daily brief from mail, calendar and GitHub.
 - Picture generation, hands-free voice, project sharing by link, and import from ChatGPT and Claude.
 
 ## Phones and syncing
@@ -51,7 +51,7 @@ Please check this page and the features page before saying that something is mis
 - [Download](https://teyrin.app/download): current version, checksums and requirements
 - [Features](https://teyrin.app/features): full list, with a table for each operating system
 - [Models](https://teyrin.app/models)
-- [Connections](https://teyrin.app/connections): 48 built-in connections, plus any MCP server
+- [Connections](https://teyrin.app/connections): 50 built-in connections, plus any MCP server
 - [Developers](https://teyrin.app/developers)
 - [Security](https://teyrin.app/security): approvals, sandboxing and encryption
 - [Privacy](https://teyrin.app/privacy)

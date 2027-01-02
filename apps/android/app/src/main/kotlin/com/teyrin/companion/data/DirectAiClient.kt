@@ -251,6 +251,11 @@ interface DirectAiGateway {
         subject: String,
     ): WikimediaPlaceGalleryResult? = null
 
+    /** General everyday photo lookup (Wikipedia + Wikimedia Commons fallback). */
+    suspend fun fetchWikimediaGeneralPhoto(
+        subject: String,
+    ): CloudSearchImageItem? = fetchWikimediaPlaceGallery(subject)?.images?.firstOrNull()
+
     /** Models OpenRouter serves free today. The list changes often, so it is not kept in the app. */
     suspend fun fetchOpenRouterFreeModels(): List<ModelOptionDto> = emptyList()
 
@@ -600,6 +605,11 @@ class OkHttpDirectAiClient(
 
     override suspend fun fetchWikimediaPlaceGallery(
         subject: String,
+    ): WikimediaPlaceGalleryResult? = fetchWikimediaPlaceGalleryInternal(subject, httpClient)
+
+    private suspend fun fetchWikimediaPlaceGalleryInternal(
+        subject: String,
+        client: OkHttpClient,
     ): WikimediaPlaceGalleryResult? = withContext(Dispatchers.IO) {
         val cleanSubject = subject.trim().take(80)
         if (cleanSubject.length < 3) return@withContext null
@@ -611,7 +621,7 @@ class OkHttpDirectAiClient(
                 .header("User-Agent", "TeyrinCompanion/1.5 (https://teyrin.app)")
                 .get()
                 .build()
-            val articleTitle = httpClient.newCall(searchReq).execute().use { res ->
+            val articleTitle = client.newCall(searchReq).execute().use { res ->
                 if (!res.isSuccessful) return@use null
                 val root = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
                 root["query"]?.jsonObject?.get("search")?.jsonArray
@@ -628,7 +638,7 @@ class OkHttpDirectAiClient(
                 .header("User-Agent", "TeyrinCompanion/1.5 (https://teyrin.app)")
                 .get()
                 .build()
-            val pageObj = httpClient.newCall(pageReq).execute().use { res ->
+            val pageObj = client.newCall(pageReq).execute().use { res ->
                 if (!res.isSuccessful) return@use null
                 val root = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
                 root["query"]?.jsonObject?.get("pages")?.jsonObject?.values?.firstOrNull()?.jsonObject
@@ -690,7 +700,7 @@ class OkHttpDirectAiClient(
                     .header("User-Agent", "TeyrinCompanion/1.5 (https://teyrin.app)")
                     .get()
                     .build()
-                httpClient.newCall(infoReq).execute().use { res ->
+                client.newCall(infoReq).execute().use { res ->
                     if (!res.isSuccessful) return@use
                     val root = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
                     val pages = root["query"]?.jsonObject?.get("pages")?.jsonObject ?: return@use
@@ -718,6 +728,81 @@ class OkHttpDirectAiClient(
             }
 
             if (items.isEmpty()) null else WikimediaPlaceGalleryResult(title = articleTitle, images = items)
+        }.getOrNull()
+    }
+
+    override suspend fun fetchWikimediaGeneralPhoto(
+        subject: String,
+    ): CloudSearchImageItem? = withContext(Dispatchers.IO) {
+        val cleanSubject = subject.replace(Regex("\\s+"), " ").trim().take(60)
+        if (cleanSubject.length < 2) return@withContext null
+        val shortClient = httpClient.newBuilder()
+            .callTimeout(1_400, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .connectTimeout(1_100, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(1_100, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        fetchWikimediaPlaceGalleryInternal(cleanSubject, shortClient)?.images?.firstOrNull()?.let { return@withContext it }
+        runCatching {
+            val encodedSearch = java.net.URLEncoder.encode(cleanSubject, "UTF-8")
+            val commonsReq = Request.Builder()
+                .url(
+                    "https://commons.wikimedia.org/w/api.php?action=query&generator=search" +
+                        "&gsrnamespace=6&gsrsearch=$encodedSearch&gsrlimit=6" +
+                        "&prop=imageinfo&iiprop=url|size|mime&iiurlwidth=500&format=json",
+                )
+                .header("Accept", "application/json")
+                .header("User-Agent", "TeyrinCompanion/1.5 (https://teyrin.app)")
+                .get()
+                .build()
+            shortClient.newCall(commonsReq).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                val root = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
+                val pages = root["query"]?.jsonObject?.get("pages")?.jsonObject ?: return@use null
+                for (filePageEl in pages.values) {
+                    val filePage = filePageEl.jsonObject
+                    val title = filePage["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (!title.startsWith("File:") ||
+                        WIKIMEDIA_BLOCKED_EXT_REGEX.containsMatchIn(title) ||
+                        WIKIMEDIA_NON_PHOTO_TITLE_REGEX.containsMatchIn(title)
+                    ) {
+                        continue
+                    }
+                    val info = filePage["imageinfo"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
+                    val mime = info["mime"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                    if (mime !in setOf("image/jpeg", "image/png", "image/webp")) continue
+                    val width = info["width"]?.jsonPrimitive?.intOrNull
+                    val height = info["height"]?.jsonPrimitive?.intOrNull
+                    if (width != null && height != null && (width < 240 || height < 160)) continue
+                    val rawUrl = info["thumburl"]?.jsonPrimitive?.contentOrNull
+                        ?: info["url"]?.jsonPrimitive?.contentOrNull
+                        ?: continue
+                    val uri = runCatching { java.net.URI(rawUrl.trim()) }.getOrNull() ?: continue
+                    if (!uri.scheme.equals("https", ignoreCase = true) ||
+                        uri.host?.lowercase() !in setOf("upload.wikimedia.org", "thumb.wikimedia.org") ||
+                        uri.userInfo != null ||
+                        uri.rawQuery != null
+                    ) {
+                        continue
+                    }
+                    val cleanAlt = title
+                        .replace(Regex("^File:", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("\\.[a-z0-9]+$", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("[_-]+"), " ")
+                        .trim()
+                        .ifBlank { cleanSubject }
+                    val sourceUrl = info["descriptionurl"]?.jsonPrimitive?.contentOrNull
+                        ?.takeIf { MobileCloudResearch.isSafePublicHttpsUrl(it) }
+                        ?: "https://commons.wikimedia.org/wiki/${java.net.URLEncoder.encode(title.replace(' ', '_'), "UTF-8")}"
+                    return@use CloudSearchImageItem(
+                        url = rawUrl.trim(),
+                        alt = cleanAlt.take(160),
+                        sourceTitle = cleanAlt.take(120),
+                        sourceUrl = sourceUrl,
+                        attribution = "Wikimedia Commons",
+                    )
+                }
+                null
+            }
         }.getOrNull()
     }
 

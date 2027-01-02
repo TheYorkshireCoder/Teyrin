@@ -697,3 +697,80 @@
   font-size: var(--teyrin-text-xs);
   color: var(--teyrin-muted);
 }
+
+/* Pending Playbook Suggestions (only rendered when proposals exist) */
+
+.skills-proposals {
+  border: var(--teyrin-border-width) solid var(--teyrin-accent-border);
+  border-radius: var(--teyrin-radius-md);
+  background: var(--teyrin-surface);
+  padding: 10px 14px;
+}
+
+.skills-proposals__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--teyrin-space-2);
+  cursor: pointer;
+  font-size: var(--teyrin-text-sm);
+  font-weight: 600;
+  color: var(--teyrin-ink);
+  list-style: none;
+}
+
+.skills-proposals__summary::-webkit-details-marker {
+  display: none;
+}
+
+.skills-proposals__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--teyrin-space-3);
+  margin-top: 10px;
+}
+
+.skills-proposal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border);
+  border-radius: var(--teyrin-radius-sm);
+  background: var(--teyrin-surface-sunken);
+}
+
+.skills-proposal-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--teyrin-space-3);
+}
+
+.skills-proposal-card__reason {
+  margin: 2px 0 0;
+  font-size: var(--teyrin-text-xs);
+  color: var(--teyrin-muted);
+}
+
+.skills-proposal-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.skills-proposal-card__diff {
+  margin: 0;
+  padding: 8px 10px;
+  border: var(--teyrin-border-width) solid var(--teyrin-border);
+  border-radius: var(--teyrin-radius-xs);
+  background: var(--teyrin-surface);
+  color: var(--teyrin-ink);
+  font-family: var(--teyrin-font-mono);
+  font-size: var(--teyrin-text-xs);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  max-height: 260px;
+  overflow-y: auto;
+}

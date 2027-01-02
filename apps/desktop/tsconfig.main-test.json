@@ -447,6 +447,14 @@
     "tests-main/memory-steps-3-6.test.ts",
     "tests-main/memory-saving-flow.test.ts",
     "tests-main/place-map.test.ts",
-    "tests-main/answer-cards.test.ts"
+    "tests-main/answer-cards.test.ts",
+    "src/main/business-playbooks.ts",
+    "src/main/headless-runner.ts",
+    "src/main/independent-verifier.ts",
+    "src/main/project-continuity.ts",
+    "src/main/skill-learning.ts",
+    "src/main/follow-up-ledger.ts",
+    "tests-main/proactive-business-learning.test.ts",
+    "tests-main/project-continuity-and-headless.test.ts"
   ]
 }

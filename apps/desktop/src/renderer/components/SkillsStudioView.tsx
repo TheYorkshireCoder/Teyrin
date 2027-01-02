@@ -257,10 +257,98 @@ export function SkillsStudioView({
     readonly text: string;
   } | null>(null);
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const [pendingProposals, setPendingProposals] = useState<
+    readonly SkillProposalGlobalView[]
+  >([]);
+  const [telemetryBySlug, setTelemetryBySlug] = useState<
+    Readonly<Record<string, SkillTelemetryGlobalView>>
+  >({});
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
   const openMenuWrapRef = useRef<HTMLDivElement | null>(null);
 
   const skills = controlledSkills ?? internalSkills;
+
+  async function refreshProposalsAndTelemetry() {
+    const api = window.teyrin?.skills;
+    if (!api) return;
+    try {
+      const [proposals, telemetry] = await Promise.all([
+        api.listProposals
+          ? api
+              .listProposals("pending")
+              .catch((): readonly SkillProposalGlobalView[] => [])
+          : Promise.resolve([] as readonly SkillProposalGlobalView[]),
+        api.telemetry
+          ? api.telemetry().catch((): readonly SkillTelemetryGlobalView[] => [])
+          : Promise.resolve([] as readonly SkillTelemetryGlobalView[]),
+      ]);
+      setPendingProposals(Array.isArray(proposals) ? proposals : []);
+      if (Array.isArray(telemetry)) {
+        const map: Record<string, SkillTelemetryGlobalView> = {};
+        for (const item of telemetry) {
+          map[item.skillName] = item;
+        }
+        setTelemetryBySlug(map);
+      }
+    } catch {
+      // Optional enhancement: never block Skills Studio if learning IPC is absent.
+    }
+  }
+
+  useEffect(() => {
+    void refreshProposalsAndTelemetry();
+  }, []);
+
+  async function handleApproveProposal(proposal: SkillProposalGlobalView) {
+    const api = window.teyrin?.skills;
+    if (!api?.approveProposal) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const result = await api.approveProposal({ id: proposal.id });
+      setPendingProposals((prev) =>
+        prev.filter((item) => item.id !== proposal.id),
+      );
+      if (!controlledSkills && onLoadSkills) {
+        await refreshSkills();
+      }
+      setFeedback({
+        kind: "info",
+        text: `Updated "${result.skill.title}" from your suggested refinement.`,
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        text: errorText(error, "Could not apply suggested update."),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDismissProposal(proposal: SkillProposalGlobalView) {
+    const api = window.teyrin?.skills;
+    if (!api?.dismissProposal) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.dismissProposal(proposal.id);
+      setPendingProposals((prev) =>
+        prev.filter((item) => item.id !== proposal.id),
+      );
+      setFeedback({
+        kind: "info",
+        text: `Dismissed suggested update for "${proposal.targetSkillTitle}".`,
+      });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        text: errorText(error, "Could not dismiss suggestion."),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!openMenuKey) return undefined;
@@ -673,6 +761,60 @@ export function SkillsStudioView({
           </div>
         )}
 
+        {pendingProposals.length > 0 && (
+          <details
+            className="skills-proposals"
+            data-testid="skill-proposals"
+            open
+          >
+            <summary className="skills-proposals__summary">
+              <span>Suggested playbook updates</span>
+              <span className="skills-pill__count">
+                {pendingProposals.length}
+              </span>
+            </summary>
+            <div className="skills-proposals__list">
+              {pendingProposals.map((proposal) => (
+                <article
+                  className="skills-proposal-card"
+                  data-testid="skill-proposal-card"
+                  key={proposal.id}
+                >
+                  <div className="skills-proposal-card__head">
+                    <div>
+                      <strong>{proposal.targetSkillTitle}</strong>
+                      <p className="skills-proposal-card__reason">
+                        {proposal.reason}
+                      </p>
+                    </div>
+                    <div className="skills-proposal-card__actions">
+                      <button
+                        className="skills-btn skills-btn--primary skills-btn--sm"
+                        disabled={busy}
+                        onClick={() => void handleApproveProposal(proposal)}
+                        type="button"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        className="skills-btn skills-btn--sm"
+                        disabled={busy}
+                        onClick={() => void handleDismissProposal(proposal)}
+                        type="button"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="skills-proposal-card__diff">
+                    {proposal.diffPreview}
+                  </pre>
+                </article>
+              ))}
+            </div>
+          </details>
+        )}
+
         {runningSkill && (
           <form
             aria-label={`Run ${runningSkill.title}`}
@@ -1063,6 +1205,11 @@ export function SkillsStudioView({
                       {skill.source === "workspace" && <Icon name="shield" />}
                       <span>{sourceBadgeLabel(skill)}</span>
                     </span>
+                    {(telemetryBySlug[skill.name]?.runCount ?? 0) > 0 && (
+                      <span className="skill-card__vars">
+                        Used {telemetryBySlug[skill.name]!.runCount}×
+                      </span>
+                    )}
                     {skill.inputs.length > 0 && (
                       <span className="skill-card__vars skill-card__vars--friendly">
                         Inputs:{" "}

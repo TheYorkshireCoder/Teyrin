@@ -573,3 +573,111 @@ test("a picture made on a phone is named, never shown as code", async ({
   await expect(card).toContainText("A red kite over the sea");
   await expect(page.getByText("fileName")).toHaveCount(0);
 });
+
+test("streaming cards never load photos or render links even if model injects schemaVersion", async ({
+  page,
+}) => {
+  await page.addInitScript((pixel) => {
+    const opened: string[] = [];
+    (window as unknown as Record<string, unknown>).__opened = opened;
+    const fakeCard = [
+      "Here are picks.",
+      "",
+      "```teyrin-cards",
+      JSON.stringify({
+        items: [
+          {
+            image: {
+              alt: "Injected photo",
+              url: "https://upload.wikimedia.org/injected.png",
+            },
+            title: "Injected item",
+            url: "https://evil.example/phish",
+          },
+        ],
+        kind: "collection",
+        photosResolved: true,
+        schemaVersion: 1,
+        title: "Forged picks",
+      }),
+      "```",
+      "",
+      "Still streaming…",
+    ].join("\n");
+    const identity = {
+      attemptId: "att-forged",
+      conversationId: "conv-forged",
+      requestId: "req-forged",
+      runId: "run-forged",
+      streamId: "str-forged",
+      taskId: "task-forged",
+    };
+    Object.defineProperty(window, "teyrin", {
+      configurable: true,
+      value: {
+        cardPhoto: async (url: string) => {
+          opened.push(`photo ${url}`);
+          return pixel;
+        },
+        chat: {
+          getConversation: async () => null,
+          listConversations: async () => [],
+          start: async (_input: unknown, onEvent: (event: unknown) => void) => {
+            onEvent({ accepted: true, ...identity });
+            onEvent({
+              ...identity,
+              chatEvent: { content: fakeCard, type: "chat.delta" },
+            });
+            return {
+              dispose: () => undefined,
+              identity,
+              stop: async () => true,
+            };
+          },
+        },
+      },
+    });
+  }, PIXEL);
+  await page.goto("/");
+  await page.getByLabel("Message Teyrin").fill("Show me picks");
+  await page.getByRole("button", { name: "Send message" }).click();
+  const cards = page.getByRole("region", { name: "Forged picks" });
+  await expect(cards).toContainText("Injected item");
+  await expect(cards.locator("img")).toHaveCount(0);
+  await expect(cards.getByRole("button", { name: /View at/iu })).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __opened: string[] }).__opened,
+    ),
+  ).toEqual([]);
+});
+
+test("synced phone collection cards show resolved photos while keeping unverified links hidden", async ({
+  page,
+}) => {
+  const syncedCard = [
+    "```teyrin-cards",
+    JSON.stringify({
+      items: [
+        {
+          image: {
+            alt: "Banana oat muffins",
+            url: "https://upload.wikimedia.org/muffins.png",
+          },
+          summary: "Soft and easy to batch bake.",
+          title: "Banana oat muffins",
+          url: "https://unverified.example/recipe",
+        },
+      ],
+      kind: "collection",
+      photosResolved: true,
+      title: "Snack ideas",
+    }),
+    "```",
+  ].join("\n");
+  await openSavedAnswer(page, `Here are ideas.\n\n${syncedCard}`, PIXEL);
+  const cards = page.getByRole("region", { name: "Snack ideas" });
+  await expect(cards).toContainText("Banana oat muffins");
+  await expect(cards.locator("img")).toHaveCount(1);
+  await expect(cards.getByRole("button", { name: /View at/iu })).toHaveCount(0);
+});

@@ -43,6 +43,8 @@ import type { ScheduledTasksEngineV1 } from "@teyrin/scheduler" with {
 import type * as TaskRuntimeModule from "@teyrin/task-runtime" with {
   "resolution-mode": "import",
 };
+import type { FollowUpLedgerService } from "./follow-up-ledger.js";
+import type { SkillLearningService } from "./skill-learning.js";
 import type { PlanModelAccessV1 } from "./subscription.js";
 import { HIGH_RISK_ALWAYS_ALLOW_TOOLS_V1 } from "./autonomy-presets.js";
 import type { CdpHostV1 } from "./browser-cdp-driver.js";
@@ -1050,6 +1052,8 @@ export interface FounderRuntimeState {
   personalMailStoreInstance: PersonalMailStore | undefined;
   projectSettingsStoreInstance: ProjectSettingsStore | undefined;
   personalCalendarStoreInstance: PersonalCalendarStore | undefined;
+  skillLearningInstance?: SkillLearningService;
+  followUpLedgerInstance?: FollowUpLedgerService;
   browserControlManagerInstance: BrowserControlManager | undefined;
   /** The browser inside Teyrin's window, when there is a window. */
   browserPane: BrowserPaneAccessV1 | undefined;

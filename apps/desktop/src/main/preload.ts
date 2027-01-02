@@ -1779,6 +1779,8 @@ contextBridge.exposeInMainWorld("teyrin", {
       text?: string,
     ) => ipcRenderer.invoke("teyrin:memory:edit", inputOrRecordId, text),
     exportMarkdown: () => ipcRenderer.invoke("teyrin:memory:export-markdown"),
+    exportPortableBundle: () =>
+      ipcRenderer.invoke("teyrin:memory:export-portable-bundle"),
     forget: (recordId: string) =>
       ipcRenderer.invoke("teyrin:memory:forget", recordId),
     getGlobalInstructions: () =>
@@ -2046,8 +2048,16 @@ contextBridge.exposeInMainWorld("teyrin", {
       ipcRenderer.invoke(MICROSOFT_IPC.syncEvidence, connectionId),
   },
   skills: {
+    approveProposal: (input: {
+      readonly id: string;
+      readonly editedContent?: string;
+    }) => ipcRenderer.invoke("teyrin:skills:approve-proposal", input),
     delete: (slug: string) => ipcRenderer.invoke("teyrin:skills:delete", slug),
+    dismissProposal: (id: string) =>
+      ipcRenderer.invoke("teyrin:skills:dismiss-proposal", id),
     list: () => ipcRenderer.invoke("teyrin:skills:list"),
+    listProposals: (status?: "approved" | "dismissed" | "pending") =>
+      ipcRenderer.invoke("teyrin:skills:list-proposals", status),
     renderPrompt: (
       slug: string,
       inputValues?: Readonly<Record<string, string>>,
@@ -2074,6 +2084,48 @@ contextBridge.exposeInMainWorld("teyrin", {
       readonly slashCommand?: string;
       readonly title: string;
     }) => ipcRenderer.invoke("teyrin:skills:save", input),
+    telemetry: () => ipcRenderer.invoke("teyrin:skills:telemetry"),
+  },
+  followups: {
+    insights: () => ipcRenderer.invoke("teyrin:followups:insights"),
+    list: (input?: {
+      readonly dueOnly?: boolean;
+      readonly projectId?: string;
+      readonly status?: "closed" | "open" | "replied" | "snoozed";
+    }) => ipcRenderer.invoke("teyrin:followups:list", input),
+    log: (input: {
+      readonly capturedPhrases?: readonly string[];
+      readonly channel?:
+        "email" | "in_person" | "linkedin" | "message" | "other" | "phone";
+      readonly contactName: string;
+      readonly followUpInDays?: number;
+      readonly maxFollowUps?: number;
+      readonly notes?: string;
+      readonly organisation?: string;
+      readonly projectId?: string;
+      readonly topic: string;
+    }) => ipcRenderer.invoke("teyrin:followups:log", input),
+    update: (input: {
+      readonly addCapturedPhrases?: readonly string[];
+      readonly id: string;
+      readonly incrementFollowUpCount?: boolean;
+      readonly notes?: string;
+      readonly snoozeDays?: number;
+      readonly status?: "closed" | "open" | "replied" | "snoozed";
+    }) => ipcRenderer.invoke("teyrin:followups:update", input),
+  },
+  verify: {
+    review: (input: {
+      readonly authorModel?: string;
+      readonly authorProvider?: string;
+      readonly classification?:
+        "confidential" | "internal" | "public" | "restricted";
+      readonly deliverableText: string;
+      readonly deliverableTitle?: string;
+      readonly evidenceSummary?: string;
+      readonly requireEvidence?: boolean;
+      readonly requirement: string;
+    }) => ipcRenderer.invoke("teyrin:verify:review", input),
   },
   quickCapture: {
     getStatus: () => ipcRenderer.invoke("teyrin:quick-capture:get-status"),
@@ -2192,6 +2244,17 @@ contextBridge.exposeInMainWorld("teyrin", {
     }) => ipcRenderer.invoke("teyrin:voice:update-config", patch),
   },
   proactive: {
+    addStandingOrder: (input: {
+      readonly category?:
+        | "custom"
+        | "follow_ups"
+        | "marketing"
+        | "operations"
+        | "revenue"
+        | "web_watch";
+      readonly instruction: string;
+      readonly title: string;
+    }) => ipcRenderer.invoke("teyrin:proactive:add-standing-order", input),
     addWatchedUrl: (input: { readonly label: string; readonly url: string }) =>
       ipcRenderer.invoke("teyrin:proactive:add-watched-url", input),
     approveItem: (id: string) =>
@@ -2206,8 +2269,23 @@ contextBridge.exposeInMainWorld("teyrin", {
       return () =>
         ipcRenderer.removeListener("teyrin:proactive:changed", handler);
     },
+    removeStandingOrder: (id: string) =>
+      ipcRenderer.invoke("teyrin:proactive:remove-standing-order", id),
     removeWatchedUrl: (id: string) =>
       ipcRenderer.invoke("teyrin:proactive:remove-watched-url", id),
+    updateStandingOrder: (input: {
+      readonly category?:
+        | "custom"
+        | "follow_ups"
+        | "marketing"
+        | "operations"
+        | "revenue"
+        | "web_watch";
+      readonly enabled?: boolean;
+      readonly id: string;
+      readonly instruction?: string;
+      readonly title?: string;
+    }) => ipcRenderer.invoke("teyrin:proactive:update-standing-order", input),
     runNow: (options?: {
       readonly force?: boolean;
       readonly ignoreQuietHours?: boolean;
@@ -2360,17 +2438,22 @@ contextBridge.exposeInMainWorld("teyrin", {
         | "chief_of_staff"
         | "custom"
         | "engineering_lead"
+        | "marketing_manager"
+        | "operations_admin"
         | "personal_assistant"
         | "qa_director"
-        | "research_scientist";
+        | "research_scientist"
+        | "sales_outreach";
       readonly sharedProjectMemoryIds?: readonly string[];
       readonly triggers?: readonly {
         readonly cooldownMinutes: number;
         readonly enabled: boolean;
         readonly id: string;
         readonly kind:
+          | "heartbeat_business"
           | "heartbeat_calendar"
           | "heartbeat_email"
+          | "heartbeat_follow_ups"
           | "heartbeat_github"
           | "heartbeat_web"
           | "manual"
@@ -2431,9 +2514,12 @@ contextBridge.exposeInMainWorld("teyrin", {
           | "chief_of_staff"
           | "custom"
           | "engineering_lead"
+          | "marketing_manager"
+          | "operations_admin"
           | "personal_assistant"
           | "qa_director"
-          | "research_scientist";
+          | "research_scientist"
+          | "sales_outreach";
         readonly sharedProjectMemoryIds?: readonly string[];
         readonly status?: "active" | "paused";
         readonly triggers?: readonly {
@@ -2441,8 +2527,10 @@ contextBridge.exposeInMainWorld("teyrin", {
           readonly enabled: boolean;
           readonly id: string;
           readonly kind:
+            | "heartbeat_business"
             | "heartbeat_calendar"
             | "heartbeat_email"
+            | "heartbeat_follow_ups"
             | "heartbeat_github"
             | "heartbeat_web"
             | "manual"

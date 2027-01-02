@@ -1,4 +1,58 @@
+# Teyrin public website crawler policy
+# Welcomes search engines and AI search/citation crawlers on public pages,
+# keeps crawlers out of private/utility routes, and opts out of bulk AI training scrapers.
+
 User-agent: *
 Allow: /
+Disallow: /share/
+Disallow: /sign-in/
+Disallow: /passkey-test/
+
+# Allow AI search & citation bots on public pages only
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /share/
+Disallow: /sign-in/
+Disallow: /passkey-test/
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /share/
+Disallow: /sign-in/
+Disallow: /passkey-test/
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /share/
+Disallow: /sign-in/
+Disallow: /passkey-test/
+
+# Opt out of bulk AI model-training scrapers
+User-agent: GPTBot
+Disallow: /
+
+User-agent: CCBot
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
+User-agent: Applebot-Extended
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: Meta-ExternalAgent
+Disallow: /
+
+User-agent: Amazonbot
+Disallow: /
 
 Sitemap: https://teyrin.app/sitemap.xml

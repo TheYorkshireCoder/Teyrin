@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "personalMemoriesSample": [
+    "Your daughters are called Maeve and Etta.",
+    "Your wife is called Jo.",
+    "You live in Hexham."
+  ],
+  "projectNamesSample": ["Garden Room Build", "Teyrin"],
+  "safeQueries": [
+    "banana oat muffins",
+    "greek yoghurt berries",
+    "apple slices peanut butter",
+    "homemade yoghurt lollies",
+    "mini banana pancakes",
+    "mini pitta pizzas",
+    "vegetable sticks hummus",
+    "mini egg muffins",
+    "avocado toast",
+    "sweet potato wedges",
+    "sourdough bread",
+    "french press coffee",
+    "woodland trail",
+    "tomato greenhouse",
+    "watercolour painting",
+    "camping tent",
+    "cast iron skillet"
+  ],
+  "unsafeQueries": [
+    "Maeve's yoghurt bites",
+    "Etta's bedroom layout",
+    "maeve snacks",
+    "etta pasta",
+    "jo birthday cake",
+    "my husband's medical details",
+    "our family holiday photos",
+    "my daughter's school",
+    "12 High Street NE1 4ST",
+    "SW1A 1AA",
+    "https://example.com/private",
+    "user@example.com",
+    "secret_api_key",
+    "John Smith salary slip",
+    "mortgage statement",
+    "passport scan",
+    "prescribed medication dosage",
+    "Garden Room Build",
+    "Teyrin"
+  ]
+}

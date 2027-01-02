@@ -952,6 +952,44 @@ const RAW_CONNECTOR_DIRECTORY_V1: readonly ConnectorDirectoryEntryV1[] = [
     tagline: "Sales CRM",
     verifiedByTeyrin: true,
   },
+  {
+    authAvailability: "ready",
+    authHint: "1-click browser sign-in via Mailchimp's hosted MCP OAuth 2.1.",
+    category: "finance_crm",
+    description:
+      "Review audiences, campaign performance and segments, and draft email campaigns for approval.",
+    docsUrl: "https://mailchimp.com/developer/marketing/guides/mcp-server/",
+    endpointUrl: "https://mcp.mailchimp.com/mcp",
+    healthCheckUrl: "https://mcp.mailchimp.com/mcp",
+    id: "mailchimp",
+    kind: "mcp_remote_oauth",
+    logoKey: "mailchimp",
+    name: "Mailchimp",
+    oneClickSupported: true,
+    popular: true,
+    tagline: "Email marketing & audiences",
+    verifiedByTeyrin: true,
+  },
+  {
+    authAvailability: "requires_registered_app",
+    authHint:
+      "Connect using your Xero OAuth 2.0 app credentials against Xero's official MCP server.",
+    category: "finance_crm",
+    description:
+      "Review invoices, aged debtors, expenses, bank feeds and profit-and-loss summaries, and draft invoices for approval.",
+    docsUrl:
+      "https://developer.xero.com/documentation/guides/how-to-guides/mcp-server",
+    endpointUrl: "https://api.xero.com/mcp/v1",
+    healthCheckUrl: "https://api.xero.com/mcp/v1",
+    id: "xero",
+    kind: "mcp_remote_oauth",
+    logoKey: "xero",
+    name: "Xero",
+    oneClickSupported: false,
+    popular: true,
+    tagline: "Small-business accounting",
+    verifiedByTeyrin: true,
+  },
 ];
 
 const VALID_CATEGORIES = new Set<string>(CONNECTOR_DIRECTORY_CATEGORIES_V1);

@@ -72,6 +72,7 @@ struct MessageView: View {
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 if !steps.isEmpty { ActivityView(steps: steps) }
+                if !planSteps.isEmpty { LivePlanCard(steps: planSteps) }
                 ForEach(message.generatedImages) { MadePictureView(picture: $0) }
                 if !message.content.isEmpty {
                     FlowingAnswer(text: message.richContent ?? message.content, citations: message.citations, isLive: isLive, trustedMedia: message.richContent != nil && !isLive)
@@ -132,7 +133,12 @@ struct MessageView: View {
 
     /// The live line says what is happening now, so this says only what is done.
     private var steps: [ToolStep] {
-        isLive ? message.toolSteps.filter { $0.status.lowercased() != "running" } : message.toolSteps
+        let work = message.toolSteps.filter { $0.name != ActivityText.planStepName }
+        return isLive ? work.filter { $0.status.lowercased() != "running" } : work
+    }
+
+    private var planSteps: [LivePlanStep] {
+        ActivityText.livePlan(from: message.toolSteps)
     }
 
     private var footer: some View {
@@ -1102,6 +1108,94 @@ private struct BarsComparisonCardView: View {
         case "red": Color.danger
         case "muted": Color.muted
         default: Color.accentColor
+        }
+    }
+}
+
+private struct LivePlanCard: View {
+    let steps: [LivePlanStep]
+    @State private var expanded = true
+
+    private var doneCount: Int {
+        steps.count { $0.status == .done }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.snappy) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Plan")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.ink)
+                    Text("\(doneCount) of \(steps.count) done")
+                        .font(.caption)
+                        .foregroundStyle(Color.muted)
+                    Spacer()
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.muted)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .accessibilityHidden(true)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Plan, \(doneCount) of \(steps.count) done")
+            .accessibilityValue(expanded ? "Open" : "Closed")
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(steps) { step in
+                        HStack(alignment: .center, spacing: 10) {
+                            statusIcon(step.status)
+                            Text(step.title)
+                                .font(step.status == .inProgress ? .subheadline.weight(.semibold) : .subheadline)
+                                .foregroundStyle(stepColor(step.status))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.surface, in: .rect(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.line) }
+    }
+
+    @ViewBuilder
+    private func statusIcon(_ status: LivePlanStep.Status) -> some View {
+        switch status {
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(Color.green)
+                .accessibilityLabel("Done")
+        case .inProgress:
+            Image(systemName: "circle.inset.filled")
+                .font(.subheadline)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityLabel("In progress")
+        case .failed:
+            Image(systemName: "exclamationmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(Color.danger)
+                .accessibilityLabel("Failed")
+        case .pending, .skipped:
+            Image(systemName: "circle")
+                .font(.subheadline)
+                .foregroundStyle(Color.muted.opacity(0.6))
+                .accessibilityLabel(status == .skipped ? "Skipped" : "Pending")
+        }
+    }
+
+    private func stepColor(_ status: LivePlanStep.Status) -> Color {
+        switch status {
+        case .inProgress: Color.ink
+        case .failed: Color.danger
+        case .done, .pending, .skipped: Color.muted
         }
     }
 }

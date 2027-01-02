@@ -9,10 +9,11 @@
 
 set -eu
 
-TEYRIN_VERSION="0.10.38"
+MAC_VERSION="0.10.39"
+LINUX_VERSION="0.10.38"
 BASE_URL="https://download.teyrin.app"
 
-SHA_MAC_ARM64="f09f70b768e15bb3d0d3ca8fcd9d6cea92be71aeb0ffd15b3df7769b0ed0d9d1"
+SHA_MAC_ARM64="173db35f478af78f853a8e770ac80ba7c7b18cf2d7d2aa0f85083534bb18a6c6"
 SHA_LINUX_AMD64_DEB="1107938829c796c59e778b123eb2ec7884af07355ae77456ebed9e157c008df8"
 SHA_LINUX_ARM64_DEB="64a7445e94ca42b3ba0e7c7df31ce86e04c166fd2e767caa917c21898f1890ff"
 SHA_LINUX_X64_RPM="c3bce3c0e35f9d691afef6415a76ee17c366748ae7551dabeef6ca78f5ff5479"
@@ -26,7 +27,7 @@ for arg in "$@"; do
       ;;
     --help|-h)
       printf '%s\n' \
-        "Teyrin installer (v${TEYRIN_VERSION})" \
+        "Teyrin installer (macOS v${MAC_VERSION}, Linux v${LINUX_VERSION})" \
         "" \
         "Usage:" \
         "  curl -fsSL https://teyrin.app/install.sh | sh" \
@@ -105,12 +106,12 @@ case "$OS" in
         exit 1
         ;;
     esac
-    FILENAME="Teyrin-${TEYRIN_VERSION}-mac-arm64.dmg"
+    FILENAME="Teyrin-${MAC_VERSION}-mac-arm64.dmg"
     EXPECTED_SHA="$SHA_MAC_ARM64"
     DOWNLOAD_URL="${BASE_URL}/${FILENAME}"
 
     if [ "$DRY_RUN" -eq 1 ]; then
-      printf 'Teyrin %s (macOS Apple silicon)\n' "$TEYRIN_VERSION"
+      printf 'Teyrin %s (macOS Apple silicon)\n' "$MAC_VERSION"
       printf '  URL:    %s\n' "$DOWNLOAD_URL"
       printf '  SHA256: %s\n' "$EXPECTED_SHA"
       printf '  Target: /Applications/Teyrin.app\n'
@@ -127,7 +128,7 @@ case "$OS" in
     mkdir -p "$MOUNT_DIR"
     PKG_PATH="${TMP_DIR}/${FILENAME}"
 
-    printf 'Downloading Teyrin %s for macOS (Apple silicon)...\n' "$TEYRIN_VERSION"
+    printf 'Downloading Teyrin %s for macOS (Apple silicon)...\n' "$MAC_VERSION"
     curl -fL --progress-bar --proto '=https' --tlsv1.2 "$DOWNLOAD_URL" -o "$PKG_PATH"
     verify_sha256 "$PKG_PATH" "$EXPECTED_SHA"
 
@@ -144,7 +145,7 @@ case "$OS" in
       run_as_root rm -rf "/Applications/Teyrin.app"
       run_as_root ditto "${MOUNT_DIR}/Teyrin.app" "/Applications/Teyrin.app"
     fi
-    printf 'Installed Teyrin %s to /Applications/Teyrin.app\n' "$TEYRIN_VERSION"
+    printf 'Installed Teyrin %s to /Applications/Teyrin.app\n' "$MAC_VERSION"
     printf 'Open it with: open -a Teyrin\n'
     ;;
 
@@ -153,11 +154,11 @@ case "$OS" in
       PKG_MGR="apt"
       case "$ARCH" in
         x86_64|amd64)
-          FILENAME="Teyrin-${TEYRIN_VERSION}-linux-amd64.deb"
+          FILENAME="Teyrin-${LINUX_VERSION}-linux-amd64.deb"
           EXPECTED_SHA="$SHA_LINUX_AMD64_DEB"
           ;;
         aarch64|arm64)
-          FILENAME="Teyrin-${TEYRIN_VERSION}-linux-arm64.deb"
+          FILENAME="Teyrin-${LINUX_VERSION}-linux-arm64.deb"
           EXPECTED_SHA="$SHA_LINUX_ARM64_DEB"
           ;;
         *)
@@ -173,11 +174,11 @@ case "$OS" in
       fi
       case "$ARCH" in
         x86_64|amd64)
-          FILENAME="Teyrin-${TEYRIN_VERSION}-linux-x86_64.rpm"
+          FILENAME="Teyrin-${LINUX_VERSION}-linux-x86_64.rpm"
           EXPECTED_SHA="$SHA_LINUX_X64_RPM"
           ;;
         aarch64|arm64)
-          FILENAME="Teyrin-${TEYRIN_VERSION}-linux-aarch64.rpm"
+          FILENAME="Teyrin-${LINUX_VERSION}-linux-aarch64.rpm"
           EXPECTED_SHA="$SHA_LINUX_ARM64_RPM"
           ;;
         *)
@@ -194,7 +195,7 @@ case "$OS" in
     DOWNLOAD_URL="${BASE_URL}/${FILENAME}"
 
     if [ "$DRY_RUN" -eq 1 ]; then
-      printf 'Teyrin %s (Linux %s via %s)\n' "$TEYRIN_VERSION" "$ARCH" "$PKG_MGR"
+      printf 'Teyrin %s (Linux %s via %s)\n' "$LINUX_VERSION" "$ARCH" "$PKG_MGR"
       printf '  URL:    %s\n' "$DOWNLOAD_URL"
       printf '  SHA256: %s\n' "$EXPECTED_SHA"
       exit 0
@@ -204,7 +205,7 @@ case "$OS" in
     TMP_DIR="$(mktemp -d)"
     PKG_PATH="${TMP_DIR}/${FILENAME}"
 
-    printf 'Downloading Teyrin %s (%s)...\n' "$TEYRIN_VERSION" "$FILENAME"
+    printf 'Downloading Teyrin %s (%s)...\n' "$LINUX_VERSION" "$FILENAME"
     curl -fL --progress-bar --proto '=https' --tlsv1.2 "$DOWNLOAD_URL" -o "$PKG_PATH"
     verify_sha256 "$PKG_PATH" "$EXPECTED_SHA"
 
@@ -221,7 +222,7 @@ case "$OS" in
         run_as_root zypper --non-interactive install --allow-unsigned-rpm "$PKG_PATH"
         ;;
     esac
-    printf 'Installed Teyrin %s. Launch it from your application menu or run: teyrin\n' "$TEYRIN_VERSION"
+    printf 'Installed Teyrin %s. Launch it from your application menu or run: teyrin\n' "$LINUX_VERSION"
     ;;
 
   *)

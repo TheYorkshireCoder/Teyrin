@@ -840,6 +840,7 @@ export class BoundedDesktopChatLoopV1 {
             streamedToUser = true;
             if (item.text.trim().length > 0) {
               streamedVisibleTextToUser = true;
+              context.preservedPartialText = undefined;
             }
             context.partialText = boundedPartialText(
               context.partialText + text,
@@ -1601,6 +1602,9 @@ export class BoundedDesktopChatLoopV1 {
             type: "round.continuation_ready",
           });
           if (streamedToUser || context.partialText.length > 0) {
+            if (context.partialText.trim().length > 0) {
+              context.preservedPartialText = context.partialText;
+            }
             context.partialText = "";
             yield this.#event({
               conversationId: context.input.request.conversationId,
@@ -1635,6 +1639,9 @@ export class BoundedDesktopChatLoopV1 {
             type: "round.continuation_ready",
           });
           if (streamedToUser || context.partialText.length > 0) {
+            if (context.partialText.trim().length > 0) {
+              context.preservedPartialText = context.partialText;
+            }
             context.partialText = "";
             yield this.#event({
               conversationId: context.input.request.conversationId,
@@ -1702,6 +1709,9 @@ export class BoundedDesktopChatLoopV1 {
                 type: "round.continuation_ready",
               });
               if (streamedToUser || context.partialText.length > 0) {
+                if (context.partialText.trim().length > 0) {
+                  context.preservedPartialText = context.partialText;
+                }
                 context.partialText = "";
                 yield this.#event({
                   conversationId: context.input.request.conversationId,
@@ -2797,7 +2807,9 @@ export class BoundedDesktopChatLoopV1 {
             cancelled ? "cancelled" : "failed",
             "settled",
             this.dependencies.now().toISOString(),
-            context.partialText,
+            context.partialText.trim().length > 0
+              ? context.partialText
+              : (context.preservedPartialText ?? context.partialText),
             context.citations,
             cancelled ? "cancelled" : code,
           );

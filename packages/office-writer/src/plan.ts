@@ -37,12 +37,19 @@ export interface ChartAnnotationV1 {
   readonly value?: number;
 }
 
+export interface ChartGoalLineV1 {
+  readonly color?: string;
+  readonly label: string;
+  readonly value: number;
+}
+
 export interface ChartPlanV1 {
   readonly altText?: string;
   readonly annotations?: readonly ChartAnnotationV1[];
   readonly categories: readonly string[];
   readonly categoryRange?: string;
   readonly currency?: string;
+  readonly goalLine?: ChartGoalLineV1;
   readonly series: readonly ChartSeriesPlanV1[];
   readonly showLegend?: boolean;
   readonly sourceRef?: string;
@@ -71,7 +78,7 @@ export type DocumentTemplateV1 =
   | "client_presentation_brief";
 
 export type DocumentPaletteNameV1 =
-  "navy" | "slate" | "forest" | "warm" | "charcoal";
+  "navy" | "slate" | "forest" | "warm" | "charcoal" | "teal";
 
 export type HighlightColorV1 =
   "yellow" | "green" | "cyan" | "magenta" | "red" | "lightGray" | "none";
@@ -94,8 +101,12 @@ export interface DocumentCoverPageV1 {
   readonly controlTable?: readonly DocumentControlEntryV1[];
   readonly date?: string;
   readonly documentNumber?: string;
+  readonly eyebrow?: string;
+  readonly highlights?: readonly string[];
+  readonly metrics?: readonly DocumentMetricItemV1[];
   readonly organization?: string;
   readonly preparedBy?: string;
+  readonly style?: "classic" | "executive_dark";
   readonly version?: string;
 }
 
@@ -130,6 +141,51 @@ export interface DocumentSourceItemV1 {
   readonly url?: string;
 }
 
+export type DocumentToneV1 =
+  "primary" | "accent" | "success" | "warning" | "danger" | "muted";
+
+export interface DocumentCardItemV1 {
+  readonly badge?: string;
+  readonly body?: string;
+  readonly bullets?: readonly string[];
+  readonly subtitle?: string;
+  readonly title: string;
+  readonly tone?: DocumentToneV1;
+}
+
+export interface DocumentAllocationItemV1 {
+  readonly detail?: string;
+  readonly displayValue?: string;
+  readonly label: string;
+  readonly tone?: DocumentToneV1;
+  readonly value: number;
+}
+
+export interface DocumentChecklistItemV1 {
+  readonly checked?: boolean;
+  readonly detail?: string;
+  readonly tag?: string;
+  readonly text: string;
+}
+
+export interface DocumentNumberedStepV1 {
+  readonly badge?: string;
+  readonly detail?: string;
+  readonly label: string;
+}
+
+export interface DocumentArchitectureNodeV1 {
+  readonly subtitle?: string;
+  readonly title: string;
+  readonly tone?: DocumentToneV1;
+}
+
+export interface DocumentArchitectureLayerV1 {
+  readonly nodes: readonly DocumentArchitectureNodeV1[];
+  readonly title?: string;
+  readonly tone?: DocumentToneV1;
+}
+
 /** One block of a Word or PDF document. */
 export type DocumentBlockV1 =
   | {
@@ -155,6 +211,7 @@ export type DocumentBlockV1 =
     }
   | { readonly items: readonly string[]; readonly type: "numbered" }
   | ({
+      readonly badgeColumns?: readonly number[];
       readonly bordered?: boolean;
       readonly columnWidthsPct?: readonly number[];
       readonly highlightRows?: readonly number[];
@@ -209,6 +266,43 @@ export type DocumentBlockV1 =
       readonly mediaType?: "image/jpeg" | "image/png";
       readonly sourceRef?: string;
       readonly type: "image";
+    }
+  | {
+      readonly cards: readonly DocumentCardItemV1[];
+      readonly columns?: 2 | 3;
+      readonly title?: string;
+      readonly type: "card_grid";
+    }
+  | {
+      readonly items: readonly DocumentAllocationItemV1[];
+      readonly subtitle?: string;
+      readonly title?: string;
+      readonly type: "allocation_bar";
+      readonly variant?: "segmented" | "horizontal";
+    }
+  | {
+      readonly items: readonly DocumentChecklistItemV1[];
+      readonly subtitle?: string;
+      readonly title?: string;
+      readonly type: "checklist";
+    }
+  | {
+      readonly code: string;
+      readonly language?: string;
+      readonly theme?: "dark" | "light";
+      readonly title?: string;
+      readonly type: "code_block";
+    }
+  | {
+      readonly steps: readonly DocumentNumberedStepV1[];
+      readonly title?: string;
+      readonly type: "numbered_steps";
+    }
+  | {
+      readonly caption?: string;
+      readonly layers: readonly DocumentArchitectureLayerV1[];
+      readonly title?: string;
+      readonly type: "architecture_layers";
     }
   | {
       readonly blocks: readonly DocumentBlockV1[];
@@ -442,6 +536,7 @@ const DOCUMENT_PALETTES: readonly DocumentPaletteNameV1[] = [
   "forest",
   "warm",
   "charcoal",
+  "teal",
 ];
 
 const CHART_TYPES: readonly ChartTypeV1[] = [
@@ -984,6 +1079,43 @@ function documentCoverPage(value: unknown): DocumentCoverPageV1 {
     "coverPage.documentNumber",
     120,
   );
+  const eyebrow = optionalText(cover["eyebrow"], "coverPage.eyebrow", 160);
+  const highlights =
+    cover["highlights"] !== undefined
+      ? textList(cover["highlights"], "coverPage.highlights", 0, 8, 120)
+      : undefined;
+  const metrics =
+    cover["metrics"] !== undefined
+      ? list(cover["metrics"], "coverPage.metrics", 4, 1).map((entry, idx) => {
+          const rec = record(entry, `coverPage.metrics[${idx}]`);
+          const label = text(
+            rec["label"],
+            `coverPage.metrics[${idx}].label`,
+            80,
+          );
+          const metricVal = text(
+            rec["value"],
+            `coverPage.metrics[${idx}].value`,
+            60,
+          );
+          const unit = optionalText(
+            rec["unit"],
+            `coverPage.metrics[${idx}].unit`,
+            40,
+          );
+          const delta = optionalText(
+            rec["delta"],
+            `coverPage.metrics[${idx}].delta`,
+            80,
+          );
+          return {
+            ...(delta ? { delta } : {}),
+            label,
+            ...(unit ? { unit } : {}),
+            value: metricVal,
+          };
+        })
+      : undefined;
   const organization = optionalText(
     cover["organization"],
     "coverPage.organization",
@@ -994,6 +1126,11 @@ function documentCoverPage(value: unknown): DocumentCoverPageV1 {
     "coverPage.preparedBy",
     200,
   );
+  const rawStyle = cover["style"];
+  const style =
+    rawStyle === "executive_dark" || rawStyle === "classic"
+      ? rawStyle
+      : undefined;
   const version = optionalText(cover["version"], "coverPage.version", 80);
   return {
     ...(addressLines?.length ? { addressLines } : {}),
@@ -1006,8 +1143,12 @@ function documentCoverPage(value: unknown): DocumentCoverPageV1 {
     ...(controlTable ? { controlTable } : {}),
     ...(date ? { date } : {}),
     ...(documentNumber ? { documentNumber } : {}),
+    ...(eyebrow ? { eyebrow } : {}),
+    ...(highlights?.length ? { highlights } : {}),
+    ...(metrics?.length ? { metrics } : {}),
     ...(organization ? { organization } : {}),
     ...(preparedBy ? { preparedBy } : {}),
+    ...(style ? { style } : {}),
     ...(version ? { version } : {}),
   };
 }
@@ -1142,7 +1283,18 @@ function documentBlock(value: unknown, path: string): DocumentBlockV1 {
               typeof r === "number" && Number.isInteger(r) && r >= 1,
           )
         : undefined;
+      const rawBadgeColumns = block["badgeColumns"];
+      const badgeColumns = Array.isArray(rawBadgeColumns)
+        ? rawBadgeColumns.filter(
+            (c): c is number =>
+              typeof c === "number" &&
+              Number.isInteger(c) &&
+              c >= 0 &&
+              c < parsedTable.columns.length,
+          )
+        : undefined;
       return {
+        ...(badgeColumns?.length ? { badgeColumns } : {}),
         ...(bordered !== undefined ? { bordered } : {}),
         ...(columnWidthsPct ? { columnWidthsPct } : {}),
         ...(highlightRows?.length ? { highlightRows } : {}),
@@ -1429,6 +1581,288 @@ function documentBlock(value: unknown, path: string): DocumentBlockV1 {
         mediaType: parsed.mediaType,
         ...(sourceRef ? { sourceRef } : {}),
         type: "image",
+      };
+    }
+    case "card_grid": {
+      const title = optionalText(
+        block["title"],
+        `${path}.title`,
+        PLAN_LIMITS.title,
+      );
+      const rawCols = block["columns"];
+      const columns = rawCols === 3 ? 3 : rawCols === 2 ? 2 : undefined;
+      const cards = list(block["cards"], `${path}.cards`, 12, 1).map(
+        (entry, idx) => {
+          const rec = record(entry, `${path}.cards[${idx}]`);
+          const cardTitle = text(
+            rec["title"],
+            `${path}.cards[${idx}].title`,
+            160,
+          );
+          const badge = optionalText(
+            rec["badge"],
+            `${path}.cards[${idx}].badge`,
+            60,
+          );
+          const subtitle = optionalText(
+            rec["subtitle"],
+            `${path}.cards[${idx}].subtitle`,
+            180,
+          );
+          const body = optionalText(
+            rec["body"],
+            `${path}.cards[${idx}].body`,
+            1_500,
+          );
+          const bullets =
+            rec["bullets"] !== undefined
+              ? textList(
+                  rec["bullets"],
+                  `${path}.cards[${idx}].bullets`,
+                  0,
+                  12,
+                  300,
+                )
+              : undefined;
+          const rawTone = rec["tone"];
+          const tone: DocumentToneV1 | undefined =
+            rawTone === "primary" ||
+            rawTone === "accent" ||
+            rawTone === "success" ||
+            rawTone === "warning" ||
+            rawTone === "danger" ||
+            rawTone === "muted"
+              ? rawTone
+              : undefined;
+          return {
+            ...(badge ? { badge } : {}),
+            ...(body ? { body } : {}),
+            ...(bullets?.length ? { bullets } : {}),
+            ...(subtitle ? { subtitle } : {}),
+            title: cardTitle,
+            ...(tone ? { tone } : {}),
+          };
+        },
+      );
+      return {
+        cards,
+        ...(columns ? { columns } : {}),
+        ...(title ? { title } : {}),
+        type: "card_grid",
+      };
+    }
+    case "allocation_bar": {
+      const title = optionalText(
+        block["title"],
+        `${path}.title`,
+        PLAN_LIMITS.title,
+      );
+      const subtitle = optionalText(block["subtitle"], `${path}.subtitle`, 300);
+      const variant =
+        block["variant"] === "horizontal" ? "horizontal" : "segmented";
+      const items = list(block["items"], `${path}.items`, 10, 1).map(
+        (entry, idx) => {
+          const rec = record(entry, `${path}.items[${idx}]`);
+          const label = text(rec["label"], `${path}.items[${idx}].label`, 120);
+          const val = rec["value"];
+          if (typeof val !== "number" || !Number.isFinite(val) || val < 0) {
+            throw new DocumentPlanError(
+              `${path}.items[${idx}].value must be a non-negative number.`,
+            );
+          }
+          const displayValue = optionalText(
+            rec["displayValue"],
+            `${path}.items[${idx}].displayValue`,
+            80,
+          );
+          const detail = optionalText(
+            rec["detail"],
+            `${path}.items[${idx}].detail`,
+            200,
+          );
+          const rawTone = rec["tone"];
+          const tone: DocumentToneV1 | undefined =
+            rawTone === "primary" ||
+            rawTone === "accent" ||
+            rawTone === "success" ||
+            rawTone === "warning" ||
+            rawTone === "danger" ||
+            rawTone === "muted"
+              ? rawTone
+              : undefined;
+          return {
+            ...(detail ? { detail } : {}),
+            ...(displayValue ? { displayValue } : {}),
+            label,
+            ...(tone ? { tone } : {}),
+            value: val,
+          };
+        },
+      );
+      return {
+        items,
+        ...(subtitle ? { subtitle } : {}),
+        ...(title ? { title } : {}),
+        type: "allocation_bar",
+        variant,
+      };
+    }
+    case "checklist": {
+      const title = optionalText(
+        block["title"],
+        `${path}.title`,
+        PLAN_LIMITS.title,
+      );
+      const subtitle = optionalText(block["subtitle"], `${path}.subtitle`, 300);
+      const items = list(block["items"], `${path}.items`, 40, 1).map(
+        (entry, idx) => {
+          const rec = record(entry, `${path}.items[${idx}]`);
+          const itemText = text(rec["text"], `${path}.items[${idx}].text`, 500);
+          const detail = optionalText(
+            rec["detail"],
+            `${path}.items[${idx}].detail`,
+            300,
+          );
+          const tag = optionalText(rec["tag"], `${path}.items[${idx}].tag`, 48);
+          const checked = rec["checked"] === true ? true : undefined;
+          return {
+            ...(checked ? { checked } : {}),
+            ...(detail ? { detail } : {}),
+            ...(tag ? { tag } : {}),
+            text: itemText,
+          };
+        },
+      );
+      return {
+        items,
+        ...(subtitle ? { subtitle } : {}),
+        ...(title ? { title } : {}),
+        type: "checklist",
+      };
+    }
+    case "code_block": {
+      const code = text(block["code"], `${path}.code`, 8_000);
+      const title = optionalText(
+        block["title"],
+        `${path}.title`,
+        PLAN_LIMITS.title,
+      );
+      const language = optionalText(block["language"], `${path}.language`, 40);
+      const theme = block["theme"] === "light" ? "light" : "dark";
+      return {
+        code,
+        ...(language ? { language } : {}),
+        theme,
+        ...(title ? { title } : {}),
+        type: "code_block",
+      };
+    }
+    case "numbered_steps": {
+      const title = optionalText(
+        block["title"],
+        `${path}.title`,
+        PLAN_LIMITS.title,
+      );
+      const steps = list(block["steps"], `${path}.steps`, 20, 1).map(
+        (entry, idx) => {
+          const rec = record(entry, `${path}.steps[${idx}]`);
+          const label = text(rec["label"], `${path}.steps[${idx}].label`, 180);
+          const detail = optionalText(
+            rec["detail"],
+            `${path}.steps[${idx}].detail`,
+            600,
+          );
+          const badge = optionalText(
+            rec["badge"],
+            `${path}.steps[${idx}].badge`,
+            24,
+          );
+          return {
+            ...(badge ? { badge } : {}),
+            ...(detail ? { detail } : {}),
+            label,
+          };
+        },
+      );
+      return {
+        steps,
+        ...(title ? { title } : {}),
+        type: "numbered_steps",
+      };
+    }
+    case "architecture_layers": {
+      const title = optionalText(
+        block["title"],
+        `${path}.title`,
+        PLAN_LIMITS.title,
+      );
+      const caption = optionalText(block["caption"], `${path}.caption`, 400);
+      const layers = list(block["layers"], `${path}.layers`, 10, 1).map(
+        (layerEntry, lIdx) => {
+          const lRec = record(layerEntry, `${path}.layers[${lIdx}]`);
+          const lTitle = optionalText(
+            lRec["title"],
+            `${path}.layers[${lIdx}].title`,
+            120,
+          );
+          const rawLayerTone = lRec["tone"];
+          const lTone: DocumentToneV1 | undefined =
+            rawLayerTone === "primary" ||
+            rawLayerTone === "accent" ||
+            rawLayerTone === "success" ||
+            rawLayerTone === "warning" ||
+            rawLayerTone === "danger" ||
+            rawLayerTone === "muted"
+              ? rawLayerTone
+              : undefined;
+          const nodes = list(
+            lRec["nodes"],
+            `${path}.layers[${lIdx}].nodes`,
+            6,
+            1,
+          ).map((nodeEntry, nIdx) => {
+            const nRec = record(
+              nodeEntry,
+              `${path}.layers[${lIdx}].nodes[${nIdx}]`,
+            );
+            const nTitle = text(
+              nRec["title"],
+              `${path}.layers[${lIdx}].nodes[${nIdx}].title`,
+              140,
+            );
+            const nSub = optionalText(
+              nRec["subtitle"],
+              `${path}.layers[${lIdx}].nodes[${nIdx}].subtitle`,
+              260,
+            );
+            const rawNodeTone = nRec["tone"];
+            const nTone: DocumentToneV1 | undefined =
+              rawNodeTone === "primary" ||
+              rawNodeTone === "accent" ||
+              rawNodeTone === "success" ||
+              rawNodeTone === "warning" ||
+              rawNodeTone === "danger" ||
+              rawNodeTone === "muted"
+                ? rawNodeTone
+                : undefined;
+            return {
+              ...(nSub ? { subtitle: nSub } : {}),
+              title: nTitle,
+              ...(nTone ? { tone: nTone } : {}),
+            };
+          });
+          return {
+            nodes,
+            ...(lTitle ? { title: lTitle } : {}),
+            ...(lTone ? { tone: lTone } : {}),
+          };
+        },
+      );
+      return {
+        ...(caption ? { caption } : {}),
+        layers,
+        ...(title ? { title } : {}),
+        type: "architecture_layers",
       };
     }
     case "appendix": {
@@ -1988,6 +2422,22 @@ function chartPlan(value: unknown, path: string): ChartPlanV1 {
             };
           },
         );
+  const rawGoalLine = chart["goalLine"];
+  let goalLine: ChartGoalLineV1 | undefined;
+  if (rawGoalLine !== undefined && rawGoalLine !== null) {
+    const gl = record(rawGoalLine, `${path}.goalLine`);
+    const glValue = gl["value"];
+    if (typeof glValue !== "number" || !Number.isFinite(glValue)) {
+      throw new DocumentPlanError(`${path}.goalLine.value must be a number.`);
+    }
+    const glLabel = text(gl["label"], `${path}.goalLine.label`, 120);
+    const glColor = optionalText(gl["color"], `${path}.goalLine.color`, 32);
+    goalLine = {
+      ...(glColor ? { color: glColor } : {}),
+      label: glLabel,
+      value: glValue,
+    };
+  }
   const showLegend =
     typeof chart["showLegend"] === "boolean" ? chart["showLegend"] : undefined;
   return {
@@ -1996,6 +2446,7 @@ function chartPlan(value: unknown, path: string): ChartPlanV1 {
     categories,
     ...(categoryRange ? { categoryRange } : {}),
     ...(currency ? { currency } : {}),
+    ...(goalLine ? { goalLine } : {}),
     series,
     ...(showLegend !== undefined ? { showLegend } : {}),
     ...(sourceRef ? { sourceRef } : {}),
