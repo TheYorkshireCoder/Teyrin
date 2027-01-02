@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
-const PIXEL =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const PIXEL_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const PIXEL = `data:image/png;base64,${PIXEL_PNG_BASE64}`;
 
 const CHART = [
   "```teyrin-chart",
@@ -427,7 +428,7 @@ test("general collections show a safe photo and expandable details", async ({
 }) => {
   await page.route("https://upload.wikimedia.org/fruit.png", async (route) => {
     await route.fulfill({
-      body: Buffer.from(PIXEL, "base64"),
+      body: Buffer.from(PIXEL_PNG_BASE64, "base64"),
       contentType: "image/png",
     });
   });
@@ -457,9 +458,13 @@ test("general collections show a safe photo and expandable details", async ({
     "",
   );
   const cards = page.getByRole("region", { name: "Sweet snacks" });
-  await expect(
-    cards.getByRole("img", { name: "Apple slices with yoghurt" }),
-  ).toBeVisible();
+  const image = cards.getByRole("img", { name: "Apple slices with yoghurt" });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() =>
+      image.evaluate((element: HTMLImageElement) => element.naturalWidth),
+    )
+    .toBe(1);
   await expect(cards).toContainText("Fresh, crunchy and easy to prepare");
   await expect(cards).not.toContainText("Ingredients:");
   const details = cards.getByRole("button", {
